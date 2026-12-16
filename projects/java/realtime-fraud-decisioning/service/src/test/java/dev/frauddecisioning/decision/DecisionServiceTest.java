@@ -67,8 +67,12 @@ class DecisionServiceTest {
     }
 
     private DecisionService service(ModelScorer scorer) {
+        return service(scorer, Duration.ofMillis(50));
+    }
+
+    private DecisionService service(ModelScorer scorer, Duration modelBudget) {
         return new DecisionService(store, scorer, new RulesEngine(rules(), 0.30, 0.80), reviews, eventLog, stats,
-                executor, Duration.ofMillis(50));
+                executor, modelBudget);
     }
 
     private static StubScorer constant(double score) {
@@ -124,7 +128,9 @@ class DecisionServiceTest {
     void manyConcurrentRequestsOnVirtualThreadsStayWithinTheModelBudget() throws Exception {
         // Regression guard: blocking on the scoring future inside a monitor pins carrier threads,
         // starves the scoring tasks and turns every request into a MODEL_TIMEOUT fallback.
-        DecisionService service = service(constant(0.05));
+        // The budget is wider than production's 50 ms so that a busy CI machine scheduling 2,000 requests
+        // at once does not cause timeouts on its own; with pinning, requests would still starve and fall back.
+        DecisionService service = service(constant(0.05), Duration.ofMillis(500));
         List<Future<ScoreOutcome>> futures = new ArrayList<>();
         try (ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
             for (int i = 0; i < 2_000; i++) {

@@ -6,7 +6,7 @@ coverage/
 npm-debug.log*
 
 # Local runtime data (audit log, scratch files)
-data/
+/data/
 *.jsonl
 
 # Editors and OS
