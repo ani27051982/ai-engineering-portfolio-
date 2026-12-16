@@ -27,7 +27,7 @@ configMapGenerator:
       - PREDICTION_LOG=postgres
       - DB_MIGRATE_ON_START=false          # the gateway's init container migrates
       - DB_POOL_MAX=10
-      - REDIS_KEY_PREFIX=msg:
+      - "REDIS_KEY_PREFIX=msg:"
       - ROUTER_CACHE_TTL_S=2
       - RELEASE_LOCK_TTL_S=30
       - ROUTER_STATE_FILE=/tmp/router_state.json
