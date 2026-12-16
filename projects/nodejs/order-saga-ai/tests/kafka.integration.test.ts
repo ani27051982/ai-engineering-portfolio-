@@ -29,7 +29,9 @@ function kafkaSettings(name: string): KafkaSettings {
     partitions: 3,
     connectionTimeoutMs: 3000,
     requestTimeoutMs: 10_000,
-    producerRetries: 3,
+    // A freshly started CI broker can move partition leaders for a few seconds after the topics
+    // are created, so the producer gets enough retries to ride that out.
+    producerRetries: 8,
   };
 }
 

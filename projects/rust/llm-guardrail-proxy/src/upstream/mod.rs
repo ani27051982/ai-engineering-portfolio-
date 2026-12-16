@@ -263,7 +263,7 @@ impl Registry {
         protocol: Protocol,
         body: &Value,
         stream: bool,
-    ) -> Result<(UpstreamReply, CallInfo), RouteError> {
+    ) -> Result<(UpstreamReply, CallInfo), Box<RouteError>> {
         let started = Instant::now();
         let mut info = CallInfo::default();
         let mut last = UpstreamError::connect("no upstream of this policy speaks this protocol or is configured");
@@ -312,7 +312,7 @@ impl Registry {
             }
         }
         info.upstream_ms = started.elapsed().as_secs_f64() * 1000.0;
-        Err(RouteError { info, last })
+        Err(Box::new(RouteError { info, last }))
     }
 }
 
