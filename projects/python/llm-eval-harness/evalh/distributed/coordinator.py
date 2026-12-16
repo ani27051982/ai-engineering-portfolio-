@@ -24,7 +24,7 @@ from ..runner import plan_jobs, run_meta
 from ..suite import Suite
 from ..trace import Trace
 from . import messages as m
-from .kafka_client import (ClientFactory, DeliveryError, KafkaSettings, partitions_of, produce,
+from .kafka_client import (ClientFactory, watermark_offsets, DeliveryError, KafkaSettings, partitions_of, produce,
                            produce_and_wait)
 
 
@@ -105,7 +105,7 @@ class Coordinator:
         for topic in topics:
             for p in partitions_of(reader, topic, self.settings.metadata_timeout_s):
                 tp = self.factory.topic_partition(topic, p)
-                _, high = reader.get_watermark_offsets(tp, timeout=self.settings.metadata_timeout_s)
+                _, high = watermark_offsets(reader, tp, self.settings.metadata_timeout_s)
                 assignment.append(self.factory.topic_partition(topic, p, high))
         reader.assign(assignment)
 

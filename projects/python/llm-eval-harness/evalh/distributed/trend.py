@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import messages as m
-from .kafka_client import ClientFactory, KafkaSettings, partitions_of
+from .kafka_client import ClientFactory, KafkaSettings, partitions_of, watermark_offsets
 
 
 @dataclass
@@ -31,7 +31,7 @@ def read_runs(settings: KafkaSettings, factory: ClientFactory, suite: str, timeo
         assignment = []
         for p in partitions_of(reader, settings.runs_topic, settings.metadata_timeout_s):
             tp = factory.topic_partition(settings.runs_topic, p)
-            low, high = reader.get_watermark_offsets(tp, timeout=settings.metadata_timeout_s)
+            low, high = watermark_offsets(reader, tp, settings.metadata_timeout_s)
             if high > low:
                 ends[(settings.runs_topic, p)] = high
                 assignment.append(factory.topic_partition(settings.runs_topic, p, low))

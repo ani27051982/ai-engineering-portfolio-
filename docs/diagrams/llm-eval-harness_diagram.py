@@ -63,5 +63,5 @@ g.d.text((40,1838),"Kubernetes (kustomize): base = worker and results-sink Deplo
 g.foot(1890,"1 suite  •  2 validate  •  3 run trials  •  4 agent and tools  •  5 rule checks  •  6 judge  •  7 aggregate  •  8 gate against the baseline",
        "Commands: evalh run | compare | baseline | validate | worker | results-sink | trend | topics | migrate | judge-cache | healthcheck",
        "Local run: demo passes the gate (54 of 54 trials), demo-regressed fails it (18 of 54); a repeat run took all 18 judge verdicts from Redis",
-       "Synthetic data, stand-in agent and judge (not models). 109 automated tests: 91 offline, 18 against local Postgres, Redis and Kafka (run here).")
+       "Synthetic data, stand-in agent and judge (not models). 112 automated tests: 94 offline, 18 against local Postgres, Redis and Kafka (run here).")
 g.save(sys.argv[1])

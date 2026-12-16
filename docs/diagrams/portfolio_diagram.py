@@ -45,5 +45,5 @@ g.box(1240,Y0,1760,Y1,"Kubernetes",[],'gray'); g.d.text((1428,Y0+18),"kustomize 
 g.foot(1430,"Blue: Java and Postgres  •  Teal: Python  •  Purple: Node.js  •  Amber: Kafka topics  •  Red: Redis  •  Gray: packaging",
        "Kafka everywhere: keyed topics, idempotent producers, offsets committed after the database write, retries, dead-letter topics, JSON Schemas",
        "Every project also runs offline with in-memory stores and stand-ins for model calls, so unit tests need no services",
-       "642 offline tests and 138 integration tests across the seven projects, all passing locally against Postgres 16, Redis 7 and Kafka 3.9.")
+       "645 offline tests and 138 integration tests across the seven projects, all passing locally against Postgres 16, Redis 7 and Kafka 3.9.")
 g.save(sys.argv[1])

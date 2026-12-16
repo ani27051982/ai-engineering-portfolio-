@@ -109,7 +109,7 @@ Requires Python 3.12 or 3.13.
 
 ```bash
 make install          # prints the install command: pip install -r requirements-dev.txt
-make test             # 91 offline tests; 18 integration tests are skipped without Postgres, Redis and Kafka
+make test             # 94 offline tests; 18 integration tests are skipped without Postgres, Redis and Kafka
 make validate         # checks suites/support_agent.yaml
 make eval             # demo agent vs the committed baseline: gate passes, exit 0
 make eval-regressed   # degraded agent vs the same baseline: gate fails, exit non-zero
@@ -837,19 +837,19 @@ Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: t
 
 ## Tests
 
-109 tests (pytest): 91 offline, and 18 integration tests that are skipped unless their services are configured. Results from local runs here:
+112 tests (pytest): 94 offline, and 18 integration tests that are skipped unless their services are configured. Results from local runs here:
 
 ```bash
-python -m pytest                                                  # 91 passed, 18 skipped (make test)
+python -m pytest                                                  # 94 passed, 18 skipped (make test)
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness REDIS_URL=redis://localhost:6379/4 \
   python -m pytest -m "postgres or redis"                         # 13 passed, 1 skipped (make test-integration)
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka  # 4 passed, 1 skipped (make test-kafka)
-DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 109 passed (make test-all)
+DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 112 passed (make test-all)
 ```
 
 The skipped test in each of the two marker runs is the platform test, which needs all three services.
 
-The 91 offline tests cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
+The 94 offline tests cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. Reading partition offsets retries while a new topic has no leader yet. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
 
 The integration tests use their own resources and remove them: a random Postgres schema `evalh_it_<suffix>` dropped afterwards, Redis keys under a random prefix deleted afterwards, and Kafka topics and consumer groups with a random suffix, topics deleted afterwards.
 

@@ -197,6 +197,31 @@ def partitions_of(client: Any, topic: str, timeout_s: float = 10.0) -> list[int]
     return sorted(tmd.partitions)
 
 
+def _is_retriable(exc: Exception) -> bool:
+    """True for errors the broker reports while a new topic's partition leaders are still being elected."""
+    err = exc.args[0] if exc.args else None
+    retriable = getattr(err, "retriable", None)
+    return bool(retriable()) if callable(retriable) else False
+
+
+def watermark_offsets(client: Any, tp: Any, timeout_s: float = 10.0) -> tuple[int, int]:
+    """Low and high watermarks of one partition, retrying while the partition has no leader yet.
+
+    Right after a topic is created the broker can answer NOT_LEADER_FOR_PARTITION or
+    LEADER_NOT_AVAILABLE for a moment; those are retriable, so wait and ask again until timeout_s.
+    """
+    deadline = time.monotonic() + timeout_s
+    delay = 0.1
+    while True:
+        try:
+            return client.get_watermark_offsets(tp, timeout=timeout_s, cached=False)
+        except Exception as exc:  # KafkaException from librdkafka
+            if not _is_retriable(exc) or time.monotonic() + delay > deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 1.0)
+
+
 def ensure_topics(settings: KafkaSettings, factory: ClientFactory, timeout_s: float = 30.0) -> list[str]:
     """Create the four topics; existing ones are left alone. Returns one status line per topic."""
     admin = factory.admin(settings.admin_config())
