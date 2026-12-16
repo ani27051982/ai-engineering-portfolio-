@@ -23,3 +23,21 @@ def make_trace():
         return Trace(output=output, tool_calls=[ToolCall(n, a) for n, a in (calls or [])], **kw)
 
     return _make
+
+
+def comparable(results: dict) -> dict:
+    """A run without what legitimately differs between two runs: timestamps, latencies, transport details."""
+    import copy
+
+    r = copy.deepcopy(results)
+    for key in ("created_at", "concurrency", "distributed"):
+        r.pop(key, None)
+    r["summary"].pop("latency_ms", None)
+    for case in r["cases"]:
+        case.pop("mean_latency_ms", None)
+        for trial in case["trial_results"]:
+            trial["trace"].pop("latency_ms", None)
+            for check in trial["checks"]:
+                if check["type"] == "max_latency_ms":
+                    check.pop("reason", None)
+    return r

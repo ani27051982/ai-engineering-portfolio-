@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/order-saga-ai/schemas/InventoryReserved.v1.json",
+  "title": "InventoryReserved",
+  "description": "All lines are reserved.",
+  "x-topic": "saga.replies",
+  "x-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "orderId"
+  ],
+  "additionalProperties": {}
+}

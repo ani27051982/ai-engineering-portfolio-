@@ -1,0 +1,104 @@
+# Kafka mode: a single node Kafka (KRaft), a one-shot topic setup, the API and the
+# ingestion worker. The API and the worker share the SQLite file and the blob folder
+# through the docqa-var volume (seeded from the image, which holds the sample corpus).
+#
+#   docker compose up --build
+#   docker compose --profile analytics up --build    # also the analytics consumer
+#
+# Without Docker, the default `make run` keeps synchronous ingestion and needs no broker.
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9092:9092"   # for clients on the host (integration tests, kafka-console-consumer)
+    environment:
+      CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"   # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for spec in docqa.document.uploaded:3:604800000 docqa.document.ingested:3:604800000 \
+                    docqa.document.uploaded.dlt:1:2419200000 docqa.question.answered:3:604800000; do
+          name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
+            --config retention.ms="$$retention"
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+    restart: "no"
+
+  api:
+    build: .
+    image: doc-qa-citations:local
+    ports:
+      - "8000:8000"
+    environment: &docqa-env
+      INGEST_MODE: kafka
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      DOCQA_DB: /app/var/docqa.db
+      DOCQA_BLOB_DIR: /app/var/blobs
+      DOCQA_API_KEY: ${DOCQA_API_KEY:-dev-api-key}
+    volumes:
+      - docqa-var:/app/var
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  worker:
+    image: doc-qa-citations:local
+    command: ["python", "-m", "docqa", "worker"]
+    environment: *docqa-env
+    volumes:
+      - docqa-var:/app/var
+    depends_on:
+      api:
+        condition: service_started   # the api service builds the shared image
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    stop_grace_period: 30s   # SIGTERM: finish the current record, commit, close
+
+  analytics:
+    image: doc-qa-citations:local
+    profiles: ["analytics"]
+    command: ["python", "-m", "docqa", "analytics", "--interval", "30"]
+    environment: *docqa-env
+    depends_on:
+      api:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+volumes:
+  docqa-var:

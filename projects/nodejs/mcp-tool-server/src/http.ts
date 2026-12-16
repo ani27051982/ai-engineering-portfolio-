@@ -35,6 +35,7 @@ export function createHttpApp(services: Services, opts: { allowedHosts?: string[
       llm: { provider: llm.provider, model: llm.model },
       clients: registry.size,
       audit: { entries: audit.entries, head_hash: audit.headHash },
+      ...(services.kafka ? { kafka: services.kafka.health() } : {}),
     });
   });
 

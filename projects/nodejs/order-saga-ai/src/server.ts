@@ -95,14 +95,17 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     const id = Number(request.params.id);
     if (!Number.isInteger(id)) return reply.code(400).send({ error: "id must be an integer" });
     if (!system.broker.deadLetters().some((d) => d.id === id)) return reply.code(404).send({ error: "dead letter not found" });
-    if (!system.broker.replayDeadLetter(id)) return reply.code(409).send({ error: "dead letter already replayed" });
+    if (!(await system.replayDeadLetter(id))) return reply.code(409).send({ error: "dead letter already replayed" });
     return { replayed: id };
   });
 
+  app.get("/messaging/stats", async () => system.messagingStats());
+
   app.get("/health", async () => ({
     status: "ok",
+    transport: system.transportName,
     agent: { provider: system.agent.provider.name, model: system.agent.provider.model },
-    queueDepth: system.broker.depth(),
+    queueDepth: await system.queueDepth(),
     outboxPending: system.relay.pending(),
     deadLetters: system.broker.deadLetters().filter((d) => d.replayedAt === null).length,
     openReviews: system.agent.listReviews("open").length,

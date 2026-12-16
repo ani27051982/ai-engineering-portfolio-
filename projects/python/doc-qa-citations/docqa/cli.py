@@ -1,9 +1,11 @@
-"""Command line interface: python -m docqa ingest|docs|search|ask|eval."""
+"""Command line interface: python -m docqa ingest|docs|search|ask|eval|worker|analytics."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import logging
+import signal
 import sys
 import textwrap
 from dataclasses import replace
@@ -97,6 +99,56 @@ def _cmd_eval(qa: DocQA, args: argparse.Namespace) -> int:
     return 0
 
 
+def _install_stop_handlers(stop) -> None:
+    """SIGINT and SIGTERM finish the current record, then shut down cleanly."""
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop())
+
+
+def _kafka_settings(settings: Settings) -> Settings | None:
+    if not settings.kafka_bootstrap_servers:
+        print("KAFKA_BOOTSTRAP_SERVERS is not set", file=sys.stderr)
+        return None
+    return settings
+
+
+def _cmd_worker(qa: DocQA, args: argparse.Namespace) -> int:
+    from .events.kafka import make_consumer, make_producer
+    from .events.worker import IngestWorker, WorkerStopped
+
+    settings = _kafka_settings(qa.settings)
+    if settings is None:
+        return 2
+    worker = IngestWorker(settings, qa,
+                          make_consumer(settings, settings.ingest_group_id, "worker"),
+                          make_producer(settings, "worker"))
+    _install_stop_handlers(worker.stop)
+    try:
+        stats = worker.run(max_messages=args.max_messages, idle_timeout_s=args.idle_timeout,
+                           stats_interval_s=args.stats_interval)
+    except WorkerStopped as exc:
+        print(f"worker stopped: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(stats.to_dict()))
+    return 0
+
+
+def _cmd_analytics(_: DocQA | None, args: argparse.Namespace) -> int:
+    from .events.analytics import AnalyticsConsumer
+    from .events.kafka import make_consumer
+
+    settings = _kafka_settings(_settings_from(args))
+    if settings is None:
+        return 2
+    consumer = AnalyticsConsumer(
+        make_consumer(settings, settings.analytics_group_id, "analytics"),
+        settings.topic_questions, settings.topic_ingested, out=sys.stdout,
+        interval_s=args.interval)
+    _install_stop_handlers(consumer.stop)
+    consumer.run(max_messages=args.max_messages, idle_timeout_s=args.idle_timeout)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m docqa", description=__doc__)
     parser.add_argument("--db", help="SQLite file (default: $DOCQA_DB or docqa.db)")
@@ -130,14 +182,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="also write the full report, with per query details, as JSON")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_eval)
+
+    p = sub.add_parser("worker", help="Kafka mode: consume document.uploaded and ingest")
+    p.add_argument("--max-messages", type=int, default=None, help="exit after N records")
+    p.add_argument("--idle-timeout", type=float, default=None,
+                   help="exit after this many seconds without a record")
+    p.add_argument("--stats-interval", type=float, default=30.0,
+                   help="seconds between stats log lines (counters and consumer lag)")
+    p.set_defaults(func=_cmd_worker)
+
+    p = sub.add_parser("analytics", help="aggregate question.answered events from Kafka")
+    p.add_argument("--interval", type=float, default=30.0, help="seconds between summaries")
+    p.add_argument("--max-messages", type=int, default=None)
+    p.add_argument("--idle-timeout", type=float, default=None)
+    p.set_defaults(func=_cmd_analytics, needs_qa=False)
     return parser
+
+
+def _settings_from(args: argparse.Namespace) -> Settings:
+    settings = Settings.from_env()
+    if args.db:
+        settings = replace(settings, db_path=Path(args.db))
+    return settings
 
 
 def main(argv: list[str] | None = None, qa: DocQA | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if qa is None:
-        settings = Settings.from_env()
-        if args.db:
-            settings = replace(settings, db_path=Path(args.db))
-        qa = DocQA(settings)
+    if args.command in ("worker", "analytics"):
+        logging.basicConfig(level=logging.INFO,
+                            format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if qa is None and getattr(args, "needs_qa", True):
+        qa = DocQA(_settings_from(args))
     return args.func(qa, args)

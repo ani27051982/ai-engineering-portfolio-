@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.docqa.local/document.ingested/v1.json",
+  "title": "document.ingested v1",
+  "description": "A worker parsed, chunked, embedded and stored a document. Key: document_id. Delivery is at least once, so a consumer may see the same document_id twice.",
+  "type": "object",
+  "required": ["event_id", "occurred_at", "document_id", "sha256", "title", "source", "pages", "chunks", "embedder", "already_stored", "attempts", "duration_ms"],
+  "properties": {
+    "event_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "occurred_at": {"type": "string", "format": "date-time", "minLength": 20},
+    "document_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "title": {"type": "string"},
+    "source": {"type": "string"},
+    "pages": {"type": "integer", "minimum": 1},
+    "chunks": {"type": "integer", "minimum": 1},
+    "embedder": {"type": "string", "minLength": 1},
+    "already_stored": {"type": "boolean", "description": "true when the content hash was already in the store (a redelivery or a duplicate upload)"},
+    "replaced": {"type": ["string", "null"], "pattern": "^[0-9a-f]{16}$", "description": "id of an older version with the same file name that this one replaced"},
+    "attempts": {"type": "integer", "minimum": 1},
+    "duration_ms": {"type": "number", "minimum": 0}
+  },
+  "additionalProperties": true
+}

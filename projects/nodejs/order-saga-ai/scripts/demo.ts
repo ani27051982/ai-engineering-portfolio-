@@ -2,26 +2,41 @@
  * Places synthetic orders through the HTTP API (in process, via fastify inject), runs the workers
  * until the system is idle, and prints each order's timeline. Uses the offline stand-in agent unless
  * an LLM provider is configured. Pass --chaos to inject duplicate deliveries and transient failures.
+ *
+ * Transport: the SQLite queue by default. --kafka-memory runs the Kafka transport against the
+ * in-process InMemoryKafka; MESSAGE_TRANSPORT=kafka with KAFKA_BOOTSTRAP_SERVERS runs it against a
+ * real broker, on topics with a fresh per-run prefix unless KAFKA_TOPIC_PREFIX is set.
  */
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { GuardedDecision } from "../src/agent/policy.js";
 import { loadSettings } from "../src/config.js";
 import { openDb } from "../src/db.js";
 import { seededRandom } from "../src/messaging/broker.js";
+import { InMemoryKafka } from "../src/messaging/kafka/memory.js";
 import { buildServer } from "../src/server.js";
 import type { OrderView } from "../src/services/orders.js";
 import { OrderSystem } from "../src/system.js";
 
 const chaos = process.argv.includes("--chaos");
+const kafkaMemory = process.argv.includes("--kafka-memory");
 const settings = loadSettings();
 settings.dbPath = process.env.DEMO_DB_PATH ?? ":memory:";
 settings.broker.maxAttempts = 4;
+const memoryKafka = kafkaMemory ? new InMemoryKafka(settings.kafka.partitions) : undefined;
+if (kafkaMemory) settings.transport = "kafka";
+if (settings.transport === "kafka" && !kafkaMemory && !process.env.KAFKA_TOPIC_PREFIX) {
+  // The demo database is in memory, so start from empty topics and fresh consumer groups each run.
+  const run = Date.now().toString(36);
+  settings.kafka.topicPrefix = `demo-${run}.`;
+  settings.kafka.groupPrefix = `demo-${run}`;
+}
 const exporter = new InMemorySpanExporter();
 const system = new OrderSystem({
   settings,
   db: openDb(settings.dbPath),
   exporter,
   faults: chaos ? { duplicateRate: 0.25, transientFailureRate: 0.25, random: seededRandom(2026) } : undefined,
+  kafkaClient: memoryKafka,
 });
 const app = buildServer(system);
 
@@ -85,7 +100,14 @@ function printOrder(label: string, order: OrderView): void {
   if (order.saga.cancelReason) console.log(`  cancel reason: ${order.saga.cancelReason}`);
 }
 
+const transportLabel =
+  settings.transport === "sqlite"
+    ? "SQLite queue"
+    : kafkaMemory
+      ? `Kafka transport on InMemoryKafka (${settings.kafka.partitions} partitions per topic, not a broker)`
+      : `Kafka at ${settings.kafka.bootstrapServers.join(",")}, topic prefix "${settings.kafka.topicPrefix}"`;
 console.log(`Agent: ${system.agent.provider.name} (${system.agent.provider.model})${chaos ? "  [chaos: 25% duplicates, 25% transient failures]" : ""}`);
+console.log(`Transport: ${transportLabel}`);
 
 const ids: string[] = [];
 for (const [i, s] of scenarios.entries()) {
@@ -141,6 +163,34 @@ console.log(`dead letters: ${deadLetters.map((d) => `${d.type} after ${d.attempt
 console.log(`duplicate deliveries skipped: ${duplicates}, failed deliveries retried or dead-lettered: ${failedDeliveries}`);
 console.log(`spans recorded: ${spans.length}; spans in each order's trace: ${tracesPerOrder.join(", ")}`);
 console.log(`time to drain (includes retry backoff waits): ${Math.round(elapsed)} ms`);
+
+const stats = await system.messagingStats();
+console.log("\n== Messaging ==");
+for (const c of stats.consumers) {
+  console.log(
+    `${c.name.padEnd(12)} processed ${c.processed}, duplicates ${c.duplicates}, retried ${c.retried}, dead-lettered ${c.deadLettered}, poison ${c.poison}`,
+  );
+}
+if (stats.transport === "kafka") {
+  console.log(
+    `relay: published ${stats.relay.published}, send errors ${stats.relay.sendErrors}; dead-letter recorder: recorded ${stats.deadLetterRecorder?.recorded}; consumer lag after drain: ${stats.lag?.reduce((s, g) => s + g.lag, 0) ?? stats.lagError}`,
+  );
+}
+if (memoryKafka) {
+  const prefix = settings.kafka.topicPrefix;
+  const counts = memoryKafka.topicNames().map((t) => `${t.slice(prefix.length)} ${memoryKafka.records(t).length}`);
+  console.log(`records per topic: ${counts.join(", ")}`);
+  const sample = memoryKafka.records(`${prefix}inventory.commands`)[0];
+  if (sample) {
+    console.log("\n== First record on inventory.commands ==");
+    console.log(JSON.stringify({ ...sample, value: JSON.parse(sample.value ?? "null") }, null, 2));
+  }
+  const letter = memoryKafka.records(`${prefix}${settings.kafka.deadLetterTopic}`)[0];
+  if (letter) {
+    console.log(`\n== First record on ${settings.kafka.deadLetterTopic} (headers) ==`);
+    console.log(JSON.stringify(letter.headers, null, 2));
+  }
+}
 
 await app.close();
 await system.stop();

@@ -20,6 +20,28 @@ export interface BrokerSettings {
   backoffMaxMs: number;
 }
 
+export type TransportName = "sqlite" | "kafka";
+
+export interface KafkaSettings {
+  /** Comma-separated host:port list; required when the transport is kafka. */
+  bootstrapServers: string[];
+  clientId: string;
+  /** Prepended to every topic name (empty by default); tests and the demo use a unique prefix per run. */
+  topicPrefix: string;
+  /** Consumer group ids are <groupPrefix>.<consumer>, plus .retry for each retry group. */
+  groupPrefix: string;
+  deadLetterTopic: string;
+  partitions: number;
+  replicationFactor: number;
+  /** Create missing topics with the admin client on start. */
+  createTopics: boolean;
+  /** Retries inside one producer send before the relay gives up on the batch and tries again later. */
+  producerRetries: number;
+  connectionTimeoutMs: number;
+  requestTimeoutMs: number;
+  logLevel: "nothing" | "error" | "warn" | "info" | "debug";
+}
+
 export interface Settings {
   port: number;
   host: string;
@@ -35,6 +57,8 @@ export interface Settings {
   llmTimeoutMs: number;
   policy: AgentPolicy;
   broker: BrokerSettings;
+  transport: TransportName;
+  kafka: KafkaSettings;
 }
 
 type Env = Record<string, string | undefined>;
@@ -59,7 +83,44 @@ export function selectProvider(env: Env): ProviderName {
   return "stub";
 }
 
+export function selectTransport(env: Env): TransportName {
+  const raw = (env.MESSAGE_TRANSPORT ?? "sqlite").trim().toLowerCase();
+  if (raw === "sqlite" || raw === "kafka") return raw;
+  throw new Error(`MESSAGE_TRANSPORT must be sqlite or kafka, got "${raw}"`);
+}
+
+const LOG_LEVELS = ["nothing", "error", "warn", "info", "debug"] as const;
+
+export function loadKafkaSettings(env: Env): KafkaSettings {
+  const logLevel = (env.KAFKA_LOG_LEVEL ?? "warn").trim().toLowerCase();
+  if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) {
+    throw new Error(`KAFKA_LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}, got "${logLevel}"`);
+  }
+  return {
+    bootstrapServers: (env.KAFKA_BOOTSTRAP_SERVERS ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    clientId: env.KAFKA_CLIENT_ID ?? "order-saga-ai",
+    topicPrefix: env.KAFKA_TOPIC_PREFIX ?? "",
+    groupPrefix: env.KAFKA_GROUP_PREFIX ?? "order-saga",
+    deadLetterTopic: env.KAFKA_DEAD_LETTER_TOPIC ?? "dead-letters",
+    partitions: num(env, "KAFKA_PARTITIONS", 3),
+    replicationFactor: num(env, "KAFKA_REPLICATION_FACTOR", 1),
+    createTopics: (env.KAFKA_CREATE_TOPICS ?? "true") !== "false",
+    producerRetries: num(env, "KAFKA_PRODUCER_RETRIES", 5),
+    connectionTimeoutMs: num(env, "KAFKA_CONNECTION_TIMEOUT_MS", 3000),
+    requestTimeoutMs: num(env, "KAFKA_REQUEST_TIMEOUT_MS", 30000),
+    logLevel: logLevel as KafkaSettings["logLevel"],
+  };
+}
+
 export function loadSettings(env: Env = process.env): Settings {
+  const transport = selectTransport(env);
+  const kafka = loadKafkaSettings(env);
+  if (transport === "kafka" && kafka.bootstrapServers.length === 0) {
+    throw new Error("MESSAGE_TRANSPORT=kafka needs KAFKA_BOOTSTRAP_SERVERS (for example localhost:9092)");
+  }
   return {
     port: num(env, "PORT", 3000),
     host: env.HOST ?? "0.0.0.0",
@@ -85,6 +146,8 @@ export function loadSettings(env: Env = process.env): Settings {
       backoffBaseMs: num(env, "BROKER_BACKOFF_BASE_MS", 100),
       backoffMaxMs: num(env, "BROKER_BACKOFF_MAX_MS", 5000),
     },
+    transport,
+    kafka,
   };
 }
 

@@ -19,12 +19,17 @@ def trial_seed(base_seed: int, case_id: str, trial: int) -> int:
     return int(hashlib.sha256(f"{base_seed}:{case_id}:{trial}".encode()).hexdigest()[:8], 16)
 
 
-def run_trial(case: Case, trial: int, seed: int, target: Target,
-              judge: LLMJudge | StandInJudge) -> dict[str, Any]:
+def execute_target(case: Case, seed: int, target: Target) -> Trace:
+    """Run the agent once. A crashing target becomes a Trace with an error, never an exception."""
     try:
-        trace = target.run(case.input, seed, case_id=case.id)
+        return target.run(case.input, seed, case_id=case.id)
     except Exception as exc:  # a crashing target fails the trial, not the run
-        trace = Trace(error=f"{type(exc).__name__}: {exc}")
+        return Trace(error=f"{type(exc).__name__}: {exc}")
+
+
+def score_trial(case: Case, trial: int, seed: int, trace: Trace,
+                judge: LLMJudge | StandInJudge) -> dict[str, Any]:
+    """Rule checks and judge for one trace. Shared by the in-process runner and the Kafka workers."""
     failures: list[str] = []
     checks: list[dict[str, Any]] = []
     verdict = None
@@ -51,23 +56,38 @@ def run_trial(case: Case, trial: int, seed: int, target: Target,
     }
 
 
+def run_trial(case: Case, trial: int, seed: int, target: Target,
+              judge: LLMJudge | StandInJudge) -> dict[str, Any]:
+    return score_trial(case, trial, seed, execute_target(case, seed, target), judge)
+
+
+def plan_jobs(suite: Suite, trials: int | None, seed: int) -> list[tuple[Case, int, int]]:
+    """Every (case, trial number, trial seed) of a run, in suite order."""
+    n = trials or suite.trials
+    return [(case, t, trial_seed(seed, case.id, t)) for case in suite.cases for t in range(1, n + 1)]
+
+
+def run_meta(suite: Suite, target_name: str, agent_llm: str, judge_label: str, trials: int, seed: int,
+             concurrency: int) -> dict[str, Any]:
+    return {
+        "suite": suite.suite,
+        "description": suite.description,
+        "target": target_name,
+        "agent_llm": agent_llm,
+        "judge": judge_label,
+        "trials": trials,
+        "seed": seed,
+        "concurrency": concurrency,
+    }
+
+
 def run_suite(suite: Suite, target: Target, judge: LLMJudge | StandInJudge, *, trials: int | None = None,
               concurrency: int = 4, seed: int = 7, agent_llm: str = "") -> dict[str, Any]:
-    n = trials or suite.trials
-    jobs = [(case, t, trial_seed(seed, case.id, t)) for case in suite.cases for t in range(1, n + 1)]
+    jobs = plan_jobs(suite, trials, seed)
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         outcomes = list(pool.map(lambda j: run_trial(j[0], j[1], j[2], target, judge), jobs))
     per_case: dict[str, list[dict[str, Any]]] = {c.id: [] for c in suite.cases}
     for (case, _, _), outcome in zip(jobs, outcomes):
         per_case[case.id].append(outcome)
-    meta = {
-        "suite": suite.suite,
-        "description": suite.description,
-        "target": target.name,
-        "agent_llm": agent_llm,
-        "judge": judge.label,
-        "trials": n,
-        "seed": seed,
-        "concurrency": concurrency,
-    }
+    meta = run_meta(suite, target.name, agent_llm, judge.label, trials or suite.trials, seed, concurrency)
     return aggregate(meta, suite.cases, per_case)

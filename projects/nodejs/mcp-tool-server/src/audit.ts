@@ -78,6 +78,7 @@ export function entryHash(entry: Omit<AuditEntry, 'hash'>): string {
 export class AuditLog {
   private seq = 0;
   private head = GENESIS_HASH;
+  private readonly clientHeads = new Map<string, { count: number; hash: string }>();
 
   constructor(
     readonly path: string,
@@ -92,6 +93,16 @@ export class AuditLog {
         this.seq = parsed.seq;
         this.head = parsed.hash;
       }
+      // Per-client heads, so the per-client chain in Kafka events continues across restarts.
+      for (const line of lines) {
+        try {
+          const e = JSON.parse(line) as AuditEntry;
+          const cur = this.clientHeads.get(e.client_id);
+          this.clientHeads.set(e.client_id, { count: (cur?.count ?? 0) + 1, hash: e.hash });
+        } catch {
+          // a damaged line is reported by verify-audit; it does not stop the server
+        }
+      }
     }
   }
 
@@ -105,6 +116,11 @@ export class AuditLog {
 
   /** Appends synchronously, so entries from concurrent requests are chained in a single order. */
   append(record: AuditRecord): AuditEntry {
+    return this.appendLinked(record).entry;
+  }
+
+  /** Like append, and also returns the entry's place in its client's own chain. */
+  appendLinked(record: AuditRecord): { entry: AuditEntry; link: ClientLink } {
     const base: Omit<AuditEntry, 'hash'> = {
       seq: this.seq + 1,
       ts: this.clock().toISOString(),
@@ -115,8 +131,18 @@ export class AuditLog {
     appendFileSync(this.path, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
     this.seq = entry.seq;
     this.head = entry.hash;
-    return entry;
+    const prev = this.clientHeads.get(entry.client_id);
+    const link: ClientLink = { clientSeq: (prev?.count ?? 0) + 1, clientPrevHash: prev?.hash ?? GENESIS_HASH };
+    this.clientHeads.set(entry.client_id, { count: link.clientSeq, hash: entry.hash });
+    return { entry, link };
   }
+}
+
+/** Where an entry sits in its client's own sequence: the per-client chain published with Kafka events. */
+export interface ClientLink {
+  clientSeq: number;
+  /** Hash of the previous entry by the same client, or the genesis hash for its first entry. */
+  clientPrevHash: string;
 }
 
 export interface VerifyResult {

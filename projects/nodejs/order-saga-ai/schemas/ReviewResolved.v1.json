@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/order-saga-ai/schemas/ReviewResolved.v1.json",
+  "title": "ReviewResolved",
+  "description": "A human reviewer resolved an escalated issue.",
+  "x-topic": "saga.replies",
+  "x-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "issueId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "orderId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reviewId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "substituteSku": {
+      "type": "string"
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "note": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issueId",
+    "orderId",
+    "reviewId",
+    "action",
+    "reviewer"
+  ],
+  "additionalProperties": {}
+}

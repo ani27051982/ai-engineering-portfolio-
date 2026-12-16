@@ -1,4 +1,5 @@
 /** Settings read from environment variables, with defaults that work offline. */
+import { loadKafkaSettings, type KafkaSettings } from './kafka/config.js';
 
 export interface Settings {
   host: string;
@@ -9,6 +10,8 @@ export interface Settings {
   defaultRatePerSecond: number;
   maxOutputBytes: number;
   maxRequestBytes: string;
+  /** Kafka is off unless KAFKA_ENABLED=true. */
+  kafka: KafkaSettings;
 }
 
 function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -31,5 +34,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     defaultRatePerSecond: intEnv(env, 'RATE_LIMIT_REFILL_PER_SEC', 2),
     maxOutputBytes: intEnv(env, 'MAX_OUTPUT_BYTES', 32_768),
     maxRequestBytes: env.MAX_REQUEST_BYTES ?? '64kb',
+    kafka: loadKafkaSettings(env),
   };
 }

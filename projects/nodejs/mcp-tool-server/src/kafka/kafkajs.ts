@@ -1,0 +1,130 @@
+/**
+ * Adapter from the small client interface in types.ts to kafkajs.
+ *
+ * kafkajs is imported lazily in createKafkajsClients, so the default (Kafka off) path never loads
+ * it. The classes take the library objects as constructor arguments, which is how the unit tests
+ * check the mapping (topic, key, value, headers, acks, offsets) with fake library objects.
+ */
+import type { Consumer, IHeaders, Kafka, KafkaMessage, Producer, ProducerConfig } from 'kafkajs';
+import type { KafkaSettings } from './config.js';
+import type { ConsumerClient, Headers, IncomingMessage, KafkaClients, OutgoingMessage, ProducerClient } from './types.js';
+
+/** acks=-1 ("all"): the leader answers only after every in-sync replica has the record. */
+export const ACKS_ALL = -1;
+
+/**
+ * Producer settings. idempotent=true makes the broker de-duplicate retried batches by producer id
+ * and sequence number, so a retry after a lost acknowledgement does not write the record twice and
+ * does not reorder a partition. kafkajs requires acks=all for it and then retries without limit.
+ * One request in flight keeps per-partition order even across retries.
+ */
+export function producerConfig(createPartitioner?: ProducerConfig['createPartitioner']): ProducerConfig {
+  return { idempotent: true, maxInFlightRequests: 1, ...(createPartitioner ? { createPartitioner } : {}) };
+}
+
+export function headersToStrings(headers: IHeaders | undefined): Headers {
+  const out: Headers = {};
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (v === undefined) continue;
+    const first = Array.isArray(v) ? v[0] : v;
+    if (first === undefined) continue;
+    out[k] = Buffer.isBuffer(first) ? first.toString('utf8') : String(first);
+  }
+  return out;
+}
+
+export function toIncoming(topic: string, partition: number, message: KafkaMessage): IncomingMessage {
+  return {
+    topic,
+    partition,
+    offset: message.offset,
+    key: message.key ? message.key.toString('utf8') : null,
+    value: message.value ? message.value.toString('utf8') : null,
+    headers: headersToStrings(message.headers),
+  };
+}
+
+type ProducerLike = Pick<Producer, 'connect' | 'send' | 'disconnect'>;
+type ConsumerLike = Pick<Consumer, 'connect' | 'subscribe' | 'run' | 'commitOffsets' | 'disconnect' | 'on' | 'events'>;
+
+export class KafkajsProducer implements ProducerClient {
+  constructor(private readonly producer: ProducerLike) {}
+
+  connect(): Promise<void> {
+    return this.producer.connect();
+  }
+
+  async send(topic: string, messages: OutgoingMessage[]): Promise<void> {
+    await this.producer.send({
+      topic,
+      acks: ACKS_ALL,
+      messages: messages.map((m) => ({ key: m.key, value: m.value, headers: { ...m.headers } })),
+    });
+  }
+
+  disconnect(): Promise<void> {
+    return this.producer.disconnect();
+  }
+}
+
+export class KafkajsConsumer implements ConsumerClient {
+  constructor(private readonly consumer: ConsumerLike) {}
+
+  connect(): Promise<void> {
+    return this.consumer.connect();
+  }
+
+  subscribe(topics: string[], fromBeginning: boolean): Promise<void> {
+    return this.consumer.subscribe({ topics, fromBeginning });
+  }
+
+  run(handler: (message: IncomingMessage) => Promise<void>): Promise<void> {
+    // autoCommit off: offsets move only when the caller commits after processing succeeds.
+    // One message at a time per partition, partitions one after another, so per-key order holds.
+    return this.consumer.run({
+      autoCommit: false,
+      partitionsConsumedConcurrently: 1,
+      eachMessage: async ({ topic, partition, message }) => handler(toIncoming(topic, partition, message)),
+    });
+  }
+
+  commit(topic: string, partition: number, nextOffset: string): Promise<void> {
+    return this.consumer.commitOffsets([{ topic, partition, offset: nextOffset }]);
+  }
+
+  onLag(listener: (topic: string, partition: number, lag: number) => void): void {
+    this.consumer.on(this.consumer.events.END_BATCH_PROCESS, (event) => {
+      const { topic, partition, offsetLag } = event.payload;
+      listener(topic, partition, Number(offsetLag));
+    });
+  }
+
+  disconnect(): Promise<void> {
+    return this.consumer.disconnect();
+  }
+}
+
+/** Wraps an existing kafkajs Kafka instance (or a test double with the same two methods). */
+export function kafkajsClients(
+  kafka: Pick<Kafka, 'producer' | 'consumer'>,
+  createPartitioner?: ProducerConfig['createPartitioner'],
+): KafkaClients {
+  return {
+    producer: () => new KafkajsProducer(kafka.producer(producerConfig(createPartitioner))),
+    consumer: (groupId) => new KafkajsConsumer(kafka.consumer({ groupId, sessionTimeout: 30_000, heartbeatInterval: 3_000 })),
+  };
+}
+
+/** Loads kafkajs and builds clients for the configured brokers. */
+export async function createKafkajsClients(settings: KafkaSettings): Promise<KafkaClients> {
+  const { Kafka: KafkaClass, Partitioners, logLevel } = await import('kafkajs');
+  const kafka = new KafkaClass({
+    clientId: settings.clientId,
+    brokers: settings.brokers,
+    connectionTimeout: settings.connectionTimeoutMs,
+    logLevel: logLevel.WARN,
+  });
+  // The Java-compatible murmur2 partitioner: a client id or service name lands on the same
+  // partition as it would from a Java producer.
+  return kafkajsClients(kafka, Partitioners.DefaultPartitioner);
+}

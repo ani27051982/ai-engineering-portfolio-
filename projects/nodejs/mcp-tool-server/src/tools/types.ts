@@ -2,6 +2,7 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
 import type { Principal, Scope } from '../clients.js';
+import type { IncidentRequests } from '../events/incidents.js';
 import type { LlmClient } from '../llm/adapter.js';
 import type { TicketStore } from './tickets.js';
 
@@ -9,6 +10,8 @@ export interface ToolContext {
   principal: Principal;
   llm: LlmClient;
   tickets: TicketStore;
+  /** Present only in Kafka mode: the asynchronous ticket request queue. */
+  incidents?: IncidentRequests;
 }
 
 /** A failure the caller should see with a stable reason code (audited as outcome "error"). */

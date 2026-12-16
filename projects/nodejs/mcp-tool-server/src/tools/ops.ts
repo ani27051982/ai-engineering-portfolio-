@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DATA_ANCHOR, RUNBOOKS, SERVICE_STATUS, SERVICES, type ServiceName } from '../data/fixtures.js';
-import { defineTool } from './types.js';
+import { defineTool, ToolError } from './types.js';
 
 const service = z.enum(SERVICES).describe('Service name');
 
@@ -207,6 +207,38 @@ export const queryMetrics = defineTool({
 
 // ---------------------------------------------------------------- create_incident_ticket
 
+const ticketInput = z
+  .object({
+    service,
+    severity: z.enum(['sev1', 'sev2', 'sev3', 'sev4']),
+    title: z.string().trim().min(5).max(120),
+    description: z.string().max(2000).default(''),
+    reporter_email: z.email().max(254),
+    dry_run: z.boolean().default(true),
+  })
+  .strict();
+
+const ticketDraft = z.object({
+  service: z.string(),
+  severity: z.string(),
+  title: z.string(),
+  description: z.string(),
+  created_by: z.string(),
+});
+
+const ticketAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
+function draftOf(args: z.output<typeof ticketInput>, clientId: string) {
+  return {
+    service: args.service,
+    severity: args.severity,
+    title: args.title,
+    description: args.description,
+    created_by: clientId,
+  };
+}
+
+/** Default mode: creates the ticket synchronously in the in-memory store. */
 export const createIncidentTicket = defineTool({
   name: 'create_incident_ticket',
   title: 'Create incident ticket',
@@ -214,38 +246,77 @@ export const createIncidentTicket = defineTool({
     'Opens a ticket in the incident tracker. dry_run defaults to true and only returns the ticket that would be created; pass dry_run false to create it.',
   scope: 'incidents:write',
   sensitiveFields: ['reporter_email'],
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  input: z
-    .object({
-      service,
-      severity: z.enum(['sev1', 'sev2', 'sev3', 'sev4']),
-      title: z.string().trim().min(5).max(120),
-      description: z.string().max(2000).default(''),
-      reporter_email: z.email().max(254),
-      dry_run: z.boolean().default(true),
-    })
-    .strict(),
+  annotations: ticketAnnotations,
+  input: ticketInput,
   output: z.object({
     dry_run: z.boolean(),
     ticket_id: z.string().nullable(),
-    ticket: z.object({
-      service: z.string(),
-      severity: z.string(),
-      title: z.string(),
-      description: z.string(),
-      created_by: z.string(),
-    }),
+    ticket: ticketDraft,
   }),
   async run(args, ctx) {
-    const draft = {
-      service: args.service,
-      severity: args.severity,
-      title: args.title,
-      description: args.description,
-      created_by: ctx.principal.clientId,
-    };
+    const draft = draftOf(args, ctx.principal.clientId);
     if (args.dry_run) return { dry_run: true, ticket_id: null, ticket: draft };
     const ticket = ctx.tickets.create(draft);
     return { dry_run: false, ticket_id: ticket.id, ticket: draft };
+  },
+});
+
+/**
+ * Kafka mode: with dry_run false the request is published as an incident.requested command and the
+ * ticket worker creates the ticket. The result carries a request id for get_ticket_request.
+ */
+export const createIncidentTicketQueued = defineTool({
+  name: 'create_incident_ticket',
+  title: 'Create incident ticket',
+  description:
+    'Requests a ticket in the incident tracker. dry_run defaults to true and only returns the ticket that would be created. ' +
+    'With dry_run false the request is queued for the ticket worker and a request_id is returned; call get_ticket_request with it for the ticket id.',
+  scope: 'incidents:write',
+  sensitiveFields: ['reporter_email'],
+  annotations: ticketAnnotations,
+  input: ticketInput,
+  output: z.object({
+    dry_run: z.boolean(),
+    ticket_id: z.string().nullable(),
+    ticket: ticketDraft,
+    status: z.enum(['dry_run', 'queued']),
+    request_id: z.string().nullable(),
+  }),
+  async run(args, ctx) {
+    const draft = draftOf(args, ctx.principal.clientId);
+    if (args.dry_run) return { dry_run: true, ticket_id: null, ticket: draft, status: 'dry_run' as const, request_id: null };
+    if (!ctx.incidents) throw new ToolError('queue_unavailable', 'The incident queue is not configured');
+    const cmd = await ctx.incidents.submit(draft);
+    return { dry_run: false, ticket_id: null, ticket: draft, status: 'queued' as const, request_id: cmd.request_id };
+  },
+});
+
+// ---------------------------------------------------------------- get_ticket_request
+
+export const getTicketRequest = defineTool({
+  name: 'get_ticket_request',
+  title: 'Get ticket request',
+  description:
+    'Status of a ticket request made with create_incident_ticket (dry_run false): queued, created (with the ticket id), failed, or publish_failed. Only the client that made the request can read it.',
+  scope: 'incidents:read',
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  input: z.object({ request_id: z.string().regex(/^req-[0-9a-f-]{36}$/, 'format req-<uuid>') }).strict(),
+  output: z.object({
+    request_id: z.string(),
+    status: z.enum(['publish_failed', 'queued', 'created', 'failed']),
+    service: z.string(),
+    severity: z.string(),
+    title: z.string(),
+    requested_at: z.string(),
+    ticket_id: z.string().nullable(),
+    error: z.string().nullable(),
+    updated_at: z.string(),
+  }),
+  async run({ request_id }, ctx) {
+    const view = ctx.incidents?.get(request_id);
+    // Another client's request reads as unknown, like a hidden tool.
+    if (!view || view.requested_by !== ctx.principal.clientId) throw new ToolError('not_found', `no ticket request ${request_id} for this client`);
+    const { requested_by: _owner, ...rest } = view;
+    return rest;
   },
 });

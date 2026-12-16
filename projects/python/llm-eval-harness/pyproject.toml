@@ -13,3 +13,6 @@ evalh = "evalh.cli:main"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+    "kafka: integration tests against a real Kafka broker; skipped unless KAFKA_BOOTSTRAP_SERVERS is set",
+]

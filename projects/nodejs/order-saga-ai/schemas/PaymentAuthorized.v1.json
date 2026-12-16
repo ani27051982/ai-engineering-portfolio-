@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/order-saga-ai/schemas/PaymentAuthorized.v1.json",
+  "title": "PaymentAuthorized",
+  "description": "The processor authorized the amount.",
+  "x-topic": "saga.replies",
+  "x-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "authorizationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountCents": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "orderId",
+    "authorizationId",
+    "amountCents"
+  ],
+  "additionalProperties": {}
+}

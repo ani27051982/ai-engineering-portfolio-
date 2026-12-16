@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:evalh:schema:trial.requested:v1",
+  "title": "trial.requested",
+  "description": "One trial of one case for a worker to run. Topic evalh.trials, key '<run_id>:<case_id>'. The case is embedded so workers need no copy of the suite file.",
+  "type": "object",
+  "required": ["schema_version", "type", "run_id", "trial_id", "suite", "target", "case_id", "trial", "seed",
+               "case", "requested_at", "expires_at"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "type": {"const": "trial.requested"},
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+    "trial_id": {"type": "string", "minLength": 1},
+    "suite": {"type": "string", "minLength": 1},
+    "target": {"type": "string", "minLength": 1, "description": "demo, demo-regressed or an http(s) URL"},
+    "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+    "trial": {"type": "integer", "minimum": 1},
+    "seed": {"type": "integer", "minimum": 0},
+    "case": {
+      "type": "object",
+      "description": "The case as in the suite file; workers re-validate it with the suite models.",
+      "required": ["id", "input"],
+      "properties": {
+        "id": {"type": "string"},
+        "input": {
+          "type": "object",
+          "required": ["message"],
+          "properties": {"message": {"type": "string", "minLength": 1}, "context": {"type": "object"}}
+        },
+        "checks": {"type": "array", "items": {"type": "object", "required": ["type"]}},
+        "judge": {"type": ["object", "null"]}
+      }
+    },
+    "requested_at": {"type": "string", "format": "date-time"},
+    "expires_at": {"type": "string", "format": "date-time",
+                   "description": "After this the coordinator has stopped waiting; workers skip the trial."}
+  }
+}

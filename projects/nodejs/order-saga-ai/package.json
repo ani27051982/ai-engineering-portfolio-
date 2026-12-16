@@ -14,7 +14,9 @@
     "start": "node dist/src/main.js",
     "dev": "tsx src/main.ts",
     "test": "vitest run",
-    "demo": "tsx scripts/demo.ts"
+    "test:kafka": "vitest run tests/kafka.integration.test.ts",
+    "demo": "tsx scripts/demo.ts",
+    "schemas": "tsx scripts/gen-schemas.ts"
   },
   "keywords": [],
   "author": "Animesh Kumar Dubey",
@@ -29,6 +31,7 @@
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "fastify": "^5.12.10",
+    "kafkajs": "^2.2.4",
     "zod": "^4.6.7"
   }
 }

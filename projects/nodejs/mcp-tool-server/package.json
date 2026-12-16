@@ -1,7 +1,7 @@
 {
   "name": "mcp-tool-server",
   "version": "1.0.0",
-  "description": "MCP server with safe engineering-operations tools: per-client API keys and scopes, rate limits, input validation and a hash-chained audit log.",
+  "description": "MCP server with safe engineering-operations tools: per-client API keys and scopes, rate limits, input validation, a hash-chained audit log, and Kafka events with a chain-verifying consumer and an asynchronous ticket worker.",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -13,16 +13,24 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/src/main.js",
     "start:stdio": "node dist/src/stdio.js",
+    "start:verifier": "node dist/src/workers/verifier.js",
+    "start:ticket-worker": "node dist/src/workers/ticketWorker.js",
     "dev": "tsx src/main.ts",
     "dev:stdio": "tsx src/stdio.ts",
+    "verifier": "tsx src/workers/verifier.ts",
+    "ticket-worker": "tsx src/workers/ticketWorker.ts",
     "test": "vitest run",
+    "test:kafka": "vitest run test/kafka.integration.test.ts",
     "hash-key": "tsx scripts/hash-key.ts",
     "verify-audit": "tsx scripts/verify-audit.ts",
+    "schemas": "tsx scripts/gen-schemas.ts",
+    "kafka-demo": "tsx scripts/kafka-demo.ts",
     "example": "tsx examples/client.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "express": "^5.3.0",
+    "kafkajs": "^2.2.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -22,6 +22,13 @@ def _env_str(name: str, default: str | None = None) -> str | None:
     return raw if raw not in (None, "") else default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw in (None, ""):
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: Path = Path("docqa.db")
@@ -56,6 +63,25 @@ class Settings:
     anthropic_model: str = "claude-sonnet-5-5"
     http_timeout: float = 60.0
 
+    # Ingestion mode and Kafka
+    ingest_mode: str = "sync"  # sync (in the request) or kafka (202, worker ingests)
+    blob_dir: Path = Path("blobs")  # uploaded files, content addressed, for the worker
+    kafka_bootstrap_servers: str | None = None
+    kafka_client_id: str = "docqa"
+    topic_uploaded: str = "docqa.document.uploaded"
+    topic_ingested: str = "docqa.document.ingested"
+    topic_dead_letter: str = "docqa.document.uploaded.dlt"
+    topic_questions: str = "docqa.question.answered"
+    ingest_group_id: str = "docqa-ingest"
+    analytics_group_id: str = "docqa-analytics"
+    max_attempts: int = 3
+    retry_backoff_ms: int = 500
+    retry_backoff_max_ms: int = 8000
+    publish_timeout_s: float = 10.0
+    analytics_events: bool = True
+    analytics_buffer_messages: int = 10000
+    analytics_include_question: bool = False
+
     @classmethod
     def from_env(cls) -> "Settings":
         d = cls()
@@ -83,6 +109,25 @@ class Settings:
             anthropic_api_key=_env_str("ANTHROPIC_API_KEY"),
             anthropic_model=_env_str("ANTHROPIC_MODEL", d.anthropic_model),
             http_timeout=_env_float("HTTP_TIMEOUT", d.http_timeout),
+            ingest_mode=(_env_str("INGEST_MODE", d.ingest_mode) or d.ingest_mode).lower(),
+            blob_dir=Path(_env_str("DOCQA_BLOB_DIR", str(d.blob_dir))),
+            kafka_bootstrap_servers=_env_str("KAFKA_BOOTSTRAP_SERVERS"),
+            kafka_client_id=_env_str("KAFKA_CLIENT_ID", d.kafka_client_id),
+            topic_uploaded=_env_str("KAFKA_TOPIC_UPLOADED", d.topic_uploaded),
+            topic_ingested=_env_str("KAFKA_TOPIC_INGESTED", d.topic_ingested),
+            topic_dead_letter=_env_str("KAFKA_TOPIC_DLT", d.topic_dead_letter),
+            topic_questions=_env_str("KAFKA_TOPIC_QUESTIONS", d.topic_questions),
+            ingest_group_id=_env_str("KAFKA_INGEST_GROUP", d.ingest_group_id),
+            analytics_group_id=_env_str("KAFKA_ANALYTICS_GROUP", d.analytics_group_id),
+            max_attempts=_env_int("KAFKA_MAX_ATTEMPTS", d.max_attempts),
+            retry_backoff_ms=_env_int("KAFKA_RETRY_BACKOFF_MS", d.retry_backoff_ms),
+            retry_backoff_max_ms=_env_int("KAFKA_RETRY_BACKOFF_MAX_MS", d.retry_backoff_max_ms),
+            publish_timeout_s=_env_float("KAFKA_PUBLISH_TIMEOUT_S", d.publish_timeout_s),
+            analytics_events=_env_bool("ANALYTICS_EVENTS", d.analytics_events),
+            analytics_buffer_messages=_env_int("ANALYTICS_BUFFER_MESSAGES",
+                                               d.analytics_buffer_messages),
+            analytics_include_question=_env_bool("ANALYTICS_INCLUDE_QUESTION",
+                                                 d.analytics_include_question),
         )
 
     def resolved_llm_provider(self) -> str:
@@ -106,3 +151,11 @@ class Settings:
                 raise ValueError(f"EMBEDDINGS_PROVIDER must be hashing or openai, got {provider!r}")
             return provider
         return "openai" if self.openai_api_key else "hashing"
+
+    def resolved_ingest_mode(self) -> str:
+        mode = self.ingest_mode.lower()
+        if mode not in {"sync", "kafka"}:
+            raise ValueError(f"INGEST_MODE must be sync or kafka, got {mode!r}")
+        if mode == "kafka" and not self.kafka_bootstrap_servers:
+            raise ValueError("INGEST_MODE=kafka needs KAFKA_BOOTSTRAP_SERVERS")
+        return mode

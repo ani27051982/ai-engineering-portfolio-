@@ -1,0 +1,85 @@
+# Distributed evaluation over Kafka: one broker (KRaft, single node), a one-shot topic creation step,
+# two workers in the consumer group evalh-workers, and a one-shot coordinator run of the demo suite
+# against the committed baseline.
+#
+#   docker compose build
+#   docker compose run --rm coordinator      # starts kafka, topics and both workers first;
+#                                            # the exit code is the gate result
+#   docker compose run --rm coordinator run suites/support_agent.yaml --target demo-regressed \
+#       --transport kafka --baseline baselines/support_agent.json --out reports/kafka-regressed
+#   docker compose run --rm coordinator trend support-agent
+#   docker compose down
+#
+# `docker compose up --build` also works: the coordinator runs once and the broker and workers stay up.
+# The agent and judge default to the offline stand-ins; set LLM_PROVIDER and pass a key to use a model.
+# From the host the broker is at localhost:9094 (for example for `pytest -m kafka`).
+x-evalh: &evalh
+  build: .
+  image: llm-eval-harness:local
+  environment:
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    LLM_PROVIDER: ${LLM_PROVIDER:-stub}
+    JUDGE_PROVIDER: ${JUDGE_PROVIDER:-stub}
+    GIT_SHA: ${GIT_SHA:-}
+
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    ports:
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+
+  # Creates evalh.trials (6 partitions), evalh.results (3), evalh.runs (3, kept forever) and
+  # evalh.trials.dlq (1); topics that already exist are left alone.
+  topics:
+    <<: *evalh
+    command: ["topics"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  worker-1:
+    <<: *evalh
+    command: ["worker", "--worker-id", "worker-1"]
+    restart: on-failure
+    depends_on:
+      topics:
+        condition: service_completed_successfully
+
+  worker-2:
+    <<: *evalh
+    command: ["worker", "--worker-id", "worker-2"]
+    restart: on-failure
+    depends_on:
+      topics:
+        condition: service_completed_successfully
+
+  coordinator:
+    <<: *evalh
+    command: ["run", "suites/support_agent.yaml", "--target", "demo", "--transport", "kafka",
+              "--baseline", "baselines/support_agent.json", "--out", "reports/kafka", "--timeout", "300"]
+    depends_on:
+      topics:
+        condition: service_completed_successfully
+      worker-1:
+        condition: service_started
+      worker-2:
+        condition: service_started

@@ -1,23 +1,27 @@
-"""Command line: python -m evalh run | compare | baseline | validate."""
+"""Command line: python -m evalh run | compare | baseline | validate | worker | trend | topics."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from . import gate, report
-from .judge import make_judge
-from .llm import LLMError, make_llm, resolve_provider
+from .distributed.kafka_client import DeliveryError, KafkaSettings, KafkaUnavailable
+from .distributed.messages import MessageError
+from .llm import LLMError
 from .runner import run_suite
 from .suite import SuiteError, load_suite
-from .targets import BUILTIN, make_target
+from .wiring import build_judge, build_target
 
-EXIT_OK, EXIT_GATE_FAILED, EXIT_USAGE = 0, 1, 2
+EXIT_OK, EXIT_GATE_FAILED, EXIT_USAGE, EXIT_KAFKA = 0, 1, 2, 3
+TRANSPORTS = ("local", "memory", "kafka")
 
 
 def _add_run_options(p: argparse.ArgumentParser) -> None:
@@ -25,6 +29,12 @@ def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--trials", type=int, help="trials per case (default: the suite's trials)")
     p.add_argument("--concurrency", type=int, default=4, help="trials run in parallel (default 4)")
     p.add_argument("--seed", type=int, default=7, help="base seed for per-trial seeds (default 7)")
+    p.add_argument("--transport", choices=TRANSPORTS, default="local",
+                   help="local: in-process thread pool (default); kafka: publish trials to workers over Kafka; "
+                        "memory: coordinator and workers in this process over an in-memory bus")
+    p.add_argument("--workers", type=int, default=2, help="workers started by the memory transport (default 2)")
+    p.add_argument("--timeout", type=float, default=600.0,
+                   help="kafka/memory: seconds to wait for all results before marking the rest as errors")
 
 
 def _add_gate_options(p: argparse.ArgumentParser) -> None:
@@ -59,6 +69,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     val = sub.add_parser("validate", help="validate suite files")
     val.add_argument("suites", nargs="+")
+
+    wk = sub.add_parser("worker", help="consume trial requests from Kafka, run and score them, publish results")
+    wk.add_argument("--worker-id", help="id written into results (default: hostname-pid)")
+    wk.add_argument("--max-attempts", type=int, default=3, help="agent calls per trial before dead-lettering (3)")
+    wk.add_argument("--backoff", type=float, default=0.5, help="first retry delay in seconds, doubled per retry")
+    wk.add_argument("--exit-when-idle", type=float, help="exit after this many seconds without a request")
+    wk.add_argument("--stats-interval", type=float, default=30.0, help="seconds between stats lines (30)")
+
+    tr = sub.add_parser("trend", help="print the pass-rate and judge-score history of a suite from Kafka")
+    tr.add_argument("suite_name", help="suite name as in the suite file (for example support-agent)")
+    tr.add_argument("--last", type=int, help="show only the last N runs")
+
+    sub.add_parser("topics", help="create the Kafka topics (existing ones are left alone)")
     return parser
 
 
@@ -74,16 +97,29 @@ def _load_json(path: str) -> dict[str, Any]:
 def _execute(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]:
     suite = load_suite(args.suite)
     target_name = args.target or suite.target
-    if target_name in BUILTIN:
-        agent_llm = make_llm(resolve_provider(env), env)
-        agent_label = agent_llm.label if agent_llm else f"stand-in support policy ({BUILTIN[target_name]}), not a model"
-    else:
-        agent_llm, agent_label = None, "external agent over HTTP"
-    judge_llm = make_llm(resolve_provider(env, "JUDGE_PROVIDER") if env.get("JUDGE_PROVIDER")
-                         else resolve_provider(env), env)
-    target = make_target(target_name, agent_llm, float(env.get("EVAL_HTTP_TIMEOUT_S", "30")))
-    return run_suite(suite, target, make_judge(judge_llm), trials=args.trials, concurrency=args.concurrency,
-                     seed=args.seed, agent_llm=agent_label)
+    if args.transport == "local":
+        target, agent_label = build_target(target_name, env)
+        return run_suite(suite, target, build_judge(env), trials=args.trials, concurrency=args.concurrency,
+                         seed=args.seed, agent_llm=agent_label)
+    if args.transport == "memory":
+        from .distributed.cluster import run_on_memory_bus
+        from .distributed.worker import target_factory_from_env
+
+        build_target(target_name, env)  # fail fast (exit 2) on an unknown target or a missing key
+        results, bus, settings = run_on_memory_bus(
+            suite, target_name, target_factory_from_env(env), build_judge(env), workers=max(1, args.workers),
+            trials=args.trials, seed=args.seed, timeout_s=args.timeout)
+        args._bus, args._settings = bus, settings
+        return results
+    from .distributed.coordinator import Coordinator
+    from .distributed.kafka_client import ConfluentFactory
+
+    settings = KafkaSettings.from_env(env)
+    factory = ConfluentFactory()
+    args._bus, args._settings = factory, settings
+    coordinator = Coordinator(settings, factory, transport="kafka",
+                              log=lambda line: print(line, file=sys.stderr, flush=True))
+    return coordinator.run(suite, target_name, trials=args.trials, seed=args.seed, timeout_s=args.timeout)
 
 
 def _gate(results: dict[str, Any], baseline_path: str, args: argparse.Namespace) -> gate.GateResult:
@@ -106,10 +142,29 @@ def cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     paths = report.write_reports(results, Path(args.out), gate_md)
     print(f"\nReports: {', '.join(str(p) for p in paths)}")
     _step_summary(env, report.markdown_summary(results, gate_md))
+    if gate_result is not None:
+        print("\n" + gate.format_text(gate_result, args.baseline))
+    if args.transport != "local":
+        _publish_run(args, env, results, gate_result)
     if gate_result is None:
         return EXIT_OK
-    print("\n" + gate.format_text(gate_result, args.baseline))
     return EXIT_OK if gate_result.passed else EXIT_GATE_FAILED
+
+
+def _publish_run(args: argparse.Namespace, env: Mapping[str, str], results: dict[str, Any],
+                 gate_result: gate.GateResult | None) -> None:
+    """run.completed for the trend topic. Best effort: a failure here never changes the gate's exit code."""
+    from .distributed.coordinator import publish_run_completed
+
+    try:
+        part, offset = publish_run_completed(
+            args._settings, args._bus, results, transport=args.transport,
+            gate_passed=None if gate_result is None else gate_result.passed,
+            gate_failures=gate_result.failures if gate_result else [], baseline=args.baseline,
+            git_sha=env.get("GIT_SHA") or env.get("GITHUB_SHA") or None)
+        print(f"\nPublished run.completed to {args._settings.runs_topic} (partition {part}, offset {offset})")
+    except (DeliveryError, KafkaUnavailable, MessageError) as exc:
+        print(f"warning: run.completed not published: {exc}", file=sys.stderr)
 
 
 def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
@@ -146,7 +201,45 @@ def cmd_validate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return EXIT_OK
 
 
-COMMANDS = {"run": cmd_run, "compare": cmd_compare, "baseline": cmd_baseline, "validate": cmd_validate}
+def cmd_worker(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    from .distributed.kafka_client import ConfluentFactory
+    from .distributed.worker import Worker, WorkerOptions, target_factory_from_env
+
+    settings = KafkaSettings.from_env(env)
+    opts = WorkerOptions(max_attempts=max(1, args.max_attempts), backoff_s=args.backoff,
+                         exit_when_idle_s=args.exit_when_idle, stats_interval_s=args.stats_interval)
+    worker = Worker(settings, ConfluentFactory(), target_factory_from_env(env), build_judge(env),
+                    worker_id=args.worker_id, options=opts)
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: worker.stop_event.set())
+    print(f"worker {worker.worker_id}: consuming {settings.trials_topic} in group {settings.worker_group} "
+          f"from {settings.bootstrap_servers}", file=sys.stderr, flush=True)
+    worker.run()
+    return EXIT_OK
+
+
+def cmd_trend(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    from .distributed.kafka_client import ConfluentFactory
+    from .distributed.trend import format_trend, read_runs
+
+    settings = KafkaSettings.from_env(env)
+    scan = read_runs(settings, ConfluentFactory(), args.suite_name)
+    print(format_trend(args.suite_name, scan, settings.runs_topic, args.last))
+    return EXIT_OK
+
+
+def cmd_topics(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    from .distributed.kafka_client import ConfluentFactory, ensure_topics
+
+    settings = KafkaSettings.from_env(env)
+    for line in ensure_topics(settings, ConfluentFactory()):
+        print(line)
+    return EXIT_OK
+
+
+COMMANDS = {"run": cmd_run, "compare": cmd_compare, "baseline": cmd_baseline, "validate": cmd_validate,
+            "worker": cmd_worker, "trend": cmd_trend, "topics": cmd_topics}
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
@@ -157,3 +250,6 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     except (SuiteError, LLMError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    except (KafkaUnavailable, DeliveryError) as exc:
+        print(f"error: kafka: {exc}", file=sys.stderr)
+        return EXIT_KAFKA

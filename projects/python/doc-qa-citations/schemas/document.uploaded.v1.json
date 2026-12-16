@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.docqa.local/document.uploaded/v1.json",
+  "title": "document.uploaded v1",
+  "description": "An upload was stored in the blob store and waits for a worker to parse, chunk, embed and store it. Key: document_id.",
+  "type": "object",
+  "required": ["event_id", "occurred_at", "document_id", "sha256", "filename", "content_type", "size_bytes"],
+  "properties": {
+    "event_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "occurred_at": {"type": "string", "format": "date-time", "minLength": 20},
+    "document_id": {"type": "string", "pattern": "^[0-9a-f]{16}$", "description": "first 16 hex characters of sha256"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the file; also the blob name"},
+    "filename": {"type": "string", "minLength": 1, "maxLength": 255},
+    "content_type": {"enum": ["application/pdf", "text/markdown", "text/plain"]},
+    "size_bytes": {"type": "integer", "minimum": 0}
+  },
+  "additionalProperties": true
+}

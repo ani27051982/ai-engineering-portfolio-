@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/order-saga-ai/schemas/IssueDecided.v1.json",
+  "title": "IssueDecided",
+  "description": "The issue agent's guarded decision, including what the model proposed.",
+  "x-topic": "saga.replies",
+  "x-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "issueId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "orderId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "trigger": {
+      "type": "string",
+      "enum": [
+        "payment_declined",
+        "stock_shortage",
+        "address_invalid",
+        "customer_note"
+      ]
+    },
+    "proposed": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            },
+            "rationale": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "customer_message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 800
+            },
+            "substitute_sku": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "category",
+            "action",
+            "rationale",
+            "confidence",
+            "customer_message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "category": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "payment_declined",
+            "stock_shortage",
+            "address_invalid",
+            "delivery_instruction",
+            "cancellation_request",
+            "change_request",
+            "question"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "retry_payment",
+        "ship_partial",
+        "substitute_item",
+        "request_customer_info",
+        "cancel_and_refund",
+        "escalate_to_human",
+        "proceed"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "accepted",
+        "escalated"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rationale": {
+      "type": "string"
+    },
+    "confidence": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "customerMessage": {
+      "type": "string"
+    },
+    "substituteSku": {
+      "type": "string"
+    },
+    "refundCents": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "substitutionCostCents": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "provider": {
+      "type": "string"
+    },
+    "reviewRequired": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "issueId",
+    "orderId",
+    "trigger",
+    "proposed",
+    "category",
+    "action",
+    "outcome",
+    "reasons",
+    "rationale",
+    "confidence",
+    "customerMessage",
+    "refundCents",
+    "substitutionCostCents",
+    "provider",
+    "reviewRequired"
+  ],
+  "additionalProperties": {}
+}

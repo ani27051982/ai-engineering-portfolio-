@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/order-saga-ai/schemas/PaymentDeclined.v1.json",
+  "title": "PaymentDeclined",
+  "description": "The processor declined the authorization.",
+  "x-topic": "saga.replies",
+  "x-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempt": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "declineCode": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "orderId",
+    "attempt",
+    "declineCode"
+  ],
+  "additionalProperties": {}
+}

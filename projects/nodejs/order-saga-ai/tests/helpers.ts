@@ -3,8 +3,10 @@ import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { LlmProvider } from "../src/agent/providers.js";
 import { loadSettings, type AgentPolicy, type BrokerSettings } from "../src/config.js";
 import type { Address, IssueContext } from "../src/contracts.js";
-import { ManualClock, openDb } from "../src/db.js";
+import { ManualClock, openDb, systemClock, type Db } from "../src/db.js";
 import type { FaultInjection } from "../src/messaging/broker.js";
+import type { IncomingRecord, KafkaPort } from "../src/messaging/kafka/client.js";
+import { InMemoryKafka } from "../src/messaging/kafka/memory.js";
 import type { CreateOrderInput } from "../src/services/orders.js";
 import { OrderSystem } from "../src/system.js";
 
@@ -35,6 +37,45 @@ export function makeSystem(
     stockOverrides: options.stockOverrides,
   });
   return { system, exporter, clock };
+}
+
+/**
+ * A system on the Kafka transport. Uses the in-memory client unless one is passed, the real clock
+ * (consumers run concurrently) and short backoffs so retries finish in milliseconds.
+ */
+export function makeKafkaSystem(
+  options: {
+    client?: KafkaPort;
+    db?: Db;
+    broker?: Partial<BrokerSettings>;
+    kafka?: Partial<ReturnType<typeof loadSettings>["kafka"]>;
+    provider?: LlmProvider;
+    faults?: FaultInjection;
+    skipCommit?: (consumer: string, record: IncomingRecord) => boolean;
+    log?: (message: string) => void;
+  } = {},
+) {
+  const settings = loadSettings({});
+  settings.dbPath = ":memory:";
+  settings.transport = "kafka";
+  settings.pollIntervalMs = 5;
+  settings.broker = { ...settings.broker, backoffBaseMs: 2, backoffMaxMs: 10, ...options.broker };
+  settings.kafka = { ...settings.kafka, bootstrapServers: ["in-memory"], ...options.kafka };
+  const client = options.client ?? new InMemoryKafka();
+  const exporter = new InMemorySpanExporter();
+  const logs: string[] = [];
+  const system = new OrderSystem({
+    settings,
+    db: options.db ?? openDb(":memory:"),
+    clock: systemClock,
+    exporter,
+    provider: options.provider,
+    faults: options.faults,
+    kafkaClient: client,
+    kafkaSkipCommit: options.skipCommit,
+    kafkaLog: options.log ?? ((m) => logs.push(m)),
+  });
+  return { system, exporter, client, logs, settings };
 }
 
 let keySeq = 0;

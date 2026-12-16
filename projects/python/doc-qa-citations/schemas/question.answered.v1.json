@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.docqa.local/question.answered/v1.json",
+  "title": "question.answered v1",
+  "description": "POST /ask returned an answer or a refusal. Key: question_sha256. The raw question is only included when ANALYTICS_INCLUDE_QUESTION is on.",
+  "type": "object",
+  "required": ["event_id", "occurred_at", "question_sha256", "refused", "reason", "support", "citation_count", "source_count", "latency_ms", "generator", "top_source"],
+  "properties": {
+    "event_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "occurred_at": {"type": "string", "format": "date-time", "minLength": 20},
+    "question_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the lower cased, whitespace collapsed question"},
+    "question": {"type": "string"},
+    "refused": {"type": "boolean"},
+    "reason": {"type": ["string", "null"]},
+    "support": {"type": "number", "minimum": 0, "maximum": 1},
+    "citation_count": {"type": "integer", "minimum": 0},
+    "source_count": {"type": "integer", "minimum": 0},
+    "latency_ms": {"type": "number", "minimum": 0},
+    "generator": {"type": "string"},
+    "top_source": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["doc_id", "page", "chunk_id", "fused_score", "bm25", "vector"],
+          "properties": {
+            "doc_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+            "page": {"type": "integer", "minimum": 1},
+            "chunk_id": {"type": "integer"},
+            "fused_score": {"type": "number"},
+            "bm25": {"$ref": "#/$defs/rankScore"},
+            "vector": {"$ref": "#/$defs/rankScore"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "rankScore": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["rank", "score"],
+          "properties": {"rank": {"type": "integer", "minimum": 1}, "score": {"type": "number"}},
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": true
+}

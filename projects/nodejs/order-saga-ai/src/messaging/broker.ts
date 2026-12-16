@@ -69,6 +69,13 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
+/** Exponential backoff with equal jitter: half the delay is fixed, half is random. Shared by both transports. */
+export function backoffDelay(settings: BrokerSettings, attempts: number, random: () => number): number {
+  const { backoffBaseMs, backoffMaxMs } = settings;
+  const delay = Math.min(backoffMaxMs, backoffBaseMs * 2 ** Math.max(0, attempts - 1));
+  return Math.round(delay / 2 + random() * (delay / 2));
+}
+
 /**
  * SQLite-backed queue with at-least-once delivery. receive() leases a message for the visibility
  * timeout; ack() deletes it; nack() schedules a retry with exponential backoff and jitter, or moves
@@ -135,9 +142,7 @@ export class Broker {
 
   /** Exponential backoff with equal jitter: half the delay is fixed, half is random. */
   backoffMs(attempts: number): number {
-    const { backoffBaseMs, backoffMaxMs } = this.settings;
-    const delay = Math.min(backoffMaxMs, backoffBaseMs * 2 ** Math.max(0, attempts - 1));
-    return Math.round(delay / 2 + this.random() * (delay / 2));
+    return backoffDelay(this.settings, attempts, this.random);
   }
 
   nack(delivery: Delivery, error: string): "retry" | "dead" {

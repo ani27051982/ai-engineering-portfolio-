@@ -6,11 +6,14 @@
  *
  * Every path ends in exactly one audit entry and one metrics increment.
  */
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { CallToolResult, Tool as McpToolDefinition } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { redactArgs, type AuditLog, type Outcome } from './audit.js';
 import type { Principal } from './clients.js';
+import type { IncidentRequests } from './events/incidents.js';
+import type { ToolCallSink } from './events/toolCalls.js';
 import type { LlmClient } from './llm/adapter.js';
 import type { Metrics } from './metrics.js';
 import type { RateLimiter } from './rateLimit.js';
@@ -25,6 +28,10 @@ export interface GatewayDeps {
   llm: LlmClient;
   tickets: TicketStore;
   maxOutputBytes: number;
+  /** Kafka mode: receives every audit entry after it is written (never blocks the call). */
+  toolCalls?: ToolCallSink;
+  /** Kafka mode: the asynchronous ticket request queue. */
+  incidents?: IncidentRequests;
 }
 
 function jsonSchema(schema: z.ZodType, io: 'input' | 'output'): Record<string, unknown> {
@@ -69,10 +76,11 @@ export class ToolGateway {
 
   async call(principal: Principal, transport: string, name: string, rawArgs: unknown): Promise<CallToolResult> {
     const started = performance.now();
+    const requestId = randomUUID();
     const tool = this.byName.get(name);
     const finish = (outcome: Outcome, result: CallToolResult, reason?: string): CallToolResult => {
       const latency = Math.round((performance.now() - started) * 1000) / 1000;
-      this.deps.audit.append({
+      const { entry, link } = this.deps.audit.appendLinked({
         client_id: principal.clientId,
         transport,
         tool: name.slice(0, 100),
@@ -81,6 +89,12 @@ export class ToolGateway {
         ...(reason ? { reason } : {}),
         latency_ms: latency,
       });
+      // The file above is the source of truth; the Kafka event is best effort and never fails the call.
+      try {
+        this.deps.toolCalls?.toolCalled(entry, link, requestId);
+      } catch (err) {
+        console.warn('tool-call event not published:', err);
+      }
       const toolLabel = tool ? tool.name : 'unknown';
       this.deps.metrics.inc('mcp_tool_calls_total', 'Tool calls by client, tool and outcome', {
         client: principal.clientId,
@@ -118,7 +132,12 @@ export class ToolGateway {
 
     let output: unknown;
     try {
-      output = await tool.run(parsed.data, { principal, llm: this.deps.llm, tickets: this.deps.tickets });
+      output = await tool.run(parsed.data, {
+        principal,
+        llm: this.deps.llm,
+        tickets: this.deps.tickets,
+        ...(this.deps.incidents ? { incidents: this.deps.incidents } : {}),
+      });
     } catch (err) {
       if (err instanceof ToolError) return finish('error', errorResult(err.reason, err.message), err.reason);
       console.error(`tool ${tool.name} failed:`, err);

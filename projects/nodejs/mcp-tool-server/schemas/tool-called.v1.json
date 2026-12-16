@@ -1,0 +1,120 @@
+{
+  "$id": "https://schemas.example/mcp-tool-server/tool-called.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "number",
+      "const": 1
+    },
+    "event_type": {
+      "type": "string",
+      "const": "tool.called"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "client_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "transport": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "args": {},
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "denied",
+            "rate_limited",
+            "invalid",
+            "error"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "prev_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "seq",
+        "ts",
+        "client_id",
+        "transport",
+        "tool",
+        "args",
+        "outcome",
+        "latency_ms",
+        "prev_hash",
+        "hash"
+      ],
+      "additionalProperties": {}
+    },
+    "client_chain": {
+      "type": "object",
+      "properties": {
+        "client_seq": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "client_prev_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "client_seq",
+        "client_prev_hash"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "event_type",
+    "event_id",
+    "request_id",
+    "entry",
+    "client_chain"
+  ]
+}

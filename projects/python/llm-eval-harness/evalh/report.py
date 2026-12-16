@@ -137,7 +137,21 @@ def console_summary(results: dict[str, Any]) -> str:
         f"mean judge score {_fmt_score(s['mean_judge_score'])}  judge errors {s['judge_errors']}",
         "By tag: " + ", ".join(f"{t} {v['passed']}/{v['trials']}" for t, v in s["by_tag"].items()),
     ]
+    if "distributed" in results:
+        lines.append(distributed_line(results["distributed"]))
     return "\n".join(lines)
+
+
+def distributed_line(d: dict[str, Any]) -> str:
+    workers = ", ".join(f"{w} {n}" for w, n in d["workers"].items()) or "none"
+    line = (f"Transport {d['transport']}, run {d['run_id']}: {d['received']}/{d['expected']} results "
+            f"(workers: {workers}), {d['duplicates_dropped']} duplicate(s) dropped, "
+            f"{d['dead_lettered']} dead-lettered, {d['timed_out']} timed out")
+    if d.get("rejected"):
+        line += f", {d['rejected']} rejected"
+    if d.get("warning"):
+        line += f"\nwarning: {d['warning']}"
+    return line
 
 
 def markdown_summary(results: dict[str, Any], gate_markdown: str | None = None) -> str:
@@ -159,6 +173,8 @@ def markdown_summary(results: dict[str, Any], gate_markdown: str | None = None) 
         f"({s['judge_scored']} scored, {s['judge_errors']} errors) |",
         f"| Latency p50 / p95 | {s['latency_ms']['p50']} ms / {s['latency_ms']['p95']} ms |",
         f"| Tokens | {tokens['total']}{' (estimated)' if tokens['estimated'] else ''} |",
+        *([f"| Distributed | {distributed_line(results['distributed']).splitlines()[0]} |"]
+          if "distributed" in results else []),
         "",
         "## By tag",
         "",

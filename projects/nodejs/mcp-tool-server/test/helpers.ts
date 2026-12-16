@@ -10,6 +10,8 @@ import { createServices, type ServiceOverrides, type Services } from '../src/app
 import { hashKey, type ClientConfig } from '../src/clients.js';
 import { loadSettings, type Settings } from '../src/config.js';
 import { createHttpApp } from '../src/http.js';
+import { loadKafkaSettings } from '../src/kafka/config.js';
+import type { KafkaClients } from '../src/kafka/types.js';
 import { StubClient } from '../src/llm/stub.js';
 import { buildMcpServer } from '../src/mcp.js';
 
@@ -63,6 +65,8 @@ export function makeServices(
     clients: opts.clients ?? testClients(),
     llm: opts.llm ?? new StubClient(),
     ...(opts.clock ? { clock: opts.clock } : {}),
+    ...(opts.kafkaClients ? { kafkaClients: opts.kafkaClients } : {}),
+    ...(opts.kafkaStatusGroup ? { kafkaStatusGroup: opts.kafkaStatusGroup } : {}),
   });
 }
 
@@ -114,4 +118,18 @@ export function resultJson(result: CallToolResult | Record<string, unknown>): Re
   const first = content[0];
   if (!first || first.type !== 'text') throw new Error('expected text content');
   return JSON.parse(first.text) as Record<string, any>;
+}
+
+/** Services in Kafka mode on the in-memory broker, with small buffers for tests. */
+export function makeKafkaServices(
+  kafka: KafkaClients,
+  env: Record<string, string> = {},
+  opts: Omit<Parameters<typeof makeServices>[0] & object, 'kafkaClients' | 'settings'> = {},
+): Services {
+  return makeServices({
+    ...opts,
+    settings: { kafka: loadKafkaSettings({ KAFKA_ENABLED: 'true', ...env }) },
+    kafkaClients: kafka,
+    kafkaStatusGroup: opts.kafkaStatusGroup ?? 'status-test',
+  });
 }

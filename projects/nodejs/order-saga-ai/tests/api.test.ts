@@ -100,6 +100,7 @@ describe("HTTP API", () => {
     const health = (await app.inject({ method: "GET", url: "/health" })).json();
     expect(health).toEqual({
       status: "ok",
+      transport: "sqlite",
       agent: { provider: "stub", model: "rule-based stand-in (not a model)" },
       queueDepth: 0,
       outboxPending: 1,

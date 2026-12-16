@@ -19,10 +19,10 @@ export class Metrics {
   private readonly series = new Map<string, Series>();
   private readonly gauges = new Map<string, { help: string; read: () => number }>();
 
-  private get(name: string, help: string): Series {
+  private get(name: string, help: string, type: Series['type'] = 'counter'): Series {
     let s = this.series.get(name);
     if (!s) {
-      s = { help, type: 'counter', values: new Map() };
+      s = { help, type, values: new Map() };
       this.series.set(name, s);
     }
     return s;
@@ -34,6 +34,11 @@ export class Metrics {
     const cur = s.values.get(key);
     if (cur) cur.value += by;
     else s.values.set(key, { labels, value: by });
+  }
+
+  /** Sets a labelled gauge to a value (for example consumer lag per partition). */
+  set(name: string, help: string, labels: Labels, value: number): void {
+    this.get(name, help, 'gauge').values.set(labelKey(labels), { labels, value });
   }
 
   /** A gauge whose value is read when /metrics is scraped. */

@@ -41,7 +41,20 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ingest_jobs (
+    doc_id TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    correlation_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
+
+JOB_STATUSES = ("queued", "ingested", "failed")
 
 
 @dataclass(frozen=True)
@@ -73,6 +86,31 @@ class ChunkRow:
 
 
 @dataclass(frozen=True)
+class JobRow:
+    """Status of an upload that a Kafka worker ingests (queued, ingested or failed)."""
+
+    doc_id: str
+    sha256: str
+    source: str
+    status: str
+    attempts: int
+    error: str | None
+    correlation_id: str | None
+    created_at: str
+    updated_at: str
+
+    def to_dict(self) -> dict:
+        return {"id": self.doc_id, "sha256": self.sha256, "source": self.source,
+                "status": self.status, "attempts": self.attempts, "error": self.error,
+                "correlation_id": self.correlation_id, "created_at": self.created_at,
+                "updated_at": self.updated_at}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True)
 class IngestResult:
     document: DocumentRow
     created: bool
@@ -83,13 +121,19 @@ class IngestResult:
 
 
 class Store:
-    """One SQLite connection guarded by a lock; safe for FastAPI's thread pool."""
+    """One SQLite connection guarded by a lock; safe for FastAPI's thread pool.
+
+    In Kafka mode the API and the worker are two processes on the same file, so the
+    journal is WAL (readers do not block the writer) and a busy writer is waited for.
+    """
 
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        if self.path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
         self._lock = threading.Lock()
@@ -160,7 +204,7 @@ class Store:
                 self._conn.execute(
                     "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (doc_id, doc.slug, doc.title, doc.source, doc.content_type, doc.sha256,
-                     len(doc.pages), datetime.now(timezone.utc).isoformat(timespec="seconds")),
+                     len(doc.pages), _now()),
                 )
                 self._conn.executemany(
                     "INSERT INTO pages VALUES (?, ?, ?)",
@@ -224,3 +268,61 @@ class Store:
             docs = self._conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
             chunks = self._conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         return {"documents": docs, "chunks": chunks}
+
+    # ingest jobs (Kafka mode) -----------------------------------------------------------
+
+    def _job(self, doc_id: str) -> JobRow | None:
+        row = self._conn.execute(
+            "SELECT doc_id, sha256, source, status, attempts, error, correlation_id, "
+            "created_at, updated_at FROM ingest_jobs WHERE doc_id = ?", (doc_id,)
+        ).fetchone()
+        return JobRow(*row) if row else None
+
+    def get_job(self, doc_id: str) -> JobRow | None:
+        with self._lock:
+            return self._job(doc_id)
+
+    def queue_job(self, doc_id: str, sha256: str, source: str,
+                  correlation_id: str | None) -> JobRow:
+        """Mark an upload as queued; a re-upload of a failed document starts over."""
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO ingest_jobs VALUES (?, ?, ?, 'queued', 0, NULL, ?, ?, ?) "
+                "ON CONFLICT(doc_id) DO UPDATE SET status = 'queued', attempts = 0, "
+                "error = NULL, source = excluded.source, "
+                "correlation_id = excluded.correlation_id, updated_at = excluded.updated_at",
+                (doc_id, sha256, source, correlation_id, now, now),
+            )
+            job = self._job(doc_id)
+        assert job is not None
+        return job
+
+    def finish_job(self, doc_id: str, sha256: str, source: str, status: str, attempts: int,
+                   error: str | None = None, correlation_id: str | None = None) -> None:
+        """Record the worker's outcome (ingested or failed); creates the row if missing."""
+        if status not in JOB_STATUSES:
+            raise ValueError(f"unknown job status {status!r}")
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO ingest_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(doc_id) DO UPDATE SET status = excluded.status, "
+                "attempts = excluded.attempts, error = excluded.error, "
+                "updated_at = excluded.updated_at",
+                (doc_id, sha256, source, status, attempts, error, correlation_id, now, now),
+            )
+
+    def list_jobs(self) -> list[JobRow]:
+        with self._lock:
+            ids = [r[0] for r in self._conn.execute(
+                "SELECT doc_id FROM ingest_jobs ORDER BY created_at, doc_id")]
+            return [self._job(i) for i in ids]  # type: ignore[misc]
+
+    def job_counts(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT status, COUNT(*) FROM ingest_jobs GROUP BY status").fetchall()
+        counts = {status: 0 for status in JOB_STATUSES}
+        counts.update({status: n for status, n in rows})
+        return counts

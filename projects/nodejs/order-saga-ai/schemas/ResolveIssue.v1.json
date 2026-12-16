@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/order-saga-ai/schemas/ResolveIssue.v1.json",
+  "title": "ResolveIssue",
+  "description": "Ask the order issue agent for a guarded decision.",
+  "x-topic": "agent.commands",
+  "x-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "issueId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "orderId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "issueId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "payment_declined",
+            "stock_shortage",
+            "address_invalid",
+            "customer_note"
+          ]
+        },
+        "order": {
+          "type": "object",
+          "properties": {
+            "customerId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "quantity": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unitPriceCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sku",
+                  "quantity",
+                  "unitPriceCents",
+                  "name"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "totalCents": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "shippingAddress": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "street": {
+                  "type": "string"
+                },
+                "city": {
+                  "type": "string"
+                },
+                "postalCode": {
+                  "type": "string"
+                },
+                "country": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "street",
+                "city",
+                "postalCode",
+                "country"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "customerId",
+            "lines",
+            "totalCents",
+            "note",
+            "shippingAddress"
+          ],
+          "additionalProperties": {}
+        },
+        "completedSteps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "paymentAuthorized": {
+          "type": "boolean"
+        },
+        "paymentRetries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "failure": {
+          "type": "object",
+          "properties": {
+            "declineCode": {
+              "type": "string"
+            },
+            "shortages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "requested": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "available": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "unitPriceCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "substitutes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sku": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "unitPriceCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "available": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "sku",
+                        "unitPriceCents",
+                        "available"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  }
+                },
+                "required": [
+                  "sku",
+                  "requested",
+                  "available",
+                  "unitPriceCents",
+                  "substitutes"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "addressProblems": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "issueId",
+        "orderId",
+        "trigger",
+        "order",
+        "completedSteps",
+        "paymentAuthorized",
+        "paymentRetries",
+        "failure"
+      ],
+      "additionalProperties": {}
+    }
+  },
+  "required": [
+    "issueId",
+    "orderId",
+    "context"
+  ],
+  "additionalProperties": {}
+}

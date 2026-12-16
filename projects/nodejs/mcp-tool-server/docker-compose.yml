@@ -1,0 +1,108 @@
+# Kafka mode: a single-node Kafka (KRaft), a one-shot topic creation step, the MCP server
+# (publishes tool-call events and ticket commands), the audit verifier and the ticket worker.
+#   docker compose up --build
+# The server is on localhost:3000, verifier metrics on :3001, ticket worker metrics on :3002,
+# and Kafka on localhost:9094 for tools on the host (inside the network it is kafka:9092).
+# Not run while writing this file: there is no Docker daemon in the environment it was written in.
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics are created explicitly below, with their partition counts.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 10s
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in mcp.tool-calls mcp.alerts mcp.tool-calls.dlq mcp.incident-commands mcp.incident-events mcp.incident-commands.dlq; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$t" --partitions 3 --replication-factor 1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+    restart: "no"
+
+  mcp-server:
+    build: .
+    image: mcp-tool-server:local
+    ports:
+      - "3000:3000"
+    environment:
+      KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      ALLOWED_HOSTS: localhost,127.0.0.1
+    volumes:
+      - mcp-data:/app/data
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  audit-verifier:
+    build: .
+    image: mcp-tool-server:local
+    command: ["node", "dist/src/workers/verifier.js"]
+    ports:
+      - "3001:3001"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      VERIFIER_STATE_FILE: /app/data/verifier-state.json
+    volumes:
+      - verifier-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  ticket-worker:
+    build: .
+    image: mcp-tool-server:local
+    command: ["node", "dist/src/workers/ticketWorker.js"]
+    ports:
+      - "3002:3002"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TICKETS_FILE: /app/data/tickets.jsonl
+      # Fault injection for the dead-letter demo, for example: route-planner
+      TICKET_WORKER_FAIL_SERVICES: ${TICKET_WORKER_FAIL_SERVICES:-}
+    volumes:
+      - worker-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+volumes:
+  mcp-data:
+  verifier-data:
+  worker-data:
