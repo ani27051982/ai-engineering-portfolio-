@@ -1,0 +1,34 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate, replacing the
+# base Ingress (UI only, NGINX annotations). Two hosts: the read API (`evalh serve`, guarded by
+# EVALH_API_TOKEN, health check /health through its BackendConfig) on its own host, because the
+# dashboard's page paths (/runs, /suites, /trends, /diff) are also API paths; the Eval Dashboard on
+# the main host (cookie affinity and a long timeout for its WebSocket sessions).
+- op: replace
+  path: /metadata/annotations
+  value:
+    networking.gke.io/managed-certificates: evalh
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: gce
+    rules:
+      - host: REPLACE_WITH_API_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: evalh-api
+                  port:
+                    name: http
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: evalh-ui
+                  port:
+                    name: http

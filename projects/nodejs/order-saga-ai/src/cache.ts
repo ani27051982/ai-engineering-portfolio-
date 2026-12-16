@@ -10,9 +10,13 @@
  *   saga:decision:<issueId>       the agent's guarded decision, a fast path in front of agent.decisions
  */
 import type { Redis as RedisClient } from "ioredis";
+import { redisTls } from "./config.js";
 
 export interface CacheSettings {
+  /** redis:// or rediss:// (TLS: ElastiCache in-transit encryption, Azure Cache on 6380, Memorystore). */
   url: string;
+  /** REDIS_CA_CERT: verifies a server certificate outside the system trust store (Memorystore's CA). */
+  caCert?: string;
   keyPrefix: string;
   /** How long a completed idempotency record is kept (seconds). */
   idempotencyTtlSeconds: number;
@@ -101,7 +105,9 @@ export class RedisCache implements Cache {
    */
   static async connect(settings: CacheSettings, log?: (message: string) => void): Promise<RedisCache> {
     const { Redis } = await import("ioredis");
+    const tls = redisTls(settings.url, settings.caCert);
     const redis = new Redis(settings.url, {
+      ...(tls ? { tls } : {}),
       lazyConnect: true,
       enableOfflineQueue: false,
       maxRetriesPerRequest: 1,

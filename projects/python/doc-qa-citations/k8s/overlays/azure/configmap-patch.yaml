@@ -1,0 +1,17 @@
+# Managed Kafka settings for docqa-config (a plain ConfigMap in the base). The runtime secret's
+# KAFKA_* and REDIS_URL values take precedence over these (the Secret comes after the ConfigMap in
+# envFrom).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: docqa-config
+data:
+  # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection string
+  # (from the secret). Each topic is an event hub: create docqa.document.uploaded,
+  # docqa.document.ingested, docqa.question.answered (3 partitions each) and
+  # docqa.document.uploaded.dlt (1) with Terraform's kafka_topics. With KAFKA_CREATE_TOPICS=false the
+  # docqa-kafka-topics Job only checks that they exist.
+  KAFKA_BOOTSTRAP_SERVERS: "REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093"
+  KAFKA_SECURITY_PROTOCOL: "SASL_SSL"
+  KAFKA_SASL_MECHANISM: "PLAIN"
+  KAFKA_CREATE_TOPICS: "false"

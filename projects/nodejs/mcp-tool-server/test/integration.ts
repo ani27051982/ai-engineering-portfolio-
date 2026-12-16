@@ -4,15 +4,28 @@
  * and its own Kafka topics and consumer groups (deleted afterwards).
  */
 import pg from 'pg';
-import type { DatabaseSettings } from '../src/db/config.js';
+import { postgresConfig, type DatabaseSettings } from '../src/db/config.js';
 import { migrate } from '../src/db/migrate.js';
 import { createPool, type Pool } from '../src/db/pool.js';
 import { createRedis, type Redis } from '../src/redis/client.js';
 import type { RedisSettings } from '../src/redis/config.js';
+import { readPem } from '../src/tls.js';
 
 export const DATABASE_URL = process.env.DATABASE_URL;
 export const REDIS_URL = process.env.REDIS_URL;
 export const KAFKA_BROKERS = process.env.KAFKA_BOOTSTRAP_SERVERS;
+/** Optional CAs, so the same tests run against servers with TLS (sslmode=verify-full, rediss://). */
+const DATABASE_CA_CERT = readPem('DATABASE_CA_CERT', process.env.DATABASE_CA_CERT);
+const REDIS_CA_CERT = readPem('REDIS_CA_CERT', process.env.REDIS_CA_CERT);
+
+/**
+ * The Kafka security settings from the environment (KAFKA_SECURITY_PROTOCOL, KAFKA_SASL_*,
+ * KAFKA_SSL_CA_LOCATION), so the broker tests also run against a SASL_SSL listener. Empty by default.
+ */
+export function kafkaSecurityEnv(): NodeJS.ProcessEnv {
+  const keys = ['KAFKA_SECURITY_PROTOCOL', 'KAFKA_SASL_MECHANISM', 'KAFKA_SASL_USERNAME', 'KAFKA_SASL_PASSWORD', 'KAFKA_SSL_CA_LOCATION'];
+  return Object.fromEntries(keys.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+}
 
 export function runId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -53,7 +66,7 @@ export interface TestDatabase {
 /** A fresh schema with every migration applied. */
 export async function createTestDatabase(prefix = 'it'): Promise<TestDatabase> {
   const schema = runId(prefix).toLowerCase();
-  const settings: DatabaseSettings = { url: DATABASE_URL!, schema, poolMax: 10, migrateOnStart: false };
+  const settings: DatabaseSettings = { url: DATABASE_URL!, ...(DATABASE_CA_CERT ? { caCert: DATABASE_CA_CERT } : {}), schema, poolMax: 10, migrateOnStart: false };
   await migrate(settings);
   const pool = createPool(settings);
   return {
@@ -61,7 +74,7 @@ export async function createTestDatabase(prefix = 'it'): Promise<TestDatabase> {
     pool,
     async drop() {
       await pool.end().catch(() => undefined);
-      const admin = new pg.Client({ connectionString: DATABASE_URL });
+      const admin = new pg.Client(postgresConfig(DATABASE_URL!, DATABASE_CA_CERT));
       await admin.connect();
       try {
         await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -83,6 +96,7 @@ export interface TestRedis {
 export async function createTestRedis(overrides: Partial<RedisSettings> = {}): Promise<TestRedis> {
   const settings: RedisSettings = {
     url: REDIS_URL!,
+    ...(REDIS_CA_CERT ? { caCert: REDIS_CA_CERT } : {}),
     keyPrefix: `mcp:${runId('it')}:`,
     commandTimeoutMs: 1000,
     clientCacheTtlSeconds: 60,

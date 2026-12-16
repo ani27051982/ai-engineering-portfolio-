@@ -1,0 +1,30 @@
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: evalh
+spec:
+  domains: [REPLACE_WITH_HOSTNAME, REPLACE_WITH_API_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: evalh-api
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /health
+    port: 8000
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: evalh-ui
+spec:
+  timeoutSec: 3600
+  sessionAffinity:
+    affinityType: GENERATED_COOKIE
+    affinityCookieTtlSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /_stcore/health
+    port: 8501

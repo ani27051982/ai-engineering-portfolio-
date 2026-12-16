@@ -1,0 +1,17 @@
+# Managed Kafka settings for docqa-config (a plain ConfigMap in the base). The runtime secret's
+# KAFKA_* and REDIS_URL values take precedence over these (the Secret comes after the ConfigMap in
+# envFrom).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: docqa-config
+data:
+  # MSK with SASL/SCRAM over TLS (port 9096), the default of infra/terraform/aws. Other MSK listeners:
+  #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
+  #   IAM, port 9098: needs the MSK IAM OAUTHBEARER signer, which this client does not ship
+  KAFKA_BOOTSTRAP_SERVERS: "b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096"
+  KAFKA_SECURITY_PROTOCOL: "SASL_SSL"
+  KAFKA_SASL_MECHANISM: "SCRAM-SHA-512"
+  KAFKA_REPLICATION_FACTOR: "3"
+  # MSK has topic auto-creation off: the docqa-kafka-topics Job creates the four topics.
+  KAFKA_CREATE_TOPICS: "true"

@@ -1,0 +1,70 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP, sslmode=require), Memorystore for Redis (TLS; the
+# server CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka. Replace every
+# REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../infra/terraform/gcp output -json workloads | jq '."mcp-tool-server"'
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository. Namespace and
+# service account are the ones Terraform binds: mcp-tool-server / mcp-tool-server. Clients are not
+# seeded here: load your own with node dist/src/db/cli.js seed-clients <file> (see the README).
+namespace: mcp-tool-server
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+  - topics-job.yaml
+images:
+  - name: mcp-tool-server
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/mcp-tool-server
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: mcp-tool-server-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/mcp-tool-server-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: mcp-tool-server-config
+    behavior: merge
+    literals:
+      # The public host name, so the MCP endpoint's Host check accepts requests through the load balancer.
+      - ALLOWED_HOSTS=REPLACE_WITH_HOSTNAME,localhost,127.0.0.1,mcp-server
+      - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_REPLICATION_FACTOR="3"
+patches:
+  # The Secret comes from the ExternalSecret; drop the base's placeholder so the two do not fight.
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: mcp-tool-server-secrets
+  # The server, verifier and ticket worker run as the workload identity's service account.
+  - target:
+      kind: Deployment
+      name: mcp-server|audit-verifier|ticket-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: mcp-tool-server
+  # Managed Kafka with SASL/PLAIN instead of the runtime secret's OAUTHBEARER (see kafka-sasl-plain.yaml).
+  - path: kafka-sasl-plain.yaml
+  - target:
+      kind: Service
+      name: mcp-tool-server-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "mcp-tool-server-ui"}'
+  - target:
+      kind: Service
+      name: mcp-server
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "mcp-server"}'

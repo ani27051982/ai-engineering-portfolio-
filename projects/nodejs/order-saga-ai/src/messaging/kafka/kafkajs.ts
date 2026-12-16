@@ -1,4 +1,4 @@
-import type { Admin, Consumer, ICustomPartitioner, IHeaders, Kafka, KafkaConfig, Producer } from "kafkajs";
+import type { Admin, Consumer, ICustomPartitioner, IHeaders, Kafka, KafkaConfig, Producer, SASLOptions } from "kafkajs";
 import type { KafkaSettings } from "../../config.js";
 import type {
   AdminPort,
@@ -190,18 +190,29 @@ export class KafkaJsClient implements KafkaPort {
   }
 }
 
+/**
+ * kafkajs client options shared by the producer, every consumer and the admin client: brokers,
+ * timeouts, TLS (with the KAFKA_SSL_CA_LOCATION bundle when set) and SASL for MSK, Event Hubs and
+ * Google Managed Kafka. The log level is added by createKafkaJsClient.
+ */
+export function kafkaConfig(settings: KafkaSettings): KafkaConfig {
+  const { security } = settings;
+  return {
+    clientId: settings.clientId,
+    brokers: settings.bootstrapServers,
+    connectionTimeout: settings.connectionTimeoutMs,
+    requestTimeout: settings.requestTimeoutMs,
+    ssl: security.ssl ? (security.ca ? { ca: [security.ca] } : true) : false,
+    ...(security.sasl ? { sasl: { ...security.sasl } as SASLOptions } : {}),
+  };
+}
+
 /** Loads kafkajs only when the Kafka transport is used, so the default path never imports it. */
 export async function createKafkaJsClient(settings: KafkaSettings): Promise<KafkaJsClient> {
   const mod = await import("kafkajs");
   const kafkajs = (mod as unknown as { default?: typeof mod }).default ?? mod;
   const levels = { nothing: kafkajs.logLevel.NOTHING, error: kafkajs.logLevel.ERROR, warn: kafkajs.logLevel.WARN, info: kafkajs.logLevel.INFO, debug: kafkajs.logLevel.DEBUG };
-  const config: KafkaConfig = {
-    clientId: settings.clientId,
-    brokers: settings.bootstrapServers,
-    connectionTimeout: settings.connectionTimeoutMs,
-    requestTimeout: settings.requestTimeoutMs,
-    logLevel: levels[settings.logLevel],
-  };
+  const config: KafkaConfig = { ...kafkaConfig(settings), logLevel: levels[settings.logLevel] };
   return new KafkaJsClient(new kafkajs.Kafka(config), {
     producerRetries: settings.producerRetries,
     createPartitioner: kafkajs.Partitioners.DefaultPartitioner,

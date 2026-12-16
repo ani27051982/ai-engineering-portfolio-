@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  # The namespace infra/terraform's project_namespaces gives order-saga-ai; the workload identity
+  # trusts system:serviceaccount:order-saga:order-saga-ai.
+  name: order-saga
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

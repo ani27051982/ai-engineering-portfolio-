@@ -25,7 +25,7 @@ describe.skipIf(!REDIS_URL)("Redis in front of the database", { timeout: 30_000 
   const apps: FastifyInstance[] = [];
 
   beforeAll(async () => {
-    cache = await RedisCache.connect({ ...loadSettings({ REDIS_URL, REDIS_KEY_PREFIX: PREFIX }).redis, url: REDIS_URL! });
+    cache = await RedisCache.connect({ ...loadSettings({ REDIS_URL, REDIS_KEY_PREFIX: PREFIX, REDIS_CA_CERT: process.env.REDIS_CA_CERT }).redis, url: REDIS_URL! });
     expect(await cache.health()).toBe("ok");
   });
 

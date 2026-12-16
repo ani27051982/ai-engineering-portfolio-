@@ -1,0 +1,32 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate, replacing the
+# base Ingress (NGINX annotations). Two hosts: the web UI on the main host (its nginx also serves the
+# API under /api/) and the API itself (X-API-Key) on a host of its own for programmatic clients.
+- op: replace
+  path: /metadata/annotations
+  value:
+    networking.gke.io/managed-certificates: docqa
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: gce
+    rules:
+      - host: REPLACE_WITH_API_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: docqa-api
+                  port:
+                    name: http
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: docqa-ui
+                  port:
+                    name: http

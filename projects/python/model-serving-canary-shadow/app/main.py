@@ -108,6 +108,7 @@ def build_service(
             settings.redis_url,
             registry,
             settings.model_name,
+            ca_cert=settings.redis_ca_cert,
             prefix=settings.redis_key_prefix,
             cache_ttl_s=settings.router_cache_ttl_s,
             lock_ttl_s=settings.release_lock_ttl_s,

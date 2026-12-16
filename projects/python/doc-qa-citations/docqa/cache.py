@@ -15,7 +15,9 @@ All keys start with REDIS_PREFIX (default ``docqa:``):
 * ``ratelimit:upload:<key id>:<window>`` - a fixed window counter per API key, INCR and
   PEXPIRE in one Lua script so the two are atomic.
 
-Redis is an optimisation here, never a dependency: every call has a short socket
+REDIS_URL may be ``rediss://`` (TLS, as managed Redis services require); REDIS_CA_CERT adds
+a CA for a server certificate the system does not trust. Redis is an optimisation here,
+never a dependency: every call has a short socket
 timeout, and when Redis is down the cache is skipped and uploads are allowed (fail
 open); the errors are counted and shown under ``cache`` in GET /health.
 """
@@ -86,12 +88,18 @@ class RedisCache:
 
     @classmethod
     def from_url(cls, url: str, prefix: str = "docqa:", answer_ttl_s: int = 300,
-                 embedding_ttl_s: int = 86400, timeout_s: float = 0.5) -> RedisCache:
+                 embedding_ttl_s: int = 86400, timeout_s: float = 0.5,
+                 ca_cert: str | None = None) -> RedisCache:
+        """``rediss://`` connects over TLS and verifies the server certificate; ``ca_cert``
+        (REDIS_CA_CERT, PEM text or a file path) adds a CA the system does not trust."""
         import redis
+
+        from .config import redis_tls_options
 
         client = redis.Redis.from_url(url, socket_timeout=timeout_s,
                                       socket_connect_timeout=timeout_s,
-                                      health_check_interval=30)
+                                      health_check_interval=30,
+                                      **redis_tls_options(url, ca_cert))
         return cls(client, prefix, answer_ttl_s, embedding_ttl_s)
 
     # helpers ----------------------------------------------------------------------------
@@ -248,4 +256,5 @@ def build_cache(settings: Any) -> RedisCache | None:
     if not settings.redis_url:
         return None
     return RedisCache.from_url(settings.redis_url, settings.redis_prefix,
-                               settings.cache_answer_ttl_s, settings.cache_embedding_ttl_s)
+                               settings.cache_answer_ttl_s, settings.cache_embedding_ttl_s,
+                               ca_cert=getattr(settings, "redis_ca_cert", None))

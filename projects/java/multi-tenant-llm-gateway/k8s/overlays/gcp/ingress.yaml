@@ -1,0 +1,58 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the
+# gateway API (API keys on every call; health check /actuator/health/readiness through its
+# BackendConfig); everything else goes to the Gateway Console (health check /healthz), whose nginx
+# proxies /api/ to the API itself.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-gateway
+  annotations:
+    networking.gke.io/managed-certificates: llm-gateway
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-gateway
+                port:
+                  name: http
+          # everything else is the Gateway Console web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-gateway-console
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: llm-gateway
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: llm-gateway
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /actuator/health/readiness
+    port: 8080
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: llm-gateway-console
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

@@ -1,6 +1,8 @@
 # Redis for shared rate limits, token budgets and the response cache. Switched on by REDIS_URL
 # or SPRING_PROFILES_ACTIVE=redis. Short timeouts: when Redis is slow or down the gateway degrades
 # (local rate limiter, budget check skipped, cache miss) instead of waiting.
+# rediss:// turns TLS on (verified against the JVM trust store); REDIS_CA_CERT (PEM text or a file path)
+# adds a private CA such as Memorystore's, as the SSL bundle gateway-redis (see RedisTls).
 spring:
   data:
     redis:

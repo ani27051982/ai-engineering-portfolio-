@@ -1,0 +1,15 @@
+# Managed Kafka settings for evalh-config (a plain ConfigMap in the base). The runtime secret's
+# KAFKA_* values take precedence over these (the Secret comes after the ConfigMap in envFrom).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: evalh-config
+data:
+  # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection string
+  # (from the secret). Each topic is an event hub: create evalh.trials (6 partitions), evalh.results,
+  # evalh.runs (3 each) and evalh.trials.dlq (1) with Terraform's kafka_topics. With
+  # KAFKA_CREATE_TOPICS=false the `topics` init container only checks that they exist.
+  KAFKA_BOOTSTRAP_SERVERS: REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+  KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  KAFKA_SASL_MECHANISM: PLAIN
+  KAFKA_CREATE_TOPICS: "false"

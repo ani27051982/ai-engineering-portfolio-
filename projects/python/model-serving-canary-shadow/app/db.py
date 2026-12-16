@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .config import postgres_sslmode
+
 logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
@@ -62,8 +64,14 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
 
 def make_pool(database_url: str, min_size: int = 1, max_size: int = 10,
               application_name: str = "model-serving", open_wait_s: float = 10.0) -> Any:
-    """A psycopg_pool.ConnectionPool. ``with pool.connection() as conn`` commits on exit."""
+    """A psycopg_pool.ConnectionPool. ``with pool.connection() as conn`` commits on exit.
+
+    The URL goes to libpq as is, so its query options apply: the Terraform DATABASE_URL
+    (``postgresql://user:pass@host:5432/db?sslmode=require``) connects over TLS, and
+    ``sslmode=verify-full&sslrootcert=...`` also checks the server certificate."""
     from psycopg_pool import ConnectionPool
+
+    logger.info("postgres pool %s: sslmode=%s", application_name, postgres_sslmode(database_url))
 
     pool = ConnectionPool(
         database_url,

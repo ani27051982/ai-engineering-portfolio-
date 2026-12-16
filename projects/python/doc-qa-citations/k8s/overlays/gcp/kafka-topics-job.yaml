@@ -1,0 +1,45 @@
+# Creates the four topics with KAFKA_REPLICATION_FACTOR replicas (`python -m docqa topics`), or, with
+# KAFKA_CREATE_TOPICS=false, only checks that they exist. Replaces the local overlay's kafka-topics
+# Job, which uses the Kafka CLI without TLS or SASL. Safe to rerun: existing topics are left alone.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: docqa-kafka-topics
+  labels:
+    app.kubernetes.io/name: docqa-kafka-topics
+    app.kubernetes.io/component: kafka-topics
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docqa-kafka-topics
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: doc-qa-citations
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: topics
+          image: doc-qa-citations
+          command: ["python", "-m", "docqa", "topics"]
+          envFrom:
+            - configMapRef:
+                name: docqa-config
+            - secretRef:
+                name: docqa-secrets
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

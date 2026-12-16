@@ -1,0 +1,25 @@
+# The API on its own host for programmatic clients; every endpoint but /livez and /health needs the
+# X-API-Key header (DOCQA_API_KEY, from the operator-managed secret).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: docqa-api
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 21m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_API_HOSTNAME]
+      secretName: docqa-api-tls
+  rules:
+    - host: REPLACE_WITH_API_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: docqa-api
+                port:
+                  name: http

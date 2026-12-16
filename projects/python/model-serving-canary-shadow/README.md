@@ -322,7 +322,7 @@ Kafka carries the prediction log from the gateways to Postgres and announces rel
 * **Lag and metrics.** The gateway exports `gateway_kafka_events{outcome}` (enqueued, delivered, delivery_failed, dropped_buffer_full, dropped_invalid, errors, in_buffer). The consumer serves `/metrics` and `/healthz` on port 9102 with `log_consumer_*_total` counters (consumed, inserted, duplicates, poison, rejected_by_database, dead_lettered, db_retries, batches, committed_batches, commit_failures, consumer_errors) and `log_consumer_lag{partition}`, computed in the consumer's own loop every 10 seconds.
 * **When the broker is down.** `/predict` is unaffected. Records wait in the producer's queue and are delivered when the broker returns; after 30 seconds (`message.timeout.ms`) undelivered records fail and are counted as `delivery_failed`, and a full queue drops new records. The comparison then simply has fewer samples, and the gates' minimum sample count holds a promotion back until there is enough evidence. Release events are produced the same way, after the registry change has committed, so a broker outage never blocks a promotion or rollback; the audit table in Postgres is the durable record. The consumer keeps polling and resumes from its committed offsets.
 
-Topics are created by `python -m app.log_consumer --create-topics` (the Makefile target uses it), by the `kafka-init` service in compose, and by a Job in the local Kubernetes overlay. A real `prediction.logged` record from the shared run above (partition 5, offset 0), with headers `event-type: prediction.logged`, `schema-version: 1`, `content-type: application/json`, `producer: model-serving-gateway`, `correlation-id: customer-42`:
+Topics are created by `python -m app.log_consumer --create-topics` (the Makefile target uses it) or by the log consumer at startup when `KAFKA_CREATE_TOPICS=true` (the AWS and Google Cloud overlays), with `KAFKA_REPLICATION_FACTOR` replicas (1 locally, 3 on MSK and Managed Kafka), by the `kafka-init` service in compose, and by a Job in the local Kubernetes overlay. A real `prediction.logged` record from the shared run above (partition 5, offset 0), with headers `event-type: prediction.logged`, `schema-version: 1`, `content-type: application/json`, `producer: model-serving-gateway`, `correlation-id: customer-42`:
 
 ```json
 {"error":null,"event_id":"f5a275a8-826d-47ea-b920-677502cd0d07","latency_ms":19.0992,"model_name":"breast-cancer-classifier","occurred_at":"2026-12-16T04:47:25.462246Z","prediction":1,"probability":0.99,"replica":"gw-b","request_id":"customer-42","role":"served","route":"shadow","version":"v1","window_id":"5065da433baa4ad5"}
@@ -332,7 +332,7 @@ The Kafka paths are tested two ways: offline with a fake producer and consumer (
 
 ## Run on Docker and Kubernetes
 
-None of the commands in this section were run here: there was no Docker daemon or Kubernetes cluster in the environment. The manifests are parsed and checked by the offline tests (every YAML file loads, kustomization references exist, containers run as non root with probes and limits), but the image has not been built and nothing has been applied to a cluster.
+None of the Docker or `kubectl apply` commands in this section were run here: there was no Docker daemon or Kubernetes cluster in the environment. The manifests are parsed and checked by the offline tests (every YAML file loads, kustomization references exist, containers run as non root with probes and limits) and every overlay was rendered with `kubectl kustomize`, but the image has not been built and nothing has been applied to a cluster.
 
 ### Docker Compose
 
@@ -359,8 +359,53 @@ curl -s localhost:8000/health
 ```
 
 * `k8s/base/`: the gateway Deployment (2 replicas, an init container that runs the migrations, readiness on `/health`, liveness on `/livez`, a `preStop` delay, read only root filesystem), its Service, a HorizontalPodAutoscaler (2 to 6 replicas at 70 percent CPU) and a PodDisruptionBudget; the log consumer Deployment (2 replicas, probes on `/healthz`) and its PodDisruptionBudget; the seed Job; the `release-ui` Deployment (Streamlit, probes on `/_stcore/health`, non root, read only root filesystem) and Service; an Ingress `model-serving` that routes `/` to the UI; a ConfigMap and a placeholder Secret from generators.
-* `k8s/overlays/local/`: namespace `model-serving`, image tag `local` with `imagePullPolicy: IfNotPresent`, a `secretGenerator` with local only credentials, StatefulSets for PostgreSQL, Redis and Kafka so the whole stack runs in kind, and a Job that creates the topics. In production these three would be managed services (a managed PostgreSQL, a managed Redis and a managed Kafka), and the overlay for that environment would only point the Secret and ConfigMap at them.
+* `k8s/overlays/local/`: namespace `model-serving`, image tag `local` with `imagePullPolicy: IfNotPresent`, a `secretGenerator` with local only credentials, StatefulSets for PostgreSQL, Redis and Kafka so the whole stack runs in kind, and a Job that creates the topics. In the cloud overlays these three are managed services.
+* `k8s/overlays/aws`, `k8s/overlays/azure`, `k8s/overlays/gcp`: the same base on EKS, AKS and GKE with managed PostgreSQL, Redis and Kafka (next section).
 * `k8s/examples/kserve-inferenceservice.yaml`: the same release pattern with KServe (`canaryTrafficPercent`) plus an Istio `VirtualService` that mirrors traffic for shadow testing. It is an example and is not part of the kustomize build.
+
+### Managed services: Kafka, Redis and PostgreSQL over TLS
+
+Locally everything is plaintext (`PLAINTEXT` Kafka, `redis://`, no `sslmode`), and those stay the defaults. The managed services need these settings, which the Terraform runtime secret provides:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL`; passed to the gateway producer, the log consumer and its DLQ producer, and the topic admin client |
+| `KAFKA_SASL_MECHANISM` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`; required with a `SASL_*` protocol |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | required with a `SASL_*` protocol; the password is never logged or shown in the settings' repr |
+| `KAFKA_SSL_CA_LOCATION` | unset | CA file for a broker certificate outside the system trust store (`SSL` or `SASL_SSL` only) |
+| `KAFKA_REPLICATION_FACTOR` | `1` | replicas of the topics the service creates (3 on MSK and Managed Kafka) |
+| `KAFKA_CREATE_TOPICS` | `false` | the log consumer creates missing topics at startup, like `--create-topics` |
+| `REDIS_URL` | unset | `rediss://` turns on TLS with certificate verification (ElastiCache, Azure Cache for Redis on 6380, Memorystore on 6378) |
+| `REDIS_CA_CERT` | unset | a CA outside the system trust store (Memorystore's server CA): PEM text or the path of a PEM file |
+| `DATABASE_URL` | unset | passed to libpq as is, so `?sslmode=require` (the Terraform URL) connects over TLS; the pool logs the sslmode in use |
+
+Invalid combinations stop the process at startup with the variable named: an unknown protocol or mechanism (including `OAUTHBEARER`, which this client does not implement), a `SASL_*` protocol without a mechanism, user or password, a CA file with a plaintext protocol, a replication factor below 1, or a `REDIS_URL` that is not `redis://` or `rediss://`. Unit tests cover the mapping into every client's librdkafka config (and build real `Producer`, `Consumer` and `AdminClient` objects from a SASL_SSL config), the validation, the replication factor reaching topic creation, the Redis TLS options and the sslmode parsing; an integration test checks that the URL's sslmode reaches libpq.
+
+### Run on AWS, Azure or Google Cloud
+
+```text
+k8s/overlays/aws    EKS: IRSA, ALB ingress, ExternalSecret from AWS Secrets Manager, ECR images,
+                    RDS (sslmode=require), ElastiCache rediss://, MSK SASL/SCRAM-SHA-512 on 9096
+k8s/overlays/azure  AKS: workload identity (client-id annotation, pod label), web app routing
+                    ingress, ExternalSecret from Key Vault, ACR images, Flexible Server
+                    (sslmode=require), Azure Cache for Redis rediss://...:6380,
+                    Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN and $ConnectionString
+k8s/overlays/gcp    GKE: Workload Identity (iam.gke.io/gcp-service-account), gce ingress with a
+                    ManagedCertificate and BackendConfigs, ExternalSecret from Secret Manager,
+                    Artifact Registry images, Cloud SQL by private IP (Auth Proxy patches included,
+                    commented out), Memorystore with REDIS_CA_CERT, Managed Kafka
+                    bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092 with SASL/PLAIN
+```
+
+The overlays expect the infrastructure from `infra/terraform/` (one directory per cloud) and use its names: namespace `model-serving`, a ServiceAccount named after the project, `model-serving-canary-shadow` (the cloud identity trusts `system:serviceaccount:model-serving:model-serving-canary-shadow`), database `model_serving_canary_shadow`, and the runtime secret it writes to each cloud's secret store. Each overlay adds that ServiceAccount with the cloud's workload identity annotation and runs the gateway, the log consumer and the seed Job under it; a SecretStore and an ExternalSecret sync the runtime secret plus an operator-managed secret holding `ADMIN_TOKEN` into `model-serving-secrets`, the Secret the pods already read (the base's placeholder Secret is removed, and because the Secret comes after the ConfigMap in `envFrom`, its `DATABASE_URL`, `REDIS_URL` and `KAFKA_*` values win). Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`.
+
+The base Ingress publishes only the UI. In the cloud overlays the ingress also sends the gateway's public paths (`/predict`, `/health`, `/livez`) to the gateway; the admin API and `/metrics` stay inside the cluster, where the UI reaches them through the `model-gateway` Service. The UI backend gets sticky sessions and long timeouts for Streamlit's WebSocket: ALB target group stickiness and a 300 s idle timeout on AWS, NGINX cookie affinity on the UI's Ingress on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP.
+
+- **AWS:** MSK with SASL/SCRAM on port 9096 (the Terraform default). MSK has topic auto-creation off, so the overlay sets `KAFKA_CREATE_TOPICS=true` and `KAFKA_REPLICATION_FACTOR=3` and the log consumer creates the three topics. TLS-only (9094) is a config change; IAM auth (9098) is not supported by this client.
+- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. Topics are event hubs: create `model-serving.predictions` (6 partitions), `model-serving.predictions.dlq` and `model-serving.releases` with Terraform's `kafka_topics`; the overlay sets `KAFKA_CREATE_TOPICS=false`.
+- **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement (startup would stop with that error). The overlay overrides it in the gateway and log consumer containers with SASL/PLAIN, the service account email and a service account key from the secret `model-serving-kafka-sasl`, which Managed Kafka accepts. Memorystore's CA arrives as `REDIS_CA_CERT`.
+
+Every overlay renders with `kubectl kustomize` (base 12 objects, local 21, aws 15, azure 16, gcp 19); none was applied to a real cluster, and no managed service was contacted.
 
 ## API
 
@@ -417,6 +462,9 @@ Changing the candidate, promoting and rolling back start a new comparison window
 | `KAFKA_BUFFER_MESSAGES` | `100000` | gateway producer queue bound; beyond it records are dropped and counted |
 | `KAFKA_LOG_CONSUMER_GROUP` | `model-serving-log-writer` | consumer group of `app.log_consumer` |
 | `KAFKA_LOG_CONSUMER_BATCH` | `500` | records per database write |
+| `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset | Kafka security (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
+| `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | `1`, `false` | topic creation by the log consumer |
+| `REDIS_CA_CERT` | unset | CA for a `rediss://` server: PEM text or a file path |
 | `KAFKA_MAX_ATTEMPTS` | `5` | database write attempts before the consumer stops |
 | `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS` | `200`, `5000` | exponential backoff between attempts |
 | `KAFKA_PUBLISH_TIMEOUT_S` | `10.0` | wait for synchronous sends (DLQ) and for the flush on shutdown |
@@ -429,17 +477,17 @@ Changing the candidate, promoting and rolling back start a new comparison window
 make test             # offline: python -m pytest
 ```
 
-Offline: **113 passed, 23 skipped** (local run). No service is needed: the 23 integration tests skip themselves, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service. The 113 are the 59 original tests (routing in every mode, canary stickiness and share within 1.5 points of the target over 20,000 keys, shadow never changing returned results even with an inverted or crashing candidate, promotion blocked by each gate and allowed when all pass, rollback restoring the previous version and surviving a restart, admin authentication on every admin endpoint, the local registry, the MLflow fallback, the training script and the pipeline) plus 54 newer ones: event encoding and schema validation, the publishers with a fake producer (buffer full, broker down, invalid payload), the gateway publishing served and mirror records and release events, the log consumer with a fake consumer (commit after write, poison and database rejections to the DLQ with headers, retries, stopping without a commit), settings, migration discovery, Redis down handling, and parsing every Kubernetes and compose file.
+Offline: **155 passed, 25 skipped** (local run). No service is needed: the 25 integration tests skip themselves, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service. The 155 are the 59 original tests (routing in every mode, canary stickiness and share within 1.5 points of the target over 20,000 keys, shadow never changing returned results even with an inverted or crashing candidate, promotion blocked by each gate and allowed when all pass, rollback restoring the previous version and surviving a restart, admin authentication on every admin endpoint, the local registry, the MLflow fallback, the training script and the pipeline) plus 54 newer ones: event encoding and schema validation, the publishers with a fake producer (buffer full, broker down, invalid payload), the gateway publishing served and mirror records and release events, the log consumer with a fake consumer (commit after write, poison and database rejections to the DLQ with headers, retries, stopping without a commit), settings, migration discovery, Redis down handling, and parsing every Kubernetes and compose file, plus 16 for managed services (Kafka security settings and validation in every client config, the replication factor, `rediss://` and `REDIS_CA_CERT`, `sslmode`); the cloud overlays add 26 files to the manifest parsing.
 
 Integration tests run against real local services and are selected by pytest markers (`postgres`, `redis`, `kafka`). Each test uses its own Postgres schema, its own Redis key prefix under `msg:` and its own Kafka topics and consumer group, and removes them afterwards.
 
 | Command | Needs | Result (local run) |
 |---------|-------|--------------------|
-| `make test-integration` (`DATABASE_URL=... REDIS_URL=... python -m pytest -m "postgres or redis" tests/integration`) | PostgreSQL, Redis | 21 passed, 2 skipped (the Kafka tests) |
+| `make test-integration` (`DATABASE_URL=... REDIS_URL=... python -m pytest -m "postgres or redis" tests/integration`) | PostgreSQL, Redis | 23 passed, 2 skipped (the Kafka tests) |
 | `make test-kafka` (all three variables, `python -m pytest -m kafka tests/integration`) | Kafka, PostgreSQL, Redis | 2 passed |
-| `make test-all` (all three variables, `python -m pytest`) | all three | 136 passed |
+| `make test-all` (all three variables, `python -m pytest`) | all three | 180 passed |
 
-The 23 integration tests cover the Postgres registry (migrations applied once, concurrent registrations getting distinct versions, artifacts in bytea and on disk with hash checks, promote and rollback with audit rows, the train script seeding once), the prediction log (the SQL report equal to the in-memory report, idempotent inserts, constraints, the direct writer), Redis router state (seeding, pub/sub reaching another store, the release lock admitting one holder and released only by it), two gateway apps sharing Redis and Postgres (shadow, compare, promote and rollback across both, a window reset and the canary split seen by both, a promotion refused with 409 while the lock is held), and the full path from two gateways through a live Kafka broker and the log consumer into Postgres, plus poison and database rejected records reaching the DLQ. They were run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 on localhost. GitHub Actions runs the offline suite on Python 3.12 and 3.13.
+The 25 integration tests cover the Postgres registry (migrations applied once, concurrent registrations getting distinct versions, artifacts in bytea and on disk with hash checks, promote and rollback with audit rows, the train script seeding once, the `sslmode` of the URL reaching libpq), the prediction log (the SQL report equal to the in-memory report, idempotent inserts, constraints, the direct writer), Redis router state (seeding, pub/sub reaching another store, the release lock admitting one holder and released only by it), two gateway apps sharing Redis and Postgres (shadow, compare, promote and rollback across both, a window reset and the canary split seen by both, a promotion refused with 409 while the lock is held), and the full path from two gateways through a live Kafka broker and the log consumer into Postgres, plus poison and database rejected records reaching the DLQ. They were run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 on localhost. GitHub Actions runs the offline suite on Python 3.12 and 3.13.
 
 The web UI has its own suite in `frontend/tests` (`make ui-test`): **61 passed** (local run). It covers the HTTP client against a mocked gateway (respx: the token header, error mapping for 401, 409 with the gate detail, 422, 503, timeouts and an unreachable gateway), the table builders on the gateway's response shapes, and every page run with `streamlit.testing.v1.AppTest` (offline gateway, missing token, empty window, router change request body, promote confirmation and blocked promotion, rollback, window reset, the models and audit tables, playground validation and the multi-id routing table). `ruff check` and `ruff format --check` pass.
 

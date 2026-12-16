@@ -1,0 +1,78 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on
+# 6380) and Event Hubs through its Kafka endpoint (9093).
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
+namespace: model-serving
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: model-serving-canary-shadow
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/model-serving-canary-shadow
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: model-serving-canary-shadow-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/model-serving-canary-shadow-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: model-serving-config
+    behavior: merge
+    literals:
+      # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
+      # connection string (from the secret). Each topic is an event hub: create
+      # model-serving.predictions (6 partitions), model-serving.predictions.dlq and
+      # model-serving.releases (1 each) with Terraform's kafka_topics, so the log consumer
+      # does not create topics here. Event Hubs manages replication itself.
+      - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - "KAFKA_CREATE_TOPICS=false"
+secretGenerator:
+  - name: model-serving-secrets
+    behavior: replace
+    options:
+      disableNameSuffixHash: true
+patches:
+  # The Secret model-serving-secrets comes from the ExternalSecret: drop the base's
+  # placeholder (generated without a hash suffix first, so the Deployments and the Job
+  # reference the plain name that External Secrets Operator writes).
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: model-serving-secrets
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: (model-gateway|log-consumer)
+  - path: service-account-patch.yaml
+    target:
+      kind: Job
+      name: model-serving-seed
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: model-serving
+  # Workload identity webhook: inject the federated token into the pods that run under
+  # the project's ServiceAccount.
+  - target:
+      kind: Deployment
+      name: (model-gateway|log-consumer)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"
+  - target:
+      kind: Job
+      name: model-serving-seed
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

@@ -49,7 +49,10 @@ if (settings.database.url) {
     console.error("DATABASE_URL is set: pass --reset to empty the application's tables in that database before the demo.");
     process.exit(2);
   }
-  store = await PostgresStore.open({ databaseUrl: settings.database.url });
+  store = await PostgresStore.open({
+    databaseUrl: settings.database.url,
+    ...(settings.database.caCert ? { caCert: settings.database.caCert } : {}),
+  });
   await store.truncateAll();
 } else {
   store = SqliteStore.open(settings.dbPath);

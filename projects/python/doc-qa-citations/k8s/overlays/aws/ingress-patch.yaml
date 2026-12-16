@@ -1,0 +1,39 @@
+# AWS Load Balancer Controller: replaces the base Ingress (NGINX annotations) with an internet-facing
+# ALB with TLS from ACM, routing to the pod IPs. Two hosts on one ALB: the web UI on the main host
+# (its nginx also serves the API under /api/, so the browser needs no CORS) and the API itself
+# (X-API-Key) on a host of its own for programmatic clients. The certificate must cover both hosts.
+# The 120 s idle timeout matches the UI's proxy timeout for large synchronous uploads and answers.
+- op: replace
+  path: /metadata/annotations
+  value:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=120
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: alb
+    rules:
+      - host: REPLACE_WITH_API_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: docqa-api
+                  port:
+                    name: http
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: docqa-ui
+                  port:
+                    name: http

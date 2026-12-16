@@ -8,6 +8,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.boot.SpringApplication;
@@ -25,11 +26,14 @@ import org.springframework.util.StringUtils;
  *
  * <ul>
  *   <li>{@link Activation} runs before config files are read. It translates {@code DATABASE_URL}
- *       ({@code postgresql://user:pass@host:5432/db}), {@code REDIS_URL} ({@code redis://host:6379/N})
- *       and {@code KAFKA_BOOTSTRAP_SERVERS} into {@code gateway.derived.*} properties that the
- *       profile files reference, and switches on the {@code postgres}, {@code redis} and
- *       {@code kafka} profiles for the variables that are set (unless
- *       {@code gateway.stores.auto-activate=false}).</li>
+ *       ({@code postgresql://user:pass@host:5432/db?sslmode=require}), {@code REDIS_URL}
+ *       ({@code redis://host:6379/N} or {@code rediss://} with an optional {@code REDIS_CA_CERT}) and
+ *       {@code KAFKA_BOOTSTRAP_SERVERS} into {@code gateway.derived.*} properties that the profile files
+ *       reference, turns the {@code KAFKA_SECURITY_PROTOCOL} / {@code KAFKA_SASL_*} variables into
+ *       {@code spring.kafka.properties.*} (see {@link KafkaSecurity}), and switches on the {@code postgres},
+ *       {@code redis} and {@code kafka} profiles for the variables that are set (unless
+ *       {@code gateway.stores.auto-activate=false}). Invalid values stop the startup with a message that
+ *       names the variable.</li>
  *   <li>{@link Exclusions} runs after config files are read. It excludes the Spring Boot
  *       auto-configuration of every store whose profile is off, so the offline default creates
  *       no DataSource, Flyway, Redis or Kafka client.</li>
@@ -79,6 +83,7 @@ public final class StoreProfiles {
             String redisUrl = environment.getProperty("REDIS_URL");
             if (StringUtils.hasText(redisUrl)) {
                 derived.putAll(redisProperties(redisUrl));
+                derived.putAll(RedisTls.caProperties(redisUrl, environment.getProperty("REDIS_CA_CERT")));
                 profiles.add(REDIS);
             }
             String kafka = environment.getProperty("KAFKA_BOOTSTRAP_SERVERS");
@@ -86,6 +91,9 @@ public final class StoreProfiles {
                 derived.put("gateway.derived.kafka.bootstrap-servers", kafka.strip());
                 profiles.add(KAFKA);
             }
+            // Validated whether or not Kafka is on, so a broken setting fails at startup with a clear message.
+            derived.putAll(KafkaSecurity.fromEnvironment(environment::getProperty).springProperties());
+            validateKafkaTopicSettings(environment);
             if (!derived.isEmpty()) {
                 environment.getPropertySources().addLast(new MapPropertySource("gatewayStoreUrls", derived));
             }
@@ -93,6 +101,31 @@ public final class StoreProfiles {
                 Set<String> active = new LinkedHashSet<>(Arrays.asList(environment.getActiveProfiles()));
                 profiles.stream().filter(p -> !active.contains(p)).forEach(environment::addActiveProfile);
             }
+        }
+    }
+
+    /**
+     * {@code KAFKA_REPLICATION_FACTOR} (default 1) and {@code KAFKA_CREATE_TOPICS} (default true) are read by
+     * application-kafka.yml; checked here so a typo fails at startup with the variable's name.
+     */
+    static void validateKafkaTopicSettings(ConfigurableEnvironment environment) {
+        String replication = environment.getProperty("KAFKA_REPLICATION_FACTOR");
+        if (StringUtils.hasText(replication)) {
+            int value;
+            try {
+                value = Integer.parseInt(replication.strip());
+            } catch (NumberFormatException e) {
+                value = 0;
+            }
+            if (value < 1 || value > Short.MAX_VALUE) {
+                throw new IllegalArgumentException("KAFKA_REPLICATION_FACTOR must be a positive whole number, got '"
+                        + replication + "'");
+            }
+        }
+        String create = environment.getProperty("KAFKA_CREATE_TOPICS");
+        if (StringUtils.hasText(create)
+                && !Set.of("true", "false").contains(create.strip().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("KAFKA_CREATE_TOPICS must be true or false, got '" + create + "'");
         }
     }
 
@@ -124,12 +157,28 @@ public final class StoreProfiles {
         }
     }
 
-    /** {@code postgresql://user:pass@host:5432/db?sslmode=require} to JDBC url, user and password. */
+    /** The libpq sslmode values, which pgJDBC accepts with the same meaning. */
+    static final List<String> SSL_MODES = List.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
+
+    /**
+     * {@code postgresql://user:pass@host:5432/db?sslmode=require} (the form Terraform writes into the runtime
+     * secret) to JDBC url, user and password. The query string, {@code sslmode} included, is kept: pgJDBC encrypts
+     * with {@code require} without checking the server certificate, and checks it against {@code sslrootcert}
+     * with {@code verify-ca} or {@code verify-full}. Without {@code sslmode} pgJDBC uses {@code prefer}.
+     */
     public static Map<String, Object> databaseProperties(String url) {
         URI uri = URI.create(url.strip());
         String scheme = uri.getScheme();
         if (!"postgresql".equals(scheme) && !"postgres".equals(scheme)) {
             throw new IllegalArgumentException("DATABASE_URL must start with postgresql://");
+        }
+        if (uri.getHost() == null) {
+            throw new IllegalArgumentException("DATABASE_URL has no host");
+        }
+        String sslMode = queryParameter(uri, "sslmode");
+        if (sslMode != null && !SSL_MODES.contains(sslMode)) {
+            throw new IllegalArgumentException("DATABASE_URL sslmode must be one of " + String.join(", ", SSL_MODES)
+                    + ", got '" + sslMode + "'");
         }
         int port = uri.getPort() > 0 ? uri.getPort() : 5432;
         StringBuilder jdbc = new StringBuilder("jdbc:postgresql://").append(uri.getHost()).append(':').append(port)
@@ -169,6 +218,21 @@ public final class StoreProfiles {
             props.put("gateway.derived.redis.username", userInfo[0]);
         }
         return props;
+    }
+
+    private static String queryParameter(URI uri, String name) {
+        String query = uri.getRawQuery();
+        if (query == null) {
+            return null;
+        }
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = decode(eq >= 0 ? pair.substring(0, eq) : pair);
+            if (key.equals(name)) {
+                return eq >= 0 ? decode(pair.substring(eq + 1)) : "";
+            }
+        }
+        return null;
     }
 
     private static String[] userInfo(URI uri) {

@@ -1,5 +1,5 @@
 """Command line interface: python -m docqa
-ingest|docs|search|ask|eval|migrate|worker|analytics|analytics-report."""
+ingest|docs|search|ask|eval|migrate|topics|worker|analytics|analytics-report."""
 
 from __future__ import annotations
 
@@ -152,6 +152,30 @@ def _kafka_settings(settings: Settings) -> Settings | None:
     return settings
 
 
+def _cmd_topics(_: DocQA | None, args: argparse.Namespace) -> int:
+    """Create the four topics (KAFKA_CREATE_TOPICS=true, the default) with
+    KAFKA_REPLICATION_FACTOR replicas, or only check that they exist (false: the topics are
+    managed elsewhere, as Terraform does on Event Hubs)."""
+    from .events.kafka import ensure_topics, missing_topics, topic_specs
+
+    settings = _kafka_settings(_settings_from(args))
+    if settings is None:
+        return 2
+    specs = topic_specs(settings)
+    if not settings.kafka_create_topics:
+        missing = missing_topics(settings, specs, timeout_s=args.timeout)
+        for spec in specs:
+            state = "missing" if spec.name in missing else "exists"
+            print(f"{state:<8} {spec.name} (not managed here)")
+        return 1 if missing else 0
+    created = ensure_topics(settings, specs, timeout_s=args.timeout)
+    for spec in specs:
+        state = "created" if spec.name in created else "exists"
+        print(f"{state:<8} {spec.name} ({spec.partitions} partitions, "
+              f"replication factor {settings.kafka_replication_factor})")
+    return 0
+
+
 def _cmd_worker(qa: DocQA, args: argparse.Namespace) -> int:
     from .events.kafka import make_consumer, make_producer
     from .events.worker import IngestWorker, WorkerStopped
@@ -243,6 +267,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("migrate", help="apply pending SQL migrations to DATABASE_URL")
     p.set_defaults(func=_cmd_migrate, needs_qa=False)
 
+    p = sub.add_parser("topics", help="create the Kafka topics (or, with "
+                                      "KAFKA_CREATE_TOPICS=false, check that they exist)")
+    p.add_argument("--timeout", type=float, default=30.0, help="seconds per admin call")
+    p.set_defaults(func=_cmd_topics, needs_qa=False)
+
     p = sub.add_parser("worker", help="Kafka mode: consume document.uploaded and ingest")
     p.add_argument("--max-messages", type=int, default=None, help="exit after N records")
     p.add_argument("--idle-timeout", type=float, default=None,
@@ -273,6 +302,11 @@ def _settings_from(args: argparse.Namespace) -> Settings:
 
 def main(argv: list[str] | None = None, qa: DocQA | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:  # bad connection settings (KAFKA_*, REDIS_*) stop here with the variable's name
+        _settings_from(args)
+    except ValueError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
     if args.command in ("worker", "analytics"):
         logging.basicConfig(level=logging.INFO,
                             format="%(asctime)s %(levelname)s %(name)s %(message)s")

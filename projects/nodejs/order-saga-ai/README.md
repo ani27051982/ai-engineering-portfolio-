@@ -61,7 +61,7 @@ The four waiting states from `RESERVING_INVENTORY` to `RESOLVING_ISSUE` also lea
 
 ## Design decisions
 
-* **Postgres is the system of record; SQLite keeps the project runnable offline.** Every read and write goes through repository interfaces (`src/store/types.ts`) with two implementations: `PostgresStore` (node-postgres pool, parameterized SQL, per-service schemas) and `SqliteStore` (`node:sqlite`, one connection serialized by an async lock). `DATABASE_URL` picks Postgres; without it nothing changes from the offline behaviour, and the unit tests, `npm run demo` and `npm start` need no server. The 82 offline tests run on SQLite; the Postgres integration tests run the same seven saga scenarios to the same final states on Postgres.
+* **Postgres is the system of record; SQLite keeps the project runnable offline.** Every read and write goes through repository interfaces (`src/store/types.ts`) with two implementations: `PostgresStore` (node-postgres pool, parameterized SQL, per-service schemas) and `SqliteStore` (`node:sqlite`, one connection serialized by an async lock). `DATABASE_URL` picks Postgres; without it nothing changes from the offline behaviour, and the unit tests, `npm run demo` and `npm start` need no server. The 94 offline tests run on SQLite; the Postgres integration tests run the same seven saga scenarios to the same final states on Postgres.
 * **Outbox in the same transaction, broker treated as external.** A service handler writes its state change, its outgoing messages and the `processed_messages` row for the incoming message in one database transaction, so either all of it happens or none of it does. The relay publishes first and marks the outbox row second; a crash in between publishes the same message id again, which is the classic at-least-once outbox, and consumers absorb it.
 * **Concurrency is decided by the database, not by the process count.** On Postgres the saga row is read `FOR UPDATE` for each message, stock rows are locked in SKU order before a reservation (so two reservations on the same SKUs cannot deadlock), and a `CHECK (reserved <= on_hand)` constraint is the last guard against overselling; a test runs 8 concurrent reservations against 3 units and gets exactly 3. The outbox relay and the database queue claim rows with `FOR UPDATE SKIP LOCKED`, so API and worker replicas can be scaled without coordination.
 * **Kafka is the transport, not a side channel.** With `MESSAGE_TRANSPORT=kafka` every command and reply of the saga travels over Kafka; there is no other path between the services. The database queue (`MESSAGE_TRANSPORT=queue`, the default; on SQLite or Postgres) stays as the offline transport. Both run the same `Consumer` class, outbox and saga; only receiving, acknowledging and retrying differ. Details in [Kafka design](#kafka-design).
@@ -270,7 +270,7 @@ Requires Node.js 22 or later (`node:sqlite` is built in; Node prints an experime
 
 ```bash
 npm ci
-npm test              # 82 tests offline; 16 more need Postgres, Redis or Kafka and are skipped
+npm test              # 94 tests offline; 17 more need Postgres, Redis or Kafka and are skipped
 npm run demo          # 8 synthetic orders on SQLite and the database queue, prints each order's timeline
 npm run demo -- --kafka-memory   # the same demo on the Kafka transport with the in-memory fake client
 npm run build && npm start     # HTTP API on http://localhost:3000, data in data/orders.db
@@ -579,7 +579,7 @@ There are no screenshots: no browser was available to take them here.
 
 ## Run on Docker and Kubernetes
 
-**None of this was run here: the environment has no Docker daemon and no Kubernetes cluster.** The image, the Compose file and the manifests were written to match what did run locally (the same processes, environment variables, migrations and probes), and every YAML file was parsed with PyYAML, but no image was built and nothing was deployed.
+**None of this was run here: the environment has no Docker daemon and no Kubernetes cluster.** The image, the Compose file and the manifests were written to match what did run locally (the same processes, environment variables, migrations and probes), every YAML file was parsed with PyYAML, and the base and every overlay (local, aws, azure, gcp) render with `kubectl kustomize`, but no image was built and nothing was deployed.
 
 ### Docker Compose
 
@@ -630,7 +630,47 @@ curl -s localhost:3000/health
 kubectl -n order-saga port-forward svc/order-saga-ui 8080:80   # the web UI on http://localhost:8080
 ```
 
-In production Postgres, Redis and Kafka are managed services (backups, failover, a multi-broker Kafka with replication factor 3, as the base ConfigMap assumes); only the Secret and `KAFKA_BOOTSTRAP_SERVERS` change, and the local overlay's StatefulSets are not used.
+In production Postgres, Redis and Kafka are managed services (backups, failover, a multi-broker Kafka with replication factor 3, as the base ConfigMap assumes); the Secret, `KAFKA_BOOTSTRAP_SERVERS` and the TLS and SASL settings change, and the local overlay's StatefulSets are not used (see [Run on AWS, Azure or Google Cloud](#run-on-aws-azure-or-google-cloud)).
+
+### Managed services: Kafka, Redis and PostgreSQL over TLS
+
+Locally everything is plaintext (`PLAINTEXT` Kafka, `redis://`, a `DATABASE_URL` without `sslmode`), and those stay the defaults. Managed services need these settings, which the Terraform runtime secret provides:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL` |
+| `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` with the user and password; required with a `SASL_*` protocol |
+| `KAFKA_SSL_CA_LOCATION` | unset | CA bundle for the broker certificate (PEM text or a file path); without it the system CAs are used |
+| `KAFKA_CREATE_TOPICS`, `KAFKA_PARTITIONS`, `KAFKA_REPLICATION_FACTOR` | `true`, `3`, `1` | the API and the worker create the 11 topics that are missing, through the same TLS and SASL connection |
+| `REDIS_URL` | unset | `rediss://` turns on TLS with certificate verification (ElastiCache, Azure Cache for Redis on 6380, Memorystore on 6378) |
+| `REDIS_CA_CERT` | unset | CA for `rediss://` (PEM text or a file path), for Memorystore's server CA |
+| `DATABASE_URL` | unset | `?sslmode=require` (the Terraform URL) connects over TLS; `disable`, `prefer`, `require`, `verify-ca` and `verify-full` mean what they mean in libpq |
+| `DATABASE_CA_CERT` | unset | CA for `verify-ca` and `verify-full` (PEM text or a file path) |
+
+The producer, every consumer and the admin client get the same TLS and SASL settings, and the pool and the migrations runner the same Postgres TLS options. A setting that cannot work stops startup with the variable named and never the password: an unknown protocol or mechanism (`OAUTHBEARER` and `AWS_MSK_IAM` are refused, kafkajs ships no signer for them), a `SASL_*` protocol without a mechanism, user or password, a CA with a plaintext protocol, an unreadable CA file, a `REDIS_URL` that is not `redis://` or `rediss://`, or an unknown `sslmode`. `node dist/src/migrate.js` runs the migrations with only `DATABASE_URL` and `DATABASE_CA_CERT` (exit 2 when `DATABASE_URL` is unset, 1 on an error); the cloud overlays use it in the init containers. `tests/cloud.test.ts` (12) covers the mapping into the kafkajs, ioredis and pg configs and the validation. Here the integration tests also ran against a TLS stack started for the purpose with a self-signed CA (Postgres 16 with `ssl=on` and `sslmode=verify-full`, Redis with TLS, and Kafka 3.9 with a SASL_SSL listener using PLAIN): `Tests 17 passed (17)`, and the built server answered `/health` against that stack with the Kafka transport, Postgres and Redis all ok.
+
+### Run on AWS, Azure or Google Cloud
+
+```text
+k8s/overlays/aws    EKS: IRSA, ALB ingress, ExternalSecret from AWS Secrets Manager, ECR images,
+                    RDS (sslmode=require), ElastiCache rediss://, MSK SASL/SCRAM-SHA-512 on 9096
+k8s/overlays/azure  AKS: workload identity (client-id annotation, pod label), web app routing
+                    ingress, ExternalSecret from Key Vault, ACR images, Flexible Server
+                    (sslmode=require), Azure Cache for Redis rediss://...:6380,
+                    Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN and $ConnectionString
+k8s/overlays/gcp    GKE: Workload Identity (iam.gke.io/gcp-service-account), gce ingress with a
+                    ManagedCertificate and a BackendConfig, ExternalSecret from Secret Manager,
+                    Artifact Registry images, Cloud SQL (sslmode=require), Memorystore with
+                    REDIS_CA_CERT, Managed Kafka bootstrap...managedkafka...cloud.goog:9092 with SASL/PLAIN
+```
+
+The overlays expect the infrastructure from `infra/terraform/` and use its names: namespace `order-saga`, database `order_saga`, the images `order-saga-ai` and `order-saga-ai-ui`, and the runtime secret it writes to each cloud's secret store. The cloud identity trusts `system:serviceaccount:order-saga:order-saga-ai`, so each overlay adds a ServiceAccount named `order-saga-ai`, annotated with the workload identity, and runs the API and the worker under it. A SecretStore and an ExternalSecret sync the runtime secret (`DATABASE_URL`, `REDIS_URL`, `KAFKA_*`) and an operator-managed secret (optionally a model API key) into `order-saga-secrets`, the Secret the base already reads. The init containers run `node dist/src/migrate.js` instead of the node-pg-migrate CLI, so `sslmode=require` means TLS as in libpq. The ingress sends everything to the web UI, whose nginx proxies `/api/` to the API. Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`.
+
+- **AWS:** MSK with SASL/SCRAM on port 9096 (the Terraform default). MSK does not create topics on first use; the API and the worker create the 11 topics with replication factor 3. TLS-only (9094) is a config change; IAM auth (9098) is not supported by kafkajs.
+- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password; the replication factor is 1. The 11 topics are more than the Standard tier's 10 event hubs per namespace, so set `eventhubs_sku = "Premium"` in Terraform. The app creates them when the SAS rule may manage event hubs; otherwise create them with Terraform's `kafka_topics` and set `KAFKA_CREATE_TOPICS=false`.
+- **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which kafkajs does not implement (startup would stop with that message). The overlay overrides it in the API and the worker with SASL/PLAIN, the service account email and a service account key from the secret `order-saga-kafka-gcp`, which Managed Kafka accepts. Memorystore's CA arrives as `REDIS_CA_CERT`.
+
+Every overlay renders with `kubectl kustomize` (base 10 objects, local 19, aws 15, azure 15, gcp 17), and the workflow renders all five; none was applied to a real cluster, and no managed service was contacted.
 
 ## API
 
@@ -659,11 +699,12 @@ Payment tokens for the simulated processor: `tok_ok` (any unlisted token) author
 |----------|---------|---------|
 | `PROCESS_ROLE` | `all` | `api` (HTTP only), `worker` (relay and consumers, probe-only HTTP) or `all` |
 | `PORT`, `HOST` | `3000`, `0.0.0.0` | HTTP listener (the API, or the worker's probes) |
-| `DATABASE_URL` | unset | `postgresql://...`; when set, Postgres is the system of record, otherwise SQLite |
+| `DATABASE_URL` | unset | `postgresql://...`; when set, Postgres is the system of record, otherwise SQLite; `?sslmode=require` for TLS |
+| `DATABASE_CA_CERT`, `REDIS_CA_CERT` | unset | CA certificates for TLS (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
 | `PG_POOL_MAX` | `10` | connections in the Postgres pool per process |
 | `DB_MIGRATE` | `true` | run the migrations on start (with an advisory lock); `false` when a separate step runs them |
 | `DB_PATH` | `data/orders.db` | SQLite file when `DATABASE_URL` is unset (gitignored) |
-| `REDIS_URL` | unset | `redis://host:6379/N`; when unset nothing is cached and the database alone enforces idempotency |
+| `REDIS_URL` | unset | `redis://host:6379/N` (`rediss://` for TLS); when unset nothing is cached and the database alone enforces idempotency |
 | `REDIS_KEY_PREFIX` | `saga:` | prefix of every Redis key |
 | `IDEMPOTENCY_LOCK_SECONDS`, `IDEMPOTENCY_TTL_SECONDS` | `30`, `86400` | how long a reservation may stay pending; how long a completed key is replayed from Redis |
 | `ORDER_CACHE_TTL_SECONDS` | `30` | TTL of a cached order view |
@@ -685,6 +726,7 @@ Payment tokens for the simulated processor: `tok_ok` (any unlisted token) author
 | `BROKER_BACKOFF_BASE_MS`, `BROKER_BACKOFF_MAX_MS` | `100`, `5000` | retry backoff (both transports; on Kafka it sets `x-retry-at`) |
 | `KAFKA_BOOTSTRAP_SERVERS` | unset | comma-separated `host:port` list; required when `MESSAGE_TRANSPORT=kafka` |
 | `KAFKA_CLIENT_ID` | `order-saga-ai` | client id sent to the broker |
+| `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset, unset | TLS and SASL (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
 | `KAFKA_TOPIC_PREFIX` | empty | prefix for every topic name |
 | `KAFKA_GROUP_PREFIX` | `order-saga` | consumer groups are `<prefix>.<consumer>`, `<prefix>.<consumer>.retry` and `<prefix>.dead-letter-recorder` |
 | `KAFKA_DEAD_LETTER_TOPIC` | `dead-letters` | dead-letter topic |
@@ -701,7 +743,7 @@ npm test                  # offline: SQLite, the database queue and the in-memor
 npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when its variables are missing
 ```
 
-98 tests in 13 files (vitest). 82 run offline and need nothing; 16 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 9 passed | 4 skipped (13)` and `Tests 82 passed | 16 skipped (98)`. The web UI's 38 tests are described in [Web UI](#web-ui). Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
+111 tests in 14 files (vitest). 94 run offline and need nothing; 17 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 10 passed | 4 skipped (14)` and `Tests 94 passed | 17 skipped (111)`. The web UI's 38 tests are described in [Web UI](#web-ui). Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
 
 * `broker.test.ts` (7): delivery and ack, redelivery after the visibility timeout, backoff bounds with jitter, retry scheduling, dead-lettering with the hook in the same transaction, replay, duplicate injection.
 * `reliability.test.ts` (7): a handler that fails mid-transaction leaves neither the state change nor the event; events survive a crash before the relay runs; a crash between publish and mark republishes and the effect still happens once; every message delivered twice still reserves, charges and ships once; a consumer crash recovers after the lease; five orders reach the same final states under 30 percent duplicates and transient failures; a step that keeps failing is dead-lettered and compensated in reverse.
@@ -711,6 +753,7 @@ npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when
 * `tracing.test.ts` (2): traceparent round trip and rejection of malformed headers; one order's HTTP, relay, consumer, agent and LLM spans form one trace with the expected parent links (in-memory exporter).
 * `api.test.ts` (12): idempotent create and replay, 409, 400s, order view with the agent decision, review queue endpoints, dead-letter endpoints, health with `database` and `redis`; the worker's probe-only server and `PROCESS_ROLE` parsing; the read-only listings for the UI: orders newest first with a status filter, 400 for a bad status or limit, agent decisions with their outcome filter (an agent escalation is `accepted` by the guardrails, a low-confidence proposal is `escalated` with reason `low_confidence`), and the catalog's stock after an order (all through `fastify.inject`).
 * `adapters.test.ts` (5): OpenAI and Anthropic request shape and response parsing with a stubbed `fetch`, HTTP errors and refusals, provider selection, settings from the environment.
+* `cloud.test.ts` (12): Kafka security defaults, MSK SCRAM, Event Hubs PLAIN, SSL-only and a CA mapped to kafkajs options, every validation error without the password in it, a SASL_SSL kafkajs client built without connecting; `rediss://` with and without a CA; `sslmode` mapped to the pg `ssl` option for the pool, the settings and the migration entrypoint's exit codes; PEM text or a file path for each CA.
 * `kafka.test.ts` (19), all on the in-memory fake client or a fake kafkajs object:
   * fake client (3): same key goes to one partition in order; offsets are committed only on request and uncommitted records are redelivered to the next group member; partitions are split between members and handed over when one leaves.
   * codec and schemas (3): message to record (key, value, headers) and back; poison detection (missing headers, bad JSON, unknown type, unknown version, invalid payload); the committed `schemas/` files equal what the code generates.
@@ -721,7 +764,7 @@ npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when
 
 Integration tests (each file isolated: Postgres tables are truncated with `TRUNCATE ... RESTART IDENTITY` before each test, Redis keys go under a per-run prefix `saga:it-<run>:` and are deleted with `SCAN` and `DEL` afterwards, Kafka topics and consumer groups carry a per-run prefix `it-order-saga-<run>-` and are deleted afterwards; the files run one at a time with `--no-file-parallelism`):
 
-* `postgres.integration.test.ts` (7, needs `DATABASE_URL`): the migration is recorded once in `pgmigrations` and a second run applies nothing, with the expected tables per schema; seven orders reach the same final states as on SQLite and leave consistent rows (all outbox rows published, decisions, released stock, shipments, saga log, no oversold stock); four concurrent requests with one `Idempotency-Key` create one order and three replays; three outbox relays side by side publish 24 rows exactly once with `FOR UPDATE SKIP LOCKED`; 8 concurrent reservations against 3 units reserve exactly 3; duplicates and transient failures still give one authorization and one shipment per order; the orders and decisions listings read back newest first from Postgres.
+* `postgres.integration.test.ts` (8, needs `DATABASE_URL`): `sslmode=disable` connects in plaintext and `sslmode=require` over TLS (or is refused by a server without TLS); the migration is recorded once in `pgmigrations` and a second run applies nothing, with the expected tables per schema; seven orders reach the same final states as on SQLite and leave consistent rows (all outbox rows published, decisions, released stock, shipments, saga log, no oversold stock); four concurrent requests with one `Idempotency-Key` create one order and three replays; three outbox relays side by side publish 24 rows exactly once with `FOR UPDATE SKIP LOCKED`; 8 concurrent reservations against 3 units reserve exactly 3; duplicates and transient failures still give one authorization and one shipment per order; the orders and decisions listings read back newest first from Postgres.
 * `redis.integration.test.ts` (5, needs `REDIS_URL`; the database is SQLite in memory): the key is reserved with `SET NX EX`, stored as done with a 24-hour TTL, replayed, and a different body is a 409; a held key gives 409 and a burst of six concurrent requests creates one order; `GET /orders/:id` is a miss then a hit, and after the saga changes the order the version moves and the new state is served; a decision is cached by issue id, a redelivered issue is answered from Redis, and after the Redis key is deleted the decision comes from Postgres, which refills Redis, with no second model call; with Redis on a closed port, orders are created, replayed, completed and read, and `/health` reports `"redis":"down"`.
 * `kafka.integration.test.ts` (3, needs `KAFKA_BOOTSTRAP_SERVERS`): several orders to their final states with keys, partitions and headers read back from `saga.replies`; a failing command and a poison record dead-lettered and both orders compensated; redelivery after a restart without commit, applied once.
 * `e2e.integration.test.ts` (1, needs all three): five orders over HTTP on Postgres, Redis and Kafka (two complete; a declined payment the agent retries and then cancels; a carrier outage that is dead-lettered and compensated by voiding the payment and releasing stock; an invalid postal code the agent puts on hold), a retried request answered from Redis, then checks in Postgres: order statuses and saga states, `VoidPayment` then `ReleaseInventory` in the saga log, the authorization `voided`, no reservations or shipments for the cancelled orders, one dead letter, three agent decisions each cached in Redis, every outbox row published, no queue rows, consumer lag 0 and `/health` on all three stores.
@@ -733,13 +776,13 @@ DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/order_saga \
 REDIS_URL=redis://localhost:6379/7 \
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration
 #  Test Files  4 passed (4)
-#       Tests  16 passed (16)
-#    Duration  35.47s
+#       Tests  17 passed (17)
+#    Duration  33.97s
 
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka     # 3 passed, 38.41s
 ```
 
-Most of that time is the Kafka file, whose tests each start 11 consumer groups on the broker; in an earlier run (before the listing test was added), run alone, the Postgres file took 2.42 s, the Redis file 1.29 s and the end-to-end file 9.41 s. With `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (nothing listening) an earlier local run of the Kafka file failed in about 10 seconds with a kafkajs connection error instead of hanging.
+The broker tests also take `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*` and `KAFKA_SSL_CA_LOCATION`, and the store tests `DATABASE_CA_CERT` and `REDIS_CA_CERT`, so they run unchanged against TLS endpoints (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)). Most of that time is the Kafka file, whose tests each start 11 consumer groups on the broker; in an earlier run (before the listing test was added), run alone, the Postgres file took 2.42 s, the Redis file 1.29 s and the end-to-end file 9.41 s. With `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (nothing listening) an earlier local run of the Kafka file failed in about 10 seconds with a kafkajs connection error instead of hanging.
 
 `npm run build` type-checks and compiles `src` and `scripts`; `npm run typecheck` also covers the tests. `npm run schemas` regenerates `schemas/` from the zod schemas.
 
@@ -748,9 +791,10 @@ Most of that time is the Kafka file, whose tests each start 11 consumer groups o
 ```
 src/
   main.ts              entry point: PROCESS_ROLE api, worker or all; graceful shutdown
+  migrate.ts           migrations only, from DATABASE_URL (used by the cloud overlays' init containers)
   server.ts            Fastify routes, request span hooks, /health and /live, the worker's probe server
   system.ts            opens the store and cache, wires services, transport, relay and consumers; tick, drain, start, stats
-  config.ts            settings from environment variables (role, database, Redis, transport, Kafka, agent)
+  config.ts            settings from environment variables (role, database, Redis, transport, Kafka, agent), TLS and SASL
   cache.ts             Redis: idempotency reservations, versioned order views, decision cache; no-op cache without Redis
   db.ts                clocks and JSON helpers
   tracing.ts           tracer provider, traceparent inject and extract, span helpers
@@ -790,6 +834,7 @@ Dockerfile             multi-stage image, non-root, HEALTHCHECK
 docker-compose.yml     Postgres, Redis, Kafka (KRaft), topic creation, migrations, API, workers, demo profile
 k8s/base/              Deployments for api, worker and ui, Services, HPA, PDBs, ConfigMap
 k8s/overlays/local/    kind overlay: local images, Secret generator, Postgres, Redis and Kafka StatefulSets
+k8s/overlays/aws/, azure/, gcp/  EKS, AKS and GKE: workload identity, ExternalSecret, ingress, managed services
 examples/              request bodies used in this README
 frontend/              Order Operations web UI (React, Vite, TanStack Query, Tailwind)
   src/api/             typed client for the routes above, response types

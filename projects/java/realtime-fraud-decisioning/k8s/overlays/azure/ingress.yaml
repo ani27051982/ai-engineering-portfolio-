@@ -1,0 +1,34 @@
+# AKS application routing add-on (managed NGINX). /v1 goes to the fraud API; everything else goes to
+# the Fraud Operations web UI, whose nginx proxies /api/ to the API itself. The service has no
+# authentication of its own, so NGINX only admits the CIDRs in whitelist-source-range (your office or
+# VPN ranges); put your own access control in front before widening it.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fraud-decisioning
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: fraud-decisioning-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: fraud-api
+                port:
+                  name: http
+          # everything else is the Fraud Operations web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fraud-ui
+                port:
+                  name: http

@@ -1,0 +1,22 @@
+# The read API (`evalh serve`) on its own host. Every endpoint but /livez and /health needs the
+# X-API-Token header when EVALH_API_TOKEN is set (from the operator-managed secret).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: evalh-api
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_API_HOSTNAME]
+      secretName: evalh-api-tls
+  rules:
+    - host: REPLACE_WITH_API_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: evalh-api
+                port:
+                  name: http

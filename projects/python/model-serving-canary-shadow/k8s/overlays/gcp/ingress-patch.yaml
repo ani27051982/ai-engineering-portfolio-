@@ -1,0 +1,46 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate,
+# replacing the base Ingress (UI only, NGINX annotations). The gateway's public paths
+# (/predict and its health checks) go to the gateway (health check /health through its
+# BackendConfig); everything else goes to the Release Control UI (cookie affinity and a
+# long timeout for its WebSocket sessions). The admin API and /metrics stay inside.
+- op: replace
+  path: /metadata/annotations
+  value:
+    networking.gke.io/managed-certificates: model-serving
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: gce
+    rules:
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /predict
+              pathType: Exact
+              backend:
+                service:
+                  name: model-gateway
+                  port:
+                    name: http
+            - path: /health
+              pathType: Exact
+              backend:
+                service:
+                  name: model-gateway
+                  port:
+                    name: http
+            - path: /livez
+              pathType: Exact
+              backend:
+                service:
+                  name: model-gateway
+                  port:
+                    name: http
+            # everything else is the Release Control web UI
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: release-ui
+                  port:
+                    name: http

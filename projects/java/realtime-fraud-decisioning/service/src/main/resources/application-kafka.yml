@@ -1,5 +1,8 @@
 # Kafka: outbox relay to fraud.decisions, the fraud-review-notifier consumer group, and the review resolutions
-# consumer. Switched on by KAFKA_BOOTSTRAP_SERVERS.
+# consumer. Switched on by KAFKA_BOOTSTRAP_SERVERS. Security for a managed broker (KAFKA_SECURITY_PROTOCOL,
+# KAFKA_SASL_MECHANISM, KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD, KAFKA_SSL_CA_LOCATION) is applied to every
+# producer, consumer and admin client as spring.kafka.properties.* by PlatformEnvironmentPostProcessor (see
+# KafkaSecurity); PLAINTEXT when they are unset.
 spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -32,6 +35,8 @@ spring:
       fail-fast: false
       operation-timeout: 5s
       close-timeout: 2s
+      # KAFKA_CREATE_TOPICS=false: the topics come from an admin, a Job or Terraform (Event Hubs).
+      auto-create: ${KAFKA_CREATE_TOPICS:true}
 
 fraud:
   kafka:
@@ -39,7 +44,8 @@ fraud:
       decisions: fraud.decisions
       resolutions: fraud.review-resolutions
     partitions: 3
-    replication-factor: 1
+    # 3 on a managed cluster (the cloud overlays set it); 1 for the single local broker.
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
     relay:
       enabled: true
       batch-size: 200

@@ -14,6 +14,15 @@ import { SqliteStore } from "../src/store/sqlite.js";
 import type { Store } from "../src/store/types.js";
 import { OrderSystem } from "../src/system.js";
 
+/**
+ * The Kafka security settings from the environment (KAFKA_SECURITY_PROTOCOL, KAFKA_SASL_*,
+ * KAFKA_SSL_CA_LOCATION), so the broker tests also run against a SASL_SSL listener. Empty by default.
+ */
+export function kafkaSecurityEnv(): Record<string, string | undefined> {
+  const keys = ["KAFKA_SECURITY_PROTOCOL", "KAFKA_SASL_MECHANISM", "KAFKA_SASL_USERNAME", "KAFKA_SASL_PASSWORD", "KAFKA_SSL_CA_LOCATION"];
+  return Object.fromEntries(keys.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+}
+
 export const ADDRESS: Address = { name: "Robin Vale", street: "12 Alder Way", city: "Portland", postalCode: "97201", country: "US" };
 
 /** A system on the database queue with a manual clock; SQLite in memory unless a store is passed. */

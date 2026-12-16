@@ -22,6 +22,7 @@
     "db:migrate": "tsx src/db/cli.ts migrate",
     "db:seed-clients": "tsx src/db/cli.ts seed-clients",
     "clients": "tsx src/db/cli.ts",
+    "kafka:topics": "tsx src/kafka/cli.ts create-topics",
     "test": "vitest run",
     "test:kafka": "vitest run test/kafka.integration.test.ts",
     "test:integration": "vitest run test/postgres.integration.test.ts test/redis.integration.test.ts",

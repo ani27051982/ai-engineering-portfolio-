@@ -1,0 +1,85 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS) and Managed Service for
+# Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with sslmode=require.
+# To use the Cloud SQL Auth Proxy instead, enable the cloud-sql-proxy-*.yaml patches below and point
+# DATABASE_URL at 127.0.0.1:5432 with sslmode=disable (the proxy encrypts the connection).
+namespace: llm-eval-harness
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: llm-eval-harness
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/llm-eval-harness
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-eval-harness-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/llm-eval-harness-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  # The project's ServiceAccount (serviceaccount.yaml) replaces the base's "evalh".
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: evalh
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: evalh-(api|worker|results-sink)
+  - path: service-account-patch.yaml
+    target:
+      kind: Job
+      name: evalh-eval-demo
+  - path: topics-secret-patch.yaml
+    target:
+      kind: Job
+      name: evalh-eval-demo
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: evalh
+  # Managed Kafka with SASL/PLAIN in every container that talks to Kafka (the read API reads Postgres).
+  - path: kafka-sasl-plain-deployment.yaml
+    target:
+      kind: Deployment
+      name: evalh-(worker|results-sink)
+  - path: kafka-sasl-plain-job.yaml
+    target:
+      kind: Job
+      name: evalh-eval-demo
+  - target:
+      kind: Service
+      name: evalh-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "evalh-api"}'
+  - target:
+      kind: Service
+      name: evalh-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "evalh-ui"}'
+  # - path: cloud-sql-proxy-deployment.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: evalh-(api|results-sink)
+  # - path: cloud-sql-proxy-job.yaml
+  #   target:
+  #     kind: Job
+  #     name: evalh-eval-demo

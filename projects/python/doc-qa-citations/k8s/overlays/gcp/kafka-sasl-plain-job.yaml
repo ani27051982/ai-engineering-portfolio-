@@ -1,0 +1,13 @@
+# The same SASL/PLAIN settings for the topic Job.
+- op: add
+  path: /spec/template/spec/containers/0/env
+  value:
+    - name: KAFKA_SASL_MECHANISM
+      value: PLAIN
+    - name: KAFKA_SASL_USERNAME
+      value: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+    - name: KAFKA_SASL_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: docqa-kafka-sasl
+          key: KAFKA_SASL_PASSWORD

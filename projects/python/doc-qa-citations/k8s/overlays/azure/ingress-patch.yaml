@@ -1,0 +1,24 @@
+# AKS application routing add-on (managed NGINX). The base Ingress stays the web UI's (its nginx also
+# serves the API under /api/): it keeps the 21m body size and gets the add-on's class, the host, TLS
+# and a read timeout matching the UI's proxy. ingress.yaml adds the API's own host.
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1proxy-read-timeout
+  value: "120"
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: webapprouting.kubernetes.azure.com
+    tls:
+      - hosts: [REPLACE_WITH_HOSTNAME]
+        secretName: docqa-ui-tls
+    rules:
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: docqa-ui
+                  port:
+                    name: http

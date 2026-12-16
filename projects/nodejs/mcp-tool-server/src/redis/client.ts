@@ -5,12 +5,14 @@
  */
 import { createHash } from 'node:crypto';
 import { Redis } from 'ioredis';
-import type { RedisSettings } from './config.js';
+import { redisTls, type RedisSettings } from './config.js';
 
 export type { Redis } from 'ioredis';
 
 export function createRedis(settings: RedisSettings): Redis {
+  const tls = redisTls(settings.url, settings.caCert);
   const redis = new Redis(settings.url, {
+    ...(tls ? { tls } : {}),
     commandTimeout: settings.commandTimeoutMs,
     connectTimeout: 2_000,
     maxRetriesPerRequest: 1,

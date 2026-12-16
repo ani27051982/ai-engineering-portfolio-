@@ -333,6 +333,24 @@ A missing budget counter (new month, or Redis lost its data) is seeded with `SET
 
 When Redis is down or slow (command timeout 250 ms, connect timeout 500 ms), nothing fails: the rate limiter falls back to this replica's own token bucket (the limit becomes per replica but stays bounded), the budget check fails open and is counted (the spend still reaches the ledger), and the cache reads as a miss. The counters `rateLimiterFallbacks`, `budgetFailures` and `cacheErrors` in `/v1/admin/pipeline` show it. Readiness does not include Redis, so pods are not taken out of service for it. `RedisUnavailableTest` checks this against a closed port.
 
+### TLS and managed services
+
+The same variables work against the local containers and against RDS, Azure Database for PostgreSQL, Cloud SQL, ElastiCache, Azure Cache for Redis, Memorystore, MSK, Event Hubs and Google Cloud Managed Service for Apache Kafka. Unset, everything stays as it was: plain `redis://`, PLAINTEXT Kafka and no `sslmode`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `DATABASE_URL` | unset | `postgresql://user:pass@host:5432/db?sslmode=require` (the form Terraform writes) becomes `jdbc:postgresql://host:5432/db?sslmode=require` plus user and password; the query string is kept. pgJDBC encrypts with `require` without checking the certificate, checks it against `sslrootcert` with `verify-ca` or `verify-full`, and uses `prefer` when no `sslmode` is given. Any other `sslmode` value stops the startup. |
+| `REDIS_URL` | unset | `rediss://:token@host:6380/N` turns TLS on, verified against the JVM trust store (ElastiCache, Azure Cache for Redis). |
+| `REDIS_CA_CERT` | unset | PEM text or the path of a PEM file with a private CA (Memorystore's); loaded as the Spring Boot SSL bundle `gateway-redis` that the Redis connection uses. Rejected unless `REDIS_URL` is `rediss://`. |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL` |
+| `KAFKA_SASL_MECHANISM` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`; required with a SASL protocol. `OAUTHBEARER` (MSK IAM, the Google Cloud default) is rejected with a message, because this client ships no token provider. |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | Required with a SASL protocol; become `sasl.jaas.config` with `PlainLoginModule` or `ScramLoginModule`. Event Hubs: `$ConnectionString` and the namespace connection string. |
+| `KAFKA_SSL_CA_LOCATION` | unset | PEM file with the broker's CA (`ssl.truststore.type=PEM`); without it the JVM trust store is used, which holds the public CAs of the three managed services. |
+| `KAFKA_REPLICATION_FACTOR` | `1` | Replication factor when the gateway creates `gateway.usage` and its DLT (3 in the cloud overlays); `GATEWAY_KAFKA_REPLICATIONFACTOR` still overrides it. |
+| `KAFKA_CREATE_TOPICS` | `true` | `false` when the topics come from an admin or Terraform (Event Hubs) |
+
+`StoreProfiles` reads these before Spring starts and passes the Kafka settings as `spring.kafka.properties.*`, which Spring Boot hands to every producer, consumer and admin client (the lag reader's admin client copies them too). An invalid value stops the startup with a message that names the variable and never shows the password; the Kafka client itself logs `sasl.jaas.config = [hidden]`. `KafkaSecurityTest`, `RedisTlsTest` and `StoreProfilesTest` cover the mapping and the validation, build real Kafka producers, consumers and admin clients from the generated settings (PLAIN and both SCRAM variants with a PEM CA), and check that the Lettuce connection factory gets TLS and the CA bundle.
+
 ## Kafka design
 
 * **Topics.** `gateway.usage` (3 partitions, 7 days retention in compose) carries one event per API request. `gateway.usage.DLT` has the same partition count, so a dead letter keeps its original partition number. Both are created by the compose and kind setups, and by the gateway itself if missing.
@@ -358,7 +376,7 @@ When Redis is down or slow (command timeout 250 ms, connect timeout 500 ms), not
 
 ## Run on Docker and Kubernetes
 
-None of this was run here: there is no Docker daemon or kind cluster in the environment where this was built, so no image was built and nothing was deployed. The Dockerfiles, compose file and manifests are written to work; `docker compose config --quiet` passes, both kustomizations render with `kubectl kustomize`, and the layered jar extraction the Dockerfile uses was tried locally with `java -Djarmode=tools`.
+None of this was run here: there is no Docker daemon or kind cluster in the environment where this was built, so no image was built and nothing was deployed. The Dockerfiles, compose file and manifests are written to work; `docker compose config --quiet` passes, `k8s/base` and the four overlays (local, aws, azure, gcp) render with `kubectl kustomize`, and the layered jar extraction the Dockerfile uses was tried locally with `java -Djarmode=tools`.
 
 One image runs both processes. The API Deployment sets `GATEWAY_BILLING_CONSUMER_ENABLED=false`; the billing worker sets `GATEWAY_PUBLISHER_ENABLED=false` and runs only the consumer group.
 
@@ -387,6 +405,42 @@ kubectl -n llm-gateway port-forward svc/llm-gateway-console 4200:8080   # web UI
 
 `k8s/base` holds the application: Deployments `llm-gateway` (API) and `llm-gateway-billing` (worker), each with startup, readiness and liveness probes, CPU and memory requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, dropped capabilities and a PodDisruptionBudget; a Service and a HorizontalPodAutoscaler on CPU (2 to 6 replicas at 70 %) for the API; a ConfigMap for non-secret settings; the web UI as Deployment and Service `llm-gateway-console` (nginx as uid 101, `readOnlyRootFilesystem` with `emptyDir` volumes for `/tmp` and the rendered `/etc/nginx/conf.d`, `/healthz` readiness and liveness probes, requests and limits), which proxies `/api/` to the `llm-gateway` Service, so `/` and `/api` share one origin without an Ingress; and the gateway Deployments read the Secret `llm-gateway-secrets` by name, which base never defines. `k8s/overlays/local` adds the namespace, the image tags `multi-tenant-llm-gateway:local` and `multi-tenant-llm-gateway-console:local` with `imagePullPolicy: IfNotPresent`, a `secretGenerator` with local-only values, single-replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka, and a Job that creates the topics. In production Postgres, Redis and Kafka would be managed services, the Secret would come from a secret manager, and the gateway would connect to Postgres as a non-superuser role so row-level security applies.
 
+## Run on AWS, Azure or Google Cloud
+
+The overlays `k8s/overlays/aws`, `azure` and `gcp` run the same base on EKS, AKS or GKE against the managed services that `../../../infra/terraform/<cloud>` creates. Each is `overlays/local` without the Postgres, Redis and Kafka StatefulSets, the topic Job and the `secretGenerator`, plus:
+
+```text
+k8s/overlays/aws    EKS: namespace llm-gateway (Pod Security restricted), ServiceAccount
+                    multi-tenant-llm-gateway with eks.amazonaws.com/role-arn (IRSA), SecretStore for
+                    Secrets Manager, ExternalSecret into llm-gateway-secrets, ALB Ingress with an ACM
+                    certificate, ECR images; RDS (sslmode=require), ElastiCache rediss://, MSK SASL_SSL
+                    SCRAM-SHA-512 on 9096
+k8s/overlays/azure  AKS: the same ServiceAccount with azure.workload.identity/client-id and tenant-id, the
+                    azure.workload.identity/use pod label, SecretStore for Key Vault, web app routing
+                    Ingress, ACR images; Flexible Server (sslmode=require), Azure Cache for Redis
+                    rediss://...:6380, Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN
+k8s/overlays/gcp    GKE: the same ServiceAccount with iam.gke.io/gcp-service-account, SecretStore for
+                    Secret Manager, gce Ingress with a ManagedCertificate and BackendConfigs, Artifact
+                    Registry images; Cloud SQL by private IP (sslmode=require; Cloud SQL Auth Proxy
+                    sidecar patch included, commented out), Memorystore with REDIS_CA_CERT, Managed
+                    Kafka bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092
+```
+
+They follow the Terraform contract (`infra/README.md`): namespace `llm-gateway`, ServiceAccount `multi-tenant-llm-gateway` (the subject the workload identity trusts), and the runtime secret Terraform writes (`DATABASE_URL`, `REDIS_URL`, `REDIS_CA_CERT` on Google Cloud, `KAFKA_*`), which External Secrets Operator syncs into `llm-gateway-secrets`. The Deployments read that Secret after the ConfigMap, so its values win over the in-cluster hosts in the base ConfigMap. A second, operator-managed secret merged into the same Secret holds `GATEWAY_ADMIN_KEY`, `ALPHA_API_KEY`, `BETA_API_KEY` and optionally `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`; set the admin and tenant keys, since their defaults are the local demo keys. The API and billing Deployments run under the ServiceAccount; the console does not need it. The images are `<registry>/multi-tenant-llm-gateway` and `<registry>/multi-tenant-llm-gateway-ui` (the console), and every account-specific value is a placeholder such as `<account-id>` or `REPLACE_WITH_IMAGE_TAG`.
+
+The Ingress sends `/v1` to the API (every call needs an API key) and everything else to the console, whose nginx proxies `/api/` to the API itself. The load balancer checks `/actuator/health/readiness` on the API and `/healthz` on the console.
+
+- **AWS:** MSK with SASL/SCRAM over TLS on 9096 (the Terraform default), replication factor 3 across three brokers, and the gateway creates its two topics. TLS only (9094) is `KAFKA_SECURITY_PROTOCOL=SSL`; IAM (9098) needs a signer this client does not ship.
+- **Azure:** Event Hubs with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as password, both from the secret. `KAFKA_CREATE_TOPICS=false`: create `gateway.usage` and `gateway.usage.DLT` (3 partitions) as event hubs with Terraform's `kafka_topics`.
+- **Google Cloud:** the Terraform secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement. The overlay overrides it, as env entries on the API and billing containers, with SASL_SSL PLAIN: the service account email as user and its base64 encoded key from the secret `llm-gateway-kafka-sasl` as password, which Managed Kafka accepts.
+
+```bash
+kubectl kustomize k8s/overlays/aws > /dev/null    # azure, gcp likewise
+kubectl apply -k k8s/overlays/aws                 # after replacing the placeholders
+```
+
+Every overlay renders with `kubectl kustomize` (base 9 objects, local 18, aws 14, azure 14, gcp 18); none was applied to a real cluster, and the TLS and SASL paths were tested with unit tests, not against a managed service.
+
 ## API reference
 
 | Method | Path | Auth | Purpose |
@@ -411,9 +465,11 @@ Gateway settings live under `gateway` in `src/main/resources/application.yml`; t
 
 | Key or variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | unset | `postgresql://user:pass@host:5432/db`; switches on the `postgres` profile |
-| `REDIS_URL` | unset | `redis://host:6379/N` (or `rediss://`); switches on the `redis` profile |
+| `DATABASE_URL` | unset | `postgresql://user:pass@host:5432/db[?sslmode=...]`; switches on the `postgres` profile |
+| `REDIS_URL`, `REDIS_CA_CERT` | unset | `redis://host:6379/N` or `rediss://` (TLS) with an optional CA; switches on the `redis` profile |
 | `KAFKA_BOOTSTRAP_SERVERS` | unset | Broker list; switches on the `kafka` profile |
+| `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset | Kafka security; see TLS and managed services |
+| `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | `1`, `true` | Topic creation by the gateway |
 | `SPRING_PROFILES_ACTIVE` | none | Alternative to the URLs: `postgres`, `redis`, `kafka` with the usual `SPRING_DATASOURCE_*`, `SPRING_DATA_REDIS_*`, `SPRING_KAFKA_BOOTSTRAP_SERVERS` |
 | `gateway.stores.auto-activate` | `true` | Set `false` to stop the URLs from switching profiles on (the tests do this) |
 | `PORT` | `8080` | HTTP port |
@@ -436,7 +492,7 @@ Gateway settings live under `gateway` in `src/main/resources/application.yml`; t
 | `redis.key-prefix` | `gw:` | Prefix of every Redis key (env `REDIS_KEY_PREFIX`) |
 | `kafka.usage-topic` | `gateway.usage` | env `KAFKA_USAGE_TOPIC` |
 | `kafka.dead-letter-topic` | `gateway.usage.DLT` | env `KAFKA_USAGE_DLT` |
-| `kafka.partitions`, `kafka.replication-factor` | `3`, `1` | Used when the gateway creates the topics |
+| `kafka.partitions`, `kafka.replication-factor` | `3`, `1` | Used when the gateway creates the topics (`KAFKA_REPLICATION_FACTOR`) |
 | `kafka.publisher-enabled` | `true` | Publish usage events (env `GATEWAY_PUBLISHER_ENABLED`) |
 | `kafka.billing-consumer-enabled` | `true` | Run the billing consumer, needs Postgres (env `GATEWAY_BILLING_CONSUMER_ENABLED`) |
 | `kafka.billing-group` | `gateway-billing` | Consumer group id (env `KAFKA_BILLING_GROUP`) |
@@ -464,7 +520,7 @@ With no keys set those targets are reported as `SKIPPED` and the router falls th
 mvn -B verify
 ```
 
-88 offline tests (JUnit 5, Spring Boot Test with MockMvc, AssertJ) run with no database, Redis or broker, using the `test` profile in `src/test/resources/application-test.yml`. In a local run they all passed. They cover:
+103 offline tests (JUnit 5, Spring Boot Test with MockMvc, AssertJ) run with no database, Redis or broker, using the `test` profile in `src/test/resources/application-test.yml`. In a local run they all passed. They cover:
 
 * 401 for missing and unknown keys, 403 for disallowed model and tool, 400 for invalid bodies and unknown tools
 * 429 with `Retry-After` for the per-minute quota and for the monthly token budget
@@ -476,13 +532,14 @@ mvn -B verify
 * One usage event per request with the right tokens, cost and billable flag; pricing; the bounded dispatcher never blocking and counting drops
 * Kafka publisher mapping (topic, key, headers, JSON, schema rejection) with a `MockProducer`, and the consumer's handling of good, duplicate and five kinds of poison records with a fake recorder
 * Redis unreachable: rate limiter falls back, budget fails open, cache misses, no request fails
-* Mapping of `DATABASE_URL` and `REDIS_URL` to Spring properties
+* Mapping of `DATABASE_URL` and `REDIS_URL` to Spring properties, including the Terraform `DATABASE_URL` with `sslmode` as pgJDBC parses it
+* Kafka security: protocol, mechanism, JAAS line and PEM trust store from the `KAFKA_*` variables, their validation messages, the settings reaching Spring's producer, consumer and admin factories, and real Kafka clients built from them; `rediss://` with `REDIS_CA_CERT` as PEM text or file reaching the Lettuce connection factory
 * The console read endpoints: tenant profile, per-tenant document lists (and 403 for another tenant's), usage records newest first with cost and cache hits, rejected requests left out, breakdown grouping, and the bounded in-memory ledger behind them
 * Unit tests for the token bucket, calculator parser, tool call parser, vector store, text chunker and router
 
 ### Integration tests
 
-14 tests tagged `integration` start the real application (one or two instances on random ports) against real stores. Each is skipped unless its environment variables are set, and each run isolates itself: its own Postgres schema, its own Redis key prefix `gw:it:<random>:`, its own Kafka topics and consumer group, all deleted at the end.
+15 tests tagged `integration` start the real application (one or two instances on random ports) against real stores. Each is skipped unless its environment variables are set, and each run isolates itself: its own Postgres schema, its own Redis key prefix `gw:it:<random>:`, its own Kafka topics and consumer group, all deleted at the end.
 
 ```bash
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/llm_gateway \
@@ -493,11 +550,11 @@ mvn -B verify -Pintegration        # or: mvn -B verify -Dgroups=integration
 
 | Class | Needs | Tests | What it proves |
 |---|---|---|---|
-| `PostgresIntegrationTest` | `DATABASE_URL` | 6 | vector search never returns another tenant's chunks; the HNSW index serves the tenant-filtered query; RLS hides other tenants from a non-superuser role even without a `WHERE`; only key hashes are stored; served requests land in the ledger and daily totals once; the console read endpoints list documents and ledger rows from Postgres |
+| `PostgresIntegrationTest` | `DATABASE_URL` | 7 | vector search never returns another tenant's chunks; the HNSW index serves the tenant-filtered query; RLS hides other tenants from a non-superuser role even without a `WHERE`; only key hashes are stored; served requests land in the ledger and daily totals once; the console read endpoints list documents and ledger rows from Postgres; the `sslmode` of `DATABASE_URL` reaches the server (`disable` connects unencrypted, `require` is refused by a server without TLS and encrypted by one with it) |
 | `RedisIntegrationTest` | `REDIS_URL` | 4 | two gateway instances share one per-minute quota (200, 200, 429, 429 across them), one token budget, one cache, and an ingest on one invalidates the cache for both; keys carry TTLs |
 | `KafkaIntegrationTest` | `KAFKA_BOOTSTRAP_SERVERS` and `DATABASE_URL` | 4 | a chat request is published keyed by tenant and aggregated in Postgres with lag 0; a duplicated event is counted once; a poison record goes to the DLT with its headers and the next record on the partition is still processed; a record that keeps failing (unknown tenant, foreign key violation) is retried with backoff (2 retries in the test, 3 by default) and then dead-lettered, with its transaction rolled back |
 
-All 14 passed in a local run against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 (KRaft, single node) on localhost. With only `DATABASE_URL` and `REDIS_URL` set, 10 run and the 4 Kafka tests are skipped. Testcontainers is not used.
+All 15 passed in a local run against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 (KRaft, single node) on localhost. With only `DATABASE_URL` and `REDIS_URL` set, 11 run and the 4 Kafka tests are skipped. Testcontainers is not used.
 
 ### Web UI tests
 
@@ -512,7 +569,7 @@ src/main/java/dev/akdubey/llmgateway
 ├── api          controllers, ChatService pipeline, DTO records, error handling
 ├── audit        audit interceptor and context, in-memory log, JDBC audit reader
 ├── cache        ResponseCache interface, Caffeine and Redis implementations
-├── config       @ConfigurationProperties, store profile switching, Postgres and Redis wiring
+├── config       @ConfigurationProperties, store profile switching, Kafka security, Redis TLS, Postgres and Redis wiring
 ├── provider     LlmProvider interface, Echo, OpenAI, Anthropic, Failing adapters
 ├── rag          hashing embedder, in-memory and pgvector stores, chunker, service
 ├── routing      model router with ordered fallback and timeouts
@@ -527,6 +584,7 @@ src/test/java/.../integration   Postgres, Redis and Kafka integration tests
 schemas/         gateway.usage.v1.json (JSON Schema, packaged into the jar)
 k8s/base         Deployments, Services, HPA, PDBs, ConfigMap (API, billing worker, web UI)
 k8s/overlays/local  kind: namespace, secrets, Postgres, Redis, Kafka, topic Job, image tags
+k8s/overlays/aws, azure, gcp  EKS, AKS, GKE: workload identity, External Secrets, Ingress, managed Kafka settings
 frontend/        Gateway Console (Angular 22, Angular Material)
 ├── src/app/core      API client (httpResource), DTO types, key store, interceptor, guard, error mapping
 ├── src/app/features  overview, playground, documents, usage, admin, connect pages (with specs)

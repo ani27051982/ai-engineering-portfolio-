@@ -1,6 +1,6 @@
 /** One pg connection pool per process, pinned to the configured schema, and a transaction helper. */
 import pg from 'pg';
-import type { DatabaseSettings } from './config.js';
+import { postgresConfig, type DatabaseSettings } from './config.js';
 
 export type Pool = pg.Pool;
 export type PoolClient = pg.PoolClient;
@@ -9,8 +9,11 @@ export type PoolClient = pg.PoolClient;
 pg.types.setTypeParser(pg.types.builtins.INT8, (value) => Number(value));
 
 export function createPool(settings: DatabaseSettings): Pool {
+  // TLS as DATABASE_URL's sslmode asks (see postgresConfig).
+  const { connectionString, ssl } = postgresConfig(settings.url, settings.caCert);
   const pool = new pg.Pool({
-    connectionString: settings.url,
+    connectionString,
+    ...(ssl !== undefined ? { ssl } : {}),
     max: settings.poolMax,
     // Every connection resolves table names in the configured schema only.
     options: `-c search_path=${settings.schema}`,

@@ -1,0 +1,34 @@
+# Managed Kafka with SASL/PLAIN: the user is the service account email and the password the base64
+# encoded service account key. Container env takes precedence over the runtime secret (envFrom), whose
+# OAUTHBEARER setting needs a token provider this client does not ship.
+# For the eval Job: the coordinator (env list exists, appended to) and the topics init container.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_MECHANISM
+    value: PLAIN
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_USERNAME
+    value: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: evalh-kafka-sasl
+        key: KAFKA_SASL_PASSWORD
+- op: add
+  path: /spec/template/spec/initContainers/1/env
+  value:
+    - name: KAFKA_SASL_MECHANISM
+      value: PLAIN
+    - name: KAFKA_SASL_USERNAME
+      value: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+    - name: KAFKA_SASL_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: evalh-kafka-sasl
+          key: KAFKA_SASL_PASSWORD

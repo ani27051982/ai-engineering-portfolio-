@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
 
 
 def _env_int(name: str, default: int) -> int:
     raw = os.getenv(name)
-    return int(raw) if raw not in (None, "") else default
+    if raw in (None, ""):
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
 
 
 def _env_float(name: str, default: float) -> float:
@@ -27,6 +36,94 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw in (None, ""):
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def postgres_sslmode(url: str) -> str:
+    """The sslmode a DATABASE_URL asks for ("prefer" when it names none, as libpq does).
+
+    The URL goes to libpq unchanged, so sslmode=require (what infra/terraform writes) makes
+    the connection use TLS; this helper only reports it."""
+    return parse_qs(urlparse(url).query).get("sslmode", ["prefer"])[0]
+
+
+def redis_tls_options(url: str, ca_cert: str | None = None) -> dict[str, str]:
+    """Extra redis-py options for REDIS_URL. ``rediss://`` turns on TLS (ElastiCache
+    in-transit encryption, Azure Cache for Redis on 6380, Memorystore) and the server
+    certificate is always verified. ``ca_cert`` (REDIS_CA_CERT) is the PEM text of a CA that
+    is not in the system trust store (Memorystore's server CA) or the path of a file that
+    holds it. A plain ``redis://`` URL gets no TLS options and ignores ``ca_cert``."""
+    scheme = urlparse(url).scheme
+    if scheme not in {"redis", "rediss"}:
+        raise ValueError(f"REDIS_URL must start with redis:// or rediss://, got {scheme!r}://")
+    if scheme == "redis":
+        return {}
+    options = {"ssl_cert_reqs": "required"}
+    if ca_cert:
+        if "-----BEGIN" in ca_cert:
+            options["ssl_ca_data"] = ca_cert
+        else:
+            options["ssl_ca_certs"] = ca_cert
+    return options
+
+
+@dataclass(frozen=True)
+class KafkaSecurity:
+    """Kafka client security: PLAINTEXT locally; SASL_SSL with SCRAM (MSK, port 9096) or
+    PLAIN (Event Hubs, Managed Service for Apache Kafka) in the cloud. Passed to every
+    producer, consumer and admin client. The password never appears in repr() or in an
+    error message."""
+
+    protocol: str = "PLAINTEXT"
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    sasl_password: str | None = field(default=None, repr=False)
+    ssl_ca_location: str | None = None
+
+    def validate(self) -> "KafkaSecurity":
+        if self.protocol not in KAFKA_PROTOCOLS:
+            raise ValueError(f"KAFKA_SECURITY_PROTOCOL must be one of "
+                             f"{', '.join(KAFKA_PROTOCOLS)}, got {self.protocol!r}")
+        if self.protocol.startswith("SASL_"):
+            if self.sasl_mechanism not in KAFKA_SASL_MECHANISMS:
+                raise ValueError(f"KAFKA_SASL_MECHANISM must be one of "
+                                 f"{', '.join(KAFKA_SASL_MECHANISMS)} with {self.protocol}, "
+                                 f"got {self.sasl_mechanism!r}")
+            missing = [name for name, value in (("KAFKA_SASL_USERNAME", self.sasl_username),
+                                                ("KAFKA_SASL_PASSWORD", self.sasl_password))
+                       if not value]
+            if missing:
+                raise ValueError(f"{self.protocol} with {self.sasl_mechanism} needs "
+                                 f"{' and '.join(missing)}")
+        elif self.sasl_mechanism and self.sasl_mechanism not in KAFKA_SASL_MECHANISMS:
+            raise ValueError(f"KAFKA_SASL_MECHANISM must be one of "
+                             f"{', '.join(KAFKA_SASL_MECHANISMS)}, got {self.sasl_mechanism!r}")
+        if self.ssl_ca_location and self.protocol not in {"SSL", "SASL_SSL"}:
+            raise ValueError("KAFKA_SSL_CA_LOCATION needs KAFKA_SECURITY_PROTOCOL SSL or SASL_SSL")
+        return self
+
+    def client_config(self) -> dict[str, str]:
+        """librdkafka properties; the SASL ones only when the protocol uses SASL."""
+        self.validate()
+        conf = {"security.protocol": self.protocol}
+        if self.protocol.startswith("SASL_"):
+            conf["sasl.mechanism"] = str(self.sasl_mechanism)
+            conf["sasl.username"] = str(self.sasl_username)
+            conf["sasl.password"] = str(self.sasl_password)
+        if self.ssl_ca_location:
+            conf["ssl.ca.location"] = self.ssl_ca_location
+        return conf
+
+    @classmethod
+    def from_env(cls) -> "KafkaSecurity":
+        mechanism = _env_str("KAFKA_SASL_MECHANISM")
+        return cls(
+            protocol=(_env_str("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT") or "PLAINTEXT")
+            .strip().upper(),
+            sasl_mechanism=mechanism.strip().upper() if mechanism else None,
+            sasl_username=_env_str("KAFKA_SASL_USERNAME"),
+            sasl_password=os.getenv("KAFKA_SASL_PASSWORD") or None,
+            ssl_ca_location=_env_str("KAFKA_SSL_CA_LOCATION"),
+        )
 
 
 @dataclass(frozen=True)
@@ -68,6 +165,9 @@ class Settings:
     blob_dir: Path = Path("blobs")  # uploaded files, content addressed, for the worker
     kafka_bootstrap_servers: str | None = None
     kafka_client_id: str = "docqa"
+    kafka_security: KafkaSecurity = field(default_factory=KafkaSecurity)
+    kafka_replication_factor: int = 1  # 3 on managed clusters
+    kafka_create_topics: bool = True  # `docqa topics`: create missing topics, or only check
     topic_uploaded: str = "docqa.document.uploaded"
     topic_ingested: str = "docqa.document.ingested"
     topic_dead_letter: str = "docqa.document.uploaded.dlt"
@@ -91,6 +191,7 @@ class Settings:
     hnsw_ef_search: int = 100
     ask_mode: str | None = None  # None: pg when DATABASE_URL is set, else hybrid
     redis_url: str | None = None
+    redis_ca_cert: str | None = field(default=None, repr=False)  # PEM text or a file path
     redis_prefix: str = "docqa:"
     cache_answer_ttl_s: int = 300
     cache_embedding_ttl_s: int = 86400
@@ -129,6 +230,10 @@ class Settings:
             blob_dir=Path(_env_str("DOCQA_BLOB_DIR", str(d.blob_dir))),
             kafka_bootstrap_servers=_env_str("KAFKA_BOOTSTRAP_SERVERS"),
             kafka_client_id=_env_str("KAFKA_CLIENT_ID", d.kafka_client_id),
+            kafka_security=KafkaSecurity.from_env(),
+            kafka_replication_factor=_env_int("KAFKA_REPLICATION_FACTOR",
+                                              d.kafka_replication_factor),
+            kafka_create_topics=_env_bool("KAFKA_CREATE_TOPICS", d.kafka_create_topics),
             topic_uploaded=_env_str("KAFKA_TOPIC_UPLOADED", d.topic_uploaded),
             topic_ingested=_env_str("KAFKA_TOPIC_INGESTED", d.topic_ingested),
             topic_dead_letter=_env_str("KAFKA_TOPIC_DLT", d.topic_dead_letter),
@@ -152,13 +257,25 @@ class Settings:
             hnsw_ef_search=_env_int("HNSW_EF_SEARCH", d.hnsw_ef_search),
             ask_mode=_env_str("ASK_MODE"),
             redis_url=_env_str("REDIS_URL"),
+            redis_ca_cert=_env_str("REDIS_CA_CERT"),
             redis_prefix=_env_str("REDIS_PREFIX", d.redis_prefix),
             cache_answer_ttl_s=_env_int("CACHE_ANSWER_TTL_S", d.cache_answer_ttl_s),
             cache_embedding_ttl_s=_env_int("CACHE_EMBEDDING_TTL_S", d.cache_embedding_ttl_s),
             upload_rate_limit=_env_int("UPLOAD_RATE_LIMIT", d.upload_rate_limit),
             upload_rate_window_s=_env_int("UPLOAD_RATE_WINDOW_S", d.upload_rate_window_s),
             worker_heartbeat_file=_env_str("WORKER_HEARTBEAT_FILE"),
-        )
+        ).validate()
+
+    def validate(self) -> "Settings":
+        """Startup checks for the connection settings, so a bad value fails at once with
+        the variable's name rather than on the first Kafka or Redis call."""
+        self.kafka_security.validate()
+        if self.kafka_replication_factor < 1:
+            raise ValueError("KAFKA_REPLICATION_FACTOR must be at least 1, "
+                             f"got {self.kafka_replication_factor}")
+        if self.redis_url:
+            redis_tls_options(self.redis_url, self.redis_ca_cert)
+        return self
 
     def api_keys(self) -> list[str]:
         """DOCQA_API_KEY may hold several keys separated by commas (one per client)."""

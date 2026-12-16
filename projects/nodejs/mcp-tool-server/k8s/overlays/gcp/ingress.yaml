@@ -1,0 +1,61 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /mcp goes to
+# the MCP server (Streamable HTTP; its Host check needs the host name in ALLOWED_HOSTS, set in
+# kustomization.yaml), everything else to the MCP Admin web UI, whose nginx proxies /api/ to the
+# server's read-only /admin API.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-tool-server
+  annotations:
+    networking.gke.io/managed-certificates: mcp-tool-server
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-server
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-tool-server-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: mcp-tool-server
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+# Health checks on the paths each backend answers without a database round trip, and a backend
+# timeout long enough for streamed MCP responses.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: mcp-tool-server-ui
+spec:
+  timeoutSec: 300
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: mcp-server
+spec:
+  timeoutSec: 300
+  healthCheck:
+    type: HTTP
+    requestPath: /livez
+    port: 3000

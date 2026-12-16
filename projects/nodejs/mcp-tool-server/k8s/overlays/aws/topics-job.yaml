@@ -1,0 +1,38 @@
+# Creates the six topics that do not exist yet, with KAFKA_PARTITIONS partitions and
+# KAFKA_REPLICATION_FACTOR replicas, through the Kafka admin API with the same TLS and SASL settings
+# as the services (managed brokers do not create topics on first use). Rerunning it is harmless.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kafka-topics
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: mcp-tool-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: create-topics
+          image: mcp-tool-server
+          command: ["node", "dist/src/kafka/cli.js", "create-topics"]
+          envFrom:
+            - configMapRef:
+                name: mcp-tool-server-config
+            - secretRef:
+                name: mcp-tool-server-secrets
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }

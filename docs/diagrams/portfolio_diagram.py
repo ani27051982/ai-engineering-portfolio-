@@ -58,6 +58,6 @@ g.box(1160,Y0,1760,Y1,"Terraform in infra/",["AWS EKS, Azure AKS or GCP GKE Auto
 
 g.foot(1565,"Blue: Java and Postgres • Teal: Python • Purple: Node.js • Cyan: Go • Orange: Rust • Pink: GenAI • Indigo: agentic • Amber: Kafka • Red: Redis",
        "Kafka: keyed topics, idempotent producers, commit after the database write, dead-letter topics; MSK, Event Hubs or Google Managed Kafka in the cloud",
-       "About 1,740 offline, 316 integration and 554 web UI tests across the fifteen projects, run in GitHub Actions.",
-       "Cloud overlays exist for the eight Go, Rust, GenAI and agentic projects; the first seven run locally and on any cluster with in-cluster Kafka.")
+       "About 1,870 offline, 328 integration and 554 web UI tests across the fifteen projects, run in GitHub Actions.",
+       "Every project has local, aws, azure and gcp overlays; managed Postgres, Redis and Kafka over TLS and SASL, workload identity and External Secrets.")
 g.save(sys.argv[1])

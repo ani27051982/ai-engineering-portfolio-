@@ -1,0 +1,34 @@
+# AKS application routing add-on (managed NGINX). /mcp goes to the MCP server (Streamable HTTP; its
+# Host check needs the host name in ALLOWED_HOSTS, set in kustomization.yaml), everything else to
+# the MCP Admin web UI, whose nginx proxies /api/ to the server's read-only /admin API.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-tool-server
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: 256k
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: mcp-tool-server-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-server
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mcp-tool-server-ui
+                port:
+                  name: http

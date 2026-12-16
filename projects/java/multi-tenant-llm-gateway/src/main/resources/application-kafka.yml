@@ -1,4 +1,7 @@
 # Kafka usage pipeline. Switched on by KAFKA_BOOTSTRAP_SERVERS or SPRING_PROFILES_ACTIVE=kafka.
+# Security for a managed broker (KAFKA_SECURITY_PROTOCOL, KAFKA_SASL_MECHANISM, KAFKA_SASL_USERNAME,
+# KAFKA_SASL_PASSWORD, KAFKA_SSL_CA_LOCATION) is applied to every producer, consumer and admin client as
+# spring.kafka.properties.* by StoreProfiles (see KafkaSecurity); PLAINTEXT when they are unset.
 spring:
   kafka:
     bootstrap-servers: ${gateway.derived.kafka.bootstrap-servers:localhost:9092}
@@ -32,3 +35,5 @@ spring:
     admin:
       fail-fast: false
       operation-timeout: 5s
+      # KAFKA_CREATE_TOPICS=false: the topics come from an admin, a Job or Terraform (Event Hubs).
+      auto-create: ${KAFKA_CREATE_TOPICS:true}

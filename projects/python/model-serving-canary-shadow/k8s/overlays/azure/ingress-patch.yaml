@@ -1,0 +1,28 @@
+# AKS application routing add-on (managed NGINX). The base Ingress stays the UI's: it
+# keeps its long NGINX timeouts for the Streamlit WebSocket and gets cookie affinity, the
+# add-on's class, the host and TLS. ingress.yaml adds a second Ingress on the same host
+# for the gateway's public paths (NGINX annotations apply per Ingress).
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1affinity
+  value: cookie
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1session-cookie-name
+  value: release-ui
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: webapprouting.kubernetes.azure.com
+    tls:
+      - hosts: [REPLACE_WITH_HOSTNAME]
+        secretName: model-serving-tls
+    rules:
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: release-ui
+                  port:
+                    name: http

@@ -1,0 +1,79 @@
+# Managed Service for Apache Kafka with SASL/PLAIN: the user is the service account email and the
+# password the base64 encoded service account key, from the operator-managed secret
+# mcp-tool-server-kafka-gcp (keys username and password). These env entries take precedence over the
+# runtime secret, whose OAUTHBEARER setting needs a Google token provider that kafkajs does not ship.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: mcp-server
+          env:
+            - name: KAFKA_SASL_MECHANISM
+              value: PLAIN
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: username}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: password}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-verifier
+spec:
+  template:
+    spec:
+      containers:
+        - name: audit-verifier
+          env:
+            - name: KAFKA_SASL_MECHANISM
+              value: PLAIN
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: username}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: password}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ticket-worker
+spec:
+  template:
+    spec:
+      containers:
+        - name: ticket-worker
+          env:
+            - name: KAFKA_SASL_MECHANISM
+              value: PLAIN
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: username}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: password}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+spec:
+  template:
+    spec:
+      containers:
+        - name: create-topics
+          env:
+            - name: KAFKA_SASL_MECHANISM
+              value: PLAIN
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: username}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: mcp-tool-server-kafka-gcp, key: password}

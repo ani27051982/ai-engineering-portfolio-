@@ -1,0 +1,56 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# EKS with RDS for PostgreSQL (sslmode=require), ElastiCache for Redis (TLS, rediss://) and MSK
+# (SASL/SCRAM on 9096). Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../infra/terraform/aws output -json workloads | jq '."order-saga-ai"'
+# (role_arn, secret_name, image). Namespace and service account are the ones Terraform trusts:
+# order-saga / order-saga-ai. The API and the worker create their eleven topics on start
+# (KAFKA_CREATE_TOPICS=true in the base) with three replicas.
+namespace: order-saga
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: order-saga-ai
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/order-saga-ai
+    newTag: REPLACE_WITH_IMAGE_TAG
+  # The base calls the web UI image order-saga-ui; Terraform's repository is <slug>-ui.
+  - name: order-saga-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/order-saga-ai-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: order-saga-config
+    behavior: merge
+    literals:
+      # MSK with SASL/SCRAM over TLS (port 9096; kafka_auth_mode = "scram" in infra/terraform/aws).
+      # The secret's KAFKA_* values take precedence over these. Other MSK listeners:
+      #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL and no SASL settings
+      #   IAM, port 9098: needs the MSK IAM OAUTHBEARER signer, which kafkajs does not ship
+      - KAFKA_BOOTSTRAP_SERVERS=b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
+      - KAFKA_REPLICATION_FACTOR="3"
+patches:
+  # The API and the worker run as the workload identity's service account.
+  - target:
+      kind: Deployment
+      name: order-saga-(api|worker)
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: order-saga-ai
+  # Migrations through the app's own entrypoint, which maps DATABASE_URL's sslmode=require to TLS
+  # as libpq does (both init containers migrate; node-pg-migrate's advisory lock serialises them).
+  # The node-pg-migrate CLI, kept in the base for kind, would verify the server
+  # against the system CAs and fail without the provider's CA bundle.
+  - target:
+      kind: Deployment
+      name: order-saga-(api|worker)
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command
+        value: ["node", "dist/src/migrate.js"]

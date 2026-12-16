@@ -115,6 +115,24 @@ Indexes, each for one query:
 
 **If Redis is down.** Measured locally with `REDIS_URL` pointing at a port with nothing listening: `/actuator/health/readiness` reported `DOWN` (component `redis`), `/actuator/health/liveness` stayed `UP`, and `POST /v1/transactions/score` returned 503 with `Retry-After: 1` and stored no decision. In Kubernetes the pod leaves the Service and is not restarted. The idempotency guard on its own fails open (it answers "unknown" and the Postgres key decides), but the feature store cannot, which is why the request is refused. **If Postgres is down** the readiness group (`readinessState,db,redis`) reports `DOWN` and the same 503 handler covers connection and transaction-start failures; this was not exercised against a stopped Postgres here.
 
+### TLS and managed services
+
+The same variables work against the local containers and against RDS, Azure Database for PostgreSQL, Cloud SQL, ElastiCache, Azure Cache for Redis, Memorystore, MSK, Event Hubs and Google Cloud Managed Service for Apache Kafka. Unset, everything stays as it was: plain `redis://`, PLAINTEXT Kafka and no `sslmode`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `DATABASE_URL` | unset | `postgresql://user:pass@host:5432/db?sslmode=require` (the form Terraform writes) becomes `jdbc:postgresql://host:5432/db?sslmode=require` plus user and password; the query string is kept. pgJDBC encrypts with `require` without checking the certificate, checks it against `sslrootcert` with `verify-ca` or `verify-full`, and uses `prefer` when no `sslmode` is given. Any other `sslmode` value stops the startup. |
+| `REDIS_URL` | unset | `rediss://:token@host:6380/2` turns TLS on, verified against the JVM trust store (ElastiCache, Azure Cache for Redis); the database index is still read from the path. |
+| `REDIS_CA_CERT` | unset | PEM text or the path of a PEM file with a private CA (Memorystore's); loaded as the Spring Boot SSL bundle `fraud-redis` that the Redis connection uses. Rejected unless `REDIS_URL` is `rediss://`. |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL` |
+| `KAFKA_SASL_MECHANISM` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`; required with a SASL protocol. `OAUTHBEARER` (MSK IAM, the Google Cloud default) is rejected with a message, because this client ships no token provider. |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | Required with a SASL protocol; become `sasl.jaas.config` with `PlainLoginModule` or `ScramLoginModule`. Event Hubs: `$ConnectionString` and the namespace connection string. |
+| `KAFKA_SSL_CA_LOCATION` | unset | PEM file with the broker's CA (`ssl.truststore.type=PEM`); without it the JVM trust store is used, which holds the public CAs of the three managed services. |
+| `KAFKA_REPLICATION_FACTOR` | `1` | Replication factor when the service creates its four topics (3 in the cloud overlays); `FRAUD_KAFKA_REPLICATIONFACTOR` still overrides it. |
+| `KAFKA_CREATE_TOPICS` | `true` | `false` when the topics come from an admin or Terraform (Event Hubs) |
+
+`PlatformEnvironmentPostProcessor` reads these before Spring starts and, when `KAFKA_BOOTSTRAP_SERVERS` is set, passes the Kafka settings as `spring.kafka.properties.*`, which Spring Boot hands to the relay's producer, both consumer groups and the admin client. An invalid value stops the startup with a message that names the variable and never shows the password; the Kafka client itself logs `sasl.jaas.config = [hidden]`. `KafkaSecurityTest`, `RedisTlsTest` and `PlatformEnvironmentPostProcessorTest` cover the mapping and the validation, build real Kafka producers, consumers and admin clients from the generated settings (PLAIN and both SCRAM variants with a PEM CA), and check that the Lettuce connection factory gets TLS and the CA bundle.
+
 ## Kafka design
 
 | Topic | Partitions | Key | Produced by | Consumed by | Retention (compose and kind setup) |
@@ -409,7 +427,7 @@ There are no screenshots: this environment has no browser to take one with.
 
 ## Run on Docker and Kubernetes
 
-None of this was run here: the environment has no Docker daemon and no Kubernetes cluster. The files were written for the commands below; `docker compose config --quiet` passes and both kustomizations render with `kubectl kustomize`; the YAML was parsed with PyYAML, the kustomize layout (resources, patch targets, image names, ConfigMap references, probes, `runAsNonRoot`, `readOnlyRootFilesystem`) was checked with a small Python script, and the image's health check command was run by hand against a locally started jar.
+None of this was run here: the environment has no Docker daemon and no Kubernetes cluster. The files were written for the commands below; `docker compose config --quiet` passes and `k8s/base` and the four overlays (local, aws, azure, gcp) render with `kubectl kustomize`; the YAML was parsed with PyYAML, the kustomize layout (resources, patch targets, image names, ConfigMap references, probes, `runAsNonRoot`, `readOnlyRootFilesystem`) was checked with a small Python script, and the image's health check command was run by hand against a locally started jar.
 
 **Image.** `Dockerfile` (build context: this directory) has a Maven stage (`maven:3.9.11-eclipse-temurin-21`) that resolves dependencies in their own layer and packages the jar with the model and schemas, and a runtime stage (`eclipse-temurin:21.0.8_9-jre-noble`) that runs as uid 10001 with a `HEALTHCHECK` on `/actuator/health/liveness` (bash `/dev/tcp`, because the JRE image has no curl).
 
@@ -439,20 +457,57 @@ kubectl -n fraud-decisioning port-forward svc/fraud-api 8080:80
 kubectl -n fraud-decisioning port-forward svc/fraud-ui 4200:8080      # web UI
 ```
 
-In production the StatefulSets would be replaced by managed Postgres, Redis and Kafka, the Secret would come from a secret manager, and the ConfigMap's hosts would point at those endpoints.
+In production the StatefulSets are replaced by managed Postgres, Redis and Kafka and the Secret comes from a secret manager: see the next section.
+
+## Run on AWS, Azure or Google Cloud
+
+The overlays `k8s/overlays/aws`, `azure` and `gcp` run the same base on EKS, AKS or GKE against the managed services that `../../../infra/terraform/<cloud>` creates. Each is `overlays/local` without the Postgres, Redis and Kafka StatefulSets, the topic Job and the `secretGenerator`, plus:
+
+```text
+k8s/overlays/aws    EKS: namespace fraud-decisioning (Pod Security restricted), ServiceAccount
+                    realtime-fraud-decisioning with eks.amazonaws.com/role-arn (IRSA), SecretStore for
+                    Secrets Manager, ExternalSecret into fraud-decisioning-secrets, ALB Ingress with an ACM
+                    certificate limited to inbound-cidrs, ECR images; RDS (sslmode=require), ElastiCache
+                    rediss://, MSK SASL_SSL SCRAM-SHA-512 on 9096
+k8s/overlays/azure  AKS: the same ServiceAccount with azure.workload.identity/client-id and tenant-id, the
+                    azure.workload.identity/use pod label, SecretStore for Key Vault, web app routing
+                    Ingress limited by whitelist-source-range, ACR images; Flexible Server
+                    (sslmode=require), Azure Cache for Redis rediss://...:6380, Event Hubs Kafka endpoint
+                    :9093 with SASL_SSL PLAIN
+k8s/overlays/gcp    GKE: the same ServiceAccount with iam.gke.io/gcp-service-account, SecretStore for
+                    Secret Manager, gce Ingress with a ManagedCertificate and BackendConfigs that attach a
+                    Cloud Armor policy, Artifact Registry images; Cloud SQL by private IP (sslmode=require;
+                    Cloud SQL Auth Proxy sidecar patch included, commented out), Memorystore with
+                    REDIS_CA_CERT, Managed Kafka bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092
+```
+
+They follow the Terraform contract (`infra/README.md`): namespace `fraud-decisioning`, ServiceAccount `realtime-fraud-decisioning` (the subject the workload identity trusts), and the runtime secret Terraform writes (`DATABASE_URL`, `REDIS_URL`, `REDIS_CA_CERT` on Google Cloud, `KAFKA_*`), which External Secrets Operator syncs into `fraud-decisioning-secrets`. The Deployments read that Secret after the ConfigMap, so its values win over the in-cluster hosts in the base ConfigMap. The API and worker Deployments run under the ServiceAccount; the web UI does not need it. The images are `<registry>/realtime-fraud-decisioning` and `<registry>/realtime-fraud-decisioning-ui`, and every account-specific value is a placeholder such as `<account-id>` or `REPLACE_WITH_IMAGE_TAG`.
+
+The Ingress sends `/v1` to `fraud-api` and everything else to `fraud-ui`, whose nginx proxies `/api/` to the API itself; the load balancer checks `/actuator/health/readiness` on the API and `/healthz` on the UI. The service has no authentication of its own, so each Ingress admits only the source ranges you set (`REPLACE_WITH_ALLOWED_CIDRS` on AWS and Azure, a Cloud Armor policy on Google Cloud); put your own access control in front before widening them.
+
+- **AWS:** MSK with SASL/SCRAM over TLS on 9096 (the Terraform default), replication factor 3, and the service creates its four topics. TLS only (9094) is `KAFKA_SECURITY_PROTOCOL=SSL`; IAM (9098) needs a signer this client does not ship.
+- **Azure:** Event Hubs with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as password, both from the secret. `KAFKA_CREATE_TOPICS=false`: create `fraud.decisions`, `fraud.decisions.DLT`, `fraud.review-resolutions` and `fraud.review-resolutions.DLT` (3 partitions each) as event hubs with Terraform's `kafka_topics`.
+- **Google Cloud:** the Terraform secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement. The overlay overrides it, as env entries on the API and worker containers, with SASL_SSL PLAIN: the service account email as user and its base64 encoded key from the secret `fraud-decisioning-kafka-sasl` as password, which Managed Kafka accepts.
+
+```bash
+kubectl kustomize k8s/overlays/aws > /dev/null    # azure, gcp likewise
+kubectl apply -k k8s/overlays/aws                 # after replacing the placeholders
+```
+
+Every overlay renders with `kubectl kustomize` (base 9 objects, local 18, aws 14, azure 14, gcp 18); none was applied to a real cluster, and the TLS and SASL paths were tested with unit tests, not against a managed service.
 
 ## Tests
 
 ```bash
 python3 -m pytest -q training/tests                 # 6 tests
-cd service && mvn -B verify                         # 68 tests, no services needed
+cd service && mvn -B verify                         # 83 tests, no services needed
 cd frontend && npm test                             # 24 web UI tests, no browser needed
 # integration tests (tag "integration"); each class is skipped unless its variables are set
 cd service && DATABASE_URL=postgresql://user:pass@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
-  KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration      # 19 tests
+  KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration      # 20 tests
 ```
 
-Offline (68 Java, 6 Python, 24 web UI):
+Offline (83 Java, 6 Python, 24 web UI):
 
 * Python: export format and array lengths, parity samples against the plain logistic formula, metrics file, rejection of malformed exports, seeded and imbalanced generator, validity of the committed model.
 * `RulesEngineTest` (13): blocked country, amount limit, threshold band edges, invalid thresholds, rules only fallback.
@@ -465,21 +520,23 @@ Offline (68 Java, 6 Python, 24 web UI):
 * `OutboxRelayTest` (4): backlog published in order and keyed by account, a failed send keeps it and everything after it, resolutions follow their decision on the same key, drain on shutdown.
 * `KafkaOutboxPublisherTest` (4): record key and headers, confirmed prefix on failure, ack timeout, a send that fails at once ends the batch.
 * `ConsumerListenersTest` (5): cases opened and closed with an ack after each message, redelivery is a duplicate, poison and conflicting messages are not acknowledged.
-* `PlatformEnvironmentPostProcessorTest` (4): `DATABASE_URL` to JDBC properties, profiles switched on by the variables, the Redis database index reaching the connection factory.
+* `PlatformEnvironmentPostProcessorTest` (8): `DATABASE_URL` to JDBC properties, profiles switched on by the variables, the Redis database index reaching the connection factory; the Terraform `DATABASE_URL` with `sslmode` as pgJDBC parses it, clear errors for invalid URLs, the Kafka security and Redis CA settings reaching the environment, invalid Kafka or Redis settings stopping the startup.
+* `KafkaSecurityTest` (7): protocol, mechanism, JAAS line (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, quotes escaped) and PEM trust store from the `KAFKA_*` variables, validation messages that never contain the password, the settings reaching Spring's producer, consumer and admin factories, real Kafka clients built from them.
+* `RedisTlsTest` (4): `REDIS_CA_CERT` as PEM text or file, rejected without `rediss://` or without a certificate, TLS with the CA bundle reaching the Lettuce connection factory.
 * `ApiExceptionHandlerTest` (1): an unreachable store is a 503 with `Retry-After`.
 * `ModelInfoApiTest` (2): `GET /v1/model` reports the loaded model, the configured thresholds next to the exported one, the rule settings, no stores and fault injection off; the reason code for each model feature.
 * Web UI (24, Vitest with jsdom, in 6 files): problem details and unreachable-service mapping, reason code labels and rule hit sorting, formatters, the transaction id and UTC time helpers; the live page (counters, newest-first stream with rule hits, fallback and resolutions, polling every 2 s, pause, decision filter, recovery after the service was unreachable); the scoring page (request body from a scenario, decision with rule hits, latency and account features, idempotent replay on resend, invalid input never sent, 400 field errors shown); the review queue (list, resolve with a note and reload, 409 explained, resolved tab); the model page (thresholds, rules, features by weight, configured versus exported threshold, fault injection switch, retry); the app shell. All 24 passed in a local run, as did lint, the format check, the typecheck and the production build.
 
-Integration (19), run here against local Postgres 16.16, Redis 7.0.15 and the local Kafka broker, each with its own schema (`it_<run>`), key prefix (`fraud:it-<run>:`), topics (`it-<run>.fraud.*`) and consumer groups, all removed afterwards:
+Integration (20), run here against local Postgres 16.16, Redis 7.0.15 and the local Kafka broker, each with its own schema (`it_<run>`), key prefix (`fraud:it-<run>:`), topics (`it-<run>.fraud.*`) and consumer groups, all removed afterwards:
 
 | Class | Needs | Tests | Covers |
 |---|---|---|---|
-| `PostgresStoreIT` | `DATABASE_URL` (one test also `REDIS_URL`) | 11 | Flyway schema, constraints and indexes; decision, review case and outbox row written together; a failed outbox insert rolls the decision back; resolution and its event in one transaction; retries of one transaction id served from Postgres, also after a restart; two replicas racing on one id store one decision, with and without the Redis guard; relay marks confirmed rows and keeps the rest; only one relay publishes at a time; the notifier projection ignores redelivered events; replay from the decisions table |
+| `PostgresStoreIT` | `DATABASE_URL` (one test also `REDIS_URL`) | 12 | Flyway schema, constraints and indexes; the `sslmode` of `DATABASE_URL` reaches the server (`disable` connects unencrypted, `require` is refused by a server without TLS and encrypted by one with it); decision, review case and outbox row written together; a failed outbox insert rolls the decision back; resolution and its event in one transaction; retries of one transaction id served from Postgres, also after a restart; two replicas racing on one id store one decision, with and without the Redis guard; relay marks confirmed rows and keeps the rest; only one relay publishes at a time; the notifier projection ignores redelivered events; replay from the decisions table |
 | `RedisIT` | `REDIS_URL` | 3 | SET NX EX claims an id once with a TTL and release frees it; an unreachable Redis answers "unknown"; feature keys under the prefix with a TTL |
 | `KafkaInMemoryOutboxIT` | `KAFKA_BOOTSTRAP_SERVERS` | 2 | in-memory store plus Kafka: events keyed by account, the notifier opens a case; a poison message reaches the DLT with its error and the partition moves on |
 | `KafkaPlatformIT` | all three | 3 | over real HTTP: REVIEW decision to Postgres, relay to Kafka in order on one partition, notifier opens the case, a verdict on the resolutions topic resolves the review and closes the case, replay; 12 concurrent retries of one id store 1 decision and 1 outbox row and the Redis key sits in the database named by `REDIS_URL`; a schema-breaking decision event and a conflicting verdict land in their DLTs while a repeated verdict counts as a duplicate |
 
-Last local result: `Tests run: 19, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS in 29.4 s. With only `KAFKA_BOOTSTRAP_SERVERS` set, the 2 `KafkaInMemoryOutboxIT` tests run and the other 17 are skipped; with only `DATABASE_URL` and `REDIS_URL`, the 14 Postgres and Redis tests run and 5 are skipped.
+Last local result: `Tests run: 20, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS in 14.7 s. With only `KAFKA_BOOTSTRAP_SERVERS` set, the 2 `KafkaInMemoryOutboxIT` tests run and the others are skipped; with only `DATABASE_URL` and `REDIS_URL`, the 15 Postgres and Redis tests run and 5 are skipped.
 
 CI: the repository workflow `java-realtime-fraud-decisioning.yml` runs the training script and the Python tests, `mvn -B verify` on Java 21, the integration tests against service containers, a `frontend` job (`npm ci`, lint, format check, typecheck, unit tests, production build) and a `container` job that builds both images and renders the compose file and manifests.
 
@@ -489,9 +546,10 @@ Connection variables (each one also switches on its Spring profile):
 
 | Variable | Example | Effect |
 |---|---|---|
-| `DATABASE_URL` | `postgresql://fraud:secret@host:5432/fraud` | `postgres` profile: Postgres store, Flyway, outbox |
-| `REDIS_URL` | `redis://host:6379/2` | `redis` profile: Redis feature store; with Postgres also the idempotency guard |
+| `DATABASE_URL` | `postgresql://fraud:secret@host:5432/fraud[?sslmode=require]` | `postgres` profile: Postgres store, Flyway, outbox |
+| `REDIS_URL` | `redis://host:6379/2` or `rediss://` | `redis` profile: Redis feature store; with Postgres also the idempotency guard |
 | `KAFKA_BOOTSTRAP_SERVERS` | `host:9092` | `kafka` profile: relay, consumers, topics |
+| `REDIS_CA_CERT`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | unset, `PLAINTEXT`, `1`, `true` | TLS and SASL; see TLS and managed services |
 | `PORT` | `8080` | HTTP port |
 | `DB_POOL_SIZE` | `10` | Hikari pool size |
 
@@ -513,7 +571,7 @@ Properties (as environment variables: upper case, dots to underscores, dashes re
 | `fraud.idempotency.in-flight-wait` | `2s` | How long a request polls Postgres for another replica's decision |
 | `fraud.kafka.topics.decisions` | `fraud.decisions` | Decision events topic (DLT: same name plus `.DLT`) |
 | `fraud.kafka.topics.resolutions` | `fraud.review-resolutions` | Analyst verdicts topic |
-| `fraud.kafka.partitions` / `fraud.kafka.replication-factor` | `3` / `1` | Used when the service creates missing topics |
+| `fraud.kafka.partitions` / `fraud.kafka.replication-factor` | `3` / `1` (`KAFKA_REPLICATION_FACTOR`) | Used when the service creates missing topics |
 | `fraud.kafka.relay.enabled` | `true` | Run the outbox relay in this process |
 | `fraud.kafka.relay.batch-size` / `interval` | `200` / `200ms` | Rows per pass, idle pause between passes |
 | `fraud.kafka.relay.ack-timeout` | `12s` | Longest wait for broker acknowledgements of one batch |
@@ -524,7 +582,7 @@ Properties (as environment variables: upper case, dots to underscores, dashes re
 
 Profiles: `demo` (fault injection on), and `postgres`, `redis`, `kafka`, normally switched on by the variables above. The producer settings (`acks=all`, idempotence, `delivery.timeout.ms` 10 s, `max.block.ms` 2 s) and consumer settings (auto commit off, manual immediate ack, 3 listener threads) are in `application-kafka.yml`.
 
-What was run here: the offline build and the Python tests; the 19 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. The web UI's checks and its nginx config in front of a local jar were run too (see Web UI). What was not run here: Docker builds, docker compose up, kind or any Kubernetes cluster, and a Postgres outage while the service is running.
+What was run here: the offline build and the Python tests; the 20 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. The web UI's checks and its nginx config in front of a local jar were run too (see Web UI). What was not run here: Docker builds, docker compose up, kind or any Kubernetes cluster, the managed cloud services, and a Postgres outage while the service is running.
 
 ## Structure
 
@@ -543,7 +601,7 @@ What was run here: the offline build and the Python tests; the 19 integration te
 │   └── src/
 │       ├── main/java/dev/frauddecisioning/
 │       │   ├── api/                  controllers (scoring, reviews, cases, admin, model, messaging), problem responses
-│       │   ├── config/               properties, wiring per profile, DATABASE_URL and REDIS_URL mapping
+│       │   ├── config/               properties, wiring per profile, DATABASE_URL and REDIS_URL mapping, Kafka security, Redis TLS
 │       │   ├── decision/             DecisionService pipeline and DTOs
 │       │   ├── events/               in-memory event log and replay
 │       │   ├── features/             FeatureStore, in-memory and Redis
@@ -559,7 +617,8 @@ What was run here: the offline build and the Python tests; the 19 integration te
 │       └── test/java/.../it/         integration tests
 ├── k8s/
 │   ├── base/                         API, worker and web UI Deployments, Services, ConfigMap, HPA, PDBs
-│   └── overlays/local/               kind: images, Secret, Postgres, Redis, Kafka, topic Job
+│   ├── overlays/local/               kind: images, Secret, Postgres, Redis, Kafka, topic Job
+│   └── overlays/aws, azure, gcp/     EKS, AKS, GKE: workload identity, External Secrets, Ingress, managed Kafka settings
 ├── frontend/                         Fraud Operations web UI (Angular 22, Angular Material)
 │   ├── src/app/core/                 API client (httpResource), DTO types, error mapping, reason codes
 │   ├── src/app/features/             live, score, reviews, model pages (with specs)

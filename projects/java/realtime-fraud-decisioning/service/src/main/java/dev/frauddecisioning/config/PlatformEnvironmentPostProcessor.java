@@ -4,6 +4,8 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
@@ -21,8 +23,12 @@ import org.springframework.util.StringUtils;
  *       {@code postgres} profile;</li>
  *   <li>{@code REDIS_URL=redis://host:6379/N} sets {@code spring.data.redis.url}, the database index N and the
  *   {@code redis} profile;</li>
- *   <li>{@code KAFKA_BOOTSTRAP_SERVERS} switches on the {@code kafka} profile (application-kafka.yml reads it).</li>
+ *   <li>{@code KAFKA_BOOTSTRAP_SERVERS} switches on the {@code kafka} profile (application-kafka.yml reads it);</li>
+ *   <li>{@code KAFKA_SECURITY_PROTOCOL}, {@code KAFKA_SASL_*} and {@code KAFKA_SSL_CA_LOCATION} become
+ *       {@code spring.kafka.properties.*} for every producer, consumer and admin client (see {@link KafkaSecurity});
+ *       {@code rediss://} turns TLS on and {@code REDIS_CA_CERT} adds a private CA (see {@link RedisTls}).</li>
  * </ul>
+ * Invalid values stop the startup with a message that names the variable.
  * It runs before the config files are read, so the profile specific files load. Explicit
  * {@code SPRING_DATASOURCE_*} or {@code SPRING_DATA_REDIS_*} variables still win. Profile switching is turned off
  * with {@code fraud.env-profiles=false} (the unit test run does this, so exported variables do not change it).
@@ -51,12 +57,19 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
         String redisUrl = env.getProperty("REDIS_URL");
         if (StringUtils.hasText(redisUrl)) {
             props.putAll(redisProperties(redisUrl));
+            props.putAll(RedisTls.caProperties(redisUrl, env.getProperty("REDIS_CA_CERT")));
             if (switchProfiles) {
                 env.addActiveProfile("redis");
             }
         }
-        if (StringUtils.hasText(env.getProperty("KAFKA_BOOTSTRAP_SERVERS")) && switchProfiles) {
-            env.addActiveProfile("kafka");
+        String kafka = env.getProperty("KAFKA_BOOTSTRAP_SERVERS");
+        if (StringUtils.hasText(kafka)) {
+            // Validated only when Kafka is on; a broken setting then fails at startup with a clear message.
+            props.putAll(KafkaSecurity.fromEnvironment(env::getProperty).springProperties());
+            validateKafkaTopicSettings(env);
+            if (switchProfiles) {
+                env.addActiveProfile("kafka");
+            }
         }
         if (!props.isEmpty()) {
             var sources = env.getPropertySources();
@@ -70,8 +83,38 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
     }
 
     /**
-     * {@code postgresql://user:pass@host:5432/db?sslmode=require} to a JDBC URL plus username and password.
-     * Query parameters are passed through to the JDBC URL.
+     * {@code KAFKA_REPLICATION_FACTOR} (default 1) and {@code KAFKA_CREATE_TOPICS} (default true) are read by
+     * application-kafka.yml; checked here so a typo fails at startup with the variable's name.
+     */
+    static void validateKafkaTopicSettings(ConfigurableEnvironment env) {
+        String replication = env.getProperty("KAFKA_REPLICATION_FACTOR");
+        if (StringUtils.hasText(replication)) {
+            int value;
+            try {
+                value = Integer.parseInt(replication.strip());
+            } catch (NumberFormatException e) {
+                value = 0;
+            }
+            if (value < 1 || value > Short.MAX_VALUE) {
+                throw new IllegalArgumentException("KAFKA_REPLICATION_FACTOR must be a positive whole number, got '"
+                        + replication + "'");
+            }
+        }
+        String create = env.getProperty("KAFKA_CREATE_TOPICS");
+        if (StringUtils.hasText(create) && !List.of("true", "false").contains(create.strip().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("KAFKA_CREATE_TOPICS must be true or false, got '" + create + "'");
+        }
+    }
+
+    /** The libpq sslmode values, which pgJDBC accepts with the same meaning. */
+    static final List<String> SSL_MODES = List.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
+
+    /**
+     * {@code postgresql://user:pass@host:5432/db?sslmode=require} (the form Terraform writes into the runtime
+     * secret) to a JDBC URL plus username and password. Query parameters, {@code sslmode} included, are passed
+     * through to the JDBC URL: pgJDBC encrypts with {@code require} without checking the server certificate, and
+     * checks it against {@code sslrootcert} with {@code verify-ca} or {@code verify-full}. Without {@code sslmode}
+     * pgJDBC uses {@code prefer}.
      */
     public static Map<String, Object> datasourceProperties(String databaseUrl) {
         URI uri = URI.create(databaseUrl.trim());
@@ -81,6 +124,11 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
         }
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("DATABASE_URL has no host");
+        }
+        String sslMode = queryParameter(uri, "sslmode");
+        if (sslMode != null && !SSL_MODES.contains(sslMode)) {
+            throw new IllegalArgumentException("DATABASE_URL sslmode must be one of " + String.join(", ", SSL_MODES)
+                    + ", got '" + sslMode + "'");
         }
         StringBuilder jdbc = new StringBuilder("jdbc:postgresql://").append(uri.getHost());
         if (uri.getPort() > 0) {
@@ -117,6 +165,10 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
         }
         Map<String, Object> props = new LinkedHashMap<>();
         props.put("spring.data.redis.url", redisUrl.trim());
+        if ("rediss".equals(uri.getScheme())) {
+            // TLS, verified against the JVM trust store unless REDIS_CA_CERT adds a CA (RedisTls).
+            props.put("spring.data.redis.ssl.enabled", true);
+        }
         String path = uri.getPath();
         if (path != null && path.length() > 1) {
             try {
@@ -126,6 +178,20 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
             }
         }
         return props;
+    }
+
+    private static String queryParameter(URI uri, String name) {
+        String query = uri.getRawQuery();
+        if (query == null) {
+            return null;
+        }
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (percentDecode(eq >= 0 ? pair.substring(0, eq) : pair).equals(name)) {
+                return eq >= 0 ? percentDecode(pair.substring(eq + 1)) : "";
+            }
+        }
+        return null;
     }
 
     /** Percent-decoding only: a literal '+' in a URL's user info is a plus sign, not a space. */

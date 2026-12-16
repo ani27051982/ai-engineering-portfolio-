@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
+from .config import redis_tls_options
 from .registry import ModelRegistry, RegistryError
 from .routing import Mode, RouterState
 
@@ -179,13 +180,17 @@ class RedisRouterStore:
 
     @classmethod
     def from_url(cls, url: str, registry: ModelRegistry, model_name: str,
-                 **kwargs: Any) -> "RedisRouterStore":
+                 ca_cert: str | None = None, **kwargs: Any) -> "RedisRouterStore":
+        """``rediss://`` URLs use TLS with certificate verification; ``ca_cert``
+        (REDIS_CA_CERT, PEM text or a file path) adds a CA such as Memorystore's."""
         import redis
 
+        tls = redis_tls_options(url, ca_cert)
         client = redis.Redis.from_url(url, socket_timeout=0.5, socket_connect_timeout=0.5,
-                                      decode_responses=True)
+                                      decode_responses=True, **tls)
         pubsub_client = redis.Redis.from_url(url, socket_connect_timeout=0.5,
-                                             health_check_interval=10, decode_responses=True)
+                                             health_check_interval=10, decode_responses=True,
+                                             **tls)
         return cls(client, registry, model_name, pubsub_client=pubsub_client, **kwargs)
 
     # ---- reads ----------------------------------------------------------------

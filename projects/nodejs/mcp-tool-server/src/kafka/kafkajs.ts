@@ -5,7 +5,7 @@
  * it. The classes take the library objects as constructor arguments, which is how the unit tests
  * check the mapping (topic, key, value, headers, acks, offsets) with fake library objects.
  */
-import type { Consumer, IHeaders, Kafka, KafkaMessage, Producer, ProducerConfig } from 'kafkajs';
+import type { Consumer, IHeaders, Kafka, KafkaConfig, KafkaMessage, Producer, ProducerConfig, SASLOptions } from 'kafkajs';
 import type { KafkaSettings } from './config.js';
 import type { ConsumerClient, Headers, IncomingMessage, KafkaClients, OutgoingMessage, ProducerClient } from './types.js';
 
@@ -115,15 +115,25 @@ export function kafkajsClients(
   };
 }
 
-/** Loads kafkajs and builds clients for the configured brokers. */
-export async function createKafkajsClients(settings: KafkaSettings): Promise<KafkaClients> {
-  const { Kafka: KafkaClass, Partitioners, logLevel } = await import('kafkajs');
-  const kafka = new KafkaClass({
+/**
+ * kafkajs client options shared by every producer, consumer and admin client: brokers, TLS (with
+ * the KAFKA_SSL_CA_LOCATION bundle when set) and SASL for MSK, Event Hubs and Google Managed Kafka.
+ */
+export function kafkaConfig(settings: KafkaSettings): KafkaConfig {
+  const { security } = settings;
+  return {
     clientId: settings.clientId,
     brokers: settings.brokers,
     connectionTimeout: settings.connectionTimeoutMs,
-    logLevel: logLevel.WARN,
-  });
+    ssl: security.ssl ? (security.ca ? { ca: [security.ca] } : true) : false,
+    ...(security.sasl ? { sasl: { ...security.sasl } as SASLOptions } : {}),
+  };
+}
+
+/** Loads kafkajs and builds clients for the configured brokers. */
+export async function createKafkajsClients(settings: KafkaSettings): Promise<KafkaClients> {
+  const { Kafka: KafkaClass, Partitioners, logLevel } = await import('kafkajs');
+  const kafka = new KafkaClass({ ...kafkaConfig(settings), logLevel: logLevel.WARN });
   // The Java-compatible murmur2 partitioner: a client id or service name lands on the same
   // partition as it would from a Java producer.
   return kafkajsClients(kafka, Partitioners.DefaultPartitioner);

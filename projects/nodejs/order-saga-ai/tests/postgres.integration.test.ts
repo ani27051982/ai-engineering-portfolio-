@@ -9,6 +9,7 @@
  */
 import { ROOT_CONTEXT } from "@opentelemetry/api";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { readPem } from "../src/config.js";
 import { ManualClock } from "../src/db.js";
 import { PostgresStore, runMigrations } from "../src/store/postgres.js";
 import type { OutboxRow } from "../src/store/types.js";
@@ -16,13 +17,15 @@ import type { OrderSystem } from "../src/system.js";
 import { ADDRESS, makeSystem, orderInput, place, view } from "./helpers.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
+/** Optional, so the same tests run against a server with a private CA (sslmode=verify-full). */
+const DATABASE_CA_CERT = readPem("DATABASE_CA_CERT", process.env.DATABASE_CA_CERT);
 
 describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60_000 }, () => {
   let store: PostgresStore;
   const systems: OrderSystem[] = [];
 
   beforeAll(async () => {
-    store = await PostgresStore.open({ databaseUrl: DATABASE_URL!, poolMax: 10, migrate: true });
+    store = await PostgresStore.open({ databaseUrl: DATABASE_URL!, ...(DATABASE_CA_CERT ? { caCert: DATABASE_CA_CERT } : {}), poolMax: 10, migrate: true });
   });
 
   beforeEach(async () => {
@@ -46,8 +49,26 @@ describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60
 
   const rows = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => (await store.pool.query(sql, params)).rows as T[];
 
+  it("honours sslmode in DATABASE_URL: disable is plaintext, require is TLS or refused by a server without TLS", async () => {
+    const sslInUse = async (mode: string): Promise<boolean> => {
+      const url = new URL(DATABASE_URL!);
+      url.searchParams.set("sslmode", mode);
+      const probe = new PostgresStore({ databaseUrl: url.toString(), ...(DATABASE_CA_CERT ? { caCert: DATABASE_CA_CERT } : {}), poolMax: 1 });
+      try {
+        const { rows } = await probe.pool.query<{ ssl: boolean }>("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
+        return rows[0]!.ssl;
+      } finally {
+        await probe.close();
+      }
+    };
+    expect(await sslInUse("disable")).toBe(false);
+    const required = await sslInUse("require").catch((err: unknown) => err);
+    if (required instanceof Error) expect(required.message).toMatch(/does not support SSL/);
+    else expect(required).toBe(true);
+  });
+
   it("has applied the migration once, into per-service schemas, and a second run applies nothing", async () => {
-    expect(await runMigrations(DATABASE_URL!)).toEqual([]);
+    expect(await runMigrations(DATABASE_URL!, undefined, DATABASE_CA_CERT)).toEqual([]);
     const applied = await rows<{ name: string }>(`SELECT name FROM public.pgmigrations ORDER BY id`);
     expect(applied.map((r) => r.name)).toEqual(["001_initial-schema"]);
     const tables = await rows<{ schema: string; count: string }>(

@@ -1,0 +1,36 @@
+# AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM, routing to the pod IPs.
+# /v1 goes to the gateway API (API keys on every call; health check /actuator/health/readiness);
+# everything else goes to the Gateway Console, whose nginx proxies /api/ to the API itself and whose
+# Service sets its own health check (/healthz).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-gateway
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
+spec:
+  ingressClassName: alb
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-gateway
+                port:
+                  name: http
+          # everything else is the Gateway Console web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-gateway-console
+                port:
+                  name: http

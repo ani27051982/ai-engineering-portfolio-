@@ -1,4 +1,6 @@
 /** Settings read from environment variables. Every value has a default so the project runs offline. */
+import { readFileSync } from "node:fs";
+import type { ConnectionOptions } from "node:tls";
 
 export type ProviderName = "stub" | "openai" | "anthropic";
 
@@ -26,14 +28,18 @@ export type TransportName = "queue" | "kafka";
 export interface DatabaseSettings {
   /** postgresql://user:pass@host:5432/db. When set, Postgres is the system of record; otherwise SQLite at dbPath. */
   url?: string;
+  /** CA bundle (PEM) that verifies the server certificate, from DATABASE_CA_CERT (PEM text or a file path). */
+  caCert?: string;
   poolMax: number;
   /** Apply pending node-pg-migrate migrations on start. */
   migrate: boolean;
 }
 
 export interface RedisSettings {
-  /** redis://host:6379/N. When unset, nothing is cached and idempotency is enforced by the database alone. */
+  /** redis://host:6379/N, or rediss:// for TLS. When unset, nothing is cached and idempotency is enforced by the database alone. */
   url?: string;
+  /** CA (PEM) for a server certificate outside the system trust store, from REDIS_CA_CERT (PEM text or a file path). */
+  caCert?: string;
   keyPrefix: string;
   idempotencyTtlSeconds: number;
   idempotencyLockSeconds: number;
@@ -42,10 +48,24 @@ export interface RedisSettings {
   commandTimeoutMs: number;
 }
 
+export const SECURITY_PROTOCOLS = ["PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"] as const;
+export type SecurityProtocol = (typeof SECURITY_PROTOCOLS)[number];
+
+export interface KafkaSecurity {
+  protocol: SecurityProtocol;
+  /** TLS to the brokers (SSL and SASL_SSL). */
+  ssl: boolean;
+  /** CA bundle (PEM) for the brokers' certificates, from KAFKA_SSL_CA_LOCATION; the system trust store otherwise. */
+  ca?: string;
+  sasl?: { mechanism: "plain" | "scram-sha-256" | "scram-sha-512"; username: string; password: string };
+}
+
 export interface KafkaSettings {
   /** Comma-separated host:port list; required when the transport is kafka. */
   bootstrapServers: string[];
   clientId: string;
+  /** KAFKA_SECURITY_PROTOCOL and KAFKA_SASL_*: PLAINTEXT by default, SASL_SSL for the managed services. */
+  security: KafkaSecurity;
   /** Prepended to every topic name (empty by default); tests and the demo use a unique prefix per run. */
   topicPrefix: string;
   /** Consumer group ids are <groupPrefix>.<consumer>, plus .retry for each retry group. */
@@ -129,6 +149,119 @@ export function selectTransport(env: Env): TransportName {
 
 const LOG_LEVELS = ["nothing", "error", "warn", "info", "debug"] as const;
 
+/**
+ * PEM text as given, or the contents of the file the value names. The cloud secret stores deliver
+ * a CA as text (Memorystore's server CA arrives in REDIS_CA_CERT); a mounted file works too.
+ */
+export function readPem(name: string, value: string | undefined): string | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (raw.includes("-----BEGIN ")) return raw;
+  let text: string;
+  try {
+    text = readFileSync(raw, "utf8");
+  } catch (err) {
+    throw new Error(`${name} must be PEM text or the path of a PEM file; cannot read "${raw}": ${(err as Error).message}`);
+  }
+  if (!text.includes("-----BEGIN ")) throw new Error(`${name} names "${raw}", which holds no PEM certificate`);
+  return text;
+}
+
+const MECHANISMS = { PLAIN: "plain", "SCRAM-SHA-256": "scram-sha-256", "SCRAM-SHA-512": "scram-sha-512" } as const;
+
+/**
+ * KAFKA_SECURITY_PROTOCOL (PLAINTEXT by default), KAFKA_SASL_MECHANISM, KAFKA_SASL_USERNAME,
+ * KAFKA_SASL_PASSWORD and KAFKA_SSL_CA_LOCATION. MSK takes SASL_SSL with SCRAM-SHA-512 on 9096 (or SSL
+ * on 9094), Event Hubs SASL_SSL with PLAIN on 9093 (user "$ConnectionString", the connection string as
+ * password), Google Managed Kafka SASL_SSL with PLAIN (service account email and base64 key).
+ * OAUTHBEARER and AWS_MSK_IAM need a token provider kafkajs does not ship, so they are refused here
+ * with a message instead of failing at connect time. Error messages never contain the password.
+ */
+export function parseKafkaSecurity(env: Env): KafkaSecurity {
+  const protocol = (env.KAFKA_SECURITY_PROTOCOL?.trim() || "PLAINTEXT").toUpperCase();
+  if (!(SECURITY_PROTOCOLS as readonly string[]).includes(protocol)) {
+    throw new Error(`KAFKA_SECURITY_PROTOCOL must be one of ${SECURITY_PROTOCOLS.join(", ")}, got "${protocol}"`);
+  }
+  const p = protocol as SecurityProtocol;
+  const ssl = p === "SSL" || p === "SASL_SSL";
+  const ca = readPem("KAFKA_SSL_CA_LOCATION", env.KAFKA_SSL_CA_LOCATION);
+  if (ca && !ssl) throw new Error(`KAFKA_SSL_CA_LOCATION is set but KAFKA_SECURITY_PROTOCOL=${p} does not use TLS`);
+  const base: KafkaSecurity = { protocol: p, ssl, ...(ca ? { ca } : {}) };
+  if (p === "PLAINTEXT" || p === "SSL") return base;
+  const mechanismRaw = (env.KAFKA_SASL_MECHANISM?.trim() || "PLAIN").toUpperCase();
+  if (mechanismRaw === "OAUTHBEARER" || mechanismRaw === "AWS_MSK_IAM") {
+    throw new Error(
+      `KAFKA_SASL_MECHANISM=${mechanismRaw} needs a token provider kafkajs does not ship; use SCRAM-SHA-512 (MSK on 9096) or PLAIN (Event Hubs, Google Managed Kafka)`,
+    );
+  }
+  const mechanism = MECHANISMS[mechanismRaw as keyof typeof MECHANISMS];
+  if (!mechanism) throw new Error(`KAFKA_SASL_MECHANISM must be PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512, got "${mechanismRaw}"`);
+  const username = env.KAFKA_SASL_USERNAME ?? "";
+  const password = env.KAFKA_SASL_PASSWORD ?? "";
+  if (!username || !password) throw new Error(`KAFKA_SECURITY_PROTOCOL=${p} needs KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD`);
+  return { ...base, sasl: { mechanism, username, password } };
+}
+
+/**
+ * pg options from DATABASE_URL with libpq's sslmode semantics, so the URL Terraform writes
+ * (postgresql://user:pass@host:5432/db?sslmode=require) works against RDS, Azure Flexible Server and
+ * Cloud SQL. pg on its own treats sslmode=require as verify-full, which fails without the provider's
+ * CA bundle, so sslmode is taken out of the URL and mapped here: disable turns TLS off; allow, prefer,
+ * require and no-verify encrypt and verify the chain only when DATABASE_CA_CERT is set; verify-ca
+ * checks the chain but not the host name; verify-full checks both. No sslmode keeps pg's default
+ * (no TLS), as before.
+ */
+export function postgresConfig(url: string, caCert?: string): { connectionString: string; ssl?: false | ConnectionOptions } {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("DATABASE_URL is not a valid URL (expected postgresql://user:password@host:5432/database)");
+  }
+  if (parsed.protocol !== "postgresql:" && parsed.protocol !== "postgres:") {
+    throw new Error(`DATABASE_URL must start with postgresql:// or postgres://, got "${parsed.protocol}//"`);
+  }
+  const mode = parsed.searchParams.get("sslmode")?.toLowerCase();
+  if (mode === undefined) return { connectionString: url };
+  parsed.searchParams.delete("sslmode");
+  const connectionString = parsed.toString();
+  const ca = caCert ? { ca: caCert } : {};
+  switch (mode) {
+    case "disable":
+      return { connectionString, ssl: false };
+    case "allow":
+    case "prefer":
+    case "require":
+    case "no-verify":
+      return { connectionString, ssl: { rejectUnauthorized: Boolean(caCert), ...ca } };
+    case "verify-ca":
+      return { connectionString, ssl: { rejectUnauthorized: true, checkServerIdentity: () => undefined, ...ca } };
+    case "verify-full":
+      return { connectionString, ssl: { rejectUnauthorized: true, ...ca } };
+    default:
+      throw new Error(`DATABASE_URL has an unsupported sslmode "${mode}" (disable, allow, prefer, require, verify-ca or verify-full)`);
+  }
+}
+
+/** DATABASE_URL and DATABASE_CA_CERT, checked; what the migration entrypoint needs and nothing else. */
+export function loadDatabaseSettings(env: Env): DatabaseSettings {
+  const url = env.DATABASE_URL || undefined;
+  const caCert = readPem("DATABASE_CA_CERT", env.DATABASE_CA_CERT);
+  if (url) postgresConfig(url, caCert); // rejects a bad URL or sslmode at start, not on the first query
+  return {
+    ...(url ? { url } : {}),
+    ...(caCert ? { caCert } : {}),
+    poolMax: num(env, "PG_POOL_MAX", 10),
+    migrate: (env.DB_MIGRATE ?? "true") !== "false",
+  };
+}
+
+/** ioredis TLS options: rediss:// turns TLS on, plus REDIS_CA_CERT when set. redis:// stays plaintext. */
+export function redisTls(url: string, caCert?: string): ConnectionOptions | undefined {
+  if (!url.startsWith("rediss://")) return undefined;
+  return caCert ? { ca: caCert } : {};
+}
+
 export function loadKafkaSettings(env: Env): KafkaSettings {
   const logLevel = (env.KAFKA_LOG_LEVEL ?? "warn").trim().toLowerCase();
   if (!(LOG_LEVELS as readonly string[]).includes(logLevel)) {
@@ -140,6 +273,7 @@ export function loadKafkaSettings(env: Env): KafkaSettings {
       .map((s) => s.trim())
       .filter(Boolean),
     clientId: env.KAFKA_CLIENT_ID ?? "order-saga-ai",
+    security: parseKafkaSecurity(env),
     topicPrefix: env.KAFKA_TOPIC_PREFIX ?? "",
     groupPrefix: env.KAFKA_GROUP_PREFIX ?? "order-saga",
     deadLetterTopic: env.KAFKA_DEAD_LETTER_TOPIC ?? "dead-letters",
@@ -159,18 +293,18 @@ export function loadSettings(env: Env = process.env): Settings {
   if (transport === "kafka" && kafka.bootstrapServers.length === 0) {
     throw new Error("MESSAGE_TRANSPORT=kafka needs KAFKA_BOOTSTRAP_SERVERS (for example localhost:9092)");
   }
+  const redisUrl = env.REDIS_URL || undefined;
+  if (redisUrl && !/^rediss?:\/\//.test(redisUrl)) throw new Error("REDIS_URL must start with redis:// or rediss:// (TLS)");
+  const redisCaCert = readPem("REDIS_CA_CERT", env.REDIS_CA_CERT);
   return {
     role: selectRole(env),
     port: num(env, "PORT", 3000),
     host: env.HOST ?? "0.0.0.0",
     dbPath: env.DB_PATH ?? "data/orders.db",
-    database: {
-      url: env.DATABASE_URL || undefined,
-      poolMax: num(env, "PG_POOL_MAX", 10),
-      migrate: (env.DB_MIGRATE ?? "true") !== "false",
-    },
+    database: loadDatabaseSettings(env),
     redis: {
-      url: env.REDIS_URL || undefined,
+      url: redisUrl,
+      ...(redisCaCert ? { caCert: redisCaCert } : {}),
       keyPrefix: env.REDIS_KEY_PREFIX ?? "saga:",
       idempotencyTtlSeconds: num(env, "IDEMPOTENCY_TTL_SECONDS", 86_400),
       idempotencyLockSeconds: num(env, "IDEMPOTENCY_LOCK_SECONDS", 30),

@@ -15,14 +15,16 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RedisCache } from "../src/cache.js";
-import { loadKafkaSettings, loadSettings, type KafkaSettings } from "../src/config.js";
+import { loadKafkaSettings, loadSettings, readPem, type KafkaSettings } from "../src/config.js";
 import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
 import { buildServer } from "../src/server.js";
 import { PostgresStore } from "../src/store/postgres.js";
 import type { OrderSystem } from "../src/system.js";
-import { ADDRESS, deleteKafkaRun, makeKafkaSystem, orderInput } from "./helpers.js";
+import { ADDRESS, deleteKafkaRun, kafkaSecurityEnv, makeKafkaSystem, orderInput } from "./helpers.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
+/** Optional, so the same test runs against a server with a private CA (sslmode=verify-full). */
+const DATABASE_CA_CERT = readPem("DATABASE_CA_CERT", process.env.DATABASE_CA_CERT);
 const REDIS_URL = process.env.REDIS_URL;
 const BOOTSTRAP = process.env.KAFKA_BOOTSTRAP_SERVERS;
 const RUN = `it-order-saga-e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -30,7 +32,7 @@ const REDIS_PREFIX = `saga:${RUN}:`;
 
 function kafkaSettings(): KafkaSettings {
   return {
-    ...loadKafkaSettings({ KAFKA_BOOTSTRAP_SERVERS: BOOTSTRAP ?? "", KAFKA_LOG_LEVEL: "error" }),
+    ...loadKafkaSettings({ ...kafkaSecurityEnv(), KAFKA_BOOTSTRAP_SERVERS: BOOTSTRAP ?? "", KAFKA_LOG_LEVEL: "error" }),
     topicPrefix: `${RUN}.`,
     groupPrefix: RUN,
     partitions: 3,
@@ -47,9 +49,9 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL || !BOOTSTRAP)("end to end: Postgres
   let app: FastifyInstance | undefined;
 
   beforeAll(async () => {
-    store = await PostgresStore.open({ databaseUrl: DATABASE_URL!, poolMax: 10, migrate: true });
+    store = await PostgresStore.open({ databaseUrl: DATABASE_URL!, ...(DATABASE_CA_CERT ? { caCert: DATABASE_CA_CERT } : {}), poolMax: 10, migrate: true });
     await store.truncateAll();
-    cache = await RedisCache.connect({ ...loadSettings({ REDIS_URL, REDIS_KEY_PREFIX: REDIS_PREFIX }).redis, url: REDIS_URL! });
+    cache = await RedisCache.connect({ ...loadSettings({ REDIS_URL, REDIS_KEY_PREFIX: REDIS_PREFIX, REDIS_CA_CERT: process.env.REDIS_CA_CERT }).redis, url: REDIS_URL! });
   }, 30_000);
 
   afterAll(async () => {

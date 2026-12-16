@@ -318,12 +318,13 @@ validation are unverified.
 
 ### Client compatibility
 
-The managed Kafka services all require SASL over TLS. The four newer projects read
-`KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`; the
-seven original projects connect with plaintext Kafka settings only and need those settings wired into their
-Kafka clients before they can use a managed cluster. OAUTHBEARER (MSK IAM mode and Google Cloud) also needs
-a token provider in the client: the MSK IAM signer library on AWS, and on Google Cloud either Google's login
-callback handler for the client library or Google's local auth server run as a sidecar, which serves the
-pod's Google access token on a local OAuth endpoint that standard OAUTHBEARER (OIDC) client settings can
-call. Redis clients must accept `rediss://` URLs; on Google Cloud they must trust
-the Memorystore CA in `REDIS_CA_CERT`.
+The managed Kafka services all require SASL over TLS. All fifteen projects read
+`KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`, accept
+`rediss://` Redis URLs with an optional `REDIS_CA_CERT`, and honour `sslmode` in `DATABASE_URL`; each has
+`aws`, `azure` and `gcp` overlays. OAUTHBEARER (MSK IAM mode and Google Cloud) also needs a token provider in
+the client: the MSK IAM signer library on AWS, and on Google Cloud either Google's login callback handler for
+the client library or Google's local auth server run as a sidecar, which serves the pod's Google access token
+on a local OAuth endpoint that standard OAUTHBEARER (OIDC) client settings can call. The AWS overlays use
+SASL/SCRAM rather than IAM. On Google Cloud some projects use OAUTHBEARER through such a sidecar and
+others override the mechanism with SASL/PLAIN and a service account key; each project's README says which. On Azure, Event Hubs Standard allows 10 event hubs (topics) per namespace; order-saga-ai uses 11,
+so it needs the Premium tier or fewer topics.

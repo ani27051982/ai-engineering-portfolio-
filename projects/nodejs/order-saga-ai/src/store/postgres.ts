@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { postgresConfig } from "../config.js";
 import type { Line } from "../contracts.js";
 import type { Clock } from "../db.js";
 import type { DeadLetter, Delivery, Message, MessageHeaders } from "../messaging/broker.js";
@@ -562,10 +563,16 @@ export function migrationsDir(): string {
  * Applies pending migrations with node-pg-migrate (plain SQL files in migrations/). Its advisory
  * lock makes concurrent starts of several replicas safe: the others wait, then find nothing to do.
  */
-export async function runMigrations(databaseUrl: string, log: (message: string) => void = () => {}): Promise<string[]> {
+export async function runMigrations(
+  databaseUrl: string,
+  log: (message: string) => void = () => {},
+  caCert?: string,
+): Promise<string[]> {
   const { runner } = await import("node-pg-migrate");
+  // A client config rather than the URL, so the migrations use the same TLS settings as the pool.
+  const { connectionString, ssl } = postgresConfig(databaseUrl, caCert);
   const applied = await runner({
-    databaseUrl,
+    databaseUrl: { connectionString, ...(ssl !== undefined ? { ssl } : {}) },
     dir: migrationsDir(),
     direction: "up",
     migrationsTable: "pgmigrations",
@@ -578,7 +585,10 @@ export async function runMigrations(databaseUrl: string, log: (message: string) 
 }
 
 export interface PostgresOptions {
+  /** DATABASE_URL; its sslmode decides TLS (see postgresConfig in config.ts). */
   databaseUrl: string;
+  /** DATABASE_CA_CERT (PEM): verifies the server certificate. */
+  caCert?: string;
   poolMax?: number;
   applicationName?: string;
 }
@@ -608,8 +618,10 @@ export class PostgresStore implements Store {
   private readonly repos: Repositories;
 
   constructor(options: PostgresOptions) {
+    const { connectionString, ssl } = postgresConfig(options.databaseUrl, options.caCert);
     this.pool = new pg.Pool({
-      connectionString: options.databaseUrl,
+      connectionString,
+      ...(ssl !== undefined ? { ssl } : {}),
       max: options.poolMax ?? 10,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
@@ -646,7 +658,7 @@ export class PostgresStore implements Store {
 
   /** Runs pending migrations, then returns a store on a fresh pool. */
   static async open(options: PostgresOptions & { migrate?: boolean; log?: (message: string) => void }): Promise<PostgresStore> {
-    if (options.migrate !== false) await runMigrations(options.databaseUrl, options.log);
+    if (options.migrate !== false) await runMigrations(options.databaseUrl, options.log, options.caCert);
     const store = new PostgresStore(options);
     await store.pool.query("SELECT 1");
     return store;

@@ -1,0 +1,30 @@
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: docqa
+spec:
+  domains: [REPLACE_WITH_HOSTNAME, REPLACE_WITH_API_HOSTNAME]
+---
+# Health checks on the pods' own endpoints and a 120 s backend timeout (large synchronous uploads,
+# answers from a hosted model).
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: docqa-api
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /health
+    port: 8000
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: docqa-ui
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

@@ -18,11 +18,12 @@ import { FileTicketTracker, TicketWorker } from '../src/events/ticketWorker.js';
 import { toolCalledEvent } from '../src/events/toolCalls.js';
 import { AuditChainVerifier, AuditVerifierService } from '../src/events/verifier.js';
 import { loadKafkaSettings, type KafkaSettings } from '../src/kafka/config.js';
-import { createKafkajsClients } from '../src/kafka/kafkajs.js';
+import { createKafkajsClients, kafkaConfig } from '../src/kafka/kafkajs.js';
+import { ensureTopics } from '../src/kafka/topics.js';
 import type { IncomingMessage, KafkaClients } from '../src/kafka/types.js';
 import { Metrics } from '../src/metrics.js';
 import { connectHttp, makeServices, OPS_KEY, READER_KEY, resultJson, startHttp, tempDir } from './helpers.js';
-import { runCleanups, waitFor } from './integration.js';
+import { kafkaSecurityEnv, runCleanups, waitFor } from './integration.js';
 
 const BROKERS = process.env.KAFKA_BOOTSTRAP_SERVERS;
 
@@ -31,10 +32,12 @@ describe.skipIf(!BROKERS)('Kafka integration (real broker)', { timeout: 90_000 }
   let settings: KafkaSettings;
   let clients: KafkaClients;
   let admin: Admin;
+  let created: string[] = [];
   const cleanups: (() => Promise<unknown>)[] = [];
 
   beforeAll(async () => {
     settings = loadKafkaSettings({
+      ...kafkaSecurityEnv(),
       KAFKA_ENABLED: 'true',
       KAFKA_BOOTSTRAP_SERVERS: BROKERS!,
       KAFKA_CLIENT_ID: `mcp-${run}`,
@@ -47,13 +50,11 @@ describe.skipIf(!BROKERS)('Kafka integration (real broker)', { timeout: 90_000 }
       KAFKA_TOPIC_INCIDENT_COMMANDS_DLQ: `${run}.incident-commands.dlq`,
     });
     const { Kafka, logLevel } = await import('kafkajs');
-    const kafka = new Kafka({ clientId: `admin-${run}`, brokers: settings.brokers, connectionTimeout: 3000, retry: { retries: 2 }, logLevel: logLevel.ERROR });
+    const kafka = new Kafka({ ...kafkaConfig(settings), clientId: `admin-${run}`, retry: { retries: 2 }, logLevel: logLevel.ERROR });
     admin = kafka.admin();
     await admin.connect();
-    await admin.createTopics({
-      waitForLeaders: true,
-      topics: Object.values(settings.topics).map((topic) => ({ topic, numPartitions: 3, replicationFactor: 1 })),
-    });
+    // The same code path as the cloud overlays' kafka-topics Job (node dist/src/kafka/cli.js create-topics).
+    created = await ensureTopics(settings);
     clients = await createKafkajsClients(settings);
   }, 30_000);
 
@@ -80,6 +81,13 @@ describe.skipIf(!BROKERS)('Kafka integration (real broker)', { timeout: 90_000 }
     cleanups.push(() => consumer.disconnect());
     return seen;
   }
+
+  it('create-topics makes the six topics with KAFKA_PARTITIONS partitions, and a second run makes none', async () => {
+    expect(created.sort()).toEqual(Object.values(settings.topics).sort());
+    const metadata = await admin.fetchTopicMetadata({ topics: Object.values(settings.topics) });
+    expect(metadata.topics.map((t) => t.partitions.length)).toEqual([3, 3, 3, 3, 3, 3]);
+    expect(await ensureTopics(settings)).toEqual([]);
+  });
 
   it('publishes tool calls made over HTTP; the verifier checks the chain and alerts on a forged event', async () => {
     const services = makeServices({ settings: { kafka: settings }, kafkaClients: clients, kafkaStatusGroup: `${run}-status-a` });

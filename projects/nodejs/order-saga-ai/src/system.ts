@@ -63,6 +63,7 @@ export async function openStore(settings: Settings, log?: (message: string) => v
   const { PostgresStore } = await import("./store/postgres.js");
   return PostgresStore.open({
     databaseUrl: settings.database.url,
+    ...(settings.database.caCert ? { caCert: settings.database.caCert } : {}),
     poolMax: settings.database.poolMax,
     migrate: settings.database.migrate,
     log,

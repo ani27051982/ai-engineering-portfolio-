@@ -16,14 +16,14 @@ import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { Store } from "../src/store/types.js";
 import type { OrderSystem } from "../src/system.js";
-import { ADDRESS, deleteKafkaRun, makeKafkaSystem, place, view } from "./helpers.js";
+import { ADDRESS, deleteKafkaRun, kafkaSecurityEnv, makeKafkaSystem, place, view } from "./helpers.js";
 
 const BOOTSTRAP = process.env.KAFKA_BOOTSTRAP_SERVERS;
 const RUN_PREFIX = `it-order-saga-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
 function kafkaSettings(name: string): KafkaSettings {
   return {
-    ...loadKafkaSettings({ KAFKA_BOOTSTRAP_SERVERS: BOOTSTRAP ?? "", KAFKA_LOG_LEVEL: "error" }),
+    ...loadKafkaSettings({ ...kafkaSecurityEnv(), KAFKA_BOOTSTRAP_SERVERS: BOOTSTRAP ?? "", KAFKA_LOG_LEVEL: "error" }),
     topicPrefix: `${RUN_PREFIX}-${name}.`,
     groupPrefix: `${RUN_PREFIX}-${name}`,
     partitions: 3,

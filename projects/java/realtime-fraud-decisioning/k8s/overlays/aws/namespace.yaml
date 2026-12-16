@@ -1,0 +1,7 @@
+# The namespace infra/terraform trusts by default for realtime-fraud-decisioning (project_namespaces).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fraud-decisioning
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

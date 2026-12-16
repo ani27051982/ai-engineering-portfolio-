@@ -15,6 +15,11 @@ from typing import Any, Protocol
 from .messages import Headers
 
 
+KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
+_TRUE, _FALSE = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
+
+
 class KafkaUnavailable(RuntimeError):
     """The broker could not be reached or a topic is missing; the command exits 2."""
 
@@ -37,6 +42,46 @@ class KafkaSettings:
     partitions: dict[str, int] = field(default_factory=dict)
     delivery_timeout_s: float = 30.0
     metadata_timeout_s: float = 10.0
+    # Security for managed brokers (MSK SASL/SCRAM on 9096, Event Hubs and Managed Kafka SASL/PLAIN).
+    # PLAINTEXT is the local default. The password never appears in repr() or in an error message.
+    security_protocol: str = "PLAINTEXT"
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    sasl_password: str | None = field(default=None, repr=False)
+    ssl_ca_location: str | None = None
+    # `evalh topics` creates missing topics when true; when false (topics managed elsewhere, such as Event
+    # Hubs topics from Terraform) it only checks that they exist.
+    create_topics: bool = True
+
+    def validate(self) -> KafkaSettings:
+        """Raises ValueError naming the variable when the security settings cannot work."""
+        if self.security_protocol not in KAFKA_PROTOCOLS:
+            raise ValueError(f"KAFKA_SECURITY_PROTOCOL must be one of {', '.join(KAFKA_PROTOCOLS)}, "
+                             f"got {self.security_protocol!r}")
+        sasl = self.security_protocol.startswith("SASL_")
+        if (sasl or self.sasl_mechanism) and self.sasl_mechanism not in KAFKA_SASL_MECHANISMS:
+            raise ValueError(f"KAFKA_SASL_MECHANISM must be one of {', '.join(KAFKA_SASL_MECHANISMS)}"
+                             f"{' with ' + self.security_protocol if sasl else ''}, got {self.sasl_mechanism!r}")
+        if sasl:
+            missing = [name for name, value in (("KAFKA_SASL_USERNAME", self.sasl_username),
+                                                ("KAFKA_SASL_PASSWORD", self.sasl_password)) if not value]
+            if missing:
+                raise ValueError(f"{self.security_protocol} with {self.sasl_mechanism} needs {' and '.join(missing)}")
+        if self.ssl_ca_location and self.security_protocol not in ("SSL", "SASL_SSL"):
+            raise ValueError("KAFKA_SSL_CA_LOCATION needs KAFKA_SECURITY_PROTOCOL SSL or SASL_SSL")
+        if self.replication_factor < 1:
+            raise ValueError(f"KAFKA_REPLICATION_FACTOR must be at least 1, got {self.replication_factor}")
+        return self
+
+    def connection_config(self) -> dict[str, Any]:
+        """bootstrap.servers plus the security settings: the part every producer, consumer and admin client shares."""
+        conf: dict[str, Any] = {"bootstrap.servers": self.bootstrap_servers, "security.protocol": self.security_protocol}
+        if self.security_protocol.startswith("SASL_"):
+            conf.update({"sasl.mechanism": self.sasl_mechanism, "sasl.username": self.sasl_username,
+                         "sasl.password": self.sasl_password})
+        if self.ssl_ca_location:
+            conf["ssl.ca.location"] = self.ssl_ca_location
+        return conf
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> KafkaSettings:
@@ -51,11 +96,17 @@ class KafkaSettings:
             dlq_topic=env.get("KAFKA_TOPIC_DLQ", cls.dlq_topic),
             worker_group=env.get("KAFKA_WORKER_GROUP", cls.worker_group),
             client_id=env.get("KAFKA_CLIENT_ID", cls.client_id),
-            replication_factor=int(env.get("KAFKA_REPLICATION_FACTOR", "1")),
+            replication_factor=_int(env, "KAFKA_REPLICATION_FACTOR", 1),
             delivery_timeout_s=float(env.get("KAFKA_DELIVERY_TIMEOUT_S", "30")),
             metadata_timeout_s=float(env.get("KAFKA_METADATA_TIMEOUT_S", "10")),
+            security_protocol=(env.get("KAFKA_SECURITY_PROTOCOL", "").strip() or "PLAINTEXT").upper(),
+            sasl_mechanism=env.get("KAFKA_SASL_MECHANISM", "").strip().upper() or None,
+            sasl_username=env.get("KAFKA_SASL_USERNAME", "").strip() or None,
+            sasl_password=env.get("KAFKA_SASL_PASSWORD") or None,
+            ssl_ca_location=env.get("KAFKA_SSL_CA_LOCATION", "").strip() or None,
+            create_topics=_bool(env, "KAFKA_CREATE_TOPICS", True),
         )
-        return s
+        return s.validate()
 
     def topic_partitions(self) -> dict[str, int]:
         defaults = {self.trials_topic: 6, self.results_topic: 3, self.runs_topic: 3, self.dlq_topic: 1}
@@ -68,7 +119,7 @@ class KafkaSettings:
 
     def producer_config(self, client_id: str) -> dict[str, Any]:
         return {
-            "bootstrap.servers": self.bootstrap_servers,
+            **self.connection_config(),
             "client.id": client_id,
             # The broker acknowledges only once every in-sync replica has the write, and the idempotent
             # producer (sequence numbers per partition) turns its own internal retries into exactly one
@@ -81,7 +132,7 @@ class KafkaSettings:
 
     def worker_consumer_config(self, client_id: str) -> dict[str, Any]:
         return {
-            "bootstrap.servers": self.bootstrap_servers,
+            **self.connection_config(),
             "client.id": client_id,
             "group.id": self.worker_group,
             # Offsets are committed by hand, after the result is acknowledged (at-least-once).
@@ -96,7 +147,7 @@ class KafkaSettings:
     def reader_consumer_config(self, client_id: str, group_id: str) -> dict[str, Any]:
         """For readers that assign partitions themselves (coordinator, trend) and never commit."""
         return {
-            "bootstrap.servers": self.bootstrap_servers,
+            **self.connection_config(),
             "client.id": client_id,
             "group.id": group_id,
             "enable.auto.commit": False,
@@ -104,7 +155,26 @@ class KafkaSettings:
         }
 
     def admin_config(self) -> dict[str, Any]:
-        return {"bootstrap.servers": self.bootstrap_servers, "client.id": f"{self.client_id}-admin"}
+        return {**self.connection_config(), "client.id": f"{self.client_id}-admin"}
+
+
+def _int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+
+
+def _bool(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = env.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw not in _TRUE + _FALSE:
+        raise ValueError(f"{name} must be true or false, got {raw!r}")
+    return raw in _TRUE
 
 
 class ClientFactory(Protocol):
@@ -223,8 +293,14 @@ def watermark_offsets(client: Any, tp: Any, timeout_s: float = 10.0) -> tuple[in
 
 
 def ensure_topics(settings: KafkaSettings, factory: ClientFactory, timeout_s: float = 30.0) -> list[str]:
-    """Create the four topics; existing ones are left alone. Returns one status line per topic."""
+    """Create the four topics; existing ones are left alone. Returns one status line per topic.
+
+    With KAFKA_CREATE_TOPICS=false nothing is created: every topic must already exist (KafkaUnavailable
+    otherwise), which is how topics managed by Terraform (Event Hubs) are checked."""
     admin = factory.admin(settings.admin_config())
+    if not settings.create_topics:
+        return [f"exists  {name} ({len(partitions_of(admin, name, timeout_s))} partitions, not managed here)"
+                for name in settings.topic_partitions()]
     configs = settings.topic_configs()
     wanted = [factory.new_topic(name, n, settings.replication_factor, configs.get(name))
               for name, n in settings.topic_partitions().items()]

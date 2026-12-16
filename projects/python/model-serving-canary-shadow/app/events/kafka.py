@@ -45,6 +45,13 @@ def _require_bootstrap(settings: Settings) -> str:
     return settings.kafka_bootstrap_servers
 
 
+def connection_config(settings: Settings) -> dict[str, Any]:
+    """bootstrap.servers plus the security settings (KAFKA_SECURITY_PROTOCOL and the SASL
+    and TLS settings), shared by every producer, consumer and admin client."""
+    return {"bootstrap.servers": _require_bootstrap(settings),
+            **settings.kafka_security.client_config()}
+
+
 def _error_logger(role: str, every_s: float = 60.0) -> Callable[[Any], None]:
     """error_cb for client level errors such as all brokers down. librdkafka keeps
     reconnecting by itself, so this only logs, at most once a minute per error code."""
@@ -68,7 +75,7 @@ def producer_config(settings: Settings, role: str) -> dict[str, Any]:
     reorder records within a partition (librdkafka caps in-flight requests at 5).
     """
     conf: dict[str, Any] = {
-        "bootstrap.servers": _require_bootstrap(settings),
+        **connection_config(settings),
         "client.id": f"{settings.kafka_client_id}-{role}",
         "acks": "all",
         "enable.idempotence": True,
@@ -89,7 +96,7 @@ def producer_config(settings: Settings, role: str) -> dict[str, Any]:
 def consumer_config(settings: Settings, group_id: str | None = None) -> dict[str, Any]:
     """Manual commits only: the log consumer commits after its Postgres transaction."""
     return {
-        "bootstrap.servers": _require_bootstrap(settings),
+        **connection_config(settings),
         "group.id": group_id or settings.log_consumer_group,
         "client.id": f"{settings.kafka_client_id}-log-consumer",
         "enable.auto.commit": False,
@@ -113,18 +120,24 @@ def make_consumer(settings: Settings, group_id: str | None = None) -> Any:
     return Consumer(consumer_config(settings, group_id))
 
 
+def admin_config(settings: Settings, timeout_s: float = 15.0) -> dict[str, Any]:
+    return {**connection_config(settings), "socket.timeout.ms": int(timeout_s * 1000)}
+
+
 def ensure_topics(settings: Settings, specs: list[TopicSpec] | None = None,
                   timeout_s: float = 15.0) -> list[str]:
-    """Create missing topics (replication factor 1, for a single broker). Returns the
-    names created; topics that already exist are left alone."""
+    """Create missing topics with KAFKA_REPLICATION_FACTOR replicas (1 for a single local
+    broker, 3 on MSK and Managed Kafka). Returns the names created; topics that already
+    exist are left alone."""
     from confluent_kafka import KafkaError, KafkaException
     from confluent_kafka.admin import AdminClient, NewTopic
 
-    admin = AdminClient({"bootstrap.servers": _require_bootstrap(settings),
-                         "socket.timeout.ms": int(timeout_s * 1000)})
+    admin = AdminClient(admin_config(settings, timeout_s))
     specs = specs or topic_specs(settings)
+    replication = settings.kafka_replication_factor
     futures = admin.create_topics(
-        [NewTopic(s.name, num_partitions=s.partitions, replication_factor=1, config=s.config)
+        [NewTopic(s.name, num_partitions=s.partitions, replication_factor=replication,
+                  config=s.config)
          for s in specs],
         operation_timeout=timeout_s, request_timeout=timeout_s,
     )

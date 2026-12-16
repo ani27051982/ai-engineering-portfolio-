@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  # The namespace infra/terraform's project_namespaces gives mcp-tool-server; the workload identity
+  # trusts system:serviceaccount:mcp-tool-server:mcp-tool-server.
+  name: mcp-tool-server
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

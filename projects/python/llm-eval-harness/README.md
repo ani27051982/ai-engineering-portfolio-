@@ -116,7 +116,7 @@ Requires Python 3.12 or 3.13.
 
 ```bash
 make install          # prints the install command: pip install -r requirements-dev.txt
-make test             # 111 offline tests; 22 integration tests are skipped without Postgres, Redis and Kafka
+make test             # 129 offline tests; 24 integration tests are skipped without Postgres, Redis and Kafka
 make validate         # checks suites/support_agent.yaml
 make eval             # demo agent vs the committed baseline: gate passes, exit 0
 make eval-regressed   # degraded agent vs the same baseline: gate fails, exit non-zero
@@ -778,7 +778,7 @@ Against the compose broker use `localhost:9094`. Run here against the local brok
 
 ## Run on Docker and Kubernetes
 
-None of this was run in the environment where this README was written: there is no Docker daemon or Kubernetes cluster here, so the image was not built, the compose file was not started and the manifests were not applied. The YAML files were parsed, and the same processes (`migrate`, `topics`, two workers, `results-sink`, a coordinator, `serve` and the dashboard) were run locally against Postgres, Redis and Kafka, as shown in the walkthroughs.
+None of this was run in the environment where this README was written: there is no Docker daemon or Kubernetes cluster here, so the image was not built, the compose file was not started and the manifests were not applied. Every kustomization was rendered with `kubectl kustomize`, and the same processes (`migrate`, `topics`, two workers, `results-sink`, a coordinator, `serve` and the dashboard) were run locally against Postgres, Redis and Kafka, as shown in the walkthroughs.
 
 ### Docker Compose
 
@@ -815,7 +815,51 @@ kubectl logs job/evalh-eval-demo -c coordinator
 kubectl port-forward svc/postgres 5432:5432     # then: DATABASE_URL=postgresql://evalh:evalh-local@localhost:5432/eval_harness python -m evalh trend support-agent
 ```
 
-The local overlay is for trying it out. In production, Postgres, Redis and Kafka would be managed services: apply `k8s/base` with an overlay that points `KAFKA_BOOTSTRAP_SERVERS` at the managed cluster (replication factor 3 is the base default) and provides `evalh-secrets` from the cluster's secret store, and run the Job from CI with the commit's `GIT_SHA`.
+The local overlay is for trying it out; it sets no namespace (the resources go to the current one). For managed services use the cloud overlays below, and run the Job from CI with the commit's `GIT_SHA`.
+
+### Managed services: Kafka, Redis and PostgreSQL over TLS
+
+Locally everything is plaintext (`PLAINTEXT` Kafka, `redis://`, no `sslmode`), and those stay the defaults. Managed services need these settings, which the Terraform runtime secret provides:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL`; passed to every producer, consumer (workers, coordinator, trend reader, results sink) and the admin client |
+| `KAFKA_SASL_MECHANISM` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`; required with a `SASL_*` protocol |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | required with a `SASL_*` protocol; the password is never printed and is left out of the settings' repr |
+| `KAFKA_SSL_CA_LOCATION` | unset | CA file for a broker certificate outside the system trust store (`SSL` or `SASL_SSL` only) |
+| `KAFKA_REPLICATION_FACTOR` | `1` | replication factor used by `evalh topics` (3 on MSK and Managed Kafka) |
+| `KAFKA_CREATE_TOPICS` | `true` | `false`: `evalh topics` creates nothing and only checks that the four topics exist (exit 3 otherwise), for topics managed by Terraform |
+| `REDIS_URL` | unset | `rediss://` turns on TLS with certificate verification (ElastiCache, Azure Cache for Redis on 6380, Memorystore on 6378) |
+| `REDIS_CA_CERT` | unset | a CA outside the system trust store (Memorystore's server CA): PEM text or the path of a PEM file |
+| `DATABASE_URL` | unset | passed to libpq as is, so `?sslmode=require` (the Terraform URL) connects over TLS |
+
+A setting that cannot work stops the command with exit 2 and the variable named (`error: KAFKA_SASL_MECHANISM must be one of PLAIN, SCRAM-SHA-256, SCRAM-SHA-512 with SASL_SSL, got 'OAUTHBEARER'`): an unknown protocol or mechanism, a `SASL_*` protocol without a mechanism, user or password, a CA file with a plaintext protocol, a replication factor below 1 or not a number, or a `REDIS_URL` that is not `redis://` or `rediss://`. `tests/test_cloud_settings.py` covers the mapping into every client config (and builds real librdkafka clients from a SASL_SSL config), the validation, topic creation and checking, the Redis TLS client and the sslmode; `tests/test_postgres_sslmode_integration.py` checks against Postgres that the URL's sslmode reaches libpq.
+
+### Run on AWS, Azure or Google Cloud
+
+```text
+k8s/overlays/aws    EKS: IRSA, ALB ingress, ExternalSecret from AWS Secrets Manager, ECR images,
+                    RDS (sslmode=require), ElastiCache rediss://, MSK SASL/SCRAM-SHA-512 on 9096
+k8s/overlays/azure  AKS: workload identity (client-id annotation, pod label), web app routing
+                    ingress, ExternalSecret from Key Vault, ACR images, Flexible Server
+                    (sslmode=require), Azure Cache for Redis rediss://...:6380,
+                    Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN and $ConnectionString
+k8s/overlays/gcp    GKE: Workload Identity (iam.gke.io/gcp-service-account), gce ingress with a
+                    ManagedCertificate and BackendConfigs, ExternalSecret from Secret Manager,
+                    Artifact Registry images, Cloud SQL by private IP (Auth Proxy patches included,
+                    commented out), Memorystore with REDIS_CA_CERT, Managed Kafka
+                    bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092 with SASL/PLAIN
+```
+
+The overlays expect the infrastructure from `infra/terraform/` (one directory per cloud) and use its names: namespace `llm-eval-harness`, database `llm_eval_harness`, and the runtime secret it writes to each cloud's secret store. The cloud identity trusts `system:serviceaccount:llm-eval-harness:llm-eval-harness`, so each overlay replaces the base's ServiceAccount `evalh` with one named `llm-eval-harness`, annotated with the workload identity, and runs the API, the workers, the results sink and the eval Job under it. A SecretStore and an ExternalSecret sync the runtime secret plus an operator-managed secret (`EVALH_API_TOKEN` and any provider key) into `evalh-secrets`; the Secret comes after the ConfigMap in `envFrom`, so its `DATABASE_URL`, `REDIS_URL` and `KAFKA_*` values win. The Job's `topics` init container, which reads only the ConfigMap in the base, also gets the Secret. Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`.
+
+The ingress publishes the dashboard on `REPLACE_WITH_HOSTNAME` and the read API on a host of its own, `REPLACE_WITH_API_HOSTNAME`, because the dashboard's page paths (`/runs`, `/suites`, `/trends`, `/diff`) are also API paths. Set `EVALH_API_TOKEN` in the operator secret: the API then answers only requests with `X-API-Token` (apart from `/livez` and `/health`), and the dashboard asks for the token in its sidebar. The dashboard gets sticky sessions and long timeouts for Streamlit's WebSocket: ALB target group stickiness and a 300 s idle timeout on AWS, NGINX cookie affinity on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP.
+
+- **AWS:** MSK with SASL/SCRAM on port 9096 (the Terraform default). MSK has topic auto-creation off; the `topics` init container creates the four topics with replication factor 3. TLS-only (9094) is a config change; IAM auth (9098) is not supported by this client.
+- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. Topics are event hubs: create `evalh.trials` (6 partitions), `evalh.results`, `evalh.runs` (3 each) and `evalh.trials.dlq` (1) with Terraform's `kafka_topics`; with `KAFKA_CREATE_TOPICS=false` the `topics` init container only checks them.
+- **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement (the command would stop with exit 2). The overlay overrides it in every container that talks to Kafka (workers, results sink, coordinator and `topics`) with SASL/PLAIN, the service account email and a service account key from the secret `evalh-kafka-sasl`, which Managed Kafka accepts. Memorystore's CA arrives as `REDIS_CA_CERT`.
+
+Every overlay renders with `kubectl kustomize` (base 13 objects, local 21, aws 16, azure 17, gcp 20); none was applied to a real cluster, and no managed service was contacted.
 
 ## CLI
 
@@ -874,6 +918,8 @@ Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: t
 | `KAFKA_WORKER_GROUP` | `evalh-workers` | consumer group of the workers |
 | `KAFKA_CLIENT_ID` | `evalh` | prefix of every client.id |
 | `KAFKA_REPLICATION_FACTOR` | `1` | replication factor used by `evalh topics` |
+| `KAFKA_CREATE_TOPICS` | `true` | `false`: `evalh topics` only checks that the topics exist |
+| `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset | Kafka security (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
 | `KAFKA_DELIVERY_TIMEOUT_S` | `30` | `delivery.timeout.ms`, and how long a send waits for its acknowledgement |
 | `KAFKA_METADATA_TIMEOUT_S` | `10` | how long the coordinator and `trend` wait for topic metadata before exit 3 |
 | `GIT_SHA`, `GITHUB_SHA` | unset | written into `run.completed` and the `runs` row, and part of the run lock key (the first one set) |
@@ -883,7 +929,8 @@ Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: t
 | `EVALH_DB_POOL_MAX` | `5` | connection pool size |
 | `EVALH_DB_CONNECT_TIMEOUT_S` | `10` | Postgres connect timeout |
 | `EVALH_SINK_GROUP` | `evalh-results-sink` | consumer group of the results sink |
-| `REDIS_URL` | unset | Redis connection string (database index in the path); enables the judge cache and the run lock |
+| `REDIS_URL` | unset | Redis connection string (database index in the path); enables the judge cache and the run lock; `rediss://` for TLS |
+| `REDIS_CA_CERT` | unset | CA for a `rediss://` server: PEM text or a file path |
 | `EVALH_REDIS_PREFIX` | `evalh:` | prefix of every key |
 | `EVALH_JUDGE_CACHE` | on | `off`, `0`, `false` or `no` disables the judge cache (the run lock stays) |
 | `EVALH_JUDGE_CACHE_TTL_S` | `604800` (7 days) | lifetime of a cached verdict |
@@ -900,14 +947,14 @@ Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: t
 
 ## Tests
 
-133 tests (pytest): 111 offline, and 22 integration tests that are skipped unless their services are configured. Results from local runs here:
+153 tests (pytest): 129 offline, and 24 integration tests that are skipped unless their services are configured. Results from local runs here:
 
 ```bash
-python -m pytest                                                  # 111 passed, 22 skipped (make test)
+python -m pytest                                                  # 129 passed, 24 skipped (make test)
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness REDIS_URL=redis://localhost:6379/4 \
-  python -m pytest -m "postgres or redis"                         # 17 passed, 1 skipped (make test-integration)
+  python -m pytest -m "postgres or redis"                         # 19 passed, 1 skipped (make test-integration)
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka  # 4 passed, 1 skipped (make test-kafka)
-DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 133 passed (make test-all)
+DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 153 passed (make test-all)
 cd frontend && python -m pytest                                   # 37 passed: the Eval Dashboard (make ui-test)
 ```
 
@@ -915,7 +962,7 @@ The dashboard's 37 tests (`frontend/tests`) run every page with `streamlit.testi
 
 The skipped test in each of the two marker runs is the platform test, which needs all three services.
 
-The 111 offline tests are the 94 that cover the harness itself and 17 for the read API (`tests/test_api.py`: runs made by the CLI into a temporary reports directory, then every endpoint, the gate evaluated from the baseline file, filters and limits, 404 and 422 cases, the optional token, CORS off by default, 503 for a missing reports directory and for an unreachable Postgres, and source selection). The 94 cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. Reading partition offsets retries while a new topic has no leader yet. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
+The 129 offline tests are the 94 that cover the harness itself, 18 for managed services (`tests/test_cloud_settings.py`, see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) and 17 for the read API (`tests/test_api.py`: runs made by the CLI into a temporary reports directory, then every endpoint, the gate evaluated from the baseline file, filters and limits, 404 and 422 cases, the optional token, CORS off by default, 503 for a missing reports directory and for an unreachable Postgres, and source selection). The 94 cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. Reading partition offsets retries while a new topic has no leader yet. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
 
 The integration tests use their own resources and remove them: a random Postgres schema `evalh_it_<suffix>` dropped afterwards, Redis keys under a random prefix deleted afterwards, and Kafka topics and consumer groups with a random suffix, topics deleted afterwards.
 
@@ -924,10 +971,11 @@ The integration tests use their own resources and remove them: a random Postgres
 | `test_store_integration.py` | `postgres` | 8 | migrations apply once and refuse an edited file; a saved run has 1 run, 18 case results, 54 trials, 18 judge scores and 1 gate verdict, and saving it again inserts nothing; JSONB containment on traces; check and foreign key constraints; the baseline read from Postgres gives the same gate verdict as the committed file; history and the trend view; the sink writing a Kafka-shaped run twice through two groups (0 inserted the second time, 54 duplicates); the CLI `run`, `compare` and `trend` against Postgres; exit 5 for a missing schema |
 | `test_redis_integration.py` | `redis` | 5 | cache round trip with its TTL; errors not cached, `clear`; lock exclusivity, owner-only release and extend; renewal past the TTL and expiry after a crash; a second CLI run with 18 cache hits, and exit 4 while the lock is held |
 | `test_kafka_integration.py` | `kafka` | 4 | described under [Kafka design](#integration-tests-against-a-real-broker) |
+| `test_postgres_sslmode_integration.py` | `postgres` | 2 | `sslmode=disable` connects without TLS (client and `pg_stat_ssl` agree); `sslmode=require` uses TLS or is refused by a server without it |
 | `test_api_integration.py` | `postgres` | 4 | the read API over two runs stored with their gate verdicts: health with a masked URL, run list and filters, run and case detail with trials, judge scores and suite definitions, trends, case trends, the diff and the suite list |
 | `test_platform_integration.py` | `postgres`, `redis`, `kafka` | 1 | a distributed run with two workers and the results sink: 54 trials, 18 case results and 18 judge scores in Postgres, the trend read from Postgres, and a second run gated against the first from Postgres with all 18 verdicts from the judge cache (18 hits, 0 misses) |
 
-CI (`.github/workflows/python-llm-eval-harness.yml`): `test` (Python 3.12 and 3.13: compile check, `pytest`, suite validation, `make eval` must pass and `make eval-regressed` must fail), `frontend` (ruff check, ruff format check, compile check, the dashboard's tests), `integration` (Postgres, Redis and Kafka service containers: migrations, then the marked tests) and `container` (both images built, the API and dashboard containers started and probed on `/livez` and `/_stcore/health`, `docker compose config`, both kustomizations rendered).
+CI (`.github/workflows/python-llm-eval-harness.yml`): `test` (Python 3.12 and 3.13: compile check, `pytest`, suite validation, `make eval` must pass and `make eval-regressed` must fail), `frontend` (ruff check, ruff format check, compile check, the dashboard's tests), `integration` (Postgres, Redis and Kafka service containers: migrations, then the marked tests) and `container` (both images built, the API and dashboard containers started and probed on `/livez` and `/_stcore/health`, `docker compose config`, the base and the local, AWS, Azure and GCP overlays rendered).
 
 ## Project structure
 

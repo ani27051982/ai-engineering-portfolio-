@@ -1,0 +1,7 @@
+# The namespace infra/terraform trusts by default for multi-tenant-llm-gateway (project_namespaces).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm-gateway
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

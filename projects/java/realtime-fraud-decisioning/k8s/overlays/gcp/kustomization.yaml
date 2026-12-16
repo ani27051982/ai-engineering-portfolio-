@@ -1,0 +1,81 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP, sslmode=require), Memorystore for Redis (TLS; the server
+# CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka (SASL_SSL with PLAIN). Replace every
+# REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id, image, ui_image), project_id, region and the cluster name.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
+# sslmode=require. To use the Cloud SQL Auth Proxy instead, enable the cloud-sql-proxy.yaml patch below
+# and point DATABASE_URL at 127.0.0.1:5432 with sslmode=disable (the proxy encrypts the connection).
+#
+#   kubectl apply -k k8s/overlays/gcp
+namespace: fraud-decisioning
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: realtime-fraud-decisioning
+    newName: <region>-docker.pkg.dev/<project-id>/realtime-fraud-decisioning/realtime-fraud-decisioning
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: realtime-fraud-decisioning-ui
+    newName: <region>-docker.pkg.dev/<project-id>/realtime-fraud-decisioning/realtime-fraud-decisioning-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: fraud-decisioning-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - KAFKA_REPLICATION_FACTOR="3"
+      - FRAUD_KAFKA_REPLICATIONFACTOR="3"
+      - KAFKA_CREATE_TOPICS="true"
+patches:
+  - target:
+      kind: ServiceAccount
+      name: realtime-fraud-decisioning
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+  # The API and the worker run under the workload identity.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: realtime-fraud-decisioning
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+  - target:
+      kind: Service
+      name: fraud-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "fraud-api"}'
+  - target:
+      kind: Service
+      name: fraud-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "fraud-ui"}'
+  # - path: cloud-sql-proxy.yaml
+  #   target:
+  #     kind: Deployment
+  #     labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui

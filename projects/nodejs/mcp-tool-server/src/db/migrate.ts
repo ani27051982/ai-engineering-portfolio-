@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runner } from 'node-pg-migrate';
-import type { DatabaseSettings } from './config.js';
+import { postgresConfig, type DatabaseSettings } from './config.js';
 
 /** migrations/ at the project root, from src/db (tsx) or dist/src/db (compiled). */
 export function migrationsDir(): string {
@@ -19,8 +19,10 @@ export function migrationsDir(): string {
 }
 
 export async function migrate(settings: DatabaseSettings, opts: { direction?: 'up' | 'down'; count?: number; log?: (msg: string) => void } = {}): Promise<string[]> {
+  const { connectionString, ssl } = postgresConfig(settings.url, settings.caCert);
   const applied = await runner({
-    databaseUrl: settings.url,
+    // A client config rather than the URL, so the migrations use the same TLS settings as the pool.
+    databaseUrl: { connectionString, ...(ssl !== undefined ? { ssl } : {}) },
     dir: migrationsDir(),
     direction: opts.direction ?? 'up',
     ...(opts.count !== undefined ? { count: opts.count } : {}),

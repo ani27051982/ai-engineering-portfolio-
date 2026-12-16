@@ -1,0 +1,60 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector allow-listed), Azure Cache for Redis
+# (TLS on 6380) and Event Hubs through its Kafka endpoint (SASL_SSL with PLAIN on 9093).
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name, image, ui_image), tenant_id and key_vault_uri.
+#
+#   kubectl apply -k k8s/overlays/azure
+namespace: llm-gateway
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: multi-tenant-llm-gateway
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/multi-tenant-llm-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: multi-tenant-llm-gateway-console
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/multi-tenant-llm-gateway-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: llm-gateway-config
+    behavior: merge
+    literals:
+      # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection
+      # string (both from the secret). Each topic is an event hub: create gateway.usage and
+      # gateway.usage.DLT with 3 partitions through Terraform's kafka_topics, so the gateway does not
+      # create topics here. Event Hubs keeps its own replicas; the factor below is not used.
+      - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - KAFKA_REPLICATION_FACTOR="3"
+      - GATEWAY_KAFKA_REPLICATIONFACTOR="3"
+      - KAFKA_CREATE_TOPICS="false"
+patches:
+  - target:
+      kind: ServiceAccount
+      name: multi-tenant-llm-gateway
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: REPLACE_WITH_WORKLOAD_CLIENT_ID
+          azure.workload.identity/tenant-id: REPLACE_WITH_TENANT_ID
+  # The API and the billing worker run under the workload identity; the webhook injects the federated
+  # token into pods with this label.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=multi-tenant-llm-gateway,app.kubernetes.io/component!=web-ui
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: multi-tenant-llm-gateway
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

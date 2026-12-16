@@ -1,0 +1,37 @@
+# The gateway's public paths: /predict and its health checks. The admin API (/admin/...)
+# and /metrics stay inside the cluster; the UI reaches them through the model-gateway
+# Service.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: model-gateway
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: model-serving-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /predict
+            pathType: Exact
+            backend:
+              service:
+                name: model-gateway
+                port:
+                  name: http
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: model-gateway
+                port:
+                  name: http
+          - path: /livez
+            pathType: Exact
+            backend:
+              service:
+                name: model-gateway
+                port:
+                  name: http

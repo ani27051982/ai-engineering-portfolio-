@@ -345,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
                         default=int(os.getenv("LOG_CONSUMER_METRICS_PORT", "9102")),
                         help="port for /healthz and /metrics; 0 disables")
     parser.add_argument("--create-topics", action="store_true",
-                        help="create the topics if missing (single broker, replication 1)")
+                        help="create the topics if missing, with KAFKA_REPLICATION_FACTOR "
+                             "replicas (also on when KAFKA_CREATE_TOPICS=true)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -358,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     from .events.kafka import ensure_topics, make_consumer, make_producer
     from .pg_log import PostgresPredictionLog
 
-    if args.create_topics:
+    if args.create_topics or settings.kafka_create_topics:
         print("created topics:", ensure_topics(settings) or "none (all exist)")
     pool = make_pool(settings.database_url, 1, 4, application_name="model-serving-log-consumer")
     server = None

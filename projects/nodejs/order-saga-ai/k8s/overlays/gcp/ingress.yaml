@@ -1,0 +1,42 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything goes to
+# the Order Operations web UI, whose nginx serves the app and proxies /api/ to order-saga-api (the
+# order API: POST /orders, GET /orders/:id, reviews, dead letters), so the API and the UI share one
+# origin and need no CORS.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: order-saga
+  annotations:
+    networking.gke.io/managed-certificates: order-saga
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: order-saga-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: order-saga
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+# The UI's health check (nginx answers /healthz itself).
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: order-saga-ui
+spec:
+  timeoutSec: 60
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

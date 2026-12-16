@@ -1,0 +1,30 @@
+# AKS application routing add-on (managed NGINX). /v1 goes to the gateway API (API keys on every
+# call); everything else goes to the Gateway Console, whose nginx proxies /api/ to the API itself.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llm-gateway
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: llm-gateway-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-gateway
+                port:
+                  name: http
+          # everything else is the Gateway Console web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llm-gateway-console
+                port:
+                  name: http

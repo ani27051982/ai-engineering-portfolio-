@@ -1,14 +1,17 @@
 package dev.akdubey.llmgateway.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pgvector.PGvector;
+import dev.akdubey.llmgateway.config.StoreProfiles;
 import dev.akdubey.llmgateway.rag.Embedder;
 import dev.akdubey.llmgateway.rag.ScoredChunk;
 import dev.akdubey.llmgateway.rag.VectorStore;
 import dev.akdubey.llmgateway.usage.JdbcUsageLedgerReader;
 import dev.akdubey.llmgateway.usage.UsageLedgerReader;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
@@ -222,5 +225,45 @@ class PostgresIntegrationTest {
         assertThat(fast.get("providerModel").asText()).isEqualTo("echo-fast");
         assertThat(fast.get("requests").asLong()).isEqualTo(records.size());
         assertThat(fast.get("cacheHits").asLong()).isGreaterThanOrEqualTo(1);
+    }
+
+    /**
+     * The sslmode of DATABASE_URL reaches the server through the JDBC conversion: with sslmode=disable the
+     * session is unencrypted; with sslmode=require it is encrypted when the server has TLS on, and refused when it
+     * has not (as the CI service container and the local compose Postgres have).
+     */
+    @Test
+    void sslmodeOfTheDatabaseUrlReachesTheServer() throws Exception {
+        String base = System.getenv("DATABASE_URL").replaceAll("[?&]sslmode=[^&]*", "");
+        String sep = base.contains("?") ? "&" : "?";
+
+        Map<String, Object> disabled = StoreProfiles.databaseProperties(base + sep + "sslmode=disable");
+        boolean serverHasTls;
+        try (Connection c = connect(disabled); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT current_setting('ssl') = 'on', "
+                    + "(SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid())");
+            rs.next();
+            serverHasTls = rs.getBoolean(1);
+            assertThat(rs.getBoolean(2)).isFalse();
+        }
+
+        Map<String, Object> required = StoreProfiles.databaseProperties(base + sep + "sslmode=require");
+        assertThat((String) required.get("gateway.derived.datasource.url")).endsWith("sslmode=require");
+        if (serverHasTls) {
+            try (Connection c = connect(required); Statement s = c.createStatement()) {
+                ResultSet rs = s.executeQuery("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
+                rs.next();
+                assertThat(rs.getBoolean(1)).isTrue();
+            }
+        } else {
+            assertThatThrownBy(() -> connect(required).close())
+                    .hasMessageContaining("does not support SSL");
+        }
+    }
+
+    private static Connection connect(Map<String, Object> db) throws java.sql.SQLException {
+        return DriverManager.getConnection((String) db.get("gateway.derived.datasource.url"),
+                (String) db.get("gateway.derived.datasource.username"),
+                (String) db.get("gateway.derived.datasource.password"));
     }
 }

@@ -710,7 +710,7 @@ There are no screenshots: no browser was available to take them here.
 
 ## Run on Docker and Kubernetes
 
-None of this section was run here: there was no Docker daemon or kind cluster in the environment where this was written. The files were checked by parsing every YAML file, and later with `docker compose config --quiet`, `kubectl kustomize k8s/base` and `kubectl kustomize k8s/overlays/local`. Two of the commands the containers run, `node dist/src/main.js` and `node dist/src/db/cli.js migrate`, were run locally from a normal `npm run build` against the local Postgres and Redis; the worker entrypoints were built but only their classes were exercised, by the tests.
+None of this section was run here: there was no Docker daemon or kind cluster in the environment where this was written. The files were checked by parsing every YAML file, and later with `docker compose config --quiet` and `kubectl kustomize` on the base and every overlay (local, aws, azure, gcp). Two of the commands the containers run, `node dist/src/main.js` and `node dist/src/db/cli.js migrate`, were run locally from a normal `npm run build` against the local Postgres and Redis; the worker entrypoints were built but only their classes were exercised, by the tests.
 
 ### Docker image
 
@@ -750,6 +750,46 @@ kubectl -n mcp-tool-server port-forward svc/mcp-tool-server-ui 8080:80   # the w
 
 `k8s/overlays/local` adds the namespace, single-replica StatefulSets with Services for Postgres (pgvector image, 1 GiB volume), Redis and Kafka (KRaft), a Job that creates the topics and a Job that seeds the clients, the local Secret values through `secretGenerator`, the images `mcp-tool-server:local` and `mcp-tool-server-ui:local` with `imagePullPolicy: IfNotPresent` (kind has them loaded), the demo `ADMIN_KEY_SHA256` in the local Secret, one server and one UI replica and an HPA of 1 to 2. A production setup would use managed PostgreSQL, Redis and Kafka services instead of these StatefulSets, and a secret manager instead of literal values.
 
+### Managed services: Kafka, Redis and PostgreSQL over TLS
+
+Locally everything is plaintext (`PLAINTEXT` Kafka, `redis://`, a `DATABASE_URL` without `sslmode`), and those stay the defaults. Managed services need these settings, which the Terraform runtime secret provides:
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL` |
+| `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` with the user and password; required with a `SASL_*` protocol |
+| `KAFKA_SSL_CA_LOCATION` | unset | CA bundle for the broker certificate (PEM text or a file path); without it the system CAs are used |
+| `KAFKA_PARTITIONS`, `KAFKA_REPLICATION_FACTOR` | `3`, `1` | used by `npm run kafka:topics` (`node dist/src/kafka/cli.js create-topics`) when it creates the six topics |
+| `REDIS_URL` | unset | `rediss://` turns on TLS with certificate verification (ElastiCache, Azure Cache for Redis on 6380, Memorystore on 6378) |
+| `REDIS_CA_CERT` | unset | CA for `rediss://` (PEM text or a file path), for Memorystore's server CA |
+| `DATABASE_URL` | unset | `?sslmode=require` (the Terraform URL) connects over TLS; `disable`, `prefer`, `require`, `verify-ca` and `verify-full` mean what they mean in libpq |
+| `DATABASE_CA_CERT` | unset | CA for `verify-ca` and `verify-full` (PEM text or a file path) |
+
+Every producer, consumer and admin client gets the same TLS and SASL settings. A setting that cannot work stops the process at startup with the variable named and never the password: an unknown protocol or mechanism (`OAUTHBEARER` and `AWS_MSK_IAM` are refused, kafkajs ships no signer for them), a `SASL_*` protocol without a mechanism, user or password, a CA with a plaintext protocol, a partition count or replication factor below 1, an unreadable CA file, a `REDIS_URL` that is not `redis://` or `rediss://`, or an unknown `sslmode`. `test/cloud.test.ts` (12) covers the mapping into the kafkajs, ioredis and pg configs, the validation and topic creation. Here the integration tests also ran against a TLS stack started for the purpose with a self-signed CA: Kafka 3.9 with a SASL_SSL listener (SCRAM-SHA-512 and PLAIN), Redis with TLS and Postgres 16 with `ssl=on`, using `sslmode=verify-full`, `rediss://` and the CA variables (`test:integration` 21 passed, `test:kafka` 3 passed, `test:platform` 4 passed); `create-topics` with a wrong password stopped with exit 1 and an authentication error that did not contain the password.
+
+### Run on AWS, Azure or Google Cloud
+
+```text
+k8s/overlays/aws    EKS: IRSA, ALB ingress, ExternalSecret from AWS Secrets Manager, ECR images,
+                    RDS (sslmode=require), ElastiCache rediss://, MSK SASL/SCRAM-SHA-512 on 9096
+k8s/overlays/azure  AKS: workload identity (client-id annotation, pod label), web app routing
+                    ingress, ExternalSecret from Key Vault, ACR images, Flexible Server
+                    (sslmode=require), Azure Cache for Redis rediss://...:6380,
+                    Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN and $ConnectionString
+k8s/overlays/gcp    GKE: Workload Identity (iam.gke.io/gcp-service-account), gce ingress with a
+                    ManagedCertificate and BackendConfigs, ExternalSecret from Secret Manager,
+                    Artifact Registry images, Cloud SQL (sslmode=require), Memorystore with
+                    REDIS_CA_CERT, Managed Kafka bootstrap...managedkafka...cloud.goog:9092 with SASL/PLAIN
+```
+
+The overlays expect the infrastructure from `infra/terraform/` and use its names: namespace `mcp-tool-server`, database `mcp_server`, and the runtime secret it writes to each cloud's secret store. The cloud identity trusts `system:serviceaccount:mcp-tool-server:mcp-tool-server`, so each overlay adds a ServiceAccount named `mcp-tool-server`, annotated with the workload identity, and runs the server, the verifier, the ticket worker and the topics Job under it. A SecretStore and an ExternalSecret sync the runtime secret (`DATABASE_URL`, `REDIS_URL`, `KAFKA_*`) and an operator-managed secret (optionally `ADMIN_KEY_SHA256` and a model API key) into `mcp-tool-server-secrets`, and the base's placeholder Secret is removed. The ConfigMap gets the public host name in `ALLOWED_HOSTS`, the bootstrap servers, the security protocol and a replication factor of 3 (1 on Event Hubs, which replicates internally). The ingress sends `/mcp` to the server and everything else to the web UI, whose nginx proxies `/api/` to the server. The init container still runs the migrations; clients are not seeded, so load your own with `node dist/src/db/cli.js seed-clients <file>`. Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`.
+
+- **AWS:** MSK with SASL/SCRAM on port 9096 (the Terraform default). MSK does not create topics on first use, so the `kafka-topics` Job runs `create-topics`, which creates the six topics that are missing (3 partitions, replication factor 3) and leaves existing ones alone. TLS-only (9094) is a config change; IAM auth (9098) is not supported by kafkajs.
+- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. The `kafka-topics` Job creates the six event hubs when the SAS rule may manage them; otherwise create them with Terraform's `kafka_topics`.
+- **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which kafkajs does not implement (startup would stop with that message). The overlay overrides it in every container that talks to Kafka with SASL/PLAIN, the service account email and a service account key from the secret `mcp-tool-server-kafka-gcp`, which Managed Kafka accepts. Memorystore's CA arrives as `REDIS_CA_CERT`.
+
+Every overlay renders with `kubectl kustomize` (base 14 objects, local 23, aws 19, azure 19, gcp 22), and the workflow renders all five; none was applied to a real cluster, and no managed service was contacted.
+
 ## API
 
 ### HTTP endpoints
@@ -780,6 +820,7 @@ In Kafka mode `/health` gains a `kafka` block: `brokers`, `producer_connected`, 
 | `npm run verify-audit [file]` | checks the JSONL chain (reports `line N`) | 0 intact, 1 tampered, 2 unreadable |
 | `npm run verify-audit -- --db` | checks the `audit_log` table, both chains and the head row (reports `seq N`) | 0, 1, 2 |
 | `npm run hash-key` | makes a new key and its SHA-256 digest | 0 |
+| `npm run kafka:topics` (`node dist/src/kafka/cli.js create-topics`) | creates the six topics that do not exist yet, with `KAFKA_PARTITIONS` and `KAFKA_REPLICATION_FACTOR`, using the Kafka TLS and SASL settings | 0 ok, 1 broker error, 2 bad settings |
 
 ### MCP tools
 
@@ -833,6 +874,7 @@ PostgreSQL and Redis settings. Read by the server, the CLI and both workers.
 | `DATABASE_POOL_MAX` | `10` | connections per process |
 | `DB_MIGRATE_ON_START` | `true` | run pending migrations when the server or a worker starts; the compose file and Kubernetes set `false` and migrate in a separate step |
 | `REDIS_URL` | unset | Redis connection string, including the logical database (`redis://host:6379/6`); set, rate limits are shared in Redis |
+| `REDIS_CA_CERT`, `DATABASE_CA_CERT` | unset | CA certificates for TLS (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
 | `REDIS_KEY_PREFIX` | `mcp:` | prefix for every key |
 | `REDIS_COMMAND_TIMEOUT_MS` | `250` | a Redis command slower than this counts as Redis being down |
 | `RATE_LIMIT_REDIS_FAILURE` | `local` | what rate limiting does when Redis is down: `local` (per-replica in-memory buckets), `open` (no limit) or `closed` (refuse with `rate_limiter_unavailable`) |
@@ -858,6 +900,7 @@ Kafka settings. All are read by the server, the verifier and the ticket worker; 
 | `KAFKA_SEND_TIMEOUT_MS` | `10000` | a background send slower than this is counted as stalled |
 | `KAFKA_COMMAND_TIMEOUT_MS` | `5000` | how long `create_incident_ticket` waits for the broker before `queue_unavailable` |
 | `KAFKA_CONNECTION_TIMEOUT_MS` | `3000` | kafkajs connection timeout |
+| `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`, `KAFKA_SSL_CA_LOCATION`, `KAFKA_PARTITIONS`, `KAFKA_REPLICATION_FACTOR` | `PLAINTEXT`, unset, unset, `3`, `1` | TLS, SASL and topic creation (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
 | `KAFKA_VERIFIER_GROUP` | `mcp-audit-verifier` | verifier consumer group |
 | `KAFKA_TICKET_WORKER_GROUP` | `mcp-ticket-worker` | ticket worker consumer group |
 | `KAFKA_STATUS_GROUP_PREFIX` | `mcp-ticket-status` | each server instance reads ticket status with its own group, this prefix plus a random suffix |
@@ -877,7 +920,7 @@ Kafka settings. All are read by the server, the verifier and the ticket worker; 
 npm test
 ```
 
-115 tests (vitest) run offline, with no database, Redis or broker; 26 integration tests in four more files are skipped unless their store is configured. Local run: `Test Files 13 passed | 4 skipped (17)`, `Tests 115 passed | 26 skipped (141)`. The web UI's 33 tests are described in [Web UI](#web-ui). The Kafka unit tests run against `InMemoryKafka` (`src/kafka/memory.ts`), an in-memory broker with partitions, keys, per-group committed offsets, redelivery from the last commit, a down switch and a way to hold sends open:
+127 tests (vitest) run offline, with no database, Redis or broker; 28 integration tests in four more files are skipped unless their store is configured. Local run: `Test Files 14 passed | 4 skipped (18)`, `Tests 127 passed | 28 skipped (155)`. The web UI's 33 tests are described in [Web UI](#web-ui). The Kafka unit tests run against `InMemoryKafka` (`src/kafka/memory.ts`), an in-memory broker with partitions, keys, per-group committed offsets, redelivery from the last commit, a down switch and a way to hold sends open:
 
 * `test/tools.test.ts` (16): the SDK `Client` against the server over `InMemoryTransport`: per-client tool lists and allowlists, JSON Schemas derived from zod, hidden and unknown tools denied the same way and audited, runbook ranking and service filter, service status, deterministic metric series and stats, validation failures (bad enum, unknown key, long string, too many points), ticket dry run and real creation with the email redacted in the audit file, the stand-in summaries for both incidents, invalid or failing model output, the output size cap, resources and the scoped prompt.
 * `test/platform.test.ts` (13): the Postgres and Redis code paths that need no server: no store used unless its URL is set, settings defaults and validation, the three Redis failure modes for rate limiting (`local`, `open`, `closed`, the last audited as `rate_limited`), `NOSCRIPT` answered with `EVAL`, both bucket keys in one cluster slot, `audit_unavailable` when the audit write fails, authentication from Postgres when the cache cannot be reached, a cached record with the wrong digest ignored, dedupe failing open, the verifier state step, and the migration files' order and up and down sections.
@@ -891,6 +934,7 @@ npm test
 * `test/kafka.tickets.test.ts` (12): `get_ticket_request` listed in Kafka mode only, no event for a dry run, `incident.requested` keyed by service with a request id, the worker end to end, idempotency on redelivery, the tracker's request-id index across a worker restart, retries with exponential backoff, dead-lettering after the last attempt with `incident.failed`, a poison command dead-lettered at once, `queue_unavailable` when the broker does not take the command, requests visible only to their owner, and status rebuilt from the topics in a restarted server.
 * `test/kafka.adapter.test.ts` (6): the kafkajs adapter with a stubbed kafkajs object (idempotent producer, `acks=-1`, keys and headers; consumer with auto-commit off and explicit offset commits; next offset as an int64 string), settings defaults and validation, and commit only after the handler succeeded.
 * `test/admin.test.ts` (12): the read-only admin API: `ADMIN_KEY_SHA256` read as a digest and a plaintext key refused, no `/admin` without it, 401 for no key, a wrong key and a client key (counted on `/metrics`), the admin key refused on `/mcp`, POST answered 404 and `Cache-Control: no-store`, the clients listing with effective limits and callable tools and no digests, the catalog with schemas and redacted fields, audit entries newest first and a full verification, a `limit` outside 1 to 500, an edited audit file reported at its position, bucket levels before and after calls with a manual clock, and 503 when a store fails.
+* `test/cloud.test.ts` (12): Kafka security defaults, the mapping of `SSL`, `SASL_SSL` with PLAIN and SCRAM and a CA into the kafkajs config, every validation error without the password in it, `create-topics` against a fake admin (only missing topics, partitions and replication factor), `rediss://` with and without a CA in the ioredis options, `sslmode` mapped to the pg `ssl` option for the pool and the migration runner, and PEM text or a file path for each CA.
 * `test/cli.test.ts` (3): `hash-key`, `verify-audit` on a missing file, and the stdio entrypoint driven by the SDK's `StdioClientTransport` (scopes, a tool call, the audit entry, and exit code 1 for a wrong key).
 
 `npm run typecheck` checks sources, scripts, the example and the tests with `tsc --noEmit` (TypeScript 7, strict). `npm run schemas -- --check` exits 1 if a file under `schemas/` differs from what the zod schemas generate.
@@ -901,16 +945,18 @@ Each is gated with `describe.skipIf` on its environment variables, and each run 
 
 | Command | Tests | Local result |
 |---------|-------|--------------|
-| `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/mcp_server REDIS_URL=redis://localhost:6379/6 npm run test:integration` | `test/postgres.integration.test.ts` (11) and `test/redis.integration.test.ts` (9) | 20 passed |
-| `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka` | `test/kafka.integration.test.ts` (2) | 2 passed |
+| `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/mcp_server REDIS_URL=redis://localhost:6379/6 npm run test:integration` | `test/postgres.integration.test.ts` (12) and `test/redis.integration.test.ts` (9) | 21 passed |
+| `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka` | `test/kafka.integration.test.ts` (3) | 3 passed |
 | `DATABASE_URL=... REDIS_URL=redis://localhost:6379/6 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:platform` | `test/platform.integration.test.ts` (4) | 4 passed |
 
-* **Postgres (11):** migrations create every table and a second run applies nothing; seeding, authentication by digest, and a re-seed that never un-revokes; calls over HTTP land in one chain that verifies from the table, with the ticket in `incident_tickets` and the email redacted; 40 concurrent appends from two pools give one gapless chain; `UPDATE`, `DELETE` and a row that does not link are refused, and an edit made with the triggers off is found by the verifier; `verify-audit --db` and the clients CLI (`list`, `revoke`, exit 1 for an unknown id); two trackers racing on one request id create one ticket; a failed request never overwrites a created one; the ticket worker on the in-memory broker creates once for a duplicated command; verifier state per consumer group, counted once on a repeated event and resumed after a restart; the admin API lists clients from the table and reads and verifies the audit chain in Postgres.
+* **Postgres (12):** `sslmode=disable` connects in plaintext and `sslmode=require` over TLS (or is refused by a server without TLS); migrations create every table and a second run applies nothing; seeding, authentication by digest, and a re-seed that never un-revokes; calls over HTTP land in one chain that verifies from the table, with the ticket in `incident_tickets` and the email redacted; 40 concurrent appends from two pools give one gapless chain; `UPDATE`, `DELETE` and a row that does not link are refused, and an edit made with the triggers off is found by the verifier; `verify-audit --db` and the clients CLI (`list`, `revoke`, exit 1 for an unknown id); two trackers racing on one request id create one ticket; a failed request never overwrites a created one; the ticket worker on the in-memory broker creates once for a duplicated command; verifier state per consumer group, counted once on a repeated event and resumed after a restart; the admin API lists clients from the table and reads and verifies the audit chain in Postgres.
 * **Redis (9):** one bucket shared by two limiters on separate connections; 50 concurrent checks against a bucket of 10 let exactly 10 through; a tool-bucket refusal leaves the client bucket alone; refill by the Redis clock; the gateway's `rate_limited` answer from the shared bucket; the client cache's TTL, hit, invalidation and a corrupt entry ignored; a duplicate ticket command recognised from the dedupe key; bucket levels read for the admin API without taking a token, the same from both limiters; every key under the run prefix.
-* **Kafka (2):** tool calls made over real HTTP are published, consumed by the verifier, and a forged event on the topic raises `hash_mismatch`; the asynchronous ticket flow runs end to end (command, worker, `incident.created`, `get_ticket_request`).
+* **Kafka (3):** `create-topics` makes the six topics with `KAFKA_PARTITIONS` partitions and a second run makes none; tool calls made over real HTTP are published, consumed by the verifier, and a forged event on the topic raises `hash_mismatch`; the asynchronous ticket flow runs end to end (command, worker, `incident.created`, `get_ticket_request`).
 * **Platform (4), everything real at once:** two server instances built by `createPlatformServices`, on separate ports, sharing one schema, one Redis prefix and one set of topics. The read-only client gets a bucket of 3; three calls spread over both replicas pass and the fourth, on the second replica, is refused with a `retry_after_ms` of over 900 s. The five calls of both replicas are rows 1 to 5 of one chain that `verifyAuditTable` accepts, both `/health` answers show the same head, and five `tool.called` events reach the topic. The ticket worker (Postgres tracker, Redis dedupe) receives the original command and a re-produced duplicate: one `created`, one `duplicate` recognised by Redis, one `incident_tickets` row (`INC-3001`), and `get_ticket_request` on the other replica says `created`. Revoking a client returns 401 from both replicas on the next request.
 
 The Kafka integration file's `afterAll` used to time out at the 10 s hook default during teardown (seen in a local run before this change). Teardown now stops all consumers and producers in parallel, each step with its own time limit, then deletes the run's topics, with a 60 s hook timeout; a local run measured 4942 ms for the whole teardown, and the file passed in each of five local runs.
+
+The broker tests also take `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*` and `KAFKA_SSL_CA_LOCATION`, and the store tests `DATABASE_CA_CERT` and `REDIS_CA_CERT`, so they run unchanged against TLS endpoints (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)).
 
 With the compose stack running instead of local servers, use `KAFKA_BOOTSTRAP_SERVERS=localhost:9094`, `DATABASE_URL=postgresql://mcp:mcp-local-only@localhost:5432/mcp_server` and `REDIS_URL=redis://localhost:6379/6` (not run here).
 
@@ -936,6 +982,8 @@ src/
   redis/            config.ts, client.ts (connection, Lua script loader), rateLimit.ts (shared token bucket),
                     clientCache.ts, dedupe.ts
   kafka/            types.ts (client interface), kafkajs.ts (adapter), memory.ts (in-memory broker), config.ts
+                    (including TLS and SASL), topics.ts and cli.ts (create-topics)
+  tls.ts            CA certificates as PEM text or a file path
   events/           schemas.ts (zod event schemas), publisher.ts (bounded buffer), toolCalls.ts, incidents.ts,
                     verifier.ts, ticketWorker.ts, consumer.ts (commit after processing, retries, DLQ), runtime.ts
   workers/          verifier.ts and ticketWorker.ts entrypoints, opsServer.ts (/health, /metrics)
@@ -954,6 +1002,7 @@ Dockerfile          multi-stage, non-root image with a HEALTHCHECK
 docker-compose.yml  Postgres (pgvector), Redis, Kafka, init steps, the server, the verifier, the ticket worker and the UI
 k8s/base/           Deployments (server, verifier, ticket worker, UI), Services, ConfigMap, Secret (placeholders), HPA, PDBs
 k8s/overlays/local/ kind overlay: namespace, Postgres, Redis and Kafka StatefulSets, topic and seed Jobs, local secrets
+k8s/overlays/aws/, azure/, gcp/  EKS, AKS and GKE: workload identity, ExternalSecret, ingress, topics Job, managed services
 docs/               architecture.png
 frontend/           MCP Admin web UI (React, Vite, TanStack Query, Tailwind)
   src/api/          typed clients: /health and /admin, and a small MCP JSON-RPC client for the playground

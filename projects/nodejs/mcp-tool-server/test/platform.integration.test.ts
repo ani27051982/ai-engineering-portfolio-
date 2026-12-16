@@ -19,7 +19,7 @@ import { PgTicketTracker } from '../src/db/tickets.js';
 import { SharedProducer } from '../src/events/publisher.js';
 import { TicketWorker } from '../src/events/ticketWorker.js';
 import { loadKafkaSettings, type KafkaSettings } from '../src/kafka/config.js';
-import { createKafkajsClients } from '../src/kafka/kafkajs.js';
+import { createKafkajsClients, kafkaConfig } from '../src/kafka/kafkajs.js';
 import type { IncomingMessage, KafkaClients } from '../src/kafka/types.js';
 import { Metrics } from '../src/metrics.js';
 import { createPlatformServices } from '../src/platform.js';
@@ -32,6 +32,7 @@ import {
   createTestRedis,
   DATABASE_URL,
   KAFKA_BROKERS,
+  kafkaSecurityEnv,
   REDIS_URL,
   runCleanups,
   runId,
@@ -75,6 +76,7 @@ describe.skipIf(!ENABLED)('Postgres + Redis + Kafka, two server instances', { ti
     await new PgClientStore(db.pool).upsert(testClients({ reader: { rateLimit: { capacity: 3, refillPerSecond: 0.001 } } }));
 
     kafkaSettings = loadKafkaSettings({
+      ...kafkaSecurityEnv(),
       KAFKA_ENABLED: 'true',
       KAFKA_BOOTSTRAP_SERVERS: KAFKA_BROKERS!,
       KAFKA_CLIENT_ID: `mcp-${run}`,
@@ -86,7 +88,7 @@ describe.skipIf(!ENABLED)('Postgres + Redis + Kafka, two server instances', { ti
       KAFKA_TOPIC_INCIDENT_COMMANDS_DLQ: `${run}.incident-commands.dlq`,
     });
     const { Kafka, logLevel } = await import('kafkajs');
-    admin = new Kafka({ clientId: `admin-${run}`, brokers: kafkaSettings.brokers, connectionTimeout: 3000, retry: { retries: 2 }, logLevel: logLevel.ERROR }).admin();
+    admin = new Kafka({ ...kafkaConfig(kafkaSettings), clientId: `admin-${run}`, retry: { retries: 2 }, logLevel: logLevel.ERROR }).admin();
     await admin.connect();
     await admin.createTopics({
       waitForLeaders: true,

@@ -1,0 +1,52 @@
+# AWS Load Balancer Controller: replaces the base Ingress (UI only, NGINX annotations) with
+# an internet-facing ALB with TLS from ACM, routing to the pod IPs. The gateway's public
+# paths (/predict and its health checks) go to the gateway; everything else goes to the
+# Release Control UI, whose Service sets its own health check and sticky sessions. The
+# admin API (/admin/...) and /metrics stay inside the cluster, as in the base.
+- op: replace
+  path: /metadata/annotations
+  value:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: alb
+    rules:
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /predict
+              pathType: Exact
+              backend:
+                service:
+                  name: model-gateway
+                  port:
+                    name: http
+            - path: /health
+              pathType: Exact
+              backend:
+                service:
+                  name: model-gateway
+                  port:
+                    name: http
+            - path: /livez
+              pathType: Exact
+              backend:
+                service:
+                  name: model-gateway
+                  port:
+                    name: http
+            # everything else is the Release Control web UI
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: release-ui
+                  port:
+                    name: http

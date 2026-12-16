@@ -1,0 +1,23 @@
+# Optional: Cloud SQL Auth Proxy as a native sidecar (restartable init container), using
+# the pod's Workload Identity. Enable it in kustomization.yaml. In the gateway pod it is
+# inserted before the migrate init container, so the migrations reach the database.
+- op: add
+  path: /spec/template/spec/initContainers/0
+  value:
+    name: cloud-sql-proxy
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.1
+    restartPolicy: Always
+    args:
+      - --private-ip
+      - --port=5432
+      - --structured-logs
+      - <project-id>:<region>:REPLACE_WITH_INSTANCE_NAME
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]

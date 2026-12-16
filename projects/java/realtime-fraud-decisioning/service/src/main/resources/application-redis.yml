@@ -1,6 +1,7 @@
 # Feature state (velocity windows, last device and country) in Redis instead of process memory, and, with the
 # postgres profile, the SET NX EX idempotency fast path. Switched on by REDIS_URL (redis://host:6379/N), which
-# overrides host, port and database below.
+# overrides host, port and database below. rediss:// turns TLS on (verified against the JVM trust store);
+# REDIS_CA_CERT (PEM text or a file path) adds a private CA such as Memorystore's, as the SSL bundle fraud-redis.
 spring:
   data:
     redis:

@@ -1,0 +1,59 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK.
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/aws output -json workloads
+# (namespace llm-eval-harness, service_account llm-eval-harness, role_arn, secret_name, image) before
+# applying. The runtime secret that Terraform writes holds DATABASE_URL (sslmode=require), REDIS_URL
+# (rediss://) and the KAFKA_* client settings; External Secrets Operator syncs it into the Secret
+# evalh-secrets that the pods read.
+namespace: llm-eval-harness
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+images:
+  - name: llm-eval-harness
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/llm-eval-harness
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-eval-harness-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/llm-eval-harness-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  # The project's ServiceAccount (serviceaccount.yaml) replaces the base's "evalh".
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: evalh
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: evalh-(api|worker|results-sink)
+  - path: service-account-patch.yaml
+    target:
+      kind: Job
+      name: evalh-eval-demo
+  - path: topics-secret-patch.yaml
+    target:
+      kind: Job
+      name: evalh-eval-demo
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: evalh
+  # The dashboard's target group: its own health check and sticky sessions, since a Streamlit session
+  # lives on one replica.
+  - target:
+      kind: Service
+      name: evalh-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /_stcore/health
+          alb.ingress.kubernetes.io/target-group-attributes: stickiness.enabled=true,stickiness.lb_cookie.duration_seconds=3600

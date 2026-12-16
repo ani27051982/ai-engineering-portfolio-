@@ -6,11 +6,24 @@ import os
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
+
+
+class ConfigError(ValueError):
+    """A setting is missing or has a value the service cannot use."""
 
 
 def _env_int(name: str, default: int) -> int:
     raw = os.getenv(name)
-    return int(raw) if raw not in (None, "") else default
+    if raw in (None, ""):
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from None
 
 
 def _env_float(name: str, default: float) -> float:
@@ -28,6 +41,92 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw in (None, ""):
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def postgres_sslmode(url: str) -> str:
+    """The sslmode a DATABASE_URL asks for ("prefer" when it names none, as libpq does).
+
+    The URL goes to libpq unchanged, so sslmode=require (what the Terraform modules write)
+    makes the connection use TLS; this helper only reports it."""
+    return parse_qs(urlparse(url).query).get("sslmode", ["prefer"])[0]
+
+
+def redis_tls_options(url: str, ca_cert: str | None = None) -> dict[str, str]:
+    """Extra redis-py options for REDIS_URL. ``rediss://`` turns on TLS (ElastiCache
+    in-transit encryption, Azure Cache for Redis on 6380, Memorystore); the server
+    certificate is always verified. ``ca_cert`` (REDIS_CA_CERT) is the PEM text of a CA
+    that is not in the system trust store (Memorystore's server CA) or the path of a file
+    holding it. A plain ``redis://`` URL gets no TLS options and ignores ``ca_cert``."""
+    scheme = urlparse(url).scheme
+    if scheme not in {"redis", "rediss"}:
+        raise ConfigError(f"REDIS_URL must start with redis:// or rediss://, got {scheme!r}://")
+    if scheme == "redis":
+        return {}
+    options = {"ssl_cert_reqs": "required"}
+    if ca_cert:
+        if "-----BEGIN" in ca_cert:
+            options["ssl_ca_data"] = ca_cert
+        else:
+            options["ssl_ca_certs"] = ca_cert
+    return options
+
+
+@dataclass(frozen=True)
+class KafkaSecurity:
+    """Kafka client security: PLAINTEXT locally; SASL_SSL with SCRAM (MSK, port 9096) or
+    PLAIN (Event Hubs, Managed Kafka) in the cloud. Passed to every producer, consumer and
+    admin client. The password never appears in repr() or in error messages."""
+
+    protocol: str = "PLAINTEXT"
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    sasl_password: str | None = field(default=None, repr=False)
+    ssl_ca_location: str | None = None
+
+    def validate(self) -> "KafkaSecurity":
+        if self.protocol not in KAFKA_PROTOCOLS:
+            raise ConfigError(f"KAFKA_SECURITY_PROTOCOL must be one of {', '.join(KAFKA_PROTOCOLS)}, "
+                              f"got {self.protocol!r}")
+        if self.protocol.startswith("SASL_"):
+            if self.sasl_mechanism not in KAFKA_SASL_MECHANISMS:
+                raise ConfigError(f"KAFKA_SASL_MECHANISM must be one of "
+                                  f"{', '.join(KAFKA_SASL_MECHANISMS)} with {self.protocol}, "
+                                  f"got {self.sasl_mechanism!r}")
+            missing = [name for name, value in (("KAFKA_SASL_USERNAME", self.sasl_username),
+                                                ("KAFKA_SASL_PASSWORD", self.sasl_password))
+                       if not value]
+            if missing:
+                raise ConfigError(f"{self.protocol} with {self.sasl_mechanism} needs "
+                                  f"{' and '.join(missing)}")
+        elif self.sasl_mechanism and self.sasl_mechanism not in KAFKA_SASL_MECHANISMS:
+            raise ConfigError(f"KAFKA_SASL_MECHANISM must be one of "
+                              f"{', '.join(KAFKA_SASL_MECHANISMS)}, got {self.sasl_mechanism!r}")
+        if self.ssl_ca_location and self.protocol not in {"SSL", "SASL_SSL"}:
+            raise ConfigError("KAFKA_SSL_CA_LOCATION needs KAFKA_SECURITY_PROTOCOL SSL or SASL_SSL")
+        return self
+
+    def client_config(self) -> dict[str, str]:
+        """librdkafka properties. SASL settings are left out unless the protocol uses SASL."""
+        self.validate()
+        conf = {"security.protocol": self.protocol}
+        if self.protocol.startswith("SASL_"):
+            conf["sasl.mechanism"] = str(self.sasl_mechanism)
+            conf["sasl.username"] = str(self.sasl_username)
+            conf["sasl.password"] = str(self.sasl_password)
+        if self.ssl_ca_location:
+            conf["ssl.ca.location"] = self.ssl_ca_location
+        return conf
+
+    @classmethod
+    def from_env(cls) -> "KafkaSecurity":
+        mechanism = _env_str("KAFKA_SASL_MECHANISM")
+        return cls(
+            protocol=(_env_str("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT") or "PLAINTEXT").upper(),
+            sasl_mechanism=mechanism.upper() if mechanism else None,
+            sasl_username=_env_str("KAFKA_SASL_USERNAME"),
+            sasl_password=os.getenv("KAFKA_SASL_PASSWORD") or None,
+            ssl_ca_location=_env_str("KAFKA_SSL_CA_LOCATION"),
+        )
 
 
 @dataclass(frozen=True)
@@ -83,6 +182,7 @@ class Settings:
     # Redis: shared router state and the release lock across replicas
     redis_url: str | None = None
     redis_key_prefix: str = "msg:"
+    redis_ca_cert: str | None = field(default=None, repr=False)  # PEM text or a file path
     router_cache_ttl_s: float = 2.0
     release_lock_ttl_s: float = 30.0
 
@@ -90,6 +190,11 @@ class Settings:
     kafka_bootstrap_servers: str | None = None
     kafka_enabled: bool = True  # only matters when kafka_bootstrap_servers is set
     kafka_client_id: str = "model-serving"
+    kafka_security: KafkaSecurity = field(default_factory=KafkaSecurity)
+    # Topic creation by the log consumer at startup (also: --create-topics). Off by default:
+    # compose, the local overlay and Terraform create the topics.
+    kafka_create_topics: bool = False
+    kafka_replication_factor: int = 1
     topic_predictions: str = "model-serving.predictions"
     topic_predictions_dlq: str = "model-serving.predictions.dlq"
     topic_releases: str = "model-serving.releases"
@@ -135,6 +240,12 @@ class Settings:
         if (self.registry_backend == "postgres" or self.prediction_log == "postgres") \
                 and not self.database_url:
             raise ValueError("a Postgres registry or prediction log needs DATABASE_URL")
+        self.kafka_security.validate()
+        if self.kafka_replication_factor < 1:
+            raise ConfigError(f"KAFKA_REPLICATION_FACTOR must be at least 1, "
+                              f"got {self.kafka_replication_factor}")
+        if self.redis_url:
+            redis_tls_options(self.redis_url, self.redis_ca_cert)
         return self
 
     @classmethod
@@ -161,11 +272,16 @@ class Settings:
             pg_writer_queue=_env_int("PG_WRITER_QUEUE", d.pg_writer_queue),
             redis_url=_env_str("REDIS_URL"),
             redis_key_prefix=_env_str("REDIS_KEY_PREFIX", d.redis_key_prefix),
+            redis_ca_cert=_env_str("REDIS_CA_CERT"),
             router_cache_ttl_s=_env_float("ROUTER_CACHE_TTL_S", d.router_cache_ttl_s),
             release_lock_ttl_s=_env_float("RELEASE_LOCK_TTL_S", d.release_lock_ttl_s),
             kafka_bootstrap_servers=_env_str("KAFKA_BOOTSTRAP_SERVERS"),
             kafka_enabled=_env_bool("KAFKA_ENABLED", d.kafka_enabled),
             kafka_client_id=_env_str("KAFKA_CLIENT_ID", d.kafka_client_id),
+            kafka_security=KafkaSecurity.from_env(),
+            kafka_create_topics=_env_bool("KAFKA_CREATE_TOPICS", d.kafka_create_topics),
+            kafka_replication_factor=_env_int("KAFKA_REPLICATION_FACTOR",
+                                              d.kafka_replication_factor),
             topic_predictions=_env_str("KAFKA_TOPIC_PREDICTIONS", d.topic_predictions),
             topic_predictions_dlq=_env_str("KAFKA_TOPIC_PREDICTIONS_DLQ", d.topic_predictions_dlq),
             topic_releases=_env_str("KAFKA_TOPIC_RELEASES", d.topic_releases),

@@ -59,7 +59,7 @@ class ResultsSink:
         self.stop_event = threading.Event()
         self.topics = [settings.results_topic, settings.runs_topic]
         self.consumer = factory.consumer({
-            "bootstrap.servers": settings.bootstrap_servers,
+            **settings.connection_config(),
             "client.id": f"{settings.client_id}-results-sink",
             "group.id": group_id,
             "enable.auto.commit": False,         # offsets are committed after the database COMMIT

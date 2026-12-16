@@ -8,7 +8,9 @@ array, and the uploads a Kafka worker reads (``upload_blobs``), so the API and t
 worker share one database and no folder.
 
 Connections come from a ``psycopg_pool.ConnectionPool``; every statement is
-parameterised, and each write is one transaction.
+parameterised, and each write is one transaction. DATABASE_URL goes to libpq unchanged, so
+the ``?sslmode=require`` that infra/terraform writes for a managed server makes every
+connection (pool and migrations) use TLS; ``PgStore.sslmode`` reports the mode asked for.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 
 from .blobs import BlobCorrupt, BlobError, BlobMissing, _SHA256
+from .config import postgres_sslmode
 from .ingest import Chunk, ParsedDocument
 from .migrate import check_schema_name, migrate, set_search_path
 from .store import JOB_STATUSES, ChunkRow, DocumentRow, IngestResult, JobRow
@@ -90,6 +93,7 @@ class PgStore:
                  max_size: int = 5, auto_migrate: bool = True, ef_search: int = 100) -> None:
         self.schema = check_schema_name(schema)
         self.ef_search = ef_search
+        self.sslmode = postgres_sslmode(conninfo)
         if auto_migrate:
             migrate(conninfo, self.schema)
         self.pool = ConnectionPool(

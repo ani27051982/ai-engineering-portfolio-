@@ -1,0 +1,66 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (sslmode=require), Azure Cache for Redis
+# (TLS on 6380, rediss://) and Event Hubs through its Kafka endpoint (9093). Replace every
+# REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../infra/terraform/azure output -json workloads | jq '."order-saga-ai"'
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server. Namespace and service
+# account are the ones Terraform federates: order-saga / order-saga-ai.
+namespace: order-saga
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: order-saga-ai
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/order-saga-ai
+    newTag: REPLACE_WITH_IMAGE_TAG
+  # The base calls the web UI image order-saga-ui; Terraform's repository is <slug>-ui.
+  - name: order-saga-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/order-saga-ai-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: order-saga-config
+    behavior: merge
+    literals:
+      # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection
+      # string (both from the runtime secret). The API and the worker create the eleven topics (event
+      # hubs) through the Kafka admin API when the SAS rule has the Manage right
+      # (eventhubs_allow_topic_admin). Eleven is more than the Standard tier's ten event hubs per
+      # namespace, so set eventhubs_sku = "Premium" in infra/terraform/azure. Event Hubs replicates
+      # internally, so the replication factor is 1.
+      - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - KAFKA_REPLICATION_FACTOR="1"
+patches:
+  # The API and the worker run as the workload identity's service account.
+  - target:
+      kind: Deployment
+      name: order-saga-(api|worker)
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: order-saga-ai
+  # Migrations through the app's own entrypoint, which maps DATABASE_URL's sslmode=require to TLS
+  # as libpq does (both init containers migrate; node-pg-migrate's advisory lock serialises them).
+  # The node-pg-migrate CLI, kept in the base for kind, would verify the server
+  # against the system CAs and fail without the provider's CA bundle.
+  - target:
+      kind: Deployment
+      name: order-saga-(api|worker)
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/0/command
+        value: ["node", "dist/src/migrate.js"]
+  # Workload identity webhook: inject the federated token into the API and worker pods.
+  - target:
+      kind: Deployment
+      name: order-saga-(api|worker)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector), Azure Cache for Redis (TLS on
+# 6380) and Event Hubs through its Kafka endpoint (9093). Replace every REPLACE_WITH_... and <...>
+# placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server. The runtime secret holds
+# DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External
+# Secrets Operator syncs it into the Secret docqa-secrets that the pods read.
+namespace: docqa
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - kafka-topics-job.yaml
+  - ingress.yaml
+images:
+  - name: doc-qa-citations
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/doc-qa-citations
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: doc-qa-citations-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/doc-qa-citations-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: docqa-(api|worker)
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: docqa
+  # Workload identity webhook: inject the federated token into the pods that run under the project's
+  # ServiceAccount (not the web UI).
+  - target:
+      kind: Deployment
+      name: docqa-(api|worker)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"
+  - target:
+      kind: Job
+      name: docqa-kafka-topics
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

@@ -1,0 +1,63 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the
+# fraud API (health check /actuator/health/readiness through its BackendConfig); everything else goes
+# to the Fraud Operations web UI (health check /healthz), whose nginx proxies /api/ to the API itself.
+# The service has no authentication of its own, so both backends sit behind a Cloud Armor policy that
+# admits only your office or VPN ranges; put your own access control in front before widening it.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fraud-decisioning
+  annotations:
+    networking.gke.io/managed-certificates: fraud-decisioning
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: fraud-api
+                port:
+                  name: http
+          # everything else is the Fraud Operations web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fraud-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: fraud-decisioning
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: fraud-api
+spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
+  healthCheck:
+    type: HTTP
+    requestPath: /actuator/health/readiness
+    port: 8080
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: fraud-ui
+spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

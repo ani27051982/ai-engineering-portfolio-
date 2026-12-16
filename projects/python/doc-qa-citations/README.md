@@ -4,7 +4,7 @@ A personal reference implementation of question answering over a document collec
 
 With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record: documents, pages and chunks with a `vector` column behind an HNSW index (cosine) and a generated `tsvector` column behind a GIN index, ingest jobs, the uploaded bytes waiting for the worker, and question analytics. A `pg` retrieval mode then runs the keyword side as Postgres full-text search (`ts_rank_cd`) and the vector side as a pgvector nearest neighbour query, both in SQL, and fuses them with the same RRF in Python; the in-process BM25 and numpy path stays available next to it, and the evaluation reports both. Schema changes are plain numbered SQL migrations with a small runner (`python -m docqa migrate`). With `REDIS_URL` set, Redis caches query embeddings and `/ask` answers (keyed by question, k, mode and a corpus revision counter that every write bumps), and rate limits uploads per API key.
 
-Ingestion can also run event driven through Kafka. In Kafka mode `POST /documents` stores the file under its SHA-256, publishes a `document.uploaded` event and answers 202; a separate worker process (`python -m docqa worker`, consumer group `docqa-ingest`) parses, chunks, embeds and stores it, commits the offset only after the store write, retries failures with backoff and sends what cannot be ingested to a dead-letter topic with the error in its headers. With Postgres the API and the worker share the database (including the uploaded bytes) instead of a SQLite file and a folder. Every `/ask` publishes a `question.answered` analytics event through a non-blocking producer, and `python -m docqa analytics` aggregates them (and stores them in Postgres). Kafka, Postgres and Redis are all off by default: without their environment variables ingestion is synchronous, the store is a SQLite file and nothing needs a server. A multi-stage Dockerfile, a docker compose file for the whole stack and kustomize manifests for Kubernetes (`k8s/base`, `k8s/overlays/local` for kind) are included.
+Ingestion can also run event driven through Kafka. In Kafka mode `POST /documents` stores the file under its SHA-256, publishes a `document.uploaded` event and answers 202; a separate worker process (`python -m docqa worker`, consumer group `docqa-ingest`) parses, chunks, embeds and stores it, commits the offset only after the store write, retries failures with backoff and sends what cannot be ingested to a dead-letter topic with the error in its headers. With Postgres the API and the worker share the database (including the uploaded bytes) instead of a SQLite file and a folder. Every `/ask` publishes a `question.answered` analytics event through a non-blocking producer, and `python -m docqa analytics` aggregates them (and stores them in Postgres). Kafka, Postgres and Redis are all off by default: without their environment variables ingestion is synchronous, the store is a SQLite file and nothing needs a server. A multi-stage Dockerfile, a docker compose file for the whole stack and kustomize manifests for Kubernetes (`k8s/base`, `k8s/overlays/local` for kind, and `k8s/overlays/aws`, `azure` and `gcp` for managed PostgreSQL, Redis and Kafka over TLS) are included.
 
 A React web UI, **Document Q&A** (`frontend/`, a separate image), uploads documents and follows queued uploads in Kafka mode, asks questions and shows the answer with clickable numbered citations (title, page, snippet) or the refusal and its reason, lets you pick the retrieval mode, searches passages with each retriever's scores and lists the stored documents. It talks to the API over HTTP only; see [Web UI](#web-ui-document-qa).
 
@@ -599,7 +599,7 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 
 ## Run on Docker and Kubernetes
 
-None of this was run here: the environment this was built in has no Docker daemon and no Kubernetes cluster, so the images were not built and the manifests were not applied. The YAML files were parsed (every compose and Kubernetes file loads with PyYAML), `docker compose config --quiet` accepts the compose file, `kubectl kustomize` renders `k8s/base` and `k8s/overlays/local`, and the commands below are the intended use.
+None of this was run here: the environment this was built in has no Docker daemon and no Kubernetes cluster, so the images were not built and the manifests were not applied. The YAML files were parsed (every compose and Kubernetes file loads with PyYAML), `docker compose config --quiet` accepts the compose file, `kubectl kustomize` renders `k8s/base` and the local, AWS, Azure and GCP overlays, and the commands below are the intended use.
 
 ### Docker
 
@@ -660,6 +660,7 @@ k8s/
     kafka.yaml           StatefulSet apache/kafka:3.9.0 (KRaft, single node) with a 2 Gi claim, Service
     kafka-topics-job.yaml  creates the four topics
     seed-job.yaml        migrate and ingest the sample corpus
+  overlays/aws/, azure/, gcp/   managed services, see "Run on AWS, Azure or Google Cloud" below
 ```
 
 ```bash
@@ -676,7 +677,37 @@ kubectl -n docqa port-forward svc/docqa-ui 8080:80     # the web UI, or through 
 
 Both Deployments read `docqa-config` and the Secret `docqa-secrets` (`DATABASE_URL`, `DOCQA_API_KEY`) through `envFrom`. The base names that Secret but does not contain it; the local overlay generates it with local-only values. Pods run as user 10001 with `runAsNonRoot`, a read-only root filesystem (an `emptyDir` on `/tmp` is the only writable path; with Postgres the app writes no files), all capabilities dropped, `RuntimeDefault` seccomp and no service account token. `enableServiceLinks: false` keeps Kubernetes from injecting `KAFKA_PORT`-style variables, which the Kafka image would read as broker settings. The worker has no HTTP port, so it touches `WORKER_HEARTBEAT_FILE` on every pass of its poll loop (at most every 5 seconds) and its probes check that the file is less than a minute old. The liveness probe of the API is `/livez`, which does not touch Postgres, so a database outage takes pods out of the Service (readiness) without restarting them.
 
-The local overlay's Postgres, Redis and Kafka are single replica StatefulSets for a kind cluster. Production would use managed services (a managed PostgreSQL with pgvector, a managed Redis, a managed Kafka), point `docqa-config` at them in an overlay, and fill `docqa-secrets` from a secret manager.
+The local overlay's Postgres, Redis and Kafka are single replica StatefulSets for a kind cluster. The cloud overlays below use managed services instead.
+
+### Managed services: Kafka, Redis and PostgreSQL over TLS
+
+The defaults stay as they were (PLAINTEXT Kafka, `redis://`, the URL's own sslmode); managed services are reached with these settings, which the cloud overlays and the Terraform runtime secrets set:
+
+| Service | Setting | Local default | AWS | Azure | GCP |
+|---------|---------|---------------|-----|-------|-----|
+| Kafka | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM` | `PLAINTEXT`, none | MSK `SASL_SSL` + `SCRAM-SHA-512` (port 9096) | Event Hubs `SASL_SSL` + `PLAIN` (9093, user `$ConnectionString`) | Managed Kafka `SASL_SSL` + `PLAIN` (service account key) |
+| Kafka | `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | `1`, `true` | `3`, `true` | topics from Terraform, `false` (check only) | `3`, `true` |
+| Redis | `REDIS_URL`, `REDIS_CA_CERT` | `redis://`, none | `rediss://` (ElastiCache) | `rediss://` on 6380 | `rediss://` + Memorystore server CA |
+| PostgreSQL | `DATABASE_URL` | no sslmode | `?sslmode=require` | `?sslmode=require` | `?sslmode=require` (or the Cloud SQL Auth Proxy) |
+
+Every process checks these at startup and stops with the variable's name if one is wrong (an unknown protocol or mechanism, SASL without a user or password, a replication factor below 1, a URL that is neither `redis://` nor `rediss://`); the CLI exits with code 2. The same security settings go to every producer, consumer and admin client, the password never appears in a log line or `repr()`, `rediss://` always verifies the server certificate, and `DATABASE_URL` reaches libpq unchanged. `python -m docqa topics` creates the four topics with `KAFKA_REPLICATION_FACTOR` replicas, or with `KAFKA_CREATE_TOPICS=false` only checks that they exist (exit code 1 if one is missing). Checked here: 19 unit tests (real librdkafka clients built from the MSK and Event Hubs settings, no broker), three integration tests against the local services (`sslmode=disable` and `sslmode=require` reach libpq; `topics` against the local broker: 4 missing in check mode, then 4 created, then 4 existing), and a `rediss://` connection to a throwaway local Redis with TLS and its own CA, given as PEM text and as a file path (verification fails without the CA). Not checked here: a SASL or TLS Kafka broker, a Postgres server with TLS (the local one has it off) and any cloud service.
+
+### Run on AWS, Azure or Google Cloud
+
+`k8s/overlays/aws`, `azure` and `gcp` deploy the same base into namespace `docqa` against the services that `infra/terraform/<cloud>` creates. Nothing was deployed here; each overlay renders with `kubectl kustomize` (base 11 objects, local 21, aws 16, azure 17, gcp 20), and CI renders all of them.
+
+* **Identity.** A ServiceAccount `doc-qa-citations` (the project slug, which the Terraform workload identity trusts as `system:serviceaccount:docqa:doc-qa-citations`) with the IRSA role, Azure workload identity client id or GKE service account annotation. The API, the worker and the topic Job run under it; the web UI keeps the default account.
+* **Secrets.** External Secrets Operator: a `SecretStore` (Secrets Manager, Key Vault or Secret Manager) and an `ExternalSecret` that writes the Secret `docqa-secrets` the pods already read, from the Terraform runtime secret (`DATABASE_URL` with `sslmode=require`, `REDIS_URL` with `rediss://`, the `KAFKA_*` settings) plus an operator-managed secret with `DOCQA_API_KEY` and, optionally, a model provider key.
+* **Kafka.** `docqa-config` gets the managed broker's address and security settings and replication factor 3; a `docqa-kafka-topics` Job runs `python -m docqa topics` (on Azure the event hubs come from Terraform's `kafka_topics` and the Job only checks them). On GCP the runtime secret names OAUTHBEARER, which this client does not ship, so the API, the worker (with their migrate init containers) and the Job get SASL/PLAIN with the service account key from a second `ExternalSecret`.
+* **Ingress.** Two hosts with TLS: the web UI (whose nginx serves the API under `/api/`) and the API on its own host for programmatic clients. ALB with an ACM certificate on AWS, the application routing add-on on AKS, a GKE Ingress with a managed certificate and BackendConfig health checks on GCP; 21 MB uploads and 120 second timeouts throughout.
+* **Images.** `doc-qa-citations` and `doc-qa-citations-ui` from ECR, ACR or Artifact Registry; replace every `REPLACE_WITH_...` and `<...>` placeholder with the Terraform outputs named at the top of each `kustomization.yaml`.
+* **Cloud SQL.** The GCP overlay connects to the private IP with `sslmode=require`; a commented patch adds the Cloud SQL Auth Proxy as a native sidecar instead.
+
+```bash
+terraform -chdir=../../../infra/terraform/aws output -json workloads   # values for the placeholders
+kubectl apply -k k8s/overlays/aws
+kubectl -n docqa wait --for=condition=complete job/docqa-kafka-topics --timeout=300s
+```
 
 ## API
 
@@ -700,6 +731,7 @@ The local overlay's Postgres, Redis and Kafka are single replica StatefulSets fo
 | `python -m docqa ask QUESTION [--k 5] [--mode MODE] [--json]` | answer with page citations or refuse (not cached: the cache is for the API) |
 | `python -m docqa eval [--queries FILE] [--out FILE] [--ask-mode MODE] [--json]` | retrieval metrics for every mode the store supports, answer metrics with `ASK_MODE` or `--ask-mode` |
 | `python -m docqa migrate` | apply pending SQL migrations to `DATABASE_URL` in `DB_SCHEMA` |
+| `python -m docqa topics [--timeout S]` | create the four Kafka topics with `KAFKA_REPLICATION_FACTOR` replicas, or with `KAFKA_CREATE_TOPICS=false` only check that they exist |
 | `python -m docqa worker [--max-messages N] [--idle-timeout S] [--stats-interval S]` | Kafka mode: consume `document.uploaded` in group `docqa-ingest` and ingest; logs stats and lag |
 | `python -m docqa analytics [--interval S] [--max-messages N] [--idle-timeout S]` | read `question.answered` and `document.ingested` and print refusal rate, mean support, latency and counts; with `DATABASE_URL` also store each question event in `question_events` |
 | `python -m docqa analytics-report [--days 30]` | daily aggregates from the `question_daily` view |
@@ -731,6 +763,12 @@ The local overlay's Postgres, Redis and Kafka are single replica StatefulSets fo
 | `HTTP_TIMEOUT` | `60` | seconds, for model calls |
 | `INGEST_MODE` | `sync` | `sync` ingests inside `POST /documents`; `kafka` stores the file, publishes `document.uploaded` and answers 202 (needs `KAFKA_BOOTSTRAP_SERVERS`) |
 | `KAFKA_BOOTSTRAP_SERVERS` | unset (no Kafka) | broker list; when set, `/ask` also publishes analytics events |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL`, for every producer, consumer and admin client |
+| `KAFKA_SASL_MECHANISM` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` (needed with the SASL protocols) |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | SASL credentials (the password is never logged) |
+| `KAFKA_SSL_CA_LOCATION` | unset (system CAs) | CA file for the broker certificate (`SSL` or `SASL_SSL`) |
+| `KAFKA_REPLICATION_FACTOR` | `1` | replicas of topics created by `python -m docqa topics` (3 on a managed cluster) |
+| `KAFKA_CREATE_TOPICS` | `true` | `python -m docqa topics` creates missing topics; `false` only checks that they exist |
 | `DOCQA_BLOB_DIR` | `blobs` (`var/blobs` with make) | without Postgres: uploads waiting for the worker, named by SHA-256, shared by API and worker (with Postgres they are rows in `upload_blobs`) |
 | `KAFKA_CLIENT_ID` | `docqa` | prefix of the client ids (`docqa-api`, `docqa-worker`, `docqa-analytics`) |
 | `KAFKA_TOPIC_UPLOADED`, `KAFKA_TOPIC_INGESTED` | `docqa.document.uploaded`, `docqa.document.ingested` | ingestion topics |
@@ -744,13 +782,14 @@ The local overlay's Postgres, Redis and Kafka are single replica StatefulSets fo
 | `ANALYTICS_BUFFER_MESSAGES` | `10000` | bound of the analytics producer's local buffer; beyond it events are dropped and counted |
 | `ANALYTICS_INCLUDE_QUESTION` | `false` | include the raw question text in `question.answered` |
 | `DOCQA_SCHEMA_DIR` | `schemas/` of the project | where the event JSON Schemas are read from |
-| `DATABASE_URL` | unset (SQLite) | `postgresql://user:pass@host:5432/db`; PostgreSQL with pgvector becomes the store |
+| `DATABASE_URL` | unset (SQLite) | `postgresql://user:pass@host:5432/db`; PostgreSQL with pgvector becomes the store; add `?sslmode=require` for a managed server (passed to libpq unchanged) |
 | `DB_SCHEMA` | `public` | schema for the tables (the tests and `make eval-pg` use their own) |
 | `DB_POOL_MIN`, `DB_POOL_MAX` | `1`, `5` | connection pool size per process |
 | `DB_AUTO_MIGRATE` | `true` | apply pending migrations when a process opens the store; compose and Kubernetes set `false` and run `python -m docqa migrate` first |
 | `HNSW_EF_SEARCH` | `100` | `hnsw.ef_search` for vector queries (raised to the number of rows asked for when that is larger) |
 | `ASK_MODE` | `pg` with `DATABASE_URL`, else `hybrid` | retrieval mode of `/ask` and `ask` when the request names none |
-| `REDIS_URL` | unset (no cache, no rate limit) | `redis://host:6379/N` |
+| `REDIS_URL` | unset (no cache, no rate limit) | `redis://host:6379/N`, or `rediss://` for TLS (the server certificate is verified) |
+| `REDIS_CA_CERT` | unset (system CAs) | with `rediss://`: a CA as PEM text or the path of a PEM file (Memorystore's server CA) |
 | `REDIS_PREFIX` | `docqa:` | prefix of every Redis key |
 | `CACHE_ANSWER_TTL_S` | `300` | TTL of cached `/ask` answers |
 | `CACHE_EMBEDDING_TTL_S` | `86400` | TTL of cached query embeddings |
@@ -763,22 +802,24 @@ The local overlay's Postgres, Redis and Kafka are single replica StatefulSets fo
 make test
 ```
 
-111 tests run offline (pytest and FastAPI `TestClient`, about 4 seconds locally); 26 more are integration tests, skipped unless their services are configured. 66 of the offline tests cover text normalisation, sentence spans and footer removal; the PDF writer and a check that the committed sample PDFs match their source; chunk offsets, overlap and over long sentences; idempotent ingestion and replacement of a changed file; BM25 against a hand computed score; the stand-in embedder; RRF math and weights; all three search modes on the sample corpus; re-embedding when the embedder changes; citation parsing in several styles, the drop and flag policies and refusals; the extractive stand-in and the LLM path with a fake model; the OpenAI and Anthropic adapters and the OpenAI embedder over `httpx.MockTransport` (request shape, parsing, errors); provider selection; the metrics against hand computed values and the eval runner; every API endpoint with its auth and error cases; and the CLI.
+130 tests run offline (pytest and FastAPI `TestClient`, about 3 seconds locally); 29 more are integration tests, skipped unless their services are configured. 66 of the offline tests cover text normalisation, sentence spans and footer removal; the PDF writer and a check that the committed sample PDFs match their source; chunk offsets, overlap and over long sentences; idempotent ingestion and replacement of a changed file; BM25 against a hand computed score; the stand-in embedder; RRF math and weights; all three search modes on the sample corpus; re-embedding when the embedder changes; citation parsing in several styles, the drop and flag policies and refusals; the extractive stand-in and the LLM path with a fake model; the OpenAI and Anthropic adapters and the OpenAI embedder over `httpx.MockTransport` (request shape, parsing, errors); provider selection; the metrics against hand computed values and the eval runner; every API endpoint with its auth and error cases; and the CLI.
 
 The other 33 cover the Kafka paths with `docqa/events/memory.py` injected in place of `confluent_kafka.Producer` and `Consumer`: schema files and record mapping (topic, key, JSON value, headers), seven kinds of poison record, decoding a real `confluent_kafka.Message`, the client configuration accepted by librdkafka (real `Producer` and `Consumer` objects, no broker), both publishers (acknowledgement, timeout, full buffer, delivery failure); the worker committing only after the SQLite write and the `document.ingested` acknowledgement, redelivery of an uncommitted record without duplicate chunks, a transient failure retried with backoff, dead-lettering after the maximum attempts with every header checked, a corrupt PDF dead-lettered without retries, a poison record followed by a good one, a failed commit, consumer error records, shutdown during a retry wait; the 202 flow end to end on the in-memory bus (upload, queued, worker, ingested, ask, duplicate upload), a corrupt upload ending `failed`, 503 when the bus is down; the `question.answered` event (hash, not text), `/ask` succeeding while analytics cannot be delivered, and the analytics consumer's numbers, duplicate and invalid handling.
 
-The last 12 offline tests (`tests/test_platform.py`) cover what the Postgres and Redis paths do without either service: migration file discovery and checksums, schema name validation, the OR `tsquery` builder (no operator can be injected), the `terms` column matching the BM25 tokenizer, the pg modes refused with 400 without Postgres, several API keys and `/livez`, answer cache keys changing with question, k, mode and revision, the analytics event built from a cached body, and the API with Redis pointed at a closed port (answers uncached, uploads not limited, errors counted).
+12 more offline tests (`tests/test_platform.py`) cover what the Postgres and Redis paths do without either service: migration file discovery and checksums, schema name validation, the OR `tsquery` builder (no operator can be injected), the `terms` column matching the BM25 tokenizer, the pg modes refused with 400 without Postgres, several API keys and `/livez`, answer cache keys changing with question, k, mode and revision, the analytics event built from a cached body, and the API with Redis pointed at a closed port (answers uncached, uploads not limited, errors counted).
+
+The last 19 (`tests/test_cloud_settings.py`) cover the managed service settings: PLAINTEXT and one replica by default, the MSK SCRAM and Event Hubs PLAIN settings in every producer, consumer and admin config, SSL without SASL, seven invalid settings rejected at startup without the password in the message, the CLI's exit code 2, real librdkafka clients built from the SASL settings, topics created with the replication factor and the check-only path, `rediss://` building a TLS client with the CA (PEM text or path), and sslmode in `DATABASE_URL`.
 
 Integration tests, run here against the local services (PostgreSQL 16 with pgvector 0.6.0, Redis 7, Apache Kafka 3.9.0). Each run isolates itself: a schema `docqa_test_<random>` per test (dropped afterwards; the session wide sample corpus gets its own), a Redis key prefix `docqa:test:<random>:` (its keys deleted afterwards, never FLUSHDB), and topics and consumer groups with a random suffix (topics deleted afterwards).
 
 | Marker | Tests | Command (local run result) |
 |--------|-------|----------------------------|
-| `postgres` | 16 | `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/docqa python -m pytest -m postgres` (16 passed, 1 skipped: the full stack test) |
+| `postgres` | 18 | `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/docqa python -m pytest -m postgres` (18 passed, 1 skipped: the full stack test) |
 | `redis` | 6 | `REDIS_URL=redis://localhost:6379/5 python -m pytest -m redis` (6 passed, 1 skipped) |
-| `kafka` | 3 | `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka` (3 passed, 1 skipped, about 35 seconds) |
+| `kafka` | 4 | `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka` (4 passed, 1 skipped, about 15 seconds) |
 | all three | 1 | with all three variables: `python -m pytest -m "postgres and redis and kafka"` (1 passed, about 14 seconds) |
 
-`make test-pg` runs the Postgres and Redis tests (22 passed, 1 skipped) and `make test-platform` runs all 26 (26 passed in about 51 seconds). With all three variables exported, plain `python -m pytest` runs everything: 137 passed (rerun after the web UI was added: 111 passed and 26 skipped offline, 137 passed with all three services).
+`make test-pg` runs the Postgres and Redis tests (24 passed, 1 skipped) and `make test-platform` runs all 29 (29 passed in about 20 seconds). With all three variables exported, plain `python -m pytest` runs everything: 159 passed (130 passed and 29 skipped offline).
 
 The web UI has its own 34 Vitest tests: `cd frontend && npm test` (34 passed), see [Web UI](#web-ui-document-qa).
 
@@ -786,7 +827,8 @@ The offline tests unset `DATABASE_URL` and `REDIS_URL` for themselves, so export
 
 * Postgres: migrations apply once, record checksums and reject an edited file; the HNSW, full-text GIN and terms GIN indexes and the generated `tsvector` exist; the sample corpus stores the same 5 documents and 38 chunks as SQLite, re-ingestion changes nothing and chunk offsets survive the round trip; a changed file with the same name replaces the old one; the three pg modes find the right page and `pg` fuses with RRF; `pg-vector` returns the same chunks and scores as numpy; with sequential scans disabled the plan uses `chunks_embedding_hnsw_idx`; the idf counted in SQL equals the BM25 idf for every question term; `ask` in pg mode cites and refuses; re-embedding with a 256 dimensional embedder changes the column type and a vector of the old size is then refused; two services ingesting the same file at the same moment store it once; upload blobs (duplicate, missing, corrupt) and ingest jobs; question events stored once per event id and the daily view; the API in sync mode on Postgres.
 * Redis: a repeated question is a cache hit with the same body, a different k or mode is a miss, keys carry the TTL; a new document bumps the revision and makes the next answer a miss, a duplicate upload does not; query embeddings are cached; the upload limit returns 429 with `Retry-After` per API key while a second key keeps its own budget, and the raw key never appears in Redis; fixed windows expire; the sample ingest bumps the revision once per new document.
-* Kafka (unchanged): upload through the API in Kafka mode, the worker ingests, `document.ingested` and `question.answered` records are checked; a restarted worker resumes from the committed offset; a corrupt PDF goes to the dead-letter topic.
+* Managed service settings (`tests/test_cloud_integration.py`): `sslmode=disable` connects without TLS and `sslmode=require` reaches libpq (TLS, or an SSL error from a server without it); `python -m docqa topics` reports 4 missing topics in check mode, creates them, finds them on a second run and passes the check.
+* Kafka: upload through the API in Kafka mode, the worker ingests, `document.ingested` and `question.answered` records are checked; a restarted worker resumes from the committed offset; a corrupt PDF goes to the dead-letter topic.
 * Full stack (`tests/test_platform_integration.py`): upload through the API in Kafka mode, the worker (in a thread, with its own service and connection pool) ingests into Postgres, the bytes travel through `upload_blobs` and no folder is created, the worker bumps the Redis revision, `/ask` answers with a citation from the `pg` mode, the repeat is an `X-Cache: hit` with the same body, a second upload makes it a miss again, and the analytics consumer stores the three `question.answered` events in Postgres (one marked as a cache hit).
 
 ## Project structure
@@ -811,7 +853,7 @@ docqa/
   llm.py           OpenAI and Anthropic chat adapters over httpx
   evaluation.py    recall@k, MRR, nDCG per mode, answer metrics, threshold sweep
   cli.py           python -m docqa
-  config.py        settings from environment variables
+  config.py        settings from environment variables; Kafka security, Redis TLS and sslmode helpers
   events/
     codec.py       record encoding and decoding: JSON value, key, headers, poison detection
     schemas.py     loads and applies schemas/*.json (jsonschema, draft 2020-12)
@@ -827,11 +869,13 @@ data/sample/       generated PDFs, office-guide.md, source/ text for the PDFs
 data/eval/         queries.jsonl
 examples/          a Markdown file to upload and an /ask request body
 tests/             pytest suite; test_platform.py (offline), test_postgres.py, test_redis.py,
-                   test_kafka_events.py (fakes), test_kafka_integration.py, test_platform_integration.py
+                   test_kafka_events.py (fakes), test_kafka_integration.py, test_platform_integration.py,
+                   test_cloud_settings.py (offline), test_cloud_integration.py
 frontend/          Document Q&A web UI: src/api (typed client), src/pages, src/components,
                    src/test (MSW handlers, recorded fixtures), nginx/ template, Dockerfile
 k8s/base/          API, worker and UI Deployments, Services, HPA, PDBs, ConfigMap, Ingress
 k8s/overlays/local/  kind: Postgres, Redis and Kafka StatefulSets, topic and seed Jobs, local Secret
+k8s/overlays/aws/, azure/, gcp/  managed services: ServiceAccount, External Secrets, Kafka over SASL_SSL, topic Job, Ingress
 Dockerfile         multi-stage build, non-root runtime, health check
 docker-compose.yml postgres (pgvector), redis, kafka (KRaft), kafka-init, db-init, api, ui, worker, analytics
 ```

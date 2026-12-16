@@ -80,6 +80,24 @@ describe.skipIf(!DATABASE_URL)('Postgres integration', { timeout: 60_000 }, () =
     expect(await migrate(db.settings)).toEqual([]);
   });
 
+  it('honours sslmode in DATABASE_URL: disable is plaintext, require is TLS or refused by a server without TLS', async () => {
+    const sslInUse = async (mode: string): Promise<boolean> => {
+      const url = new URL(db.settings.url);
+      url.searchParams.set('sslmode', mode);
+      const pool = createPool({ ...db.settings, url: url.toString(), poolMax: 1 });
+      try {
+        const { rows } = await pool.query<{ ssl: boolean }>('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+        return rows[0]!.ssl;
+      } finally {
+        await pool.end();
+      }
+    };
+    expect(await sslInUse('disable')).toBe(false);
+    const required = await sslInUse('require').catch((err: unknown) => err);
+    if (required instanceof Error) expect(required.message).toMatch(/does not support SSL/);
+    else expect(required).toBe(true);
+  });
+
   it('seeds clients, authenticates by key digest, and never un-revokes on a re-seed', async () => {
     const store = new PgClientStore(db.pool);
     const auth = new DbAuthenticator(store);

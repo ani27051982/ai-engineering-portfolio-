@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import dev.frauddecisioning.config.PlatformEnvironmentPostProcessor;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.decision.DecisionService;
 import dev.frauddecisioning.decision.ScoreOutcome;
@@ -32,6 +33,10 @@ import dev.frauddecisioning.review.ReviewQueue;
 import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
 import dev.frauddecisioning.store.JdbcDecisionStore;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -376,5 +381,43 @@ class PostgresStoreIT {
             IntegrationSupport.deleteKeys(redis, prefix);
             factory.destroy();
         }
+    }
+
+    /**
+     * The sslmode of DATABASE_URL reaches the server through the JDBC conversion: with sslmode=disable the
+     * session is unencrypted; with sslmode=require it is encrypted when the server has TLS on, and refused when it
+     * has not (as the CI service container and the local compose Postgres have).
+     */
+    @Test
+    void sslmodeOfTheDatabaseUrlReachesTheServer() throws Exception {
+        String base = System.getenv("DATABASE_URL").replaceAll("[?&]sslmode=[^&]*", "");
+        String sep = base.contains("?") ? "&" : "?";
+
+        Map<String, Object> disabled = PlatformEnvironmentPostProcessor.datasourceProperties(base + sep + "sslmode=disable");
+        boolean serverHasTls;
+        try (Connection c = connect(disabled); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT current_setting('ssl') = 'on', "
+                    + "(SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid())");
+            rs.next();
+            serverHasTls = rs.getBoolean(1);
+            assertThat(rs.getBoolean(2)).isFalse();
+        }
+
+        Map<String, Object> required = PlatformEnvironmentPostProcessor.datasourceProperties(base + sep + "sslmode=require");
+        assertThat((String) required.get("spring.datasource.url")).endsWith("sslmode=require");
+        if (serverHasTls) {
+            try (Connection c = connect(required); Statement s = c.createStatement()) {
+                ResultSet rs = s.executeQuery("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
+                rs.next();
+                assertThat(rs.getBoolean(1)).isTrue();
+            }
+        } else {
+            assertThatThrownBy(() -> connect(required).close()).hasMessageContaining("does not support SSL");
+        }
+    }
+
+    private static Connection connect(Map<String, Object> db) throws java.sql.SQLException {
+        return DriverManager.getConnection((String) db.get("spring.datasource.url"),
+                (String) db.get("spring.datasource.username"), (String) db.get("spring.datasource.password"));
     }
 }

@@ -100,7 +100,8 @@ gateway:
     usage-topic: ${KAFKA_USAGE_TOPIC:gateway.usage}
     dead-letter-topic: ${KAFKA_USAGE_DLT:gateway.usage.DLT}
     partitions: 3
-    replication-factor: 1
+    # 3 on a managed cluster (the cloud overlays set it); 1 for the single local broker.
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
     publisher-enabled: ${GATEWAY_PUBLISHER_ENABLED:true}
     billing-consumer-enabled: ${GATEWAY_BILLING_CONSUMER_ENABLED:true}
     billing-group: ${KAFKA_BILLING_GROUP:gateway-billing}
