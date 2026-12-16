@@ -1,0 +1,17 @@
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+form {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  margin-bottom: 12px;
+}
+
+.state.ok {
+  color: var(--app-ok);
+}

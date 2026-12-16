@@ -2,6 +2,7 @@ package dev.akdubey.llmgateway.audit;
 
 import dev.akdubey.llmgateway.tenant.Tenant;
 import dev.akdubey.llmgateway.tenant.TenantAuthInterceptor;
+import dev.akdubey.llmgateway.usage.InMemoryUsageLedger;
 import dev.akdubey.llmgateway.usage.UsageEvent;
 import dev.akdubey.llmgateway.usage.UsageEventSink;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,7 +18,8 @@ import org.springframework.web.servlet.HandlerInterceptor;
  * Records one audit entry per API request, including requests rejected by
  * authentication, policy or validation. Runs before the auth interceptor.
  * Each entry also becomes a {@link UsageEvent} handed to the usage sink
- * (Kafka or Postgres when those profiles are on; nothing by default).
+ * (Kafka or Postgres when those profiles are on; nothing by default) and to
+ * this instance's in-memory usage ledger.
  */
 @Component
 public class AuditInterceptor implements HandlerInterceptor {
@@ -26,11 +28,14 @@ public class AuditInterceptor implements HandlerInterceptor {
 
     private final AuditLog auditLog;
     private final UsageEventSink usageSink;
+    private final InMemoryUsageLedger localLedger;
     private final Clock clock;
 
-    public AuditInterceptor(AuditLog auditLog, UsageEventSink usageSink, Clock clock) {
+    public AuditInterceptor(AuditLog auditLog, UsageEventSink usageSink, InMemoryUsageLedger localLedger,
+                            Clock clock) {
         this.auditLog = auditLog;
         this.usageSink = usageSink;
+        this.localLedger = localLedger;
         this.clock = clock;
     }
 
@@ -55,9 +60,11 @@ public class AuditInterceptor implements HandlerInterceptor {
         Instant now = Instant.now(clock);
         auditLog.record(new AuditEntry(ctx.requestId, now, request.getMethod(), request.getRequestURI(),
                 tenantId, ctx.model, ctx.provider, latencyMs, ctx.cacheHit, response.getStatus(), ctx.tokenEstimate));
-        usageSink.accept(new UsageEvent(UsageEvent.SCHEMA_VERSION, ctx.requestId, now, tenantId,
+        UsageEvent event = new UsageEvent(UsageEvent.SCHEMA_VERSION, ctx.requestId, now, tenantId,
                 request.getMethod(), request.getRequestURI(), response.getStatus(), latencyMs,
                 ctx.model, ctx.provider, ctx.providerModel, ctx.cacheHit, ctx.billable,
-                ctx.promptTokens, ctx.completionTokens, ctx.promptTokens + ctx.completionTokens, ctx.costUsd));
+                ctx.promptTokens, ctx.completionTokens, ctx.promptTokens + ctx.completionTokens, ctx.costUsd);
+        localLedger.record(event);
+        usageSink.accept(event);
     }
 }

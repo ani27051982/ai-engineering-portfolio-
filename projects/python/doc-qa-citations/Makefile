@@ -12,7 +12,8 @@ export DOCQA_DB DOCQA_API_KEY DOCQA_BLOB_DIR
 
 .PHONY: install sample ingest-sample run ask search eval test clean \
         run-kafka worker analytics kafka-demo test-kafka \
-        migrate ingest-pg run-pg eval-pg test-pg test-platform
+        migrate ingest-pg run-pg eval-pg test-pg test-platform \
+        ui-install ui ui-check ui-build docker-build-ui
 
 install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
@@ -82,6 +83,24 @@ test-pg:
 # every integration test: Postgres, Redis and Kafka
 test-platform:
 	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) KAFKA_BOOTSTRAP_SERVERS=$(KAFKA) $(PYTHON) -m pytest -m "postgres or redis or kafka"
+
+# The React web UI in frontend/ (Node 22). `make ui` serves it on :5173 and proxies /api
+# to the API on $(PORT), so start `make run` (or run-pg / run-kafka) first.
+ui-install:
+	cd frontend && npm ci
+
+ui:
+	cd frontend && API_PROXY_TARGET=http://localhost:$(PORT) npm run dev
+
+# what CI runs for the UI
+ui-check:
+	cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test
+
+ui-build:
+	cd frontend && npm run build
+
+docker-build-ui:
+	docker build -t doc-qa-citations-ui:local frontend
 
 clean:
 	rm -rf var

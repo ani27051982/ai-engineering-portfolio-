@@ -1,0 +1,9 @@
+{
+  "query": "charged twice for the same invoice",
+  "k": 5,
+  "filter": {
+    "kinds": ["ticket"],
+    "category": "billing",
+    "from": "2026-11-01T00:00:00Z"
+  }
+}

@@ -1,0 +1,61 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate; the
+# load balancer's health check uses /readyz through the BackendConfig, whose timeout also
+# covers streamed answers (SSE).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: guard-api
+  annotations:
+    networking.gke.io/managed-certificates: guard-api
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          # Client traffic (/v1) goes to the proxy; everything else is the Guard Console, whose
+          # nginx forwards /api/ to the proxy, so /admin (GUARD_ADMIN_KEY) is reached only through it.
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: guard-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: guard-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: guard-api
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: guard-api
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8080
+---
+# The Guard Console's health check: nginx answers /healthz itself.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: guard-ui
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

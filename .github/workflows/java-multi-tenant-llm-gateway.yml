@@ -33,6 +33,31 @@ jobs:
       - name: Build and test
         run: mvn -B verify
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/java/multi-tenant-llm-gateway/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: projects/java/multi-tenant-llm-gateway/frontend/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests (Vitest, jsdom)
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   integration:
     runs-on: ubuntu-latest
     services:
@@ -92,6 +117,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t multi-tenant-llm-gateway:ci .
+      - name: Build the web UI image
+        run: docker build -t multi-tenant-llm-gateway-console:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

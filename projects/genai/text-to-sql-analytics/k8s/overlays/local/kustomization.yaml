@@ -1,0 +1,88 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Everything on a kind cluster: the application plus single replica Postgres (pgvector),
+# Redis and Kafka (KRaft) and a Job that creates the topics. The base's sql-warehouse-load
+# Job migrates, loads the synthetic warehouse and indexes the schema; the local Postgres
+# login owns the database, so it can create the read-only role itself.
+#
+#   docker build -t text-to-sql-analytics:local .
+#   docker build -t text-to-sql-analytics-ui:local frontend
+#   kind load docker-image text-to-sql-analytics:local text-to-sql-analytics-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n text-to-sql-analytics port-forward svc/sql-ui 8501:80   # the web UI
+namespace: text-to-sql-analytics
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: text-to-sql-analytics
+    newName: text-to-sql-analytics
+    newTag: local
+  - name: text-to-sql-analytics-ui
+    newName: text-to-sql-analytics-ui
+    newTag: local
+configMapGenerator:
+  - name: sql-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - "REDIS_KEY_PREFIX=sql:"
+secretGenerator:
+  # Development values only; real deployments sync this Secret from a secret manager.
+  - name: sql-secrets
+    literals:
+      - DATABASE_URL=postgresql://texttosql:texttosql-local@postgres:5432/texttosql?sslmode=disable
+      - REDIS_URL=redis://redis:6379/14
+      - SQLAGENT_API_KEYS=dev-api-key=*,west-key=West
+  - name: postgres-credentials
+    literals:
+      - POSTGRES_USER=texttosql
+      - POSTGRES_PASSWORD=texttosql-local
+      - POSTGRES_DB=texttosql
+patches:
+  - path: pull-policy.yaml
+    target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=text-to-sql-analytics
+  - target:
+      kind: Deployment
+      name: sql-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/initContainers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Job
+      name: sql-warehouse-load
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Deployment
+      name: sql-ui
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: sql-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: sql-audit-worker
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1

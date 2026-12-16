@@ -1,0 +1,184 @@
+<app-page-header
+  heading="Documents"
+  subtitle="This tenant's RAG collection. Every query and write carries the tenant id, so no other tenant can retrieve these chunks. Ingesting invalidates this tenant's cached responses."
+>
+  <button
+    mat-stroked-button
+    type="button"
+    (click)="documents.reload()"
+    [disabled]="documents.isLoading()"
+  >
+    <app-icon name="refresh" [size]="18" /> Refresh
+  </button>
+</app-page-header>
+
+@if (listProblem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the documents"
+    [retryable]="true"
+    (retry)="documents.reload()"
+  />
+}
+
+<div class="layout">
+  <section class="panel" aria-labelledby="collection-heading">
+    <h2 id="collection-heading">
+      Collection
+      @if (documents.value(); as docs) {
+        <span class="muted count"
+          >{{ docs.length }} documents, {{ fmt.formatInt(totalChunks()) }} chunks</span
+        >
+      }
+    </h2>
+    @if (documents.isLoading()) {
+      <mat-progress-bar mode="indeterminate" aria-label="Loading documents" />
+    }
+    @if (documents.value(); as docs) {
+      @if (docs.length) {
+        <table class="data" data-testid="documents-table">
+          <thead>
+            <tr>
+              <th scope="col">Document</th>
+              <th scope="col" class="num">Chunks</th>
+              <th scope="col">Last ingested</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (d of docs; track d.documentId) {
+              <tr>
+                <td>
+                  <code>{{ d.documentId }}</code>
+                </td>
+                <td class="num">{{ d.chunks }}</td>
+                <td>{{ fmt.formatTime(d.updatedAt) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      } @else {
+        <div class="empty">No documents yet. Ingest one to ground answers in it.</div>
+      }
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="ingest-heading">
+    <h2 id="ingest-heading">Ingest a document</h2>
+    <form [formGroup]="ingestForm" (ngSubmit)="ingest()">
+      <mat-form-field appearance="outline" class="full-width">
+        <mat-label>Document id</mat-label>
+        <input matInput formControlName="documentId" data-testid="document-id" />
+        <mat-hint>Re-ingesting an id replaces that document.</mat-hint>
+        @if (ingestForm.controls.documentId.hasError('pattern')) {
+          <mat-error>Letters, digits and . _ : - only</mat-error>
+        }
+      </mat-form-field>
+      <mat-form-field appearance="outline" class="full-width">
+        <mat-label>Text</mat-label>
+        <textarea matInput rows="8" formControlName="text" data-testid="document-text"></textarea>
+        <mat-hint align="end"
+          >{{ fmt.formatInt(ingestForm.controls.text.value.length) }} /
+          {{ fmt.formatInt(maxChars) }}</mat-hint
+        >
+      </mat-form-field>
+      <div class="row">
+        <label class="file">
+          <input
+            type="file"
+            accept=".txt,.md,text/plain,text/markdown"
+            (change)="loadFile($event)"
+          />
+          <span>Load a .txt or .md file</span>
+        </label>
+        @if (fileNote()) {
+          <span class="muted small">{{ fileNote() }}</span>
+        }
+        <span class="spacer"></span>
+        <button mat-flat-button type="submit" [disabled]="ingesting()" data-testid="ingest">
+          <app-icon name="add" [size]="18" /> Ingest
+        </button>
+      </div>
+    </form>
+    @if (ingesting()) {
+      <mat-progress-bar mode="indeterminate" aria-label="Ingesting" />
+    }
+    @if (ingested(); as r) {
+      <p class="ok" role="status">
+        Ingested <code>{{ r.documentId }}</code> as {{ r.chunks }} chunk{{
+          r.chunks === 1 ? '' : 's'
+        }}.
+      </p>
+    }
+    @if (ingestProblem(); as p) {
+      <app-problem [problem]="p" title="Ingest failed" />
+    }
+  </section>
+</div>
+
+<section class="panel retrieval" aria-labelledby="retrieval-heading">
+  <h2 id="retrieval-heading">Check retrieval</h2>
+  <p class="muted">
+    Asks a question with RAG on, through <code>POST /v1/chat</code>, and shows which chunks the
+    gateway retrieved for this tenant. It counts as one request against the rate limit and token
+    budget.
+  </p>
+  <form class="row" (submit)="$event.preventDefault(); retrieve()">
+    <mat-form-field appearance="outline" class="grow">
+      <mat-label>Question</mat-label>
+      <input matInput [formControl]="query" data-testid="query" />
+    </mat-form-field>
+    <button mat-flat-button type="submit" [disabled]="retrieving()" data-testid="retrieve">
+      <app-icon name="search" [size]="18" /> Retrieve
+    </button>
+  </form>
+  @if (retrieving()) {
+    <mat-progress-bar mode="indeterminate" aria-label="Retrieving" />
+  }
+  @if (retrieveProblem(); as p) {
+    <app-problem [problem]="p" title="Retrieval failed" />
+  }
+  @if (retrieval(); as r) {
+    @if (r.ragSources?.length) {
+      <table class="data" data-testid="sources-table">
+        <thead>
+          <tr>
+            <th scope="col">Rank</th>
+            <th scope="col">Document</th>
+            <th scope="col" class="num">Chunk</th>
+            <th scope="col">Cosine similarity</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (s of r.ragSources; track s.documentId + s.chunkIndex) {
+            <tr>
+              <td>{{ $index + 1 }}</td>
+              <td>
+                <code>{{ s.documentId }}</code>
+              </td>
+              <td class="num">{{ s.chunkIndex }}</td>
+              <td class="score">
+                <span class="bar" [style.width.%]="s.score * 100"></span>
+                {{ s.score.toFixed(3) }}
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    } @else {
+      <div class="empty">
+        No chunk of this tenant's documents passed the similarity cut-off for this question.
+      </div>
+    }
+    <h3>
+      Answer
+      <span class="pill">{{ r.provider }} / {{ r.providerModel }}</span>
+      @if (fmt.isStandIn(r.provider)) {
+        <span class="pill neutral">offline stand-in: shows the retrieved context it was given</span>
+      }
+      @if (r.cached) {
+        <span class="pill ok">cached</span>
+      }
+    </h3>
+    <pre class="answer">{{ r.content }}</pre>
+  }
+</section>

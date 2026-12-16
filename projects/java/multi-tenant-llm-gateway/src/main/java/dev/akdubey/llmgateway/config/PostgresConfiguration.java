@@ -9,6 +9,7 @@ import dev.akdubey.llmgateway.tenant.TenantRegistry;
 import dev.akdubey.llmgateway.tenant.TenantSeeder;
 import dev.akdubey.llmgateway.usage.AsyncUsageDispatcher;
 import dev.akdubey.llmgateway.usage.JdbcUsageHandler;
+import dev.akdubey.llmgateway.usage.JdbcUsageLedgerReader;
 import dev.akdubey.llmgateway.usage.JdbcUsageReader;
 import dev.akdubey.llmgateway.usage.UsageRecorder;
 import java.time.Clock;
@@ -53,6 +54,12 @@ public class PostgresConfiguration {
     @Primary
     JdbcUsageReader jdbcUsageReader(JdbcClient jdbc, Clock clock) {
         return new JdbcUsageReader(jdbc, clock);
+    }
+
+    @Bean
+    @Primary
+    JdbcUsageLedgerReader jdbcUsageLedgerReader(JdbcClient jdbc) {
+        return new JdbcUsageLedgerReader(jdbc);
     }
 
     @Bean

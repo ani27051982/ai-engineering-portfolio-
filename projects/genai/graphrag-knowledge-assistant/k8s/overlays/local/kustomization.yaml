@@ -5,8 +5,10 @@ kind: Kustomization
 # indexes the corpus.
 #
 #   docker build -t graphrag-knowledge-assistant:local .
-#   kind load docker-image graphrag-knowledge-assistant:local
+#   docker build -t graphrag-knowledge-assistant-ui:local frontend
+#   kind load docker-image graphrag-knowledge-assistant:local graphrag-knowledge-assistant-ui:local
 #   kubectl apply -k k8s/overlays/local
+#   kubectl -n graphrag-knowledge-assistant port-forward svc/graphrag-ui 8501:80   # the web UI
 namespace: graphrag-knowledge-assistant
 resources:
   - namespace.yaml
@@ -19,6 +21,9 @@ resources:
 images:
   - name: graphrag-knowledge-assistant
     newName: graphrag-knowledge-assistant
+    newTag: local
+  - name: graphrag-knowledge-assistant-ui
+    newName: graphrag-knowledge-assistant-ui
     newTag: local
 configMapGenerator:
   - name: graphrag-config
@@ -53,6 +58,13 @@ patches:
       - op: add
         path: /spec/template/spec/initContainers/0/imagePullPolicy
         value: IfNotPresent
+  - target:
+      kind: Deployment
+      name: graphrag-ui
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
   - target:
       kind: HorizontalPodAutoscaler
       name: graphrag-api

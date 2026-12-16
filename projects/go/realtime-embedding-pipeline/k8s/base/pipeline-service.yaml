@@ -1,0 +1,15 @@
+# Metrics and health of the pipeline (Prometheus scrapes the pods directly; this
+# Service is for ServiceMonitors and port-forwarding).
+apiVersion: v1
+kind: Service
+metadata:
+  name: emb-pipeline
+  labels:
+    app.kubernetes.io/name: emb-pipeline
+spec:
+  selector:
+    app.kubernetes.io/name: emb-pipeline
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics

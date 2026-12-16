@@ -157,6 +157,7 @@ class Settings:
 
     # API
     api_keys: tuple[str, ...] = ()
+    eval_report_path: Path | None = None  # served by GET /evaluation when the file exists
 
     @property
     def topic_ingested(self) -> str:
@@ -216,6 +217,7 @@ class Settings:
             parse_redis_url(redis_url)  # validate early
         snapshot = env.get("KG_SNAPSHOT", "var/graph.json")
         keys = tuple(k.strip() for k in _get(env, "KG_API_KEYS", "").split(",") if k.strip())
+        eval_report = env.get("KG_EVAL_REPORT", "var/eval_report.json")
 
         settings = cls(
             database_url=env.get("DATABASE_URL") or None,
@@ -267,6 +269,7 @@ class Settings:
             llm_cache_ttl_s=_int(env, "LLM_CACHE_TTL_S", 7 * 24 * 3600),
             rate_limit_per_minute=_int(env, "RATE_LIMIT_PER_MINUTE", 120),
             api_keys=keys,
+            eval_report_path=Path(eval_report) if eval_report else None,
         )
         if settings.embedding_dim < 8:
             raise ConfigError("EMBEDDING_DIM must be at least 8")

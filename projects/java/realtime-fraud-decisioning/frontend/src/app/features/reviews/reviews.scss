@@ -1,0 +1,113 @@
+.layout {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+
+.layout.with-detail {
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+}
+
+@media (max-width: 1100px) {
+  .layout.with-detail {
+    grid-template-columns: 1fr;
+  }
+}
+
+app-problem,
+mat-progress-bar {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  color: var(--app-ok);
+  border: 1px solid #a7f3d0;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.note {
+  max-width: 28ch;
+  white-space: pre-wrap;
+}
+
+tr.active {
+  background: #eff6ff;
+}
+
+.detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+
+  h2 {
+    margin: 0;
+    word-break: break-all;
+  }
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 12px 0;
+
+  dt {
+    color: var(--app-muted);
+  }
+
+  dd {
+    margin: 0;
+  }
+}
+
+h3 {
+  margin: 12px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.note-field {
+  margin-top: 16px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.approve {
+  --mat-button-filled-container-color: #047857;
+}
+
+.decline {
+  --mat-button-filled-container-color: #b91c1c;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

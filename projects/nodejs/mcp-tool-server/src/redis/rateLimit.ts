@@ -17,7 +17,7 @@
  */
 import type { Principal, RateLimitConfig } from '../clients.js';
 import type { Metrics } from '../metrics.js';
-import type { RateDecision, RateLimit, RateLimiter } from '../rateLimit.js';
+import { bucketConfigs, type BucketLevel, type RateDecision, type RateLimit, type RateLimiter } from '../rateLimit.js';
 import type { Redis } from './client.js';
 import { LuaScript } from './client.js';
 import type { RateLimitFailureMode } from './config.js';
@@ -52,7 +52,32 @@ end
 return {1, 0, 0}
 `;
 
+/**
+ * Read-only: the refilled level of each bucket, in thousandths of a token (Lua numbers become Redis
+ * integers). A missing (expired) bucket is full. Writes nothing.
+ */
+export const BUCKET_LEVELS_LUA = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local out = {}
+for i = 1, #KEYS do
+  local cap = tonumber(ARGV[2 * i - 1])
+  local rate = tonumber(ARGV[2 * i])
+  local h = redis.call('HMGET', KEYS[i], 'tokens', 'ts')
+  local tk = tonumber(h[1])
+  local ts = tonumber(h[2])
+  if tk == nil or ts == nil then
+    tk = cap
+    ts = now
+  end
+  tk = math.min(cap, tk + math.max(0, now - ts) / 1000 * rate)
+  out[i] = math.floor(tk * 1000)
+end
+return out
+`;
+
 const script = new LuaScript(TOKEN_BUCKET_LUA);
+const levelsScript = new LuaScript(BUCKET_LEVELS_LUA);
 const FAIL_HELP = 'Rate limit checks Redis could not answer, by the fallback used';
 
 export class RedisRateLimiter implements RateLimit {
@@ -94,6 +119,25 @@ export class RedisRateLimiter implements RateLimit {
     if (allowed === 1) return { allowed: true };
     const refused = cfgs[index - 1] ?? cfgs[0]!;
     return { allowed: false, scope: refused.scope, retryAfterMs: Number(wait), limit: refused.cfg };
+  }
+
+  /** Bucket levels as Redis holds them; the same keys the check script uses. Errors propagate. */
+  async levels(principal: Principal): Promise<BucketLevel[]> {
+    const buckets = bucketConfigs(principal, this.defaults);
+    const base = `${this.keyPrefix}rl:{${principal.clientId}}`;
+    const keys = buckets.map((b) => (b.scope === 'client' ? `${base}:client` : `${base}:tool:${b.tool}`));
+    const reply = (await levelsScript.run(
+      this.redis,
+      keys,
+      buckets.flatMap(({ cfg }) => [cfg.capacity, cfg.refillPerSecond]),
+    )) as number[];
+    return buckets.map(({ scope, tool, cfg }, i) => ({
+      scope,
+      ...(tool ? { tool } : {}),
+      capacity: cfg.capacity,
+      refillPerSecond: cfg.refillPerSecond,
+      tokens: Number(reply[i] ?? cfg.capacity * 1000) / 1000,
+    }));
   }
 
   private fallback(principal: Principal, tool: string, clientCfg: RateLimitConfig, err: unknown): RateDecision {

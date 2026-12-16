@@ -49,6 +49,33 @@ jobs:
           python -m docqa ask "How many days of annual leave do full-time employees get?"
           python -m docqa eval --out /tmp/eval_report.json
 
+  # The React web UI in frontend/: lint, formatting, types, unit tests (mocked API) and
+  # the production build.
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/python/doc-qa-citations/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: projects/python/doc-qa-citations/frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
+      - name: Formatting
+        run: npm run format:check
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   integration:
     runs-on: ubuntu-latest
     services:
@@ -111,6 +138,26 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t doc-qa-citations:ci .
+      - name: Build the UI image
+        run: docker build -t doc-qa-citations-ui:ci frontend
+      - name: Smoke test the UI image against the API image
+        run: |
+          docker network create docqa-ci
+          docker run -d --name api --network docqa-ci -e DOCQA_API_KEY=ci-key doc-qa-citations:ci
+          docker run -d --name ui --network docqa-ci -p 8080:8080 -e API_UPSTREAM=api:8000 \
+            doc-qa-citations-ui:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8080/api/health > /dev/null && break
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/healthz
+          curl -fsS http://localhost:8080/documents | grep -q '<div id="root">'
+          curl -fsS http://localhost:8080/api/health
+      - name: Container logs
+        if: failure()
+        run: |
+          docker logs api || true
+          docker logs ui || true
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

@@ -1,0 +1,156 @@
+# The full stack: PostgreSQL with pgvector (conversations, checkpoints, actions, approvals, the
+# hash-chained audit log, the synthetic commerce schema, help-centre chunks and customer memory),
+# Redis (sessions, live events over pub/sub, typing, per-conversation locks, rate limits,
+# idempotency claims), Kafka in KRaft mode, one-shot topic and seed jobs, the API, the Kafka
+# worker and the Kestrel Support web UI on http://localhost:8080 (nginx proxying /api/ to the API).
+#
+#   docker compose up --build
+#   open http://localhost:8080            # chat, console (key: local-console-key), metrics
+#
+# The API publishes each customer message to support.message.received (INGEST_MODE=kafka); the
+# worker runs the agents and streams events back over Redis to the waiting SSE response. The
+# model is the rule-based stand-in unless LLM_PROVIDER and an API key are set.
+x-app-env: &app-env
+  DATABASE_URL: postgres://support:${POSTGRES_PASSWORD:-support-local}@postgres:5432/supportagents
+  DB_MIGRATE: "false"
+  REDIS_URL: redis://redis:6379/0
+  REDIS_KEY_PREFIX: "support:"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+  KAFKA_TOPIC_PREFIX: "support."
+  KAFKA_GROUP: support-agents
+  KAFKA_CREATE_TOPICS: "false"
+  INGEST_MODE: kafka
+  LLM_PROVIDER: ${LLM_PROVIDER:-standin}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+  EMBEDDINGS_PROVIDER: hashing
+  CONSOLE_API_KEYS: ${CONSOLE_API_KEYS:-local-console-key}
+  LOG_LEVEL: info
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: support
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-support-local}
+      POSTGRES_DB: supportagents
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U support -d supportagents"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # sessions, locks and counters: short-lived, nothing worth persisting
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9092:9092" # for clients on the host (integration tests)
+    environment:
+      CLUSTER_ID: "q8Zb3hYJT1eU7cVQm5n2Lw" # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  # Creates support.message.received (3 partitions), its .dlt, support.action.executed and
+  # support.conversation.resolved, and waits for partition leaders.
+  kafka-init:
+    build: .
+    image: customer-support-agents:local
+    command: ["node", "dist/src/cli.js", "create-topics"]
+    environment:
+      <<: *app-env
+      KAFKA_CREATE_TOPICS: "true"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+
+  # Migrations, the synthetic store and the help-centre index (embedded with the hashing embedder).
+  seed:
+    image: customer-support-agents:local
+    command: ["node", "dist/src/cli.js", "seed"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    image: customer-support-agents:local
+    environment: *app-env
+    ports:
+      - "3000:3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+
+  worker:
+    image: customer-support-agents:local
+    command: ["node", "dist/src/cli.js", "worker"]
+    environment:
+      <<: *app-env
+      WORKER_HEARTBEAT_FILE: /tmp/worker.heartbeat
+    healthcheck:
+      # the heartbeat file is touched after every record and every 10 s while idle
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(date -r /tmp/worker.heartbeat +%s) )) -lt 60"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    deploy:
+      replicas: 2
+
+  ui:
+    build: ./frontend
+    image: customer-support-agents-ui:local
+    environment:
+      API_UPSTREAM: api:3000
+    ports:
+      - "8080:8080"
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  postgres-data:

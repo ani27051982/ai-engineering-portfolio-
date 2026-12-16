@@ -1,7 +1,8 @@
 # Base manifests for order-saga-ai: the API and the worker as separate Deployments, both reading
 # the ConfigMap below and the Secret "order-saga-secrets", which the base names but does not
 # define. An overlay (or a secret manager) provides it with DATABASE_URL and REDIS_URL, and
-# optionally ANTHROPIC_API_KEY or OPENAI_API_KEY.
+# optionally ANTHROPIC_API_KEY or OPENAI_API_KEY. ui.yaml is the web UI (order-saga-ui image), which
+# proxies /api/ to the order-saga-api Service.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
@@ -12,3 +13,4 @@ resources:
   - configmap.yaml
   - api.yaml
   - worker.yaml
+  - ui.yaml

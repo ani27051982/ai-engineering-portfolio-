@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK. Replace every
+# REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads
+# (role_arn, secret_name, image) before applying. The project has to be added to the
+# Terraform `projects` variable first (see README "Deploy"). The runtime secret that
+# Terraform writes holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the
+# Kafka client settings; External Secrets Operator syncs it into the Secret guard-secrets.
+#
+# MSK listeners: 9096 SASL/SCRAM-SHA-512 over TLS (the Terraform default), 9094 TLS only
+# (KAFKA_SECURITY_PROTOCOL=SSL). IAM auth (9098) needs a signer this client does not ship.
+namespace: llm-guardrail-proxy
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: llm-guardrail-proxy
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/llm-guardrail-proxy
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-guardrail-proxy-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/llm-guardrail-proxy-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: guard-config
+    behavior: merge
+    literals:
+      - KAFKA_REPLICATION_FACTOR=3
+      - KAFKA_CREATE_TOPICS=true          # MSK has auto-creation off; the service creates its topics
+      - "REDIS_KEY_PREFIX=guard:"
+patches:
+  # The ALB's health check for the Guard Console: nginx answers /healthz itself.
+  - target:
+      kind: Service
+      name: guard-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /healthz
+  - target:
+      kind: ServiceAccount
+      name: llm-guardrail-proxy
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/REPLACE_WITH_WORKLOAD_ROLE_NAME

@@ -69,7 +69,8 @@ public class LogisticModelScorer implements ModelScorer {
         return worst;
     }
 
-    static String reasonCode(String feature) {
+    /** The reason code reported when {@code feature} pushes a score up (also listed by GET /v1/model). */
+    public static String reasonCode(String feature) {
         return switch (feature) {
             case "log_amount" -> "HIGH_AMOUNT";
             case "is_night" -> "NIGHT_TIME";

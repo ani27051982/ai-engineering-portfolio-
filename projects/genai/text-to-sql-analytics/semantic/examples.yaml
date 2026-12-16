@@ -1,0 +1,538 @@
+# Verified question and SQL pairs (PostgreSQL dialect, unqualified table names). They are
+# indexed for retrieval and shown to the generator as few-shot examples; every one is
+# executed by the test suite against the generated warehouse. The evaluation questions in
+# data/eval/questions.yaml are separate and are never indexed.
+examples:
+  - id: ex01
+    question: What was total net revenue in 2025?
+    sql: |
+      SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+  - id: ex02
+    question: Net revenue by product category
+    sql: |
+      SELECT p.category AS category, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed'
+      GROUP BY p.category ORDER BY net_revenue DESC, category
+  - id: ex03
+    question: Monthly net revenue in 2024
+    sql: |
+      SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'
+      GROUP BY 1 ORDER BY month
+  - id: ex04
+    question: Top 5 products by units sold in 2025
+    sql: |
+      SELECT p.product_name AS product, SUM(oi.quantity) AS units_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY p.product_name ORDER BY units_sold DESC, product LIMIT 5
+  - id: ex05
+    question: How many completed orders were placed online in 2025?
+    sql: |
+      SELECT COUNT(DISTINCT o.order_id) AS order_count
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      WHERE o.status = 'completed' AND o.channel = 'online'
+        AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+  - id: ex06
+    question: Average order value by channel
+    sql: |
+      SELECT o.channel AS channel,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) / NULLIF(COUNT(DISTINCT o.order_id), 0) AS average_order_value
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed'
+      GROUP BY o.channel ORDER BY average_order_value DESC, channel
+  - id: ex07
+    question: Return rate by category
+    sql: |
+      SELECT p.category AS category, SUM(COALESCE(r.quantity_returned, 0))::numeric / NULLIF(SUM(oi.quantity), 0) AS return_rate
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed'
+      GROUP BY p.category ORDER BY return_rate DESC, category
+  - id: ex08
+    question: Net revenue by store region in 2024
+    sql: |
+      SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN stores s ON o.store_id = s.store_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'
+      GROUP BY s.store_region ORDER BY net_revenue DESC, store_region
+  - id: ex09
+    question: Which store had the highest net revenue in 2025?
+    sql: |
+      SELECT s.store_name AS store, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN stores s ON o.store_id = s.store_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY s.store_name ORDER BY net_revenue DESC, store LIMIT 1
+  - id: ex10
+    question: Gross margin by category
+    sql: |
+      SELECT p.category AS category,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0) - oi.quantity * p.unit_cost) AS gross_margin
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed'
+      GROUP BY p.category ORDER BY gross_margin DESC, category
+  - id: ex11
+    question: Units sold by subcategory for Electronics
+    sql: |
+      SELECT p.subcategory AS subcategory, SUM(oi.quantity) AS units_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND p.category = 'Electronics'
+      GROUP BY p.subcategory ORDER BY units_sold DESC, subcategory
+  - id: ex12
+    question: Refunds by return reason
+    sql: |
+      SELECT r.reason AS return_reason, SUM(COALESCE(r.refund_amount, 0)) AS refund_amount
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed'
+      GROUP BY r.reason ORDER BY refund_amount DESC, return_reason
+  - id: ex13
+    question: How many customers are in each loyalty tier?
+    sql: |
+      SELECT c.loyalty_tier AS loyalty_tier, COUNT(*) AS customers
+      FROM customers c
+      GROUP BY c.loyalty_tier ORDER BY customers DESC, loyalty_tier
+  - id: ex14
+    question: Top 10 promotions by discounts given in 2025
+    sql: |
+      SELECT pr.promotion_name AS promotion, SUM(oi.discount_amount) AS discount_amount
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN promotions pr ON o.promotion_id = pr.promotion_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY pr.promotion_name ORDER BY discount_amount DESC, promotion LIMIT 10
+  - id: ex15
+    question: Net revenue on weekends versus weekdays
+    sql: |
+      SELECT CASE WHEN d.is_weekend THEN 'weekend' ELSE 'weekday' END AS day_type,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN calendar d ON o.order_date = d.date
+      WHERE o.status = 'completed'
+      GROUP BY 1 ORDER BY day_type
+  - id: ex16
+    question: Net revenue by fiscal quarter for fiscal year 2024
+    sql: |
+      SELECT d.fiscal_quarter AS fiscal_quarter, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN calendar d ON o.order_date = d.date
+      WHERE o.status = 'completed' AND d.fiscal_year = 2024
+      GROUP BY d.fiscal_quarter ORDER BY fiscal_quarter
+  - id: ex17
+    question: How many active customers do we have?
+    sql: |
+      SELECT COUNT(DISTINCT o.customer_id) AS active_customers
+      FROM orders o
+      WHERE o.status = 'completed' AND o.order_date > DATE '2025-12-31' - INTERVAL '90 days'
+  - id: ex18
+    question: How many repeat customers were there in 2025?
+    sql: |
+      SELECT COUNT(*) AS repeat_customers
+      FROM (
+        SELECT o.customer_id FROM orders o
+        WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+        GROUP BY o.customer_id HAVING COUNT(DISTINCT o.order_id) >= 2
+      ) t
+  - id: ex19
+    question: Month over month growth of net revenue in 2025
+    sql: |
+      WITH monthly AS (
+        SELECT date_trunc('month', o.order_date)::date AS month,
+               SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+        FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+        LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+        WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+        GROUP BY 1
+      )
+      SELECT month, net_revenue,
+             (net_revenue - LAG(net_revenue) OVER (ORDER BY month))::numeric / NULLIF(LAG(net_revenue) OVER (ORDER BY month), 0) AS growth
+      FROM monthly ORDER BY month
+  - id: ex20
+    question: Running total of units sold by month in 2024
+    sql: |
+      WITH monthly AS (
+        SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity) AS units_sold
+        FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+        WHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'
+        GROUP BY 1
+      )
+      SELECT month, units_sold, SUM(units_sold) OVER (ORDER BY month) AS running_total
+      FROM monthly ORDER BY month
+  - id: ex21
+    question: Share of net revenue by channel in 2025
+    sql: |
+      WITH grouped AS (
+        SELECT o.channel AS channel, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+        FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+        LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+        WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+        GROUP BY o.channel
+      )
+      SELECT channel, net_revenue, net_revenue::numeric / SUM(net_revenue) OVER () AS share
+      FROM grouped ORDER BY net_revenue DESC, channel
+  - id: ex22
+    question: Top 3 products by net revenue in each category
+    sql: |
+      WITH grouped AS (
+        SELECT p.category AS category, p.product_name AS product,
+               SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+        FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+        LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+        JOIN products p ON oi.product_id = p.product_id
+        WHERE o.status = 'completed'
+        GROUP BY p.category, p.product_name
+      ), ranked AS (
+        SELECT category, product, net_revenue,
+               ROW_NUMBER() OVER (PARTITION BY category ORDER BY net_revenue DESC, product) AS rank_in_group
+        FROM grouped
+      )
+      SELECT category, product, net_revenue FROM ranked WHERE rank_in_group <= 3
+      ORDER BY category, net_revenue DESC
+  - id: ex23
+    question: Net revenue by category in 2024 compared with 2025
+    sql: |
+      WITH yearly AS (
+        SELECT p.category AS category, EXTRACT(YEAR FROM o.order_date)::int AS year,
+               SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+        FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+        LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+        JOIN products p ON oi.product_id = p.product_id
+        WHERE o.status = 'completed'
+        GROUP BY 1, 2
+      )
+      SELECT category,
+             MAX(CASE WHEN year = 2024 THEN net_revenue END) AS net_revenue_2024,
+             MAX(CASE WHEN year = 2025 THEN net_revenue END) AS net_revenue_2025,
+             (MAX(CASE WHEN year = 2025 THEN net_revenue END) - MAX(CASE WHEN year = 2024 THEN net_revenue END))::numeric
+               / NULLIF(MAX(CASE WHEN year = 2024 THEN net_revenue END), 0) AS growth
+      FROM yearly GROUP BY category ORDER BY growth DESC, category
+  - id: ex24
+    question: How many orders were cancelled in each month of 2025?
+    sql: |
+      SELECT date_trunc('month', o.order_date)::date AS month, COUNT(*) AS cancelled_orders
+      FROM orders o
+      WHERE o.status = 'cancelled' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1 ORDER BY month
+  - id: ex25
+    question: Cancellation rate by channel
+    sql: |
+      SELECT o.channel AS channel,
+             COUNT(*) FILTER (WHERE o.status = 'cancelled')::numeric / NULLIF(COUNT(*), 0) AS cancellation_rate
+      FROM orders o
+      GROUP BY o.channel ORDER BY cancellation_rate DESC, channel
+  - id: ex26
+    question: List the stores in the West region
+    sql: |
+      SELECT s.store_name AS store
+      FROM stores s
+      WHERE s.store_region = 'West'
+      ORDER BY store
+  - id: ex27
+    question: Which categories had a return rate above 5%?
+    sql: |
+      SELECT p.category AS category, SUM(COALESCE(r.quantity_returned, 0))::numeric / NULLIF(SUM(oi.quantity), 0) AS return_rate
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed'
+      GROUP BY p.category
+      HAVING SUM(COALESCE(r.quantity_returned, 0))::numeric / NULLIF(SUM(oi.quantity), 0) > 0.05
+      ORDER BY return_rate DESC, category
+  - id: ex28
+    question: Average discount percentage of promotions by channel
+    sql: |
+      SELECT pr.channel AS channel, AVG(pr.discount_pct) AS average_discount_pct
+      FROM promotions pr
+      GROUP BY pr.channel ORDER BY average_discount_pct DESC, channel
+  - id: ex29
+    question: Net revenue by payment method in 2025
+    sql: |
+      SELECT o.payment_method AS payment_method, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY o.payment_method ORDER BY net_revenue DESC, payment_method
+  - id: ex30
+    question: How many customers had net revenue above 5000 in 2025?
+    sql: |
+      SELECT COUNT(*) AS customers
+      FROM (
+        SELECT o.customer_id
+        FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+        LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+        WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+        GROUP BY o.customer_id
+        HAVING SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) > 5000
+      ) t
+  - id: ex31
+    question: Top 10 customers by net revenue in 2025
+    sql: |
+      SELECT c.customer_id, c.first_name, c.last_name,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN customers c ON o.customer_id = c.customer_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY c.customer_id, c.first_name, c.last_name
+      ORDER BY net_revenue DESC, c.customer_id LIMIT 10
+  - id: ex32
+    question: Net revenue by store format
+    sql: |
+      SELECT s.format AS store_format, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN stores s ON o.store_id = s.store_id
+      WHERE o.status = 'completed'
+      GROUP BY s.format ORDER BY net_revenue DESC, store_format
+  - id: ex33
+    question: Units sold by day of week
+    sql: |
+      SELECT d.day_name AS day_of_week, SUM(oi.quantity) AS units_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN calendar d ON o.order_date = d.date
+      WHERE o.status = 'completed'
+      GROUP BY d.day_name ORDER BY units_sold DESC, day_of_week
+  - id: ex34
+    question: Net revenue from the Black Friday 2025 promotion
+    sql: |
+      SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN promotions pr ON o.promotion_id = pr.promotion_id
+      WHERE o.status = 'completed' AND pr.promotion_name = 'Black Friday 2025'
+  - id: ex35
+    question: Net revenue from orders with and without a promotion in 2025
+    sql: |
+      SELECT CASE WHEN o.promotion_id IS NULL THEN 'no promotion' ELSE 'promotion' END AS promotion_status,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1 ORDER BY promotion_status
+  - id: ex36
+    question: Net revenue by brand for Apparel in 2025
+    sql: |
+      SELECT p.brand AS brand, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND p.category = 'Apparel'
+        AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY p.brand ORDER BY net_revenue DESC, brand
+  - id: ex37
+    question: Weekly units sold in December 2025
+    sql: |
+      SELECT date_trunc('week', o.order_date)::date AS week, SUM(oi.quantity) AS units_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-12-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1 ORDER BY week
+  - id: ex38
+    question: Number of customers by segment in 2025
+    sql: |
+      SELECT c.segment AS segment, COUNT(DISTINCT o.customer_id) AS customer_count
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN customers c ON o.customer_id = c.customer_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY c.segment ORDER BY customer_count DESC, segment
+  - id: ex39
+    question: Return rate by store region
+    sql: |
+      SELECT s.store_region AS store_region, SUM(COALESCE(r.quantity_returned, 0))::numeric / NULLIF(SUM(oi.quantity), 0) AS return_rate
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN stores s ON o.store_id = s.store_id
+      WHERE o.status = 'completed'
+      GROUP BY s.store_region ORDER BY return_rate DESC, store_region
+  - id: ex40
+    question: Net revenue in the last 30 days
+    sql: |
+      SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date > DATE '2025-12-31' - INTERVAL '30 days'
+  - id: ex41
+    question: Net revenue by category last quarter
+    sql: |
+      SELECT p.category AS category, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-07-01' AND o.order_date < DATE '2025-10-01'
+      GROUP BY p.category ORDER BY net_revenue DESC, category
+  - id: ex42
+    question: Gross revenue and net revenue by year
+    sql: |
+      SELECT EXTRACT(YEAR FROM o.order_date)::int AS year, SUM(oi.quantity * oi.unit_price) AS gross_revenue,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed'
+      GROUP BY 1 ORDER BY year
+  - id: ex43
+    question: Units sold of products launched in 2024
+    sql: |
+      SELECT SUM(oi.quantity) AS units_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND p.launch_date >= DATE '2024-01-01' AND p.launch_date < DATE '2025-01-01'
+  - id: ex44
+    question: Which stores opened before 2015?
+    sql: |
+      SELECT s.store_name AS store, s.opened_date
+      FROM stores s
+      WHERE s.opened_date < DATE '2015-01-01'
+      ORDER BY s.opened_date, store
+  - id: ex45
+    question: Most common return reason for Apparel
+    sql: |
+      SELECT r.reason AS return_reason, COUNT(*) AS returns
+      FROM returns r JOIN order_items oi ON r.order_item_id = oi.order_item_id
+      JOIN orders o ON oi.order_id = o.order_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND p.category = 'Apparel'
+      GROUP BY r.reason ORDER BY returns DESC, return_reason LIMIT 1
+  - id: ex46
+    question: Net revenue by quarter in 2025
+    sql: |
+      SELECT date_trunc('quarter', o.order_date)::date AS quarter, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1 ORDER BY quarter
+  - id: ex47
+    question: Average order value by month in 2025
+    sql: |
+      SELECT date_trunc('month', o.order_date)::date AS month,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) / NULLIF(COUNT(DISTINCT o.order_id), 0) AS average_order_value
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1 ORDER BY month
+  - id: ex48
+    question: Number of orders by store in the North region
+    sql: |
+      SELECT s.store_name AS store, COUNT(DISTINCT o.order_id) AS order_count
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN stores s ON o.store_id = s.store_id
+      WHERE o.status = 'completed' AND s.store_region = 'North'
+      GROUP BY s.store_name ORDER BY order_count DESC, store
+  - id: ex49
+    question: Net revenue per square foot by store in 2025
+    sql: |
+      SELECT s.store_name AS store,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) / MAX(s.square_feet) AS revenue_per_sq_ft
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN stores s ON o.store_id = s.store_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY s.store_name ORDER BY revenue_per_sq_ft DESC, store
+  - id: ex50
+    question: What share of net revenue came from orders with a promotion in 2025?
+    sql: |
+      SELECT SUM(CASE WHEN o.promotion_id IS NOT NULL THEN oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0) ELSE 0 END)::numeric
+             / NULLIF(SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)), 0) AS promotion_share
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+  - id: ex51
+    question: Net revenue from customers whose home region is South
+    sql: |
+      SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN customers c ON o.customer_id = c.customer_id
+      WHERE o.status = 'completed' AND c.region = 'South'
+  - id: ex52
+    question: Units sold by category for gold tier customers in 2025
+    sql: |
+      SELECT p.category AS category, SUM(oi.quantity) AS units_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN products p ON oi.product_id = p.product_id
+      JOIN customers c ON o.customer_id = c.customer_id
+      WHERE o.status = 'completed' AND c.loyalty_tier = 'gold'
+        AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY p.category ORDER BY units_sold DESC, category
+  - id: ex53
+    question: Daily net revenue for the last 7 days
+    sql: |
+      SELECT o.order_date AS day, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date > DATE '2025-12-31' - INTERVAL '7 days'
+      GROUP BY o.order_date ORDER BY day
+  - id: ex54
+    question: Top 5 brands by gross margin in 2025
+    sql: |
+      SELECT p.brand AS brand,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0) - oi.quantity * p.unit_cost) AS gross_margin
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY p.brand ORDER BY gross_margin DESC, brand LIMIT 5
+  - id: ex55
+    question: Number of distinct products sold in each category in 2025
+    sql: |
+      SELECT p.category AS category, COUNT(DISTINCT oi.product_id) AS products_sold
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY p.category ORDER BY products_sold DESC, category
+  - id: ex56
+    question: Net revenue by channel and month for 2025
+    sql: |
+      SELECT o.channel AS channel, date_trunc('month', o.order_date)::date AS month,
+             SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1, 2 ORDER BY month, channel
+  - id: ex57
+    question: Refunds by category in 2024
+    sql: |
+      SELECT p.category AS category, SUM(COALESCE(r.refund_amount, 0)) AS refund_amount
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      LEFT JOIN returns r ON r.order_item_id = oi.order_item_id
+      JOIN products p ON oi.product_id = p.product_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'
+      GROUP BY p.category ORDER BY refund_amount DESC, category
+  - id: ex58
+    question: Which promotions ran in November 2025?
+    sql: |
+      SELECT pr.promotion_name AS promotion, pr.start_date, pr.end_date, pr.discount_pct
+      FROM promotions pr
+      WHERE pr.start_date <= DATE '2025-11-30' AND pr.end_date >= DATE '2025-11-01'
+      ORDER BY pr.start_date, promotion
+  - id: ex59
+    question: Total discounts by month in 2025
+    sql: |
+      SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.discount_amount) AS discount_amount
+      FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+      WHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'
+      GROUP BY 1 ORDER BY month
+  - id: ex60
+    question: Active customers by loyalty tier
+    sql: |
+      SELECT c.loyalty_tier AS loyalty_tier, COUNT(DISTINCT o.customer_id) AS active_customers
+      FROM orders o JOIN customers c ON o.customer_id = c.customer_id
+      WHERE o.status = 'completed' AND o.order_date > DATE '2025-12-31' - INTERVAL '90 days'
+      GROUP BY c.loyalty_tier ORDER BY active_customers DESC, loyalty_tier

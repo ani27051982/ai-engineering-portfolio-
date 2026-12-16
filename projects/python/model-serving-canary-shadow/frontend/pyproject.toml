@@ -1,0 +1,19 @@
+[project]
+name = "release-control-ui"
+version = "0.1.0"
+description = "Streamlit UI for the model serving gateway: release state, canary and shadow comparison, promote and roll back."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

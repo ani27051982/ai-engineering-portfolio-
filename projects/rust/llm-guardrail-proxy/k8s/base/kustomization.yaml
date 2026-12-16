@@ -1,0 +1,60 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the guardrail proxy (guard-api), the analytics consumer that
+# moves decisions from Kafka into Postgres (guard-analytics) and the Guard Console web UI
+# (guard-ui, nginx serving the React build and proxying /api/ to guard-api). PostgreSQL,
+# Redis and Kafka are external (managed services in the cloud overlays); overlays/local
+# adds single replica instances of them for kind.
+#
+# Connection settings and keys (DATABASE_URL, REDIS_URL, KAFKA_* security,
+# GUARD_ADMIN_KEY, OPENAI_API_KEY / ANTHROPIC_API_KEY) come from the Secret
+# "guard-secrets", which this base names but does not contain: overlays/local generates
+# it, the cloud overlays sync it from the cloud's secret service with External Secrets
+# Operator.
+#
+# Policies: policies.yaml here is a copy of examples/policies.yaml (CI checks that they
+# match). It is mounted from the ConfigMap guard-policies; the proxy polls the file and
+# reloads it in place when the kubelet swaps in a new version, so a policy change needs
+# no restart. Tenant API keys are stored in it as SHA-256 digests only.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: llm-guardrail-proxy
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - analytics-deployment.yaml
+  - networkpolicy.yaml
+  - ui-deployment.yaml
+configMapGenerator:
+  - name: guard-config
+    literals:
+      - HTTP_ADDR=0.0.0.0:8080
+      - LOG_FORMAT=json
+      - RUST_LOG=info
+      - POLICY_FILE=/etc/guard/policy/policies.yaml
+      - POLICY_POLL_SECS=5
+      - GUARD_LOG_PROMPTS=false           # prompt hashes only; true logs raw prompts (debug)
+      # KAFKA_BROKERS (or KAFKA_BOOTSTRAP_SERVERS) comes from overlays/local or the runtime secret.
+      - KAFKA_SECURITY_PROTOCOL=PLAINTEXT
+      - "KAFKA_TOPIC_PREFIX=guard."
+      - KAFKA_ANALYTICS_GROUP=guard-analytics
+      - KAFKA_CREATE_TOPICS=false          # topics come from a Job (local), Terraform or the app (cloud)
+      - KAFKA_PARTITIONS=3
+      - "REDIS_KEY_PREFIX=guard:"
+      - DB_POOL_MAX=8
+      - REQUEST_TIMEOUT_SECS=120
+      - STREAM_HOLDBACK_BYTES=128
+  - name: guard-policies
+    files:
+      - policies.yaml
+images:
+  - name: llm-guardrail-proxy
+    newName: llm-guardrail-proxy
+    newTag: latest
+  - name: llm-guardrail-proxy-ui
+    newName: llm-guardrail-proxy-ui
+    newTag: latest

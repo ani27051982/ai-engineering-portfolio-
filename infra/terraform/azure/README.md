@@ -21,7 +21,7 @@ cross-cloud overview, the deploy sequence, security notes and costs.
 ## Design notes
 
 * **One Event Hubs namespace per project.** A Standard namespace holds at most 10 event hubs (topics) and 12
-  authorization rules, which eleven projects with several topics each would exceed in one namespace. A
+  authorization rules, which fifteen projects with several topics each would exceed in one namespace. A
   namespace per project also isolates throughput and credentials. Premium raises the limits if you prefer a
   shared namespace. The projects create their topics through the Kafka admin API with the SAS rule's Manage
   right (`eventhubs_allow_topic_admin`); set it to `false` and list topics in `kafka_topics` to manage them
@@ -63,7 +63,7 @@ terraform init -backend=false && terraform validate && terraform test
 | Variable | Default | Purpose |
 |---|---|---|
 | `location` | `eastus2` | region |
-| `projects` | all eleven slugs | what to provision; list position is the Redis index |
+| `projects` | all fifteen slugs | what to provision; list position is the Redis index |
 | `high_availability` | `false` | zone-redundant PostgreSQL (needs a `GP_` or `MO_` SKU), Standard Redis, AKS Standard tier across three zones |
 | `deletion_protection` | `true` | Key Vault purge protection, resource group deletion only when empty, no purge on destroy |
 | `management_cidrs` | `[]` | AKS API authorized ranges and Key Vault firewall |

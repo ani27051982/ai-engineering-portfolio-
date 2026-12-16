@@ -1,5 +1,5 @@
 """Command line: python -m evalh run | compare | baseline | validate | worker | trend | topics | migrate |
-results-sink | judge-cache | healthcheck."""
+results-sink | judge-cache | healthcheck | serve."""
 
 from __future__ import annotations
 
@@ -122,6 +122,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     hc = sub.add_parser("healthcheck", help="exit 0 if the heartbeat file (EVALH_HEARTBEAT_FILE) is fresh")
     hc.add_argument("--max-age", type=float, default=120.0, help="seconds since the last heartbeat (120)")
+
+    sv = sub.add_parser("serve", help="read-only HTTP API over the run history (for the Eval Dashboard)")
+    sv.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1)")
+    sv.add_argument("--port", type=int, default=8000, help="port to listen on (default 8000)")
     return parser
 
 
@@ -458,9 +462,21 @@ def cmd_healthcheck(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return EXIT_OK if ok else EXIT_GATE_FAILED
 
 
+def cmd_serve(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    import uvicorn
+
+    from .api import create_app
+
+    app = create_app(env)
+    print(f"evalh read API on http://{args.host}:{args.port} reading {app.state.source.describe()}", flush=True)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", access_log=False)
+    return EXIT_OK
+
+
 COMMANDS = {"run": cmd_run, "compare": cmd_compare, "baseline": cmd_baseline, "validate": cmd_validate,
             "worker": cmd_worker, "trend": cmd_trend, "topics": cmd_topics, "migrate": cmd_migrate,
-            "results-sink": cmd_results_sink, "judge-cache": cmd_judge_cache, "healthcheck": cmd_healthcheck}
+            "results-sink": cmd_results_sink, "judge-cache": cmd_judge_cache, "healthcheck": cmd_healthcheck,
+            "serve": cmd_serve}
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:

@@ -1,6 +1,6 @@
 # Order Saga with a Guarded AI Issue Agent
 
-A personal reference implementation of an event-driven order workflow in TypeScript with an LLM agent inside it. An orchestrated saga takes each order through inventory, payment and shipping, and compensates in reverse order when the order is cancelled. Postgres is the system of record when `DATABASE_URL` is set: orders, order items, saga state, the transactional outbox, processed message ids, dead letters, the human review queue, agent decisions and idempotency keys live in per-service schemas, created by node-pg-migrate migrations. Every state change and its outgoing event are written in one transaction. A relay publishes the outbox to Kafka with an idempotent producer, keyed by order id; several relay replicas can run at once because each claims its rows with `SELECT ... FOR UPDATE SKIP LOCKED`. Each service consumes in its own consumer group and commits offsets only after its database transaction; failed records go through a per-consumer retry topic with backoff and then to a dead-letter topic, and every payload is checked against a versioned JSON Schema on produce and consume. Redis, when `REDIS_URL` is set, holds `Idempotency-Key` reservations for `POST /orders`, a cache of `GET /orders/:id` that is invalidated when the order changes, and a cache of agent decisions by issue id in front of Postgres; when Redis is down, every path falls back to Postgres. Offline (the default, used by the unit tests, `npm run demo` and a plain `npm start`) the same code runs on SQLite (`node:sqlite`) with a database-backed queue instead of Kafka. Consumers are idempotent by message id everywhere, and a W3C `traceparent` in every message header links one order's OpenTelemetry spans across all services. When a step fails or an order needs attention (payment declined, item out of stock, address rejected, a customer note), the saga hands the issue to an "order issue agent": an LLM that classifies the issue and proposes one action as JSON. Code, not the prompt, decides whether that action may run: a zod schema, per-category action allowlists, refund and substitution limits and a confidence threshold, with everything else routed to a human review queue. It runs offline with a deterministic rule-based stand-in for the model.
+A personal reference implementation of an event-driven order workflow in TypeScript with an LLM agent inside it. An orchestrated saga takes each order through inventory, payment and shipping, and compensates in reverse order when the order is cancelled. Postgres is the system of record when `DATABASE_URL` is set: orders, order items, saga state, the transactional outbox, processed message ids, dead letters, the human review queue, agent decisions and idempotency keys live in per-service schemas, created by node-pg-migrate migrations. Every state change and its outgoing event are written in one transaction. A relay publishes the outbox to Kafka with an idempotent producer, keyed by order id; several relay replicas can run at once because each claims its rows with `SELECT ... FOR UPDATE SKIP LOCKED`. Each service consumes in its own consumer group and commits offsets only after its database transaction; failed records go through a per-consumer retry topic with backoff and then to a dead-letter topic, and every payload is checked against a versioned JSON Schema on produce and consume. Redis, when `REDIS_URL` is set, holds `Idempotency-Key` reservations for `POST /orders`, a cache of `GET /orders/:id` that is invalidated when the order changes, and a cache of agent decisions by issue id in front of Postgres; when Redis is down, every path falls back to Postgres. Offline (the default, used by the unit tests, `npm run demo` and a plain `npm start`) the same code runs on SQLite (`node:sqlite`) with a database-backed queue instead of Kafka. Consumers are idempotent by message id everywhere, and a W3C `traceparent` in every message header links one order's OpenTelemetry spans across all services. When a step fails or an order needs attention (payment declined, item out of stock, address rejected, a customer note), the saga hands the issue to an "order issue agent": an LLM that classifies the issue and proposes one action as JSON. Code, not the prompt, decides whether that action may run: a zod schema, per-category action allowlists, refund and substitution limits and a confidence threshold, with everything else routed to a human review queue. It runs offline with a deterministic rule-based stand-in for the model. A React web UI, Order Operations (`frontend/`), shows orders with their saga timelines and compensations, places synthetic orders, and shows the agent's decisions with the guardrail verdict, the review queue, dead letters and the Kafka consumers; see [Web UI](#web-ui).
 
 ## Architecture
 
@@ -11,6 +11,7 @@ A personal reference implementation of an event-driven order workflow in TypeScr
 
 ```mermaid
 flowchart LR
+    UI["Order Operations UI<br/>React, served by nginx"] -->|"HTTPS /api (proxied):<br/>orders, catalog, decisions,<br/>reviews, dead letters, stats"| API
     CL["Client"] -->|"POST /orders + Idempotency-Key"| API["API process (PROCESS_ROLE=api)<br/>Fastify"]
     API -->|"SET NX EX saga:idem:key"| RD[("Redis<br/>idempotency keys,<br/>order views, decisions")]
     API --> OS["Orders service<br/>order + saga state + first command<br/>in one Postgres transaction"]
@@ -60,7 +61,7 @@ The four waiting states from `RESERVING_INVENTORY` to `RESOLVING_ISSUE` also lea
 
 ## Design decisions
 
-* **Postgres is the system of record; SQLite keeps the project runnable offline.** Every read and write goes through repository interfaces (`src/store/types.ts`) with two implementations: `PostgresStore` (node-postgres pool, parameterized SQL, per-service schemas) and `SqliteStore` (`node:sqlite`, one connection serialized by an async lock). `DATABASE_URL` picks Postgres; without it nothing changes from the offline behaviour, and the unit tests, `npm run demo` and `npm start` need no server. The 77 offline tests run on SQLite; the Postgres integration tests run the same seven saga scenarios to the same final states on Postgres.
+* **Postgres is the system of record; SQLite keeps the project runnable offline.** Every read and write goes through repository interfaces (`src/store/types.ts`) with two implementations: `PostgresStore` (node-postgres pool, parameterized SQL, per-service schemas) and `SqliteStore` (`node:sqlite`, one connection serialized by an async lock). `DATABASE_URL` picks Postgres; without it nothing changes from the offline behaviour, and the unit tests, `npm run demo` and `npm start` need no server. The 82 offline tests run on SQLite; the Postgres integration tests run the same seven saga scenarios to the same final states on Postgres.
 * **Outbox in the same transaction, broker treated as external.** A service handler writes its state change, its outgoing messages and the `processed_messages` row for the incoming message in one database transaction, so either all of it happens or none of it does. The relay publishes first and marks the outbox row second; a crash in between publishes the same message id again, which is the classic at-least-once outbox, and consumers absorb it.
 * **Concurrency is decided by the database, not by the process count.** On Postgres the saga row is read `FOR UPDATE` for each message, stock rows are locked in SKU order before a reservation (so two reservations on the same SKUs cannot deadlock), and a `CHECK (reserved <= on_hand)` constraint is the last guard against overselling; a test runs 8 concurrent reservations against 3 units and gets exactly 3. The outbox relay and the database queue claim rows with `FOR UPDATE SKIP LOCKED`, so API and worker replicas can be scaled without coordination.
 * **Kafka is the transport, not a side channel.** With `MESSAGE_TRANSPORT=kafka` every command and reply of the saga travels over Kafka; there is no other path between the services. The database queue (`MESSAGE_TRANSPORT=queue`, the default; on SQLite or Postgres) stays as the offline transport. Both run the same `Consumer` class, outbox and saga; only receiving, acknowledging and retrying differ. Details in [Kafka design](#kafka-design).
@@ -269,7 +270,7 @@ Requires Node.js 22 or later (`node:sqlite` is built in; Node prints an experime
 
 ```bash
 npm ci
-npm test              # 77 tests offline; 15 more need Postgres, Redis or Kafka and are skipped
+npm test              # 82 tests offline; 16 more need Postgres, Redis or Kafka and are skipped
 npm run demo          # 8 synthetic orders on SQLite and the database queue, prints each order's timeline
 npm run demo -- --kafka-memory   # the same demo on the Kafka transport with the in-memory fake client
 npm run build && npm start     # HTTP API on http://localhost:3000, data in data/orders.db
@@ -277,8 +278,11 @@ npm run build && npm start     # HTTP API on http://localhost:3000, data in data
 # with the real stores (a local run of each of these is shown below)
 export DATABASE_URL=postgresql://user:pass@localhost:5432/order_saga REDIS_URL=redis://localhost:6379/7
 npm run migrate                # node-pg-migrate up (the app also migrates on start unless DB_MIGRATE=false)
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration   # 15 tests against all three
-docker compose up --build      # Postgres, Redis, Kafka, migrations, API and 2 workers (not run here)
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration   # 16 tests against all three
+docker compose up --build      # Postgres, Redis, Kafka, migrations, API, 2 workers and the UI on :8080 (not run here)
+
+# the web UI against the API on :3000 (a second terminal)
+cd frontend && npm ci && npm run dev    # http://localhost:5173
 ```
 
 `npm run dev` starts the server from source with tsx. No API key is needed: without one the issue agent uses the rule-based stand-in.
@@ -536,6 +540,43 @@ The orders were posted to the API process only; both workers ran an outbox relay
 
 The stand-in (`RuleBasedStandIn` in `src/agent/providers.ts`) is a deterministic classifier, not a model. Its output goes through the same parsing and guardrails as a real model's. With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` set, the same prompt (`SYSTEM_PROMPT` plus the issue context, allowlists and offered substitutes as JSON) goes to the Anthropic Messages API or OpenAI Chat Completions over plain `fetch`. A provider error, timeout or refusal becomes `agent_error` and an escalation. The adapters are tested only against a stubbed `fetch`; no real API was called while building this project.
 
+## Web UI
+
+`frontend/` is Order Operations, a React app for the people who run the shop's orders. It talks only to the HTTP API above, through `/api` on its own origin: in development the Vite dev server forwards `/api/*` to the backend, and in the container nginx does. It never reads a database, and everything it shows comes from the API; when the API does not answer it says so instead of showing anything.
+
+Stack: React 19, TypeScript (strict), Vite 8, React Router 8, TanStack Query 5 for server state (polling while a saga runs), Tailwind CSS 4. ESLint (typescript-eslint strict type-checked, react-hooks) and Prettier; Vitest with Testing Library and jsdom for the tests, with `fetch` mocked.
+
+| Screen | What it shows | API |
+|--------|---------------|-----|
+| Overview | health (transport, database, Redis, agent provider, queue depth, unpublished outbox rows, dead letters, open reviews), order counts by status, recent orders and the latest agent decisions | `GET /health`, `GET /orders`, `GET /agent/decisions` |
+| Orders | orders newest first, filtered by status, refreshed every 5 s | `GET /orders?status=&limit=` |
+| Order detail | lines and total, saga state, the issue agent's decision for the order, and the saga timeline: each command sent and reply received, ignored replies, failed steps, and compensation steps marked, with a sentence naming them in the order they ran. Polls every 2 s until the order is final | `GET /orders/:id`, `GET /agent/decisions` |
+| Place order | the catalog with current stock, lines, and six synthetic scenarios (happy path, partial stock, suspected fraud, carrier outage, processor down, bad address). Sends an `Idempotency-Key` that is kept until you ask for a new one, so a second submit shows the idempotent replay, and a changed body shows the 409 | `GET /catalog`, `POST /orders` |
+| Issue agent | every decision: what the model proposed, the action taken, confidence, refund, the guardrail outcome (accepted or escalated) with its reasons, the rationale and the draft customer message | `GET /agent/decisions?outcome=` |
+| Review queue | open and resolved reviews; resolve with one of the actions the reviewer is allowed (the reviewer name is kept in the browser tab's sessionStorage) | `GET /reviews`, `POST /reviews/:id/resolve` |
+| Dead letters | dead-lettered deliveries with attempts and last error; replay after a confirmation | `GET /dead-letters`, `POST /dead-letters/:id/replay` |
+| Messaging | relay counters, per-consumer processed, duplicate, retried, dead-lettered and poison counts, and consumer lag (per partition on Kafka) | `GET /messaging/stats` |
+
+The header shows the transport, the database and the agent: "model stand-in" when the backend reports the rule-based stand-in, otherwise the provider and model name.
+
+Three read-only routes were added to the API for the UI, with tests in `tests/api.test.ts` and `tests/postgres.integration.test.ts`: `GET /orders`, `GET /agent/decisions` and `GET /catalog` (see [API](#api)). Nothing else in the backend changed.
+
+```bash
+# the API on :3000 (SQLite and the database queue, or with the variables of the Quick start)
+npm run dev
+# the UI on :5173, forwarding /api to http://127.0.0.1:3000 (API_PROXY_TARGET changes it)
+cd frontend
+npm ci
+npm run dev
+npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
+```
+
+`npm test` in `frontend/` runs 38 tests in 11 files (a local run: `Test Files 11 passed (11)`, `Tests 38 passed (38)`): the HTTP client (offline and gateway errors), the saga helpers, the header, and every page, including the timeline's compensation steps, the idempotent replay and 409 on the order form, the guardrail reasons on the agent page, resolving a review, replaying a dead letter and the offline error state. With the API and the Vite dev server running locally, the catalog, order placement, the order list, the decisions list and the stats were also fetched through the dev proxy.
+
+In Docker Compose the `ui` service builds `frontend/Dockerfile` (a Node 22 build stage, then `nginxinc/nginx-unprivileged:1.27-alpine` running as uid 101 on port 8080 with a `HEALTHCHECK` on `/healthz`) and serves the app on http://localhost:8080. nginx serves the build with a fallback to `index.html` for client-side routes, long caching for hashed assets, gzip, and security headers (a Content-Security-Policy that allows only the page's own origin, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`), and proxies `/api/` to `API_UPSTREAM` (default `api:3000`, the Compose service), so the browser needs no CORS. In Kubernetes the same image runs as `order-saga-ui` with `API_UPSTREAM=order-saga-api:80`.
+
+There are no screenshots: no browser was available to take them here.
+
 ## Run on Docker and Kubernetes
 
 **None of this was run here: the environment has no Docker daemon and no Kubernetes cluster.** The image, the Compose file and the manifests were written to match what did run locally (the same processes, environment variables, migrations and probes), and every YAML file was parsed with PyYAML, but no image was built and nothing was deployed.
@@ -543,7 +584,7 @@ The stand-in (`RuleBasedStandIn` in `src/agent/providers.ts`) is a deterministic
 ### Docker Compose
 
 ```bash
-docker compose up --build                       # Postgres, Redis, Kafka, topics, migrations, API on :3000, 2 workers
+docker compose up --build                       # Postgres, Redis, Kafka, topics, migrations, API on :3000, 2 workers, UI on :8080
 docker compose up --build --scale worker=3      # more relay and consumer replicas
 docker compose --profile demo run --rm demo     # the 8-order demo against the same broker and Redis
 curl -s localhost:3000/health
@@ -558,6 +599,7 @@ curl -s localhost:3000/health
 | `migrate` | this image | one shot: `node-pg-migrate up` once Postgres is healthy |
 | `api` | this image | `PROCESS_ROLE=api`, port 3000, starts after `migrate` and `kafka-init` completed and Redis is healthy |
 | `worker` | this image | `PROCESS_ROLE=worker`, 2 replicas, same conditions |
+| `ui` | `frontend/Dockerfile` | the web UI on port 8080, nginx proxying `/api/` to `api:3000`; starts when the API is healthy |
 | `demo` (profile `demo`) | this image | the demo on in-memory SQLite with the broker and Redis (key prefix `saga-demo:`) |
 
 The pgvector image is the standard Postgres image of this portfolio; this project uses no vector columns. The passwords in the Compose file are local development values.
@@ -571,18 +613,21 @@ docker run -p 3000:3000 order-saga-ai:local      # SQLite and the database queue
 
 ### Kubernetes (kind)
 
-`k8s/base` has a Deployment per process (`order-saga-api`, `order-saga-worker`), each with an init container that runs the migrations, readiness on `/health` (database reachable), liveness on `/live` (event loop only), CPU and memory requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem`, no privilege escalation and all capabilities dropped. The API has a Service, a HorizontalPodAutoscaler on CPU (70 percent, 2 to 6 replicas) and a PodDisruptionBudget; the worker has a PodDisruptionBudget. Settings come from the ConfigMap `order-saga-config` and from the Secret `order-saga-secrets` (`DATABASE_URL`, `REDIS_URL`, optional model API keys), which the base references but does not define.
+`k8s/base` has a Deployment per process (`order-saga-api`, `order-saga-worker`), each with an init container that runs the migrations, readiness on `/health` (database reachable), liveness on `/live` (event loop only), CPU and memory requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem`, no privilege escalation and all capabilities dropped. The API has a Service, a HorizontalPodAutoscaler on CPU (70 percent, 2 to 6 replicas) and a PodDisruptionBudget; the worker has a PodDisruptionBudget. Settings come from the ConfigMap `order-saga-config` and from the Secret `order-saga-secrets` (`DATABASE_URL`, `REDIS_URL`, optional model API keys), which the base references but does not define. `ui.yaml` adds the web UI: Deployment `order-saga-ui` (2 replicas, uid 101, read-only root filesystem with `emptyDir` volumes for the rendered nginx config and `/tmp`, probes on `/healthz`), a Service on port 80 and a PodDisruptionBudget. nginx in that pod proxies `/api/` to the `order-saga-api` Service, so no Ingress rule for `/api` is needed.
 
-`k8s/overlays/local` sets the image to `order-saga-ai:local` with `imagePullPolicy: IfNotPresent`, one replica of each process, generates the Secret from local development values, and adds single-replica StatefulSets with Services for Postgres (`pgvector/pgvector:pg16`, 1 Gi volume), Redis and Kafka (KRaft, 2 Gi volume), all in the namespace `order-saga`.
+`k8s/overlays/local` sets the images to `order-saga-ai:local` and `order-saga-ui:local` with `imagePullPolicy: IfNotPresent`, one replica of each process, generates the Secret from local development values, and adds single-replica StatefulSets with Services for Postgres (`pgvector/pgvector:pg16`, 1 Gi volume), Redis and Kafka (KRaft, 2 Gi volume), all in the namespace `order-saga`.
 
 ```bash
 docker build -t order-saga-ai:local .
 kind create cluster --name order-saga
+docker build -t order-saga-ui:local frontend
 kind load docker-image order-saga-ai:local --name order-saga
+kind load docker-image order-saga-ui:local --name order-saga
 kubectl apply -k k8s/overlays/local
 kubectl -n order-saga rollout status deploy/order-saga-api
 kubectl -n order-saga port-forward svc/order-saga-api 3000:80
 curl -s localhost:3000/health
+kubectl -n order-saga port-forward svc/order-saga-ui 8080:80   # the web UI on http://localhost:8080
 ```
 
 In production Postgres, Redis and Kafka are managed services (backups, failover, a multi-broker Kafka with replication factor 3, as the base ConfigMap assumes); only the Secret and `KAFKA_BOOTSTRAP_SERVERS` change, and the local overlay's StatefulSets are not used.
@@ -592,9 +637,12 @@ In production Postgres, Redis and Kafka are managed services (backups, failover,
 | Method | Path | Purpose |
 |--------|------|---------|
 | POST | `/orders` | `{customerId, lines[{sku, quantity}], paymentToken, shippingAddress, note?}` with an `Idempotency-Key` header. 201 new, 200 replay (`idempotent-replayed: true`), 409 key reused with another body, 409 key still being processed (Redis reservation held by another request), 400 invalid |
+| GET | `/orders?status=&limit=` | orders newest first (`id`, `customerId`, `status`, `sagaState`, `totalCents`, `createdAt`, `updatedAt`), optionally one status; `limit` 1 to 200, default 50; 400 for an unknown status or a bad limit. Read-only, for the UI |
 | GET | `/orders/:id` | status, lines, total, trace id, saga state and the full timeline including agent decisions and ignored replies; served from Redis when it has the current version |
 | GET | `/reviews?status=open\|resolved\|all` | human review queue (default `open`), with the actions a reviewer may choose |
 | POST | `/reviews/:id/resolve` | `{action, reviewer, note?, substituteSku?}`; 400 action not allowed, 404 unknown, 409 already resolved |
+| GET | `/agent/decisions?outcome=accepted\|escalated&limit=` | the issue agent's decisions newest first: the model's proposal, the action taken, the guardrail outcome and its reasons; `limit` as above. Read-only, for the UI |
+| GET | `/catalog` | products with price, current available stock and allowed substitutes. Read-only, for the UI |
 | GET | `/dead-letters` | dead-lettered deliveries with attempts and last error |
 | POST | `/dead-letters/:id/replay` | put a dead letter back on its topic once; 409 if already replayed |
 | GET | `/messaging/stats` | per consumer processed, duplicates, retried, dead-lettered and poison counts; relay counters; consumer lag per group (on Kafka per partition) |
@@ -653,7 +701,7 @@ npm test                  # offline: SQLite, the database queue and the in-memor
 npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when its variables are missing
 ```
 
-92 tests in 13 files (vitest). 77 run offline and need nothing; 15 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 9 passed | 4 skipped (13)` and `Tests 77 passed | 15 skipped (92)`. Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
+98 tests in 13 files (vitest). 82 run offline and need nothing; 16 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 9 passed | 4 skipped (13)` and `Tests 82 passed | 16 skipped (98)`. The web UI's 38 tests are described in [Web UI](#web-ui). Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
 
 * `broker.test.ts` (7): delivery and ack, redelivery after the visibility timeout, backoff bounds with jitter, retry scheduling, dead-lettering with the hook in the same transaction, replay, duplicate injection.
 * `reliability.test.ts` (7): a handler that fails mid-transaction leaves neither the state change nor the event; events survive a crash before the relay runs; a crash between publish and mark republishes and the effect still happens once; every message delivered twice still reserves, charges and ships once; a consumer crash recovers after the lease; five orders reach the same final states under 30 percent duplicates and transient failures; a step that keeps failing is dead-lettered and compensated in reverse.
@@ -661,7 +709,7 @@ npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when
 * `guardrails.test.ts` (13): in-policy acceptance, action outside the allowlist, unknown action and category, wrong category for the trigger, refund limit, partial-shipment refund value, substitution checks, retry limit, low confidence, malformed and schema-invalid output and provider errors, fenced JSON, the agent's own escalation, and the stand-in's classifications.
 * `agent.test.ts` (6): decision caching by issue id, stored model output reused after a crash, provider failure escalates, an out-of-policy decision is never executed, reviewer approval of an over-limit substitution, low-confidence note resumed by a reviewer.
 * `tracing.test.ts` (2): traceparent round trip and rejection of malformed headers; one order's HTTP, relay, consumer, agent and LLM spans form one trace with the expected parent links (in-memory exporter).
-* `api.test.ts` (7): idempotent create and replay, 409, 400s, order view with the agent decision, review queue endpoints, dead-letter endpoints, health with `database` and `redis`; the worker's probe-only server and `PROCESS_ROLE` parsing (all through `fastify.inject`).
+* `api.test.ts` (12): idempotent create and replay, 409, 400s, order view with the agent decision, review queue endpoints, dead-letter endpoints, health with `database` and `redis`; the worker's probe-only server and `PROCESS_ROLE` parsing; the read-only listings for the UI: orders newest first with a status filter, 400 for a bad status or limit, agent decisions with their outcome filter (an agent escalation is `accepted` by the guardrails, a low-confidence proposal is `escalated` with reason `low_confidence`), and the catalog's stock after an order (all through `fastify.inject`).
 * `adapters.test.ts` (5): OpenAI and Anthropic request shape and response parsing with a stubbed `fetch`, HTTP errors and refusals, provider selection, settings from the environment.
 * `kafka.test.ts` (19), all on the in-memory fake client or a fake kafkajs object:
   * fake client (3): same key goes to one partition in order; offsets are committed only on request and uncommitted records are redelivered to the next group member; partitions are split between members and handed over when one leaves.
@@ -673,7 +721,7 @@ npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when
 
 Integration tests (each file isolated: Postgres tables are truncated with `TRUNCATE ... RESTART IDENTITY` before each test, Redis keys go under a per-run prefix `saga:it-<run>:` and are deleted with `SCAN` and `DEL` afterwards, Kafka topics and consumer groups carry a per-run prefix `it-order-saga-<run>-` and are deleted afterwards; the files run one at a time with `--no-file-parallelism`):
 
-* `postgres.integration.test.ts` (6, needs `DATABASE_URL`): the migration is recorded once in `pgmigrations` and a second run applies nothing, with the expected tables per schema; seven orders reach the same final states as on SQLite and leave consistent rows (all outbox rows published, decisions, released stock, shipments, saga log, no oversold stock); four concurrent requests with one `Idempotency-Key` create one order and three replays; three outbox relays side by side publish 24 rows exactly once with `FOR UPDATE SKIP LOCKED`; 8 concurrent reservations against 3 units reserve exactly 3; duplicates and transient failures still give one authorization and one shipment per order.
+* `postgres.integration.test.ts` (7, needs `DATABASE_URL`): the migration is recorded once in `pgmigrations` and a second run applies nothing, with the expected tables per schema; seven orders reach the same final states as on SQLite and leave consistent rows (all outbox rows published, decisions, released stock, shipments, saga log, no oversold stock); four concurrent requests with one `Idempotency-Key` create one order and three replays; three outbox relays side by side publish 24 rows exactly once with `FOR UPDATE SKIP LOCKED`; 8 concurrent reservations against 3 units reserve exactly 3; duplicates and transient failures still give one authorization and one shipment per order; the orders and decisions listings read back newest first from Postgres.
 * `redis.integration.test.ts` (5, needs `REDIS_URL`; the database is SQLite in memory): the key is reserved with `SET NX EX`, stored as done with a 24-hour TTL, replayed, and a different body is a 409; a held key gives 409 and a burst of six concurrent requests creates one order; `GET /orders/:id` is a miss then a hit, and after the saga changes the order the version moves and the new state is served; a decision is cached by issue id, a redelivered issue is answered from Redis, and after the Redis key is deleted the decision comes from Postgres, which refills Redis, with no second model call; with Redis on a closed port, orders are created, replayed, completed and read, and `/health` reports `"redis":"down"`.
 * `kafka.integration.test.ts` (3, needs `KAFKA_BOOTSTRAP_SERVERS`): several orders to their final states with keys, partitions and headers read back from `saga.replies`; a failing command and a poison record dead-lettered and both orders compensated; redelivery after a restart without commit, applied once.
 * `e2e.integration.test.ts` (1, needs all three): five orders over HTTP on Postgres, Redis and Kafka (two complete; a declined payment the agent retries and then cancels; a carrier outage that is dead-lettered and compensated by voiding the payment and releasing stock; an invalid postal code the agent puts on hold), a retried request answered from Redis, then checks in Postgres: order statuses and saga states, `VoidPayment` then `ReleaseInventory` in the saga log, the authorization `voided`, no reservations or shipments for the cancelled orders, one dead letter, three agent decisions each cached in Redis, every outbox row published, no queue rows, consumer lag 0 and `/health` on all three stores.
@@ -685,13 +733,13 @@ DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/order_saga \
 REDIS_URL=redis://localhost:6379/7 \
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration
 #  Test Files  4 passed (4)
-#       Tests  15 passed (15)
-#    Duration  51.54s
+#       Tests  16 passed (16)
+#    Duration  35.47s
 
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka     # 3 passed, 38.41s
 ```
 
-Most of that time is the Kafka file, whose tests each start 11 consumer groups on the broker; run alone, the Postgres file took 2.42 s, the Redis file 1.29 s and the end-to-end file 9.41 s. With `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (nothing listening) an earlier local run of the Kafka file failed in about 10 seconds with a kafkajs connection error instead of hanging.
+Most of that time is the Kafka file, whose tests each start 11 consumer groups on the broker; in an earlier run (before the listing test was added), run alone, the Postgres file took 2.42 s, the Redis file 1.29 s and the end-to-end file 9.41 s. With `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (nothing listening) an earlier local run of the Kafka file failed in about 10 seconds with a kafkajs connection error instead of hanging.
 
 `npm run build` type-checks and compiles `src` and `scripts`; `npm run typecheck` also covers the tests. `npm run schemas` regenerates `schemas/` from the zod schemas.
 
@@ -740,14 +788,21 @@ schemas/               JSON Schema per message type and version (17 files, v1)
 tests/                 vitest suite: offline tests and *.integration.test.ts
 Dockerfile             multi-stage image, non-root, HEALTHCHECK
 docker-compose.yml     Postgres, Redis, Kafka (KRaft), topic creation, migrations, API, workers, demo profile
-k8s/base/              Deployments for api and worker, Service, HPA, PDBs, ConfigMap
-k8s/overlays/local/    kind overlay: local image, Secret generator, Postgres, Redis and Kafka StatefulSets
+k8s/base/              Deployments for api, worker and ui, Services, HPA, PDBs, ConfigMap
+k8s/overlays/local/    kind overlay: local images, Secret generator, Postgres, Redis and Kafka StatefulSets
 examples/              request bodies used in this README
+frontend/              Order Operations web UI (React, Vite, TanStack Query, Tailwind)
+  src/api/             typed client for the routes above, response types
+  src/pages/           overview, orders, order detail, place order, issue agent, reviews, dead letters, messaging
+  src/components/      layout, saga timeline, decision card, badges, shared UI pieces
+  src/lib/             saga and status helpers, synthetic order scenarios, formatting
+  nginx/               nginx config template: SPA fallback, security headers, /api/ proxy
+  Dockerfile           Node build stage, unprivileged nginx runtime on port 8080
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker image, `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster), and no real model API was called.
+This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker images (API and UI), `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local API; it was not opened in a browser. No real model API was called.
 
 ## License
 

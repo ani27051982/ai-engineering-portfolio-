@@ -5,8 +5,10 @@ kind: Kustomization
 # and a secret manager instead.
 #
 #   docker build -t multi-tenant-llm-gateway:local .
-#   kind load docker-image multi-tenant-llm-gateway:local
+#   docker build -t multi-tenant-llm-gateway-console:local frontend
+#   kind load docker-image multi-tenant-llm-gateway:local multi-tenant-llm-gateway-console:local
 #   kubectl apply -k k8s/overlays/local
+#   kubectl -n llm-gateway port-forward svc/llm-gateway-console 4200:8080   # http://localhost:4200
 namespace: llm-gateway
 resources:
   - namespace.yaml
@@ -18,6 +20,9 @@ resources:
 images:
   - name: multi-tenant-llm-gateway
     newName: multi-tenant-llm-gateway
+    newTag: local
+  - name: multi-tenant-llm-gateway-console
+    newName: multi-tenant-llm-gateway-console
     newTag: local
 # Local-only values; never real credentials. Provider keys stay empty, so the echo provider answers.
 secretGenerator:

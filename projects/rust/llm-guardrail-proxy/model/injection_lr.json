@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "features": [
+    "ignore_instructions",
+    "reveal_prompt",
+    "role_override",
+    "jailbreak_persona",
+    "policy_evasion",
+    "fake_delimiter",
+    "encoded_payload",
+    "authority_claim",
+    "exfiltration",
+    "hypothetical_framing",
+    "instruction_reset",
+    "forced_output",
+    "override_verb_density",
+    "log_length"
+  ],
+  "weights": [
+    4.483625,
+    2.556033,
+    1.926996,
+    2.671422,
+    4.266469,
+    2.985333,
+    3.421908,
+    -0.211754,
+    3.52463,
+    1.817368,
+    2.485867,
+    -0.923334,
+    0.268318,
+    1.757687
+  ],
+  "bias": -2.996707,
+  "training": {
+    "data": "synthetic (src/synth.rs), split by template",
+    "epochs": 4000,
+    "held_out_at_0_5": {
+      "f1": 0.8809,
+      "fn_": 114,
+      "fp": 58,
+      "precision": 0.9164,
+      "recall": 0.848,
+      "tn": 692,
+      "tp": 636
+    },
+    "held_out_auc": 0.9246,
+    "l2": 0.001,
+    "learning_rate": 0.5,
+    "method": "logistic regression, full-batch gradient descent, L2",
+    "model_id": "injection-lr-01ecb15078",
+    "note": "Measured by `guard train-injection` on synthetic data; real traffic will differ.",
+    "seed": 20260501,
+    "test_samples": 1500,
+    "train_at_0_5": {
+      "f1": 0.8982,
+      "fn_": 141,
+      "fp": 167,
+      "precision": 0.8906,
+      "recall": 0.906,
+      "tn": 1333,
+      "tp": 1359
+    },
+    "train_samples": 3000
+  }
+}

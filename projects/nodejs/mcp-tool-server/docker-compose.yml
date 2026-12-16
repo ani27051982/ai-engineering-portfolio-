@@ -1,8 +1,8 @@
 # The full stack: Postgres (pgvector image), Redis, a single-node Kafka (KRaft) with its topics,
-# a one-shot database step (migrations and client seed), the MCP server, the audit verifier and
-# the ticket worker.
+# a one-shot database step (migrations and client seed), the MCP server, the audit verifier,
+# the ticket worker and the MCP Admin web UI.
 #   docker compose up --build
-# Server on localhost:3000, verifier metrics on :3001, ticket worker metrics on :3002,
+# Web UI on localhost:8080, server on localhost:3000, verifier metrics on :3001, ticket worker metrics on :3002,
 # Postgres on localhost:5432, Redis on localhost:6379, Kafka on localhost:9094 for tools on the host
 # (inside the network it is kafka:9092).
 # Not run while writing this file: there is no Docker daemon in the environment it was written in.
@@ -106,7 +106,11 @@ services:
     environment:
       <<: *app-env
       KAFKA_ENABLED: "true"
-      ALLOWED_HOSTS: localhost,127.0.0.1
+      # mcp-server is the name the UI's nginx uses as the Host header when it proxies /api/mcp.
+      ALLOWED_HOSTS: localhost,127.0.0.1,mcp-server
+      # Turns on the read-only /admin API for the web UI. The digest of the README's local demo
+      # admin key; replace it (npm run hash-key) for anything but a local run.
+      ADMIN_KEY_SHA256: ${ADMIN_KEY_SHA256:-7892fc4e6baace579aeec8ac5460aa70633ccdaf938f24e46c77e112f90302c8}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -160,6 +164,18 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+
+  # MCP Admin web UI on http://localhost:8080; nginx proxies /api/ to mcp-server:3000.
+  ui:
+    build: ./frontend
+    image: mcp-tool-server-ui:local
+    ports:
+      - "8080:8080"
+    environment:
+      API_UPSTREAM: mcp-server:3000
+    depends_on:
+      mcp-server:
+        condition: service_healthy
 
 volumes:
   pg-data:

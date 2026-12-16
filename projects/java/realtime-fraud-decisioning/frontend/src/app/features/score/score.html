@@ -1,0 +1,206 @@
+<app-page-header
+  heading="Score a transaction"
+  subtitle="Submit a synthetic card transaction to the scoring endpoint and see how it was decided. Each submit is a new transaction id; the feature store remembers the account between submits, so repeated sends raise its velocity features."
+/>
+
+<div class="layout">
+  <section class="panel" aria-labelledby="tx-heading">
+    <h2 id="tx-heading">Transaction</h2>
+    <div class="presets" role="group" aria-label="Scenarios">
+      @for (p of presets; track p.id) {
+        <button
+          mat-stroked-button
+          type="button"
+          [title]="p.hint"
+          (click)="applyPreset(p)"
+          [attr.data-testid]="'preset-' + p.id"
+        >
+          {{ p.label }}
+        </button>
+      }
+    </div>
+
+    <form [formGroup]="form" (ngSubmit)="submit()" class="fields">
+      <mat-form-field appearance="outline">
+        <mat-label>Transaction id</mat-label>
+        <input matInput formControlName="transactionId" data-testid="transactionId" />
+        <button
+          mat-icon-button
+          matSuffix
+          type="button"
+          (click)="newId()"
+          aria-label="New transaction id"
+          title="New transaction id"
+        >
+          <app-icon name="refresh" [size]="18" />
+        </button>
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Account id</mat-label>
+        <input matInput formControlName="accountId" data-testid="accountId" />
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Amount</mat-label>
+        <input matInput formControlName="amount" inputmode="decimal" data-testid="amount" />
+        @if (form.controls.amount.invalid) {
+          <mat-error>At least 0.01, with up to two decimals</mat-error>
+        }
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Currency</mat-label>
+        <input matInput formControlName="currency" maxlength="3" data-testid="currency" />
+        <mat-hint>ISO 4217, no FX conversion</mat-hint>
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Merchant category</mat-label>
+        <mat-select formControlName="merchantCategory">
+          @for (c of categories; track c) {
+            <mat-option [value]="c">{{ c }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Country</mat-label>
+        <input matInput formControlName="country" maxlength="2" data-testid="country" />
+        <mat-hint>ISO 3166 alpha-2</mat-hint>
+        @if (form.controls.country.invalid) {
+          <mat-error>Two letters, for example DE</mat-error>
+        }
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Device id</mat-label>
+        <input matInput formControlName="deviceId" data-testid="deviceId" />
+      </mat-form-field>
+      <mat-form-field appearance="outline">
+        <mat-label>Time (UTC)</mat-label>
+        <input matInput type="datetime-local" formControlName="timestamp" data-testid="timestamp" />
+      </mat-form-field>
+      <div class="actions">
+        <button mat-flat-button type="submit" [disabled]="sending()" data-testid="submit">
+          <app-icon name="send" [size]="18" /> Score
+        </button>
+        <button
+          mat-stroked-button
+          type="button"
+          [disabled]="!sent() || sending()"
+          (click)="resend()"
+          title="Send the last transaction again with the same id"
+          data-testid="resend"
+        >
+          Send again (same id)
+        </button>
+      </div>
+    </form>
+    @if (sending()) {
+      <mat-progress-bar mode="indeterminate" aria-label="Scoring" />
+    }
+    @if (problem(); as p) {
+      <app-problem [problem]="p" title="The service did not score the transaction" />
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="decision-heading" aria-live="polite">
+    <h2 id="decision-heading">Decision</h2>
+    @if (result(); as r) {
+      <div class="headline" data-testid="decision">
+        <app-decision-pill [decision]="r.response.decision" />
+        <app-score-bar
+          [score]="r.response.score"
+          [review]="model.value()?.thresholds?.review"
+          [decline]="model.value()?.thresholds?.decline"
+        />
+        @if (r.response.fallbackUsed) {
+          <span class="pill warn" title="The model was not used; the fallback rules decided"
+            >fallback rules</span
+          >
+        }
+        @if (r.idempotentReplay) {
+          <span
+            class="pill neutral"
+            title="Same transaction id as before: the stored decision was returned"
+            >idempotent replay</span
+          >
+        }
+      </div>
+      <dl class="facts">
+        <dt>Transaction</dt>
+        <dd>
+          <code>{{ r.response.transactionId }}</code>
+        </dd>
+        <dt>Latency</dt>
+        <dd data-testid="latency">{{ fmt.formatMs(r.response.latencyMs) }} in the service</dd>
+        <dt>Model</dt>
+        <dd>{{ r.response.modelVersion }}</dd>
+        @if (model.value(); as m) {
+          <dt>Thresholds</dt>
+          <dd>
+            review from {{ m.thresholds.review.toFixed(3) }}, decline from
+            {{ m.thresholds.decline.toFixed(3) }}
+          </dd>
+        }
+      </dl>
+
+      <h3>Rule hits</h3>
+      @if (ruleHits().length) {
+        <ul class="reasons" data-testid="rule-hits">
+          @for (h of ruleHits(); track h.code) {
+            <li>
+              <span
+                class="pill"
+                [class.bad]="h.kind === 'rule'"
+                [class.warn]="h.kind === 'fallback'"
+                >{{ h.kind === 'rule' ? 'hard rule' : 'fallback rule' }}</span
+              >
+              {{ h.label }} <code>{{ h.code }}</code>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="muted">No rule fired.</p>
+      }
+
+      <h3>Model reasons</h3>
+      @if (modelReasons().length) {
+        <ol class="reasons" data-testid="model-reasons">
+          @for (m of modelReasons(); track m.code) {
+            <li>
+              {{ m.label }} <code>{{ m.code }}</code>
+            </li>
+          }
+        </ol>
+        <p class="muted small">
+          Largest contributions to the score first, as the model reports them.
+        </p>
+      } @else {
+        <p class="muted">None: the model did not score this transaction.</p>
+      }
+
+      <h3>Account in the feature store</h3>
+      @if (account(); as a) {
+        <dl class="facts" data-testid="account">
+          <dt>Account</dt>
+          <dd>
+            <code>{{ a.accountId }}</code>
+          </dd>
+          <dt>Transactions retained</dt>
+          <dd>
+            {{ fmt.formatInt(a.transactionsRetained) }} ({{
+              fmt.formatMoney(a.amountRetained, null)
+            }})
+          </dd>
+          <dt>Last device, country</dt>
+          <dd>{{ a.lastDeviceId ?? '–' }}, {{ a.lastCountry ?? '–' }}</dd>
+          <dt>Last seen</dt>
+          <dd>{{ fmt.formatTime(a.lastSeen) }}</dd>
+        </dl>
+      } @else if (accountProblem(); as p) {
+        <app-problem [problem]="p" title="Could not read the account features" />
+      }
+      @if (r.response.decision === 'REVIEW') {
+        <p>This transaction is now in the <a routerLink="/reviews">review queue</a>.</p>
+      }
+    } @else {
+      <div class="empty">Pick a scenario or fill in the form, then press Score.</div>
+    }
+  </section>
+</div>

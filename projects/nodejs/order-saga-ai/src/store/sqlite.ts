@@ -13,6 +13,7 @@ import type {
   InventoryRepository,
   ModelCallRecord,
   OrderRecord,
+  OrderSummaryRecord,
   OrdersRepository,
   OutboxRepository,
   OutboxRow,
@@ -255,6 +256,24 @@ class SqliteOrders implements OrdersRepository {
     return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM orders`).get()?.n ?? 0);
   }
 
+  async list(options: { status?: string; limit: number }): Promise<OrderSummaryRecord[]> {
+    const select = `SELECT o.id, o.customer_id, o.status, s.state AS saga_state, o.total_cents, o.created_at, o.updated_at
+       FROM orders o LEFT JOIN saga_instances s ON s.order_id = o.id`;
+    const order = `ORDER BY o.created_at DESC, o.id DESC LIMIT ?`;
+    const rows = options.status
+      ? this.db.prepare(`${select} WHERE o.status = ? ${order}`).all(options.status, options.limit)
+      : this.db.prepare(`${select} ${order}`).all(options.limit);
+    return rows.map((r) => ({
+      id: String(r.id),
+      customerId: String(r.customer_id),
+      status: String(r.status),
+      sagaState: str(r.saga_state),
+      totalCents: Number(r.total_cents),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
   async findIdempotencyKey(key: string): Promise<IdempotencyRecord | null> {
     const r = this.db.prepare(`SELECT key, request_hash, order_id FROM idempotency_keys WHERE key = ?`).get(key);
     return r ? { key: String(r.key), requestHash: String(r.request_hash), orderId: String(r.order_id) } : null;
@@ -425,6 +444,15 @@ class SqliteAgent implements AgentRepository {
 
   async countDecisions(): Promise<number> {
     return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM agent_decisions`).get()?.n ?? 0);
+  }
+
+  async decisions<T>(options: { outcome?: string; limit: number }) {
+    const select = `SELECT issue_id, order_id, decision, created_at FROM agent_decisions`;
+    const order = `ORDER BY created_at DESC, issue_id DESC LIMIT ?`;
+    const rows = options.outcome
+      ? this.db.prepare(`${select} WHERE json_extract(decision, '$.outcome') = ? ${order}`).all(options.outcome, options.limit)
+      : this.db.prepare(`${select} ${order}`).all(options.limit);
+    return rows.map((r) => ({ issueId: String(r.issue_id), orderId: String(r.order_id), decision: json<T>(r.decision), createdAt: Number(r.created_at) }));
   }
 
   async call(issueId: string): Promise<ModelCallRecord | null> {

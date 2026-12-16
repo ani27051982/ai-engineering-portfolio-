@@ -1,0 +1,80 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS, private
+# CA) and Managed Service for Apache Kafka. Replace every REPLACE_WITH_... and <...>
+# placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository, once
+# the slug realtime-embedding-pipeline is in the Terraform projects list.
+#
+# Kafka: Managed Kafka authenticates Google identities over SASL_SSL on
+# bootstrap.<cluster>.<region>.managedkafka.<project-id>.cloud.goog:9092. The runtime
+# secret selects OAUTHBEARER; the kafka-oauth sidecar (kafka-oauth-sidecar.yaml) turns
+# the pod's Workload Identity access token into the token Managed Kafka expects and
+# writes it to KAFKA_SASL_OAUTH_TOKEN_FILE, which the client re-reads on every
+# authentication. SASL/PLAIN with a service account key is the fallback (README).
+#
+# Cloud SQL: DATABASE_URL points at the private IP with sslmode=require. To use the
+# Cloud SQL Auth Proxy instead, enable cloud-sql-proxy.yaml below and point
+# DATABASE_URL at 127.0.0.1:5432 with sslmode=disable.
+#
+# Memorystore: REDIS_URL is rediss:// and REDIS_CA_CERT (the server CA, PEM) from the
+# runtime secret is used to verify it.
+namespace: realtime-embedding-pipeline
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: realtime-embedding-pipeline
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/realtime-embedding-pipeline
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: realtime-embedding-pipeline-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/realtime-embedding-pipeline-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: emb-config
+    behavior: merge
+    literals:
+      - KAFKA_REPLICATION_FACTOR=3
+      - KAFKA_CREATE_TOPICS=true
+      - KAFKA_SASL_OAUTH_TOKEN_FILE=/var/run/kafka-oauth/token
+      - "REDIS_KEY_PREFIX=emb:"
+      - "KAFKA_TOPIC_PREFIX=emb."
+patches:
+  - target:
+      kind: ServiceAccount
+      name: realtime-embedding-pipeline
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+  - path: kafka-oauth-sidecar.yaml
+    target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=realtime-embedding-pipeline,app.kubernetes.io/component!=ui
+  - target:
+      kind: Service
+      name: emb-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "emb-api"}'
+  - target:
+      kind: Service
+      name: emb-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "emb-ui"}'
+  # - path: cloud-sql-proxy.yaml
+  #   target:
+  #     kind: Deployment
+  #     labelSelector: app.kubernetes.io/part-of=realtime-embedding-pipeline,app.kubernetes.io/component!=ui

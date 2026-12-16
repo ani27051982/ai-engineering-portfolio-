@@ -11,7 +11,7 @@ PORT ?= 8080
 
 .PHONY: build fmt lint test test-integration check ask eval eval-pg bench bench-quick \
         bench-pg criterion run run-pg migrate ingest-kafka docker compose-up compose-down \
-        k8s-render clean
+        k8s-render clean ui-install ui-dev ui-check ui-docker
 
 build:
 	cargo build --release --locked
@@ -78,6 +78,19 @@ ingest-kafka: build
 docker:
 	docker build -t vector-search-engine:local .
 
+# Vector Console web UI (frontend/, Node 22). ui-dev proxies /api to `make run` on :$(PORT).
+ui-install:
+	cd frontend && npm ci --no-audit --no-fund
+
+ui-dev:
+	cd frontend && API_PROXY_TARGET=http://127.0.0.1:$(PORT) npm run dev
+
+ui-check:
+	cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
+
+ui-docker:
+	docker build -t vector-search-engine-ui:local frontend
+
 compose-up:
 	docker compose up --build
 
@@ -90,4 +103,4 @@ k8s-render:
 
 clean:
 	cargo clean
-	rm -rf results
+	rm -rf results frontend/dist

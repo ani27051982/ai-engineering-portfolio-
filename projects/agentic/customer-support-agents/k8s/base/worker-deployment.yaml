@@ -1,0 +1,65 @@
+# Kafka consumers in group support-agents. Records are keyed by conversation id, so one
+# conversation's messages stay in order on one partition; more replicas than partitions (3)
+# would sit idle.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: support-worker
+  labels:
+    app.kubernetes.io/name: support-worker
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: support-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: support-worker
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: customer-support-agents
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: customer-support-agents
+          command: ["node", "dist/src/cli.js", "worker"]
+          envFrom:
+            - configMapRef:
+                name: support-config
+            - secretRef:
+                name: support-secrets
+          env:
+            - name: WORKER_HEARTBEAT_FILE
+              value: /tmp/worker.heartbeat
+          # The worker touches the heartbeat after every record and every 10 s while idle.
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test $(( $(date +%s) - $(date -r /tmp/worker.heartbeat +%s) )) -lt 60"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 160Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

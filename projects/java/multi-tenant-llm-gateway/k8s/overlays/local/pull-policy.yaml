@@ -20,3 +20,14 @@ spec:
       containers:
         - name: billing
           imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway-console
+spec:
+  template:
+    spec:
+      containers:
+        - name: console
+          imagePullPolicy: IfNotPresent

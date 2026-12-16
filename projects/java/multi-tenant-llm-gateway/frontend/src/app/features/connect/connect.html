@@ -1,0 +1,81 @@
+<app-page-header
+  heading="API keys"
+  subtitle="The console calls the gateway as a tenant with that tenant's API key, exactly like any other client. Keys are checked against the gateway, then kept in this browser tab's session storage only."
+/>
+
+<div class="cards">
+  <section class="panel" aria-labelledby="tenant-key-heading">
+    <h2 id="tenant-key-heading">Tenant API key</h2>
+    @if (credentials.hasApiKey()) {
+      <p class="state ok">
+        A tenant key is set{{ connectedTenant() ? ' for ' + connectedTenant() : '' }}. Enter another
+        key to switch tenants.
+      </p>
+    } @else {
+      <p class="muted">
+        Sent as <code>X-Api-Key</code>. The local demo keys are listed in the project README.
+      </p>
+    }
+    <form (submit)="$event.preventDefault(); connect()">
+      <mat-form-field appearance="outline" class="full-width">
+        <mat-label>API key</mat-label>
+        <input
+          matInput
+          type="password"
+          autocomplete="off"
+          [formControl]="apiKey"
+          data-testid="api-key-input"
+        />
+        @if (apiKey.hasError('required') && apiKey.touched) {
+          <mat-error>Enter an API key</mat-error>
+        }
+      </mat-form-field>
+      <button
+        mat-flat-button
+        type="submit"
+        [disabled]="checkingApiKey()"
+        data-testid="api-key-submit"
+      >
+        @if (checkingApiKey()) {
+          <mat-spinner diameter="18" />
+        } @else {
+          Connect
+        }
+      </button>
+    </form>
+    @if (apiKeyProblem(); as problem) {
+      <app-problem [problem]="problem" title="The gateway did not accept this key" />
+    }
+  </section>
+
+  <section class="panel" aria-labelledby="admin-key-heading">
+    <h2 id="admin-key-heading">Admin key (optional)</h2>
+    <p class="muted">
+      Sent as <code>X-Admin-Key</code> to <code>/v1/admin/*</code> only: audit trail, usage pipeline
+      status and API key issue.
+    </p>
+    @if (credentials.hasAdminKey()) {
+      <p class="state ok">An admin key is set.</p>
+      <button mat-stroked-button type="button" (click)="forgetAdmin()">Forget admin key</button>
+    } @else {
+      <form (submit)="$event.preventDefault(); connectAdmin()">
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Admin key</mat-label>
+          <input
+            matInput
+            type="password"
+            autocomplete="off"
+            [formControl]="adminKey"
+            data-testid="admin-key-input"
+          />
+        </mat-form-field>
+        <button mat-stroked-button type="submit" [disabled]="checkingAdminKey()">
+          Set admin key
+        </button>
+      </form>
+    }
+    @if (adminKeyProblem(); as problem) {
+      <app-problem [problem]="problem" title="The gateway did not accept this admin key" />
+    }
+  </section>
+</div>

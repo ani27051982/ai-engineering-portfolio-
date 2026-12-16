@@ -1,0 +1,173 @@
+# The full stack: PostgreSQL with pgvector (the warehouse in schema `warehouse`, read through
+# the NOLOGIN role texttosql_reader, plus the application tables and the schema index),
+# Redis (result cache, LLM cache, rate limit), Kafka in KRaft mode, one-shot topic and
+# database setup, the API, the audit and feedback workers and the SQL Analyst web UI
+# (frontend/, on http://localhost:8501).
+#
+#   docker compose up --build
+#   curl -s localhost:8000/ask -H 'content-type: application/json' -H 'X-API-Key: dev-api-key' \
+#        -d '{"question": "Net revenue by store region in 2025"}'
+#
+# db-init applies the migrations, loads the synthetic warehouse into Postgres and builds the
+# schema index. Every answer publishes sql.query.executed (the audit worker writes query_log);
+# feedback publishes sql.feedback.submitted (the feedback worker validates proposed SQL and
+# queues it for review). Without Docker, `make run` uses DuckDB and in-memory stores.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: texttosql
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-texttosql-local}
+      POSTGRES_DB: texttosql
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U texttosql -d texttosql"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # caches only: bounded memory, least recently used keys go first, no persistence
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru",
+              "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9092:9092"   # for clients on the host (integration tests)
+    environment:
+      CLUSTER_ID: "Zt3Lq1xYRkm4c0oM7VnB2w"   # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for spec in sql.query.executed:3:2592000000 sql.query.executed.dlt:1:2419200000 \
+                    sql.feedback.submitted:3:2592000000 sql.feedback.submitted.dlt:1:2419200000; do
+          name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
+            --config retention.ms="$$retention"
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+    restart: "no"
+
+  # Applies the migrations, loads the warehouse (deterministic: a reload gives the same data
+  # version) and rebuilds the schema index (examples approved from feedback are kept).
+  db-init:
+    build: .
+    image: text-to-sql-analytics:local
+    command: ["sh", "-c", "python -m sqlagent migrate && python -m sqlagent load-warehouse --backend postgres && python -m sqlagent index-schema"]
+    environment: &sql-env
+      DATABASE_URL: postgresql://texttosql:${POSTGRES_PASSWORD:-texttosql-local}@postgres:5432/texttosql
+      WAREHOUSE_BACKEND: postgres
+      WAREHOUSE_SCHEMA: warehouse
+      WAREHOUSE_READER_ROLE: texttosql_reader
+      REDIS_URL: redis://redis:6379/14
+      REDIS_KEY_PREFIX: "sql:"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_TOPIC_PREFIX: "sql."
+      KAFKA_CREATE_TOPICS: "false"    # kafka-init owns the topics
+      SQLAGENT_API_KEYS: ${SQLAGENT_API_KEYS:-dev-api-key=*,west-key=West}
+      # LLM_PROVIDER, OPENAI_API_KEY or ANTHROPIC_API_KEY switch the stand-in to a model
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: text-to-sql-analytics:local
+    ports:
+      - "8000:8000"
+    environment: *sql-env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  audit-worker:
+    image: text-to-sql-analytics:local
+    command: ["python", "-m", "sqlagent", "worker", "--role", "audit"]
+    environment: *sql-env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    stop_grace_period: 30s   # SIGTERM: finish the current record, commit, close
+
+  feedback-worker:
+    image: text-to-sql-analytics:local
+    command: ["python", "-m", "sqlagent", "worker", "--role", "feedback"]
+    environment: *sql-env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  # SQL Analyst: Streamlit, calling the API server side at API_BASE_URL.
+  ui:
+    build: ./frontend
+    image: text-to-sql-analytics-ui:local
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  postgres-data:

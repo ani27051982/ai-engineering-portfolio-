@@ -49,7 +49,7 @@ output "kafka_auth_mode" {
 }
 
 output "workloads" {
-  description = "Per project: namespace, service account, IAM role ARN for the eks.amazonaws.com/role-arn annotation, Secrets Manager secret name and image repository. Feed these into k8s/overlays/aws of each project."
+  description = "Per project: namespace, service account, IAM role ARN for the eks.amazonaws.com/role-arn annotation, Secrets Manager secret name and image repositories (API and web UI). Feed these into k8s/overlays/aws of each project."
   value = {
     for slug, p in local.projects : slug => {
       namespace       = p.namespace
@@ -57,6 +57,7 @@ output "workloads" {
       role_arn        = aws_iam_role.workload[slug].arn
       secret_name     = aws_secretsmanager_secret.runtime[slug].name
       image           = aws_ecr_repository.project[slug].repository_url
+      ui_image        = aws_ecr_repository.project["${slug}-ui"].repository_url
       redis_db        = p.redis_db
     }
   }

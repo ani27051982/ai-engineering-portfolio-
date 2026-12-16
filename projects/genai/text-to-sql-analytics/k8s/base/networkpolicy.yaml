@@ -1,0 +1,43 @@
+# The API accepts traffic on its HTTP port only (from the ingress and the web UI); the
+# workers and the load Job accept none (they only connect out to Postgres, Redis, Kafka and,
+# if configured, a model provider).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sql-api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sql-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8000
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sql-workers-no-ingress
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: ["audit-worker", "feedback-worker", "warehouse-load"]
+  policyTypes: ["Ingress"]
+---
+# The web UI accepts traffic on the Streamlit port only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sql-ui-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sql-ui
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8501
+          protocol: TCP

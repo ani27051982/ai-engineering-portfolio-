@@ -7,6 +7,8 @@
 #   worker-1/2   consumer group evalh-workers: run the agent, judge through the Redis cache, publish results
 #   results-sink consumer group evalh-results-sink: writes trial.completed and run.completed to Postgres
 #   coordinator  one-shot run of the demo suite over Kafka, gated against the committed baseline
+#   api          read-only HTTP API over the run history in Postgres (`evalh serve`), localhost:8000
+#   eval-ui      the Eval Dashboard (frontend/, Streamlit), http://localhost:8501
 #
 #   docker compose build
 #   docker compose run --rm coordinator      # starts everything it depends on first; exit code = gate result
@@ -14,6 +16,7 @@
 #       --transport kafka --baseline-from-db --out reports/kafka-regressed
 #   docker compose run --rm coordinator trend support-agent --by-case
 #   docker compose run --rm coordinator judge-cache stats
+#   docker compose up -d eval-ui              # the dashboard and its API; runs appear as they are stored
 #   docker compose down            # add -v to drop the Postgres volume
 #
 # The agent and judge default to the offline stand-ins; set LLM_PROVIDER and pass a key to use a model.
@@ -159,6 +162,36 @@ services:
         condition: service_started
       results-sink:
         condition: service_started
+
+  api:
+    <<: *evalh
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *evalh-env
+      EVALH_API_SOURCE: postgres
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+    restart: on-failure
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  eval-ui:
+    build: ./frontend
+    image: llm-eval-harness-ui:local
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   pgdata:

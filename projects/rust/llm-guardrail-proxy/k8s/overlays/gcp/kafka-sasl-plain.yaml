@@ -1,0 +1,19 @@
+# Appended to the api container's env (guard-api and guard-analytics both set POD_NAME first).
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_MECHANISM
+    value: PLAIN
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_USERNAME
+    value: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: guard-kafka-sasl
+        key: KAFKA_SASL_PASSWORD

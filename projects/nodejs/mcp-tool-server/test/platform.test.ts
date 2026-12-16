@@ -108,6 +108,8 @@ describe('audit store failures', () => {
       entries: 0,
       appendLinked: () => Promise.reject(new Error('connection refused')),
       status: () => ({ entries: 0, head_hash: '0'.repeat(64) }),
+      recent: () => [],
+      verify: () => ({ ok: true, entries: 0, headHash: '0'.repeat(64) }),
     };
     const metrics = new Metrics();
     const services = makeServices({ audit: failing, metrics });

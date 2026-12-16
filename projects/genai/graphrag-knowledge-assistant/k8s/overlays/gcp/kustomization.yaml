@@ -21,6 +21,9 @@ images:
   - name: graphrag-knowledge-assistant
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/graphrag-knowledge-assistant
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: graphrag-knowledge-assistant-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/graphrag-knowledge-assistant-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: graphrag-config
     behavior: merge
@@ -45,7 +48,7 @@ patches:
   - path: kafka-sasl-plain.yaml
     target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=graphrag-knowledge-assistant
+      labelSelector: app.kubernetes.io/part-of=graphrag-knowledge-assistant,app.kubernetes.io/component!=ui
   - target:
       kind: Service
       name: graphrag-api
@@ -55,6 +58,15 @@ patches:
         value:
           cloud.google.com/neg: '{"ingress": true}'
           cloud.google.com/backend-config: '{"default": "graphrag-api"}'
+  - target:
+      kind: Service
+      name: graphrag-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "graphrag-ui"}'
   # - path: cloud-sql-proxy-api.yaml
   #   target:
   #     kind: Deployment

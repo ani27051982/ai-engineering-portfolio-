@@ -16,10 +16,18 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          # The API's routes for clients and the console's proxy; everything else is the UI.
+          - path: /v1
             pathType: Prefix
             backend:
               service:
                 name: vse-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vse-ui
                 port:
                   name: http

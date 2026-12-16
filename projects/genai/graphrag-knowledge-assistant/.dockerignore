@@ -11,6 +11,7 @@ tests
 docs
 examples
 k8s
+frontend
 Makefile
 docker-compose.yml
 *.md

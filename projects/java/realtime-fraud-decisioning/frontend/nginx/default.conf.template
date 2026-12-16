@@ -1,0 +1,51 @@
+# Rendered at container start by the nginx image's envsubst step (only ${API_UPSTREAM} is substituted, see
+# NGINX_ENVSUBST_FILTER in the Dockerfile). API_UPSTREAM is the fraud API's base URL: http://api:8080 in
+# docker compose, http://fraud-api:80 in Kubernetes.
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_types text/css application/javascript application/json image/svg+xml text/plain text/csv;
+
+    # Container and Kubernetes health check; does not touch the API.
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # The fraud API, same origin for the browser (no CORS). /api/v1/stats -> ${API_UPSTREAM}/v1/stats.
+    location /api/ {
+        proxy_pass ${API_UPSTREAM}/;
+        proxy_http_version 1.1;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Prefix /api;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+        client_max_body_size 64k;
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # Hashed build output: cache for a year.
+    location ~* "-[A-Za-z0-9_]{8,}\.(js|css)$" {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # Single page app: unknown paths get index.html so deep links (/reviews, /model) work on reload.
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri $uri/ /index.html;
+    }
+}

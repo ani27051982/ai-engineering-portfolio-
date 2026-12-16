@@ -24,6 +24,9 @@ images:
   - name: vector-search-engine
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/vector-search-engine
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: vector-search-engine-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/vector-search-engine-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: vse-config
     behavior: merge
@@ -56,6 +59,15 @@ patches:
         value:
           cloud.google.com/neg: '{"ingress": true}'
           cloud.google.com/backend-config: '{"default": "vse-api"}'
+  - target:
+      kind: Service
+      name: vse-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "vse-ui"}'
   # - path: cloud-sql-proxy.yaml
   #   target:
   #     kind: Deployment

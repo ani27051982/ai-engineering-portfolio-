@@ -29,6 +29,12 @@ export class TokenBucket {
     return this.tokens >= 1 ? 0 : Math.ceil(((1 - this.tokens) / this.refillPerSecond) * 1000);
   }
 
+  /** Tokens available now, after refill (read-only apart from the refill bookkeeping). */
+  level(): number {
+    this.refill();
+    return this.tokens;
+  }
+
   take(): void {
     this.refill();
     this.tokens -= 1;
@@ -47,10 +53,30 @@ export type RateDecision =
       detail?: string;
     };
 
+/** How full one bucket is right now; a bucket nobody has used yet is full. */
+export interface BucketLevel {
+  scope: 'client' | 'tool';
+  /** Set for a (client, tool) bucket. */
+  tool?: string;
+  capacity: number;
+  refillPerSecond: number;
+  tokens: number;
+}
+
 /** In-memory buckets (default, one process) or Redis buckets shared by every replica. */
 export interface RateLimit {
   readonly backend: 'memory' | 'redis';
   check(principal: Principal, tool: string): RateDecision | Promise<RateDecision>;
+  /** Current level of the principal's client bucket and of each of its tool buckets. Takes no token. */
+  levels(principal: Principal): BucketLevel[] | Promise<BucketLevel[]>;
+}
+
+/** The buckets a principal has: its client bucket, then one per tool with its own limit. */
+export function bucketConfigs(principal: Principal, defaults: RateLimitConfig): { scope: 'client' | 'tool'; tool?: string; cfg: RateLimitConfig }[] {
+  return [
+    { scope: 'client', cfg: principal.rateLimit ?? defaults },
+    ...Object.entries(principal.toolRateLimits).map(([tool, cfg]) => ({ scope: 'tool' as const, tool, cfg })),
+  ];
 }
 
 export class RateLimiter implements RateLimit {
@@ -70,6 +96,20 @@ export class RateLimiter implements RateLimit {
       this.buckets.set(key, b);
     }
     return b;
+  }
+
+  levels(principal: Principal): BucketLevel[] {
+    return bucketConfigs(principal, this.defaults).map(({ scope, tool, cfg }) => {
+      const key = scope === 'client' ? `c:${principal.clientId}` : `t:${principal.clientId}:${tool}`;
+      const bucket = this.buckets.get(key);
+      return {
+        scope,
+        ...(tool ? { tool } : {}),
+        capacity: cfg.capacity,
+        refillPerSecond: cfg.refillPerSecond,
+        tokens: bucket ? bucket.level() : cfg.capacity,
+      };
+    });
   }
 
   /**

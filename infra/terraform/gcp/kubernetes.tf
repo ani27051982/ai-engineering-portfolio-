@@ -1,6 +1,6 @@
 # GKE Autopilot, regional, with private nodes.
 #
-# Why Autopilot rather than Standard: the eleven services are small, stateless deployments whose data lives
+# Why Autopilot rather than Standard: the fifteen services and their web UIs are small, stateless deployments whose data lives
 # in managed services, so node management adds work without adding value. Autopilot bills per pod request
 # (cheap at low utilisation), spreads the control plane and nodes across zones, enforces a hardened
 # baseline (Workload Identity always on, Shielded nodes, no privileged pods, Container-Optimized OS) and

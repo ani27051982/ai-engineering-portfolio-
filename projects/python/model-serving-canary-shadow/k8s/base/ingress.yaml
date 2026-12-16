@@ -1,0 +1,21 @@
+# Only the UI is published. It reaches the gateway inside the cluster (model-gateway
+# Service), so the admin API is never exposed through the Ingress. Streamlit needs
+# WebSockets, which ingress-nginx passes through by default.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: model-serving
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: release-ui
+                port:
+                  name: http

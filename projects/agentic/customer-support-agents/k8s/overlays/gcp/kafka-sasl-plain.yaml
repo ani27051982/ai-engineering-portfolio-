@@ -1,0 +1,21 @@
+# Managed Service for Apache Kafka with SASL/PLAIN: the user is the service account email and the
+# password the base64 encoded service account key, from the operator-managed secret
+# support-kafka-gcp. These env entries take precedence over the runtime secret, whose
+# OAUTHBEARER setting needs a Google token provider that kafkajs does not ship.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_MECHANISM
+    value: PLAIN
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_USERNAME
+    valueFrom:
+      secretKeyRef: {name: support-kafka-gcp, key: username}
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_PASSWORD
+    valueFrom:
+      secretKeyRef: {name: support-kafka-gcp, key: password}

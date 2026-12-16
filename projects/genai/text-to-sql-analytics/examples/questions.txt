@@ -1,0 +1,14 @@
+# Questions to try (python -m sqlagent ask "..." or the web UI). All answered offline by the stand-in.
+Net revenue by store region in 2025
+Monthly net revenue in 2024
+Top 5 products by net revenue in 2024
+What was the return rate by product category in 2025?
+Average order value by channel for premium customers
+Cancellation rate by store format
+How many active customers were there in Q4 2025?
+Year over year growth of net revenue by category
+Which promotion type gave the largest total discount in 2025?
+What share of orders used a promotion in 2024?
+Net revenue by month and channel in 2025
+# Refused (not in the warehouse):
+What is the average salary of store employees?

@@ -17,6 +17,7 @@ def test_health_reports_counts_and_components(make_client):
     assert body["documents"] == 5 and body["chunks"] > 0
     assert body["embedder"].startswith("hashing-stand-in")
     assert body["generator"] == "extractive-stand-in"
+    assert body["modes"] == ["bm25", "vector", "hybrid"]  # the pg modes need PostgreSQL
 
 
 def test_uploads_disabled_without_configured_key(make_client):

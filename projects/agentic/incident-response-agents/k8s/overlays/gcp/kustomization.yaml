@@ -22,6 +22,9 @@ images:
   - name: incident-response-agents
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/incident-response-agents
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: incident-response-agents-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/incident-response-agents-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: agentops-config
     behavior: merge
@@ -44,7 +47,7 @@ patches:
   - path: kafka-sasl-plain.yaml
     target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=incident-response-agents
+      labelSelector: app.kubernetes.io/part-of=incident-response-agents,app.kubernetes.io/component!=ui
   - path: kafka-sasl-plain.yaml
     target:
       kind: Job
@@ -58,7 +61,16 @@ patches:
         value:
           cloud.google.com/neg: '{"ingress": true}'
           cloud.google.com/backend-config: '{"default": "agentops-api"}'
+  - target:
+      kind: Service
+      name: agentops-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "agentops-ui"}'
   # - path: cloud-sql-proxy.yaml
   #   target:
   #     kind: Deployment
-  #     labelSelector: app.kubernetes.io/part-of=incident-response-agents
+  #     labelSelector: app.kubernetes.io/part-of=incident-response-agents,app.kubernetes.io/component!=ui

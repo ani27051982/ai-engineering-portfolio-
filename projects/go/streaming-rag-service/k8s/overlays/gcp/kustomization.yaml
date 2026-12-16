@@ -29,6 +29,9 @@ images:
   - name: streaming-rag-service
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/streaming-rag-service
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: streaming-rag-service-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/streaming-rag-service-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: rag-config
     behavior: merge
@@ -49,7 +52,7 @@ patches:
   - path: kafka-oauth-sidecar.yaml
     target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=streaming-rag-service
+      labelSelector: app.kubernetes.io/part-of=streaming-rag-service,app.kubernetes.io/component!=ui
   - target:
       kind: Service
       name: rag-api
@@ -59,7 +62,16 @@ patches:
         value:
           cloud.google.com/neg: '{"ingress": true}'
           cloud.google.com/backend-config: '{"default": "rag-api"}'
+  - target:
+      kind: Service
+      name: rag-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "rag-ui"}'
   # - path: cloud-sql-proxy.yaml
   #   target:
   #     kind: Deployment
-  #     labelSelector: app.kubernetes.io/part-of=streaming-rag-service
+  #     labelSelector: app.kubernetes.io/part-of=streaming-rag-service,app.kubernetes.io/component!=ui

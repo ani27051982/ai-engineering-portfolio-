@@ -17,6 +17,9 @@ images:
   - name: graphrag-knowledge-assistant
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/graphrag-knowledge-assistant
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: graphrag-knowledge-assistant-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/graphrag-knowledge-assistant-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: graphrag-config
     behavior: merge
@@ -39,3 +42,14 @@ patches:
         path: /metadata/annotations
         value:
           eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/REPLACE_WITH_WORKLOAD_ROLE_NAME
+  # The web UI's target group: its own health check and sticky sessions, since a Streamlit
+  # session lives on one replica.
+  - target:
+      kind: Service
+      name: graphrag-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /_stcore/health
+          alb.ingress.kubernetes.io/target-group-attributes: stickiness.enabled=true,stickiness.lb_cookie.duration_seconds=3600

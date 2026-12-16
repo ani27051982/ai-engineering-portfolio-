@@ -40,7 +40,9 @@ jobs:
       - name: Smoke test over HTTP
         run: |
           mkdir -p /tmp/mcp-smoke
-          PORT=3123 AUDIT_LOG_FILE=/tmp/mcp-smoke/audit.jsonl node dist/src/main.js &
+          PORT=3123 AUDIT_LOG_FILE=/tmp/mcp-smoke/audit.jsonl \
+            ADMIN_KEY_SHA256=7892fc4e6baace579aeec8ac5460aa70633ccdaf938f24e46c77e112f90302c8 \
+            node dist/src/main.js &
           SERVER_PID=$!
           sleep 2
           curl -fsS localhost:3123/health
@@ -48,6 +50,9 @@ jobs:
           MCP_URL=http://127.0.0.1:3123/mcp MCP_API_KEY=mcp_cQO1A3fEcUHZoACpivcYJxbeQAMecaEIedwJg4VeAuc \
             node dist/examples/client.js get_service_status '{"service":"tracking-web"}'
           node dist/scripts/verify-audit.js /tmp/mcp-smoke/audit.jsonl
+          # The read-only admin API the web UI uses: a client key is refused, the admin key reads.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer mcp_cQO1A3fEcUHZoACpivcYJxbeQAMecaEIedwJg4VeAuc' localhost:3123/admin/clients)" = 401
+          curl -fsS -H 'Authorization: Bearer mcp_L3hbUW93gMvsY_HAm689_r__JJ5XJfSZVetYW5KtQeg' localhost:3123/admin/audit/verify
           kill $SERVER_PID
 
   integration:
@@ -108,12 +113,39 @@ jobs:
       - name: Two replicas on Postgres, Redis and Kafka
         run: npm run test:platform
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/nodejs/mcp-tool-server/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: projects/nodejs/mcp-tool-server/frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t mcp-tool-server:ci .
+      - name: Build the web UI image
+        run: docker build -t mcp-tool-server-ui:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

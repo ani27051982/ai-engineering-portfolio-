@@ -1,0 +1,121 @@
+import { ChatResponse, TenantProfile, UsageRecord } from '../../core/api.models';
+import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
+import { PlaygroundPage } from './playground';
+
+const tenant: TenantProfile = {
+  tenantId: 'alpha',
+  allowedModels: ['fast', 'resilient', 'smart'],
+  allowedTools: ['calculator'],
+  requestsPerMinute: 60,
+  monthlyTokenBudget: 1000,
+};
+
+const response: ChatResponse = {
+  id: 'req-1',
+  model: 'resilient',
+  provider: 'echo',
+  providerModel: 'echo-fast',
+  content: 'echo: hello',
+  cached: false,
+  attempts: [
+    { provider: 'failing', outcome: 'FAILED', latencyMs: 3, error: 'simulated outage' },
+    { provider: 'echo', outcome: 'OK', latencyMs: 1, error: null },
+  ],
+  ragSources: [{ documentId: 'handbook', chunkIndex: 2, score: 0.8123 }],
+  usage: { promptTokens: 5, completionTokens: 7, totalTokens: 12 },
+};
+
+function record(requestId: string, costUsd: number): UsageRecord {
+  return {
+    requestId,
+    occurredAt: '2026-12-16T10:00:00Z',
+    model: 'resilient',
+    provider: 'echo',
+    providerModel: 'echo-fast',
+    cacheHit: false,
+    promptTokens: 5,
+    completionTokens: 7,
+    totalTokens: 12,
+    costUsd,
+  };
+}
+
+async function ready() {
+  const harness = await render(PlaygroundPage, { apiKey: 'alpha-key' });
+  harness.http.expectOne('/api/v1/tenant').flush(tenant);
+  await harness.settle();
+  return harness;
+}
+
+async function sendHello(harness: Awaited<ReturnType<typeof ready>>) {
+  typeInto(byTestId<HTMLTextAreaElement>(harness.el, 'message-input'), 'hello');
+  await harness.settle();
+  byTestId<HTMLButtonElement>(harness.el, 'send').click();
+  await harness.settle();
+}
+
+describe('PlaygroundPage', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('sends the conversation as the tenant and shows provider, fallback, sources, tokens and cost', async () => {
+    const harness = await ready();
+    const { http, el, settle } = harness;
+    await sendHello(harness);
+
+    const chat = http.expectOne('/api/v1/chat');
+    expect(chat.request.headers.get('X-Api-Key')).toBe('alpha-key');
+    expect(chat.request.body).toEqual({
+      model: 'fast',
+      messages: [{ role: 'user', content: 'hello' }],
+      useRag: false,
+      tools: [],
+    });
+    chat.flush(response);
+    await settle();
+    http.expectOne((r) => r.url === '/api/v1/usage/records').flush([record('req-1', 0)]);
+    await settle();
+
+    const badges = text(byTestId(el, 'result-badges'));
+    expect(badges).toContain('echo / echo-fast');
+    expect(badges).toContain('offline stand-in');
+    expect(badges).toContain('not cached');
+    expect(badges).toContain('fallback used');
+    expect(text(el)).toContain('5 prompt + 7 completion = 12');
+    expect(text(el)).toContain('simulated outage');
+    expect(text(el)).toContain('handbook');
+    expect(text(el)).toContain('0.812');
+    expect(text(byTestId(el, 'cost'))).toBe('$0.00');
+    expect(text(el)).toContain('echo: hello'); // added to the conversation
+  });
+
+  it('retries the cost lookup while the ledger trails, then says it is pending', async () => {
+    vi.useFakeTimers();
+    const harness = await ready();
+    const { http, el, settle } = harness;
+    await sendHello(harness);
+    http.expectOne('/api/v1/chat').flush({ ...response, attempts: [] });
+    await settle();
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      http.expectOne((r) => r.url === '/api/v1/usage/records').flush([record('other', 1)]);
+      await settle();
+      vi.advanceTimersByTime(1500);
+      await settle();
+    }
+    http.expectNone((r) => r.url === '/api/v1/usage/records');
+    expect(text(byTestId(el, 'cost'))).toContain('not in the ledger yet');
+  });
+
+  it('shows the gateway error when a request is rejected', async () => {
+    const harness = await ready();
+    await sendHello(harness);
+    harness.http
+      .expectOne('/api/v1/chat')
+      .flush(
+        { status: 403, error: 'model_not_allowed', message: "Model 'smart' is not allowed" },
+        { status: 403, statusText: 'Forbidden' },
+      );
+    await harness.settle();
+    expect(text(harness.el)).toContain("Model 'smart' is not allowed");
+  });
+});

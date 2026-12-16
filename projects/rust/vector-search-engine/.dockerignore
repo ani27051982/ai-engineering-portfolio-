@@ -8,3 +8,4 @@ examples
 Makefile
 README.md
 docker-compose.yml
+frontend/

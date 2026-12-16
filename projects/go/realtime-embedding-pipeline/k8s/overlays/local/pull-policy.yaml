@@ -1,0 +1,39 @@
+# kind loads the images into the node (kind load docker-image); never pull them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: emb-api
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: api
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: emb-pipeline
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: pipeline
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: emb-ui
+spec:
+  template:
+    spec:
+      containers:
+        - name: ui
+          imagePullPolicy: IfNotPresent

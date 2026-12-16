@@ -1,0 +1,108 @@
+# The web UI (Order Operations): static files served by unprivileged nginx, which also proxies /api/ to
+# the order-saga-api Service, so the browser talks to one origin and the API needs no CORS. Reach it
+# with `kubectl port-forward svc/order-saga-ui 8080:80`; an Ingress, where one is added, sends / here.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-saga-ui
+  labels:
+    app.kubernetes.io/name: order-saga-ui
+    app.kubernetes.io/component: ui
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-saga-ui
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-saga-ui
+        app.kubernetes.io/component: ui
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: order-saga-ui
+          env:
+            # host:port of the API; rendered into the nginx config at start.
+            - name: API_UPSTREAM
+              value: "order-saga-api:80"
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # The image's entrypoint renders the config template into conf.d at start, and nginx
+            # keeps its pid and temp files in /tmp; both must be writable with a read-only root.
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: nginx-conf
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-saga-ui
+  labels:
+    app.kubernetes.io/name: order-saga-ui
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: order-saga-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-saga-ui
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-saga-ui

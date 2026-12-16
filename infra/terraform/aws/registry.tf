@@ -1,7 +1,15 @@
-# One ECR repository per project: immutable tags, scan on push, KMS encryption and a lifecycle policy.
+# Two ECR repositories per project, one for the API image and one for the web UI image (<slug>-ui):
+# immutable tags, scan on push, KMS encryption and a lifecycle policy.
+
+locals {
+  ecr_images = merge(
+    { for slug in keys(local.projects) : slug => slug },
+    { for slug in keys(local.projects) : "${slug}-ui" => slug },
+  )
+}
 
 resource "aws_ecr_repository" "project" {
-  for_each = local.projects
+  for_each = local.ecr_images
 
   name                 = "${var.name_prefix}/${each.key}"
   image_tag_mutability = "IMMUTABLE"
@@ -20,7 +28,7 @@ resource "aws_ecr_repository" "project" {
 }
 
 resource "aws_ecr_lifecycle_policy" "project" {
-  for_each = local.projects
+  for_each = local.ecr_images
 
   repository = aws_ecr_repository.project[each.key].name
   policy = jsonencode({

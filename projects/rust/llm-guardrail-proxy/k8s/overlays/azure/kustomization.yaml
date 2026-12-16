@@ -1,0 +1,52 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on
+# 6380) and Event Hubs through its Kafka endpoint (9093). Replace every REPLACE_WITH_...
+# and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server, after adding
+# the project to the Terraform `projects` variable.
+#
+# Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
+# connection string; both come from the runtime secret. Each topic is an event hub; with
+# a SAS rule that has the Manage right the service creates guard.decisions and its DLT.
+namespace: llm-guardrail-proxy
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: llm-guardrail-proxy
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/llm-guardrail-proxy
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-guardrail-proxy-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/llm-guardrail-proxy-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: guard-config
+    behavior: merge
+    literals:
+      - KAFKA_CREATE_TOPICS=true
+      - KAFKA_REPLICATION_FACTOR=1        # Event Hubs manages replication itself
+      # Event Hubs closes idle connections after 240 s; keep the client below that.
+      - "KAFKA_EXTRA_PROPERTIES=socket.keepalive.enable=true;metadata.max.age.ms=180000;connections.max.idle.ms=180000"
+patches:
+  - target:
+      kind: ServiceAccount
+      name: llm-guardrail-proxy
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: REPLACE_WITH_WORKLOAD_CLIENT_ID
+          azure.workload.identity/tenant-id: REPLACE_WITH_TENANT_ID
+  # Workload identity webhook: inject the federated token into the application pods.
+  - target:
+      kind: Deployment
+      name: guard-(api|analytics)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

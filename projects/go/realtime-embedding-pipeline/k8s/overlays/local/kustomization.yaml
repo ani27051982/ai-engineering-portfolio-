@@ -1,0 +1,64 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica PostgreSQL
+# (pgvector), Redis and Kafka (KRaft), a topic Job and a generator Job that streams
+# the synthetic change events. The cloud overlays use managed services and a secret
+# manager instead.
+#
+#   docker build -t realtime-embedding-pipeline:local .
+#   docker build -t realtime-embedding-pipeline-ui:local frontend
+#   kind load docker-image realtime-embedding-pipeline:local realtime-embedding-pipeline-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n realtime-embedding-pipeline port-forward svc/emb-ui 3000:80    # web UI
+#   kubectl -n realtime-embedding-pipeline port-forward svc/emb-api 8080:80   # API
+namespace: realtime-embedding-pipeline
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+  - generator-job.yaml
+images:
+  - name: realtime-embedding-pipeline
+    newName: realtime-embedding-pipeline
+    newTag: local
+  - name: realtime-embedding-pipeline-ui
+    newName: realtime-embedding-pipeline-ui
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: emb-secrets
+    literals:
+      - DATABASE_URL=postgresql://emb:emb-local@postgres:5432/embedpipe?sslmode=disable
+      - REDIS_URL=redis://redis:6379/0
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - EMB_API_KEYS=dev-key-0001=demo,dev-key-0002=other
+      - POSTGRES_PASSWORD=emb-local
+configMapGenerator:
+  - name: emb-config
+    behavior: merge
+    literals:
+      - KAFKA_REPLICATION_FACTOR=1
+      - EMB_OPERATOR_TENANTS=demo
+      - "REDIS_KEY_PREFIX=emb:"
+replicas:
+  - name: emb-api
+    count: 1
+  - name: emb-pipeline
+    count: 1
+  - name: emb-ui
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: emb-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

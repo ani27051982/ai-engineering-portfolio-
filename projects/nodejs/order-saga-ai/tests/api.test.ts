@@ -124,3 +124,89 @@ describe("HTTP API", () => {
     expect(() => loadSettings({ PROCESS_ROLE: "cron" })).toThrow(/all, api or worker/);
   });
 });
+
+describe("read-only listings for the operations UI", () => {
+  it("GET /orders lists orders newest first with saga state, filters by status and never returns payment data", async () => {
+    const { app, system, clock } = await setup();
+    const first = (await post(app, "l-1", orderInput())).json().orderId;
+    clock.advance(1000);
+    const second = (await post(app, "l-2", orderInput({ paymentToken: "tok_suspected_fraud" }))).json().orderId;
+    await system.drain();
+
+    const all = (await app.inject({ method: "GET", url: "/orders" })).json().orders;
+    expect(all.map((o: { id: string }) => o.id)).toEqual([second, first]);
+    expect(all[1]).toMatchObject({ id: first, customerId: "cust-001", status: "completed", sagaState: "COMPLETED", totalCents: 18900 });
+    expect(all[0]).toMatchObject({ status: "on_hold", sagaState: "AWAITING_HUMAN" });
+    expect(Object.keys(all[0]).sort()).toEqual(["createdAt", "customerId", "id", "sagaState", "status", "totalCents", "updatedAt"]);
+
+    const completed = (await app.inject({ method: "GET", url: "/orders?status=completed" })).json().orders;
+    expect(completed.map((o: { id: string }) => o.id)).toEqual([first]);
+    expect((await app.inject({ method: "GET", url: "/orders?limit=1" })).json().orders).toHaveLength(1);
+  });
+
+  it("GET /orders rejects an unknown status and a limit outside 1 to 200", async () => {
+    const { app } = await setup();
+    expect((await app.inject({ method: "GET", url: "/orders?status=shipped" })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/orders?limit=0" })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/orders?limit=201" })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/orders?limit=abc" })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/orders" })).json()).toEqual({ orders: [] });
+  });
+
+  it("GET /agent/decisions returns guarded decisions with the proposal, outcome and reasons, newest first", async () => {
+    const { app, system, clock } = await setup();
+    await post(app, "d-1", orderInput({ lines: [{ sku: "STOVE-MINI", quantity: 3 }] }));
+    await system.drain();
+    clock.advance(1000);
+    await post(app, "d-2", orderInput({ paymentToken: "tok_suspected_fraud" }));
+    await system.drain();
+
+    const { decisions } = (await app.inject({ method: "GET", url: "/agent/decisions" })).json();
+    expect(decisions).toHaveLength(2);
+    // The agent itself chose to escalate the suspected fraud: an accepted decision whose action is escalation.
+    expect(decisions[0].decision).toMatchObject({ trigger: "payment_declined", action: "escalate_to_human", outcome: "accepted", reviewRequired: true });
+    expect(decisions[1]).toMatchObject({ issueId: expect.stringMatching(/-issue-1$/) });
+    expect(decisions[1].decision).toMatchObject({
+      category: "stock_shortage",
+      action: "ship_partial",
+      outcome: "accepted",
+      reasons: [],
+      proposed: { action: "ship_partial" },
+      provider: "stub",
+    });
+    expect((await app.inject({ method: "GET", url: "/agent/decisions?outcome=escalated" })).json().decisions).toEqual([]);
+    expect((await app.inject({ method: "GET", url: "/agent/decisions?outcome=accepted&limit=1" })).json().decisions).toHaveLength(1);
+    expect((await app.inject({ method: "GET", url: "/agent/decisions?outcome=maybe" })).statusCode).toBe(400);
+  });
+
+  it("GET /agent/decisions?outcome=escalated shows a proposal the guardrails overruled, with the reasons", async () => {
+    const { app, system } = await setup({ policy: { confidenceThreshold: 0.95 } });
+    await post(app, "e-1", orderInput({ lines: [{ sku: "STOVE-MINI", quantity: 3 }] }));
+    await system.drain();
+    const [entry] = (await app.inject({ method: "GET", url: "/agent/decisions?outcome=escalated" })).json().decisions;
+    expect(entry.decision).toMatchObject({
+      outcome: "escalated",
+      action: "escalate_to_human",
+      reasons: ["low_confidence"],
+      proposed: { action: "ship_partial" },
+    });
+  });
+
+  it("GET /catalog lists every product with its free stock, which drops after a reservation", async () => {
+    const { app, system } = await setup();
+    const before = (await app.inject({ method: "GET", url: "/catalog" })).json().products;
+    expect(before).toHaveLength(10);
+    expect(before.find((p: { sku: string }) => p.sku === "TENT-2P")).toEqual({
+      sku: "TENT-2P",
+      name: "Two-person trail tent",
+      priceCents: 18900,
+      available: 10,
+      substitutes: [],
+    });
+    expect(before.find((p: { sku: string }) => p.sku === "LAMP-150")).toMatchObject({ available: 0, substitutes: ["LAMP-300"] });
+    await post(app, "c-1", orderInput({ lines: [{ sku: "TENT-2P", quantity: 2 }] }));
+    await system.drain();
+    const after = (await app.inject({ method: "GET", url: "/catalog" })).json().products;
+    expect(after.find((p: { sku: string }) => p.sku === "TENT-2P").available).toBe(8);
+  });
+});

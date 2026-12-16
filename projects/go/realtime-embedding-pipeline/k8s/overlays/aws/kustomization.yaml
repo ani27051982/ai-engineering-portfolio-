@@ -1,0 +1,66 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# EKS with RDS for PostgreSQL (pgvector), ElastiCache for Redis (TLS) and Amazon MSK.
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads
+# (role_arn, secret_name, redis_db, image) once the slug realtime-embedding-pipeline is
+# in the Terraform projects list. The runtime secret Terraform writes holds DATABASE_URL
+# (sslmode=require), REDIS_URL (rediss://) and the Kafka client settings; External
+# Secrets Operator syncs it into the Secret emb-secrets, whose values take precedence
+# over the ConfigMap.
+#
+# MSK listeners:
+#   9096 SASL/SCRAM-SHA-512 over TLS: the Terraform default, SASL_SSL.
+#   9094 TLS only: KAFKA_SECURITY_PROTOCOL=SSL and no SASL settings (patch below).
+#   9098 IAM: needs the MSK IAM SASL signer, which embedpipe does not ship yet
+#        (README, "Limitations and next steps").
+namespace: realtime-embedding-pipeline
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: realtime-embedding-pipeline
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/realtime-embedding-pipeline
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: realtime-embedding-pipeline-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/realtime-embedding-pipeline-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: emb-config
+    behavior: merge
+    literals:
+      - KAFKA_REPLICATION_FACTOR=3
+      - KAFKA_CREATE_TOPICS=true          # MSK has auto creation off; the pipeline creates its topics
+      - "REDIS_KEY_PREFIX=emb:"
+      - "KAFKA_TOPIC_PREFIX=emb."
+patches:
+  - target:
+      kind: Service
+      name: emb-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /healthz
+  - target:
+      kind: ServiceAccount
+      name: realtime-embedding-pipeline
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/REPLACE_WITH_WORKLOAD_ROLE_NAME
+  # MSK over TLS only (port 9094) instead of SCRAM: uncomment to override the runtime secret.
+  # - target:
+  #     kind: Deployment
+  #     labelSelector: app.kubernetes.io/part-of=realtime-embedding-pipeline,app.kubernetes.io/component!=ui
+  #   patch: |-
+  #     - op: add
+  #       path: /spec/template/spec/containers/0/env
+  #       value:
+  #         - {name: KAFKA_BOOTSTRAP_SERVERS, value: "b-1.REPLACE_WITH_CLUSTER.<id>.c2.kafka.<region>.amazonaws.com:9094,b-2.REPLACE_WITH_CLUSTER.<id>.c2.kafka.<region>.amazonaws.com:9094"}
+  #         - {name: KAFKA_SECURITY_PROTOCOL, value: SSL}
+  #         - {name: KAFKA_SASL_MECHANISM, value: ""}

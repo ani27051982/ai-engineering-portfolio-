@@ -16,3 +16,4 @@ docker-compose.yml
 Makefile
 README.md
 requirements-dev.txt
+frontend/

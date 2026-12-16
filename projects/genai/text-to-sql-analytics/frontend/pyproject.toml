@@ -1,0 +1,19 @@
+[project]
+name = "sql-analyst-ui"
+version = "0.1.0"
+description = "Streamlit web UI over the text-to-sql-analytics HTTP API: ask questions, inspect the guarded SQL, results and charts, give feedback, browse the schema, query history and evaluation."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

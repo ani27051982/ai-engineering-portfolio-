@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the query API (emb-api), the streaming pipeline (emb-pipeline,
+# consumer group emb-indexer on emb.cdc.events) and the web UI (emb-ui, nginx serving
+# the React build and proxying /api/ to emb-api). PostgreSQL with pgvector, Redis and
+# Kafka are external (managed services in the cloud overlays); overlays/local adds
+# single replica StatefulSets of them for kind.
+#
+# Both Go Deployments read the Secret emb-secrets (DATABASE_URL, EMB_API_KEYS and, in
+# the cloud, REDIS_URL and the Kafka client settings). It is named here and never
+# given values in base: overlays/local generates it with local-only values, the cloud
+# overlays sync it from the cloud's secret manager.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: realtime-embedding-pipeline
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - pipeline-deployment.yaml
+  - pipeline-service.yaml
+  - pipeline-pdb.yaml
+  - ui.yaml

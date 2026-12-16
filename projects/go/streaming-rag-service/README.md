@@ -6,11 +6,13 @@ It answers questions over a multi-tenant knowledge base and streams the answer t
 
 With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record. With `REDIS_URL` set, Redis holds a semantic answer cache (keyed by tenant and corpus revision, so an answer is never served from a corpus that has changed) and a per-tenant token bucket rate limit shared by every API replica. With `INGEST_MODE=kafka`, `POST /v1/documents` stores the document as `queued`, publishes `document.submitted` and answers 202; a worker (`ragsvc worker`, consumer group `rag-indexer`) chunks, embeds and stores it, publishes `document.indexed`, and commits the offset only after the database write, with retries and a dead-letter topic. With none of these set, everything runs in one process with no servers at all, which is how the tests, the evaluation and the walkthrough below run.
 
+A web UI, Knowledge Chat (React and TypeScript, in `frontend/`), streams answers into a chat with a sources panel, shows cache hits, refusals and held-back sentences, manages documents and exposes the retrieval playground; it talks to the API only, through its own `/api/` proxy.
+
 The embedding model and the answer generator are deterministic offline stand-ins by default (a hashing embedder and an extractive generator that is clearly labelled as not being a language model). OpenAI or Anthropic models switch on with an API key and one environment variable; every model name is configurable.
 
 ## Architecture
 
-![Architecture: HTTP API and CLI, sync or Kafka ingestion, hybrid retrieval in memory or in PostgreSQL, guarded streaming answers, Redis cache and rate limit](docs/architecture.png)
+![Architecture: Knowledge Chat web UI, HTTP API and CLI, sync or Kafka ingestion, hybrid retrieval in memory or in PostgreSQL, guarded streaming answers, Redis cache and rate limit](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
@@ -18,10 +20,12 @@ The embedding model and the answer generator are deterministic offline stand-ins
 ```mermaid
 flowchart LR
     subgraph IN["Entry points"]
+        UI["Knowledge Chat web UI<br/>React 19 + TypeScript<br/>nginx serves it, proxies /api/"]
         API["HTTP API (net/http)<br/>X-API-Key -> tenant<br/>/v1/documents, /v1/search,<br/>/v1/ask, /v1/ask/stream (SSE)"]
         CLI["ragsvc CLI<br/>ingest, ask, eval,<br/>migrate, topics"]
     end
 
+    UI -->|"HTTPS /api: JSON + SSE"| API
     API -->|"rate limit: token bucket<br/>Lua in Redis or in memory"| RL{{"allowed?"}}
     RL -->|"429 Retry-After"| API
 
@@ -154,6 +158,15 @@ ahead [1]. A booking is released if nobody checks in by 10:00 local time [1].","
 
 The filtered question is answered from the document that `examples/submit-document.json` submitted a moment earlier. Asked before that submission (from the CLI, over the shipped corpus) the same kind of question is refused with support 0.20.
 
+### Run the web UI
+
+```sh
+make run                          # the API on :8080, in another terminal
+make ui-install && make ui-dev    # Knowledge Chat on http://localhost:5173, /api proxied to :8080
+```
+
+Open Settings, enter `dev-key-0001` (tenant `demo`), then ask a question in Chat. See [Web UI](#web-ui) below.
+
 ### Prompt injection in the corpus
 
 ```sh
@@ -176,6 +189,22 @@ export EMBEDDINGS_PROVIDER=openai                        # OPENAI_EMBED_MODEL de
 ```
 
 Changing the embedder of a PostgreSQL store retypes the `vector` column only while the table is empty; the service refuses to mix vectors from two embedders. No real API call was made while building this project (see the last section).
+
+## Web UI
+
+Knowledge Chat (`frontend/`) is a separate deployable that uses only the HTTP API above. It is Vite, React 19 and TypeScript (strict), React Router, TanStack Query for server state and Tailwind CSS v4, with no component kit.
+
+| Screen | What it does |
+|---|---|
+| Overview | `/readyz` wiring (store, embedder, generator, cache, limiter, ingest mode) and dependency checks; documents, chunks, corpus revision and queue depth from `/v1/stats`. A banner says when the generator and embedder are the offline stand-ins, so nobody mistakes the extractive stand-in for a language model. |
+| Chat | Questions go to `POST /v1/ask/stream`; the `retrieval` event fills the sources panel at once, `token` events are appended as they arrive, `citations` turns each `[n]` into a button that highlights its source, `done` adds the badges: cache hit or miss (with the similarity), refused (with the reason), support score, sentences the citation gate held back, generator, time to first token, server time and token usage. Retrieval mode, k, a category filter, MMR, query rewrite and cache bypass are per question; Stop aborts the request, which cancels the model call on the server. |
+| Documents | The tenant's documents with status, chunk count and category, a filter, delete, and a form that reads a Markdown or text file in the browser, derives the id and title, and submits it. The outcome is shown as the API reports it: created or updated and indexed (chunks, revision), unchanged, or queued with the Kafka topic, partition and offset, in which case the list polls until the worker has indexed it. A document page shows its metadata and body. |
+| Retrieval | `POST /v1/search` without generation: keyword, vector or hybrid, k, MMR and a filter, with each result's fused score, keyword and vector rank and score, and the per-retriever timings. |
+| Settings | The API key (which selects the tenant), kept in `sessionStorage` for the tab and sent as `X-API-Key`; never stored in the build. |
+
+EventSource cannot send a POST body or headers, so the stream is read with `fetch` and a small incremental SSE parser (`src/api/sse.ts`, unit tested with frames split mid-line and multi-byte characters split across chunks). Every screen has loading, empty and error states; when the API is down the UI says so instead of showing anything made up.
+
+Run it against `make run` with `make ui-dev` (Vite on :5173 proxies `/api` to `API_PROXY_TARGET`, default `http://localhost:8080`). In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy from `/api/` to `API_UPSTREAM` with response buffering off so streamed tokens are not held back. `docker compose up --build` serves it on http://localhost:3000. No screenshots are included: there was no browser on the machine this was built on.
 
 ## API
 
@@ -339,7 +368,7 @@ make docker      # docker build -t streaming-rag-service:local .
 
 ### docker compose: the whole stack
 
-`docker-compose.yml` runs PostgreSQL with pgvector (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`), Kafka in KRaft mode (`apache/kafka:3.9.0`), a `kafka-init` job that creates the three topics, a `db-init` job that runs `ragsvc migrate`, a `seed` job that ingests the sample corpus as tenant `demo`, the API on port 8080 (`INGEST_MODE=kafka`, read-only root filesystem) and the worker (metrics on 9090).
+`docker-compose.yml` runs PostgreSQL with pgvector (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`), Kafka in KRaft mode (`apache/kafka:3.9.0`), a `kafka-init` job that creates the three topics, a `db-init` job that runs `ragsvc migrate`, a `seed` job that ingests the sample corpus as tenant `demo`, the API on port 8080 (`INGEST_MODE=kafka`, read-only root filesystem), the worker (metrics on 9090) and the web UI on port 3000 (read-only, with tmpfs for nginx's rendered config and temp files).
 
 ```sh
 docker compose up --build
@@ -349,14 +378,16 @@ docker compose down -v
 
 ### Kubernetes (kustomize)
 
-`k8s/base` has a ConfigMap, a ServiceAccount (`automountServiceAccountToken: false`), the API Deployment (two replicas, an init container that runs `migrate`, startup, readiness and liveness probes, a `preStop` pause so the load balancer drains first, `runAsUser: 10001`, read-only root filesystem with an `emptyDir` on `/tmp`, all capabilities dropped, `enableServiceLinks: false`), a Service, an HPA (2 to 6 replicas at 70% CPU), PodDisruptionBudgets, and the worker Deployment with its own probes on `:9090`. Secrets (`DATABASE_URL`, `REDIS_URL`, Kafka credentials, `RAG_API_KEYS`) come from a Secret named `rag-secrets` that each overlay provides.
+`k8s/base` has a ConfigMap, a ServiceAccount (`automountServiceAccountToken: false`), the API Deployment (two replicas, an init container that runs `migrate`, startup, readiness and liveness probes, a `preStop` pause so the load balancer drains first, `runAsUser: 10001`, read-only root filesystem with an `emptyDir` on `/tmp`, all capabilities dropped, `enableServiceLinks: false`), a Service, an HPA (2 to 6 replicas at 70% CPU), PodDisruptionBudgets, the worker Deployment with its own probes on `:9090`, and the web UI (`rag-ui`: Deployment, Service, PodDisruptionBudget and its own ServiceAccount with no cloud identity; nginx as uid 101, read-only root filesystem with `emptyDir` volumes for the rendered config and `/tmp`, `API_UPSTREAM=rag-api:80`). Secrets (`DATABASE_URL`, `REDIS_URL`, Kafka credentials, `RAG_API_KEYS`) come from a Secret named `rag-secrets` that each overlay provides.
+
+In every cloud overlay the Ingress sends `/v1` to the API and everything else to the web UI, which reaches the API through its own `/api/` proxy; the backend-only patches (workload identity pod label, Kafka token sidecar, Cloud SQL proxy) select `app.kubernetes.io/component!=ui`, so the UI pods get none of them.
 
 | Overlay | What it adds |
 |---|---|
-| `k8s/overlays/local` (kind) | Namespace with the restricted Pod Security Standard, in-cluster PostgreSQL (pgvector), Redis and single-node Kafka, a topics Job, a seed Job, a generated `rag-secrets` with local-only values, one replica of each. `kind load docker-image streaming-rag-service:local`, then `kubectl apply -k k8s/overlays/local`. |
-| `k8s/overlays/aws` | ECR image, IRSA (`eks.amazonaws.com/role-arn` on the ServiceAccount), ALB Ingress (health check on `/readyz`, idle timeout 120s for long streams), External Secrets from AWS Secrets Manager into `rag-secrets` (RDS for PostgreSQL with `sslmode=require`, ElastiCache with `rediss://`, Amazon MSK). MSK is reached over TLS with SASL/SCRAM-SHA-512 on 9096 by default; a commented patch switches to TLS-only on 9094. IAM authentication on 9098 needs the AWS_MSK_IAM SASL mechanism, which is the next step and not implemented. |
-| `k8s/overlays/azure` | ACR image, Microsoft Entra Workload ID (`azure.workload.identity/client-id` on the ServiceAccount, `azure.workload.identity/use: "true"` on the pods), the application routing ingress (`webapprouting.kubernetes.azure.com`, proxy buffering off for SSE), External Secrets from Key Vault (Azure Database for PostgreSQL Flexible Server with `sslmode=require`, Azure Cache for Redis on `rediss://...:6380`, Event Hubs on `:9093` with `SASL_SSL` and `PLAIN`, user `$ConnectionString`). |
-| `k8s/overlays/gcp` | Artifact Registry image, Workload Identity (`iam.gke.io/gcp-service-account`), GCE Ingress with a ManagedCertificate and a BackendConfig (timeout 120s), External Secrets from Secret Manager (Cloud SQL over private IP, with a commented Cloud SQL Auth Proxy sidecar patch; Memorystore with `REDIS_CA_CERT`). Google Managed Service for Apache Kafka on `bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092` with `SASL_SSL` and `OAUTHBEARER`: a small native sidecar refreshes a Google access token from the metadata server into a shared in-memory volume every five minutes, and the service reads it on each connection. |
+| `k8s/overlays/local` (kind) | Namespace with the restricted Pod Security Standard, in-cluster PostgreSQL (pgvector), Redis and single-node Kafka, a topics Job, a seed Job, a generated `rag-secrets` with local-only values, one replica of each. `kind load docker-image streaming-rag-service:local`, then `kubectl apply -k k8s/overlays/local`; `kubectl port-forward svc/rag-ui 3000:80` for the UI. |
+| `k8s/overlays/aws` | ECR images (API and UI), IRSA (`eks.amazonaws.com/role-arn` on the ServiceAccount), ALB Ingress (health check on `/readyz` for the API and `/healthz` for the UI, idle timeout 120s for long streams), External Secrets from AWS Secrets Manager into `rag-secrets` (RDS for PostgreSQL with `sslmode=require`, ElastiCache with `rediss://`, Amazon MSK). MSK is reached over TLS with SASL/SCRAM-SHA-512 on 9096 by default; a commented patch switches to TLS-only on 9094. IAM authentication on 9098 needs the AWS_MSK_IAM SASL mechanism, which is the next step and not implemented. |
+| `k8s/overlays/azure` | ACR images, Microsoft Entra Workload ID (`azure.workload.identity/client-id` on the ServiceAccount, `azure.workload.identity/use: "true"` on the pods), the application routing ingress (`webapprouting.kubernetes.azure.com`, proxy buffering off for SSE), External Secrets from Key Vault (Azure Database for PostgreSQL Flexible Server with `sslmode=require`, Azure Cache for Redis on `rediss://...:6380`, Event Hubs on `:9093` with `SASL_SSL` and `PLAIN`, user `$ConnectionString`). |
+| `k8s/overlays/gcp` | Artifact Registry images, Workload Identity (`iam.gke.io/gcp-service-account`), GCE Ingress with a ManagedCertificate and a BackendConfig per backend (timeout 120s; `/readyz` for the API, `/healthz` for the UI), External Secrets from Secret Manager (Cloud SQL over private IP, with a commented Cloud SQL Auth Proxy sidecar patch; Memorystore with `REDIS_CA_CERT`). Google Managed Service for Apache Kafka on `bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092` with `SASL_SSL` and `OAUTHBEARER`: a small native sidecar refreshes a Google access token from the metadata server into a shared in-memory volume every five minutes, and the service reads it on each connection. |
 
 Placeholders are written as `REPLACE_WITH_...` or `<...>`. The cloud infrastructure these overlays expect (cluster, registry, database, cache, Kafka, identities and the runtime secret) is created by the Terraform in [`../../../infra/terraform/`](../../../infra/terraform/), which already lists this project and uses its name as the namespace.
 
@@ -375,9 +406,14 @@ make lint                                    # go vet and staticcheck, with and 
 export DATABASE_URL='postgresql://portfolio:portfolio@localhost:5432/ragsearch?sslmode=disable'
 export REDIS_URL=redis://localhost:6379/8 KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 go test -race -tags integration -count=1 ./...
+
+# the web UI (Node 22)
+cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
 Counted here with `go test -json`: **133 offline tests plus 15 subtests**, all passing (about 30 seconds with `-race` on the machine above). The `integration` build tag adds **19 tests plus 10 subtests**, for 152 tests and 25 subtests in all, all passing against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Kafka 3.9.0 on localhost (about 20 seconds).
+
+The web UI has **39 Vitest tests in 9 files**, all passing (about 5 seconds), run in jsdom with the API mocked at the network layer by MSW using payloads recorded from this service: the SSE parser, the API client (key header, error bodies, `Retry-After`, unreachable API), the chat reducer, and every screen through the real router (streamed answers and their badges, citation selection, refusals and cache hits, held-back sentences, errors before and after the stream started, document upload with id and title derived from the file, the queued outcome, delete, search options, settings).
 
 What they cover:
 
@@ -393,6 +429,7 @@ Everything below was measured by running the code here; the commands are above.
 | Measurement | Result |
 |---|---|
 | Tests | 133 offline tests + 15 subtests; 19 integration tests + 10 subtests; 0 failures |
+| Web UI | 39 Vitest tests, 0 failures; production build 390 kB of JavaScript (121 kB gzipped) and 23 kB of CSS |
 | Retrieval, hybrid, in memory | R@1 0.895, R@5 0.977, R@10 1.000, MRR@10 0.942, nDCG@10 0.956 |
 | Retrieval, hybrid, PostgreSQL + pgvector | R@1 0.802, R@5 0.977, R@10 1.000, MRR@10 0.891, nDCG@10 0.919 |
 | Answers (both stores) | 40 of 43 answerable answered, 8 of 8 unanswerable refused, citation validity 1.000 |
@@ -433,12 +470,14 @@ internal/events/       event types and schemas, Kafka client, indexing worker wi
 internal/migrate/      embedded SQL migration runner
 internal/eval/         retrieval and answer metrics
 internal/integration/  end-to-end integration tests
+frontend/              Knowledge Chat web UI: React + TypeScript (src/api typed client and SSE parser,
+                       src/pages screens, src/test MSW fixtures), nginx template, Dockerfile
 migrations/  schemas/  data/corpus/  data/eval/  examples/  k8s/
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and number in this README was produced by running the code in this repository locally on the synthetic sample data: the offline and integration tests, the benchmarks, the evaluation in memory and on PostgreSQL, and the HTTP walkthrough, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image build, docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
+This project was developed with Claude Code as an AI coding assistant. Every command and number in this README was produced by running the code in this repository locally on the synthetic sample data: the offline and integration tests, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (API and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
 
 ## License
 

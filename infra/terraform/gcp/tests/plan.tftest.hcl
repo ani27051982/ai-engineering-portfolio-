@@ -39,12 +39,12 @@ run "dev_defaults" {
   }
 
   assert {
-    condition     = length(google_sql_database.project) == 11 && length(google_artifact_registry_repository.project) == 11
+    condition     = length(google_sql_database.project) == 15 && length(google_artifact_registry_repository.project) == 15
     error_message = "Expected one database and one repository per default project."
   }
 
   assert {
-    condition     = length(google_service_account_iam_member.workload_identity) == 12
+    condition     = length(google_service_account_iam_member.workload_identity) == 16
     error_message = "Expected a Workload Identity binding per project plus the bootstrap Job."
   }
 
@@ -83,7 +83,7 @@ run "prod_with_vertex" {
   }
 
   assert {
-    condition     = length(google_project_iam_member.vertex_ai_user) == 11 && contains(local.apis, "aiplatform.googleapis.com")
+    condition     = length(google_project_iam_member.vertex_ai_user) == 15 && contains(local.apis, "aiplatform.googleapis.com")
     error_message = "Vertex AI enables the API and grants each project the user role."
   }
 

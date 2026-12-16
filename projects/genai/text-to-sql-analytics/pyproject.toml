@@ -1,0 +1,33 @@
+[project]
+name = "text-to-sql-analytics"
+version = "0.1.0"
+description = "Natural-language analytics over a synthetic retail warehouse: schema RAG, an LLM or deterministic stand-in SQL generator, a sqlglot SQL guard with tenant row filters, self-correction, and execution-accuracy evaluation."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q -p no:cacheprovider"
+markers = [
+  "kafka: needs a Kafka broker at KAFKA_BOOTSTRAP_SERVERS (skipped when it is not set)",
+  "postgres: needs PostgreSQL with pgvector at DATABASE_URL (skipped when it is not set)",
+  "redis: needs Redis at REDIS_URL (skipped when it is not set)",
+]
+filterwarnings = [
+  "ignore::DeprecationWarning",
+  "ignore:Using `httpx` with `starlette.testclient`",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["var", "frontend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "SIM105", "SIM108", "SIM905", "B008"]  # B008: FastAPI Depends()
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]

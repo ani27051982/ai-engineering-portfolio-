@@ -253,6 +253,7 @@ def test_api_on_postgres_uploads_and_answers_from_the_pg_mode(tmp_path, pg_schem
         assert created.status_code == 201 and created.json()["chunks"] == 9
         health = client.get("/health").json()
         assert health["store"] == "postgres" and health["ask_mode"] == "pg"
+        assert {"pg", "pg-fts", "pg-vector", "hybrid"} <= set(health["modes"])
         body = client.post("/ask", json={"question": QUESTIONS[1]}).json()
         assert body["mode"] == "pg" and not body["refused"]
         assert body["citations"][0]["page"] == 2 and "fts" in body["sources"][0]

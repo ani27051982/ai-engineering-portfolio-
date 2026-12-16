@@ -1,0 +1,80 @@
+import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
+import { AdminPage, flattenPipeline } from './admin';
+
+describe('flattenPipeline', () => {
+  it('flattens nested counters by section and skips the profile list', () => {
+    expect(
+      flattenPipeline({
+        profiles: ['kafka'],
+        kafka: { publisher: { sent: 3, failed: 0 }, topics: ['a', 'b'] },
+        store: 'memory',
+      }),
+    ).toEqual([
+      { section: 'kafka', name: 'publisher.sent', value: '3' },
+      { section: 'kafka', name: 'publisher.failed', value: '0' },
+      { section: 'kafka', name: 'topics', value: 'a, b' },
+      { section: 'store', name: 'store', value: 'memory' },
+    ]);
+  });
+});
+
+describe('AdminPage', () => {
+  it('asks for the admin key and calls nothing without it', async () => {
+    const { http, el } = await render(AdminPage, { apiKey: 'k' });
+    http.expectNone(() => true);
+    expect(text(el)).toContain('admin key');
+  });
+
+  it('shows the pipeline and audit trail, filtered by tenant', async () => {
+    const { http, el, settle } = await render(AdminPage, { adminKey: 'admin-key' });
+    const pipeline = http.expectOne('/api/v1/admin/pipeline');
+    expect(pipeline.request.headers.get('X-Admin-Key')).toBe('admin-key');
+    pipeline.flush({ profiles: ['postgres'], ledger: { written: 4 } });
+    http
+      .expectOne((r) => r.url === '/api/v1/admin/audit')
+      .flush([
+        {
+          requestId: 'req-1',
+          timestamp: '2026-12-16T10:00:00Z',
+          method: 'POST',
+          path: '/v1/chat',
+          tenantId: 'alpha',
+          model: 'fast',
+          provider: 'echo',
+          latencyMs: 4,
+          cacheHit: false,
+          status: 200,
+          tokenEstimate: 12,
+        },
+      ]);
+    await settle();
+
+    expect(text(byTestId(el, 'pipeline-table'))).toContain('written');
+    expect(text(el)).toContain('postgres');
+    expect(text(byTestId(el, 'audit-table'))).toContain('/v1/chat');
+
+    const filter = byTestId<HTMLInputElement>(el, 'audit-tenant');
+    typeInto(filter, ' beta ');
+    filter.dispatchEvent(new Event('change'));
+    await settle();
+    const filtered = http.expectOne((r) => r.url === '/api/v1/admin/audit');
+    expect(filtered.request.params.get('tenantId')).toBe('beta');
+    expect(filtered.request.params.get('limit')).toBe('50');
+  });
+
+  it('issues an API key and shows it once', async () => {
+    const { http, el, settle } = await render(AdminPage, { adminKey: 'admin-key' });
+    http.expectOne('/api/v1/admin/pipeline').flush({});
+    http.expectOne((r) => r.url === '/api/v1/admin/audit').flush([]);
+    await settle();
+
+    typeInto(byTestId<HTMLInputElement>(el, 'issue-tenant'), 'beta');
+    byTestId<HTMLButtonElement>(el, 'issue').click();
+    await settle();
+    const req = http.expectOne('/api/v1/admin/tenants/beta/api-keys');
+    expect(req.request.body).toEqual({ label: 'console' });
+    req.flush({ tenantId: 'beta', keyId: 'key-9', apiKey: 'gw_synthetic_example' });
+    await settle();
+    expect(text(byTestId(el, 'issued-key'))).toBe('gw_synthetic_example');
+  });
+});

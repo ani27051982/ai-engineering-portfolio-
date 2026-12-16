@@ -36,4 +36,8 @@ public class RagService {
     public List<ScoredChunk> retrieve(String tenantId, String query) {
         return store.search(tenantId, embedder.embed(query), config.topK(), config.minScore());
     }
+
+    public List<DocumentSummary> documents(String tenantId) {
+        return store.documents(tenantId);
+    }
 }

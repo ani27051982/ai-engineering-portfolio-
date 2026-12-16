@@ -1,0 +1,55 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector allow-listed), Azure
+# Cache for Redis (TLS on 6380) and Event Hubs through its Kafka endpoint (9093).
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
+#
+# Read-only role: generated SQL runs under SET LOCAL ROLE texttosql_reader. The managed
+# server's application login usually may not create roles, so an admin runs once:
+#   CREATE ROLE texttosql_reader NOLOGIN; GRANT texttosql_reader TO <application login>;
+# before the sql-warehouse-load Job (base) loads the warehouse and grants SELECT on it.
+namespace: text-to-sql-analytics
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: text-to-sql-analytics
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/text-to-sql-analytics
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: text-to-sql-analytics-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/text-to-sql-analytics-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: sql-config
+    behavior: merge
+    literals:
+      # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
+      # connection string (from the secret). Each topic is an event hub that Terraform
+      # creates (kafka_topics), so the workers do not create topics here.
+      - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - KAFKA_CREATE_TOPICS=false
+patches:
+  - target:
+      kind: ServiceAccount
+      name: text-to-sql-analytics
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: REPLACE_WITH_WORKLOAD_CLIENT_ID
+          azure.workload.identity/tenant-id: REPLACE_WITH_TENANT_ID
+  # Workload identity webhook: inject the federated token into the application pods.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=text-to-sql-analytics,app.kubernetes.io/component!=ui
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

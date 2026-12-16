@@ -1,0 +1,41 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything
+# goes to the web UI, whose nginx proxies /api/ to support-api.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: support
+  annotations:
+    networking.gke.io/managed-certificates: support
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: support-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: support
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+# The UI's health check (nginx answers /healthz itself) and a backend timeout long enough for
+# streamed replies.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: support-ui
+spec:
+  timeoutSec: 300
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

@@ -6,8 +6,9 @@ Two writers use the same idempotent statements:
 A trial is keyed by its trial id ('<run_id>:<case_id>:<trial>') and inserted with ON CONFLICT DO NOTHING,
 so a redelivered message, a second sink or a direct write of the same run never counts a trial twice.
 
-Reads serve `evalh trend` (run history and the per-case trend view) and `evalh compare --baseline-from-db`
-(the latest passing run of a suite on a branch, in the same shape as a baseline file).
+Reads serve `evalh trend` (run history and the per-case trend view), `evalh compare --baseline-from-db`
+(the latest passing run of a suite on a branch, in the same shape as a baseline file) and the read-only
+HTTP API behind the Eval Dashboard (`evalh serve`: run list, one run with its cases, a case's trials).
 """
 
 from __future__ import annotations
@@ -331,3 +332,76 @@ class ResultsStore:
             FROM runs r WHERE r.run_id = %s""", (run_id,))
         return rows[0] if rows else {}
 
+
+    # ---- reads for the HTTP API (evalh serve) ----
+    RUN_SELECT = """
+        SELECT r.run_id, r.suite, r.target, r.transport, r.agent_llm, r.judge, r.trials_per_case, r.seed, r.git_sha,
+               r.branch, r.completed_at, r.trials_total, r.trials_passed, r.pass_rate::float8 AS pass_rate,
+               r.mean_judge_score::float8 AS mean_judge_score, r.judge_errors, r.trial_errors, r.summary,
+               g.run_id IS NOT NULL AS gate_evaluated, g.passed AS gate_passed, g.baseline_ref, g.failures AS gate_failures,
+               g.metrics AS gate_metrics
+        FROM runs r LEFT JOIN gate_verdicts g ON g.run_id = r.run_id
+        WHERE r.status = 'completed'"""
+
+    def list_runs(self, suite: str | None = None, target: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        """Completed runs, newest first, optionally of one suite and one target."""
+        rows = self._query(self.RUN_SELECT + """
+              AND (%(suite)s::text IS NULL OR r.suite = %(suite)s)
+              AND (%(target)s::text IS NULL OR r.target = %(target)s)
+            ORDER BY r.completed_at DESC, r.run_id DESC
+            LIMIT %(limit)s""", {"suite": suite, "target": target, "limit": max(1, limit)})
+        return [_run_row(r) for r in rows]
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        """One completed run with its case results in suite order, or None."""
+        rows = self._query(self.RUN_SELECT + " AND r.run_id = %s", (run_id,))
+        if not rows:
+            return None
+        run = _run_row(rows[0])
+        run["cases"] = self._query("""
+            SELECT case_id AS id, tags, critical, trials, passed, pass_rate::float8 AS pass_rate, status,
+                   mean_judge_score::float8 AS mean_judge_score, judge_errors, failures
+            FROM case_results WHERE run_id = %s ORDER BY position""", (run_id,))
+        return run
+
+    def case_trials(self, run_id: str, case_id: str) -> list[dict[str, Any]]:
+        """The trials of one case of a run with their checks, judge verdict and trace, in trial order."""
+        rows = self._query("""
+            SELECT t.trial, t.seed, t.passed, t.failures, t.checks, t.trace, t.worker_id, t.attempts,
+                   j.score, j.reason, j.error, j.attempts AS judge_attempts, j.cache, j.trial_id IS NOT NULL AS judged
+            FROM trials t LEFT JOIN judge_scores j ON j.trial_id = t.trial_id
+            WHERE t.run_id = %s AND t.case_id = %s
+            ORDER BY t.trial""", (run_id, case_id))
+        return [{"trial": r["trial"], "seed": r["seed"], "passed": r["passed"], "failures": r["failures"],
+                 "checks": r["checks"], "trace": r["trace"], "worker_id": r["worker_id"], "attempts": r["attempts"],
+                 "judge": ({"score": r["score"], "reason": r["reason"], "error": r["error"],
+                            "attempts": r["judge_attempts"], "cache": r["cache"]} if r["judged"] else None)}
+                for r in rows]
+
+    def case_history(self, suite: str, target: str | None = None, last: int = 10) -> list[dict[str, Any]]:
+        """Each case's pass rate in the last N completed runs of a suite (optionally one target), oldest first."""
+        return [dict(r, completed_at=_iso(r["completed_at"])) for r in self._query("""
+            WITH recent AS (
+                SELECT run_id, target, completed_at FROM runs
+                WHERE status = 'completed' AND suite = %(suite)s
+                  AND (%(target)s::text IS NULL OR target = %(target)s)
+                ORDER BY completed_at DESC, run_id DESC LIMIT %(last)s)
+            SELECT c.case_id, c.critical, c.position, r.run_id, r.target, r.completed_at,
+                   c.pass_rate::float8 AS pass_rate, c.status
+            FROM recent r JOIN case_results c ON c.run_id = r.run_id
+            ORDER BY c.position, c.case_id, r.completed_at, r.run_id""",
+            {"suite": suite, "target": target, "last": max(1, last)})]
+
+
+def _run_row(r: dict[str, Any]) -> dict[str, Any]:
+    """A runs row (joined with its gate verdict) in the API's run shape."""
+    summary = dict(r["summary"] or {})
+    summary.update(trials=r["trials_total"], trials_passed=r["trials_passed"], pass_rate=r["pass_rate"],
+                   mean_judge_score=r["mean_judge_score"], judge_errors=r["judge_errors"],
+                   trial_errors=r["trial_errors"] or 0)
+    return {"run_id": r["run_id"], "suite": r["suite"], "target": r["target"], "transport": r["transport"],
+            "agent_llm": r["agent_llm"], "judge": r["judge"], "trials_per_case": r["trials_per_case"],
+            "seed": r["seed"], "git_sha": r["git_sha"], "branch": r["branch"],
+            "completed_at": _iso(r["completed_at"]), "summary": summary,
+            "gate": {"evaluated": r["gate_evaluated"], "passed": r["gate_passed"], "baseline_ref": r["baseline_ref"],
+                     "failures": r["gate_failures"] or [], "metrics": r["gate_metrics"] or []}}

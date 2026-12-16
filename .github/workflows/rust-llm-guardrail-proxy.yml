@@ -1,0 +1,161 @@
+name: rust / llm-guardrail-proxy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "projects/rust/llm-guardrail-proxy/**"
+      - ".github/workflows/rust-llm-guardrail-proxy.yml"
+  pull_request:
+    paths:
+      - "projects/rust/llm-guardrail-proxy/**"
+      - ".github/workflows/rust-llm-guardrail-proxy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: projects/rust/llm-guardrail-proxy
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # the Makefile defaults to a target dir outside the repo; CI keeps it in the workspace
+  CARGO_TARGET_DIR: target
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: projects/rust/llm-guardrail-proxy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (all targets, integration tests included)
+        run: cargo clippy --locked --all-targets --features integration -- -D warnings
+      - name: Offline tests (unit and HTTP API against the in-process stand-in)
+        run: cargo test --locked
+      - name: The Kubernetes policy file matches examples/policies.yaml
+        run: cmp examples/policies.yaml k8s/base/policies.yaml
+      - name: Build the release binary
+        run: cargo build --locked --release
+      - name: Validate the example policies
+        run: ./target/release/guard policies examples/policies.yaml
+      - name: Smoke run (bench --quick, eval gate, requests through the stand-in)
+        run: ./scripts/smoke.sh ./target/release/guard
+      - name: Evaluation gate (PII, injection, topics; precision, recall, F1)
+        run: ./target/release/guard eval --gate
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: portfolio
+          POSTGRES_PASSWORD: portfolio
+          POSTGRES_DB: guardproxy
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U portfolio -d guardproxy"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      kafka:
+        image: apache/kafka:3.9.0
+        ports: ["9092:9092"]
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+          KAFKA_NUM_PARTITIONS: "3"
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 10s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/guardproxy
+      TEST_REDIS_URL: redis://localhost:6379/13
+      TEST_KAFKA_BROKERS: localhost:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: projects/rust/llm-guardrail-proxy
+          key: integration
+      - name: Integration tests against Postgres, Redis and Kafka
+        run: cargo test --locked --features integration
+      - name: End to end (serve and consume, Kafka into Postgres, Redis limits)
+        env:
+          DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/guardproxy
+          REDIS_URL: redis://localhost:6379/13
+          KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+        run: |
+          cargo build --locked --release
+          ./scripts/services-smoke.sh ./target/release/guard
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/rust/llm-guardrail-proxy/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: projects/rust/llm-guardrail-proxy/frontend/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Lint (ESLint, typescript-eslint strict type-checked, react-hooks)
+        run: npm run lint
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
+        run: npm test
+      - name: Production build
+        run: npm run build
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the proxy image
+        run: docker build -t llm-guardrail-proxy:ci .
+      - name: Build the web UI image
+        run: docker build -t llm-guardrail-proxy-ui:ci frontend
+      - name: The image runs as a non-root user and passes the eval gate
+        run: |
+          test "$(docker run --rm --entrypoint id llm-guardrail-proxy:ci -u)" = "10001"
+          docker run --rm llm-guardrail-proxy:ci policies /etc/guard/policies.yaml
+          docker run --rm llm-guardrail-proxy:ci eval --gate
+      - name: Check the compose file
+        run: docker compose config --quiet
+      - name: Render the Kubernetes manifests
+        run: |
+          for dir in k8s/base k8s/overlays/local k8s/overlays/aws k8s/overlays/azure k8s/overlays/gcp; do
+            echo "rendering $dir"
+            kubectl kustomize "$dir" > /dev/null
+          done

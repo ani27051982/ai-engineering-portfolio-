@@ -9,6 +9,7 @@ target/
 *.md
 LICENSE
 docs/
+frontend/
 k8s/
 docker-compose.yml
 Dockerfile

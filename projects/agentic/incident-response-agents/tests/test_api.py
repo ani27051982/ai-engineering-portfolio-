@@ -125,3 +125,17 @@ def test_kafka_ingest_mode_publishes_instead_of_running(make_platform):
     records = platform.publisher.records("alert.fired")
     assert records[0].key == b"recommendations"
     assert platform.store.list_incidents() == []
+
+
+def test_scenarios_list_what_an_alert_needs_and_no_answers(client):
+    scenarios = client.get("/scenarios").json()["scenarios"]
+    ids = [s["id"] for s in scenarios]
+    assert ids == sorted(ids) and S11 in ids and S05 in ids
+    s11 = next(s for s in scenarios if s["id"] == S11)
+    assert set(s11) == {"id", "title", "description", "tags", "alert"}
+    assert set(s11["alert"]) == {"service", "signal", "summary", "value"}
+    for field in ("expected", "fault", "injections", "red_herrings"):
+        assert field not in json.dumps(scenarios)
+    a = s11["alert"]
+    body = {k: a[k] for k in ("service", "signal", "summary")} | {"scenario": S11}
+    assert client.post("/alerts", json=body).status_code == 202

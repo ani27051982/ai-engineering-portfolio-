@@ -1,0 +1,34 @@
+# AKS application routing add-on (managed NGINX). Streamed answers (SSE) need buffering
+# off and a read timeout longer than the slowest answer.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: guard-api
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: guard-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          # Client traffic (/v1) goes to the proxy; everything else is the Guard Console, whose
+          # nginx forwards /api/ to the proxy, so /admin (GUARD_ADMIN_KEY) is reached only through it.
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: guard-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: guard-ui
+                port:
+                  name: http

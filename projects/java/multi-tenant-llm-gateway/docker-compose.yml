@@ -1,8 +1,8 @@
 # The full stack: Postgres with pgvector (tenants, API key hashes, ledger, audit, RAG chunks), Redis (shared rate
-# limits, token budgets, response cache), Kafka in KRaft mode, a one-shot topic setup, the API and the billing
-# worker.
+# limits, token budgets, response cache), Kafka in KRaft mode, a one-shot topic setup, the API, the billing
+# worker and the Gateway Console web UI.
 #
-#   docker compose up --build
+#   docker compose up --build      # then open http://localhost:4200
 #
 # Same image, two roles. The API serves /v1/* and publishes one usage event per request to gateway.usage. The
 # billing worker runs the consumer group gateway-billing and writes the ledger and daily totals.
@@ -126,6 +126,19 @@ services:
       kafka-init:
         condition: service_completed_successfully
     stop_grace_period: 30s
+
+  # Gateway Console (Angular, served by unprivileged nginx). nginx proxies /api/* to the gateway service, so the
+  # browser talks to one origin and the gateway needs no CORS.
+  console:
+    build: ./frontend
+    image: multi-tenant-llm-gateway-console:local
+    ports:
+      - "4200:8080"
+    environment:
+      API_UPSTREAM: http://gateway:8080
+    depends_on:
+      gateway:
+        condition: service_started
 
 volumes:
   postgres-data:

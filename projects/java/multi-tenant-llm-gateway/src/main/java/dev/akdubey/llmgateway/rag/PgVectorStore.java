@@ -1,6 +1,7 @@
 package dev.akdubey.llmgateway.rag;
 
 import com.pgvector.PGvector;
+import java.time.OffsetDateTime;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -87,6 +88,20 @@ public class PgVectorStore implements VectorStore {
                     .query(Integer.class).single();
         });
         return n == null ? 0 : n;
+    }
+
+    @Override
+    public List<DocumentSummary> documents(String tenantId) {
+        return tx.execute(status -> {
+            bindTenant(tenantId);
+            return jdbc.sql("""
+                            SELECT document_id, chunk_count, updated_at FROM documents
+                            WHERE tenant_id = ? ORDER BY updated_at DESC, document_id LIMIT 1000""")
+                    .param(tenantId)
+                    .query((rs, row) -> new DocumentSummary(rs.getString("document_id"), rs.getInt("chunk_count"),
+                            rs.getObject("updated_at", OffsetDateTime.class).toInstant()))
+                    .list();
+        });
     }
 
     /** Transaction-local setting read by the row-level security policies. */

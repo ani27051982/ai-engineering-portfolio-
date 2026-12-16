@@ -148,4 +148,8 @@ export class DbAuthenticator implements Authenticator {
   count(): Promise<number> {
     return this.store.count();
   }
+
+  list(): Promise<ClientConfig[]> {
+    return this.store.list();
+  }
 }

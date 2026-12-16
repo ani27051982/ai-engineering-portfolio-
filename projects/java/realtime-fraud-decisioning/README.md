@@ -4,6 +4,8 @@ A personal reference implementation of a real-time card fraud decisioning servic
 
 Two ways to run it. With no configuration everything lives in process memory (event log, review queue, feature store), which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, Postgres is the system of record for decisions, the review queue and a transactional outbox; Redis holds feature state and an idempotency fast path; an outbox relay publishes every decision to Kafka, where a separate worker process runs two consumer groups (a case projection for reviewers and a consumer of analyst verdicts) with retries and dead letter topics. No real customer data is used; every number below was measured on synthetic data or on a local run of this repository, and the README says which.
 
+**Fraud Operations** (`frontend/`, Angular 22 with Angular Material) is a web UI on the same API for analysts and operators: the live decision stream with latency percentiles, a form to score synthetic transactions with the decision explained, the review queue with approve and decline, and the model and rules in force. See [Web UI](#web-ui).
+
 ## Architecture
 
 ![Architecture: request path, Postgres and Redis, outbox relay and Kafka consumers, deployment](docs/architecture.png)
@@ -29,6 +31,7 @@ flowchart LR
     end
 
     CLIENT["Client"] -->|"POST /v1/transactions/score"| API
+    UI["Fraud Operations UI<br/>Angular + nginx"] -->|"HTTPS /api<br/>score, events, stats,<br/>reviews, model"| API
     IDEM -->|"yes: stored decision,<br/>Idempotent-Replay: true"| CLIENT
     TX --> CLIENT
 
@@ -165,6 +168,12 @@ KAFKA_BOOTSTRAP_SERVERS=localhost:9092 FRAUD_KAFKA_RELAY_ENABLED=false PORT=8081
 ```
 
 Or with make: `make install train test run`, `make run-platform` and `make run-worker`, then `make demo` in another terminal to replay every example below.
+
+To use the web UI against the service on port 8080 (Node 22):
+
+```bash
+cd frontend && npm ci && npm start     # ng serve on http://localhost:4200, /api proxied to localhost:8080
+```
 
 ### Examples
 
@@ -334,7 +343,7 @@ fraud.decisions.DLT  partition 0, offset 1, key acct-y
 
 Committed offsets afterwards: `fraud-review-notifier` at the end of all three `fraud.decisions` partitions (including the two dead-lettered records) and `fraud-review-resolutions` at the end of its partition, lag 0 for both.
 
-Other endpoints: `GET /v1/admin/events?limit=20` shows the latest events (the outbox with Postgres), `GET /v1/cases?status=OPEN` filters the projection. Invalid requests return an RFC 9457 problem body listing each field error.
+Other endpoints: `GET /v1/admin/events?limit=20` shows the latest events (the outbox with Postgres), `GET /v1/cases?status=OPEN` filters the projection, and `GET /v1/model` returns the loaded model (version, type, intercept, each feature with its reason code, coefficient, mean and standard deviation), the thresholds in force and the one exported with the model, the hard and fallback rule settings, the active stores and whether fault injection is on. Invalid requests return an RFC 9457 problem body listing each field error.
 
 ## Model metrics (synthetic data)
 
@@ -364,9 +373,43 @@ Method: 5,000 requests, 16 concurrent client threads, on one 4 vCPU Linux contai
 
 Caveat: this is a smoke check, not a benchmark. The Python client shares the cores with everything else and is probably the bottleneck, so throughput is a floor for this machine rather than a capacity figure. The platform column pays for one Postgres transaction (decision, outbox row, review case for REVIEW) and several Redis round trips (idempotency key, feature snapshot and update) per decision. The 6 fallbacks in the in-memory run are model calls that missed the 50 ms budget; the machine was shared with other workloads during the run, and an earlier in-memory run of this check on the same container recorded none, so the count varies from run to run. The random traffic produces many device and country changes, so its decision mix is not meaningful.
 
+## Web UI
+
+`frontend/` holds **Fraud Operations**, a separate deployable that talks to the service over its HTTP API only.
+
+Stack: Angular 22 (standalone components, signals and `httpResource`, the built-in control flow, zoneless change detection, OnPush everywhere), Angular Material 22, strict TypeScript, ESLint with angular-eslint (template accessibility rules on), Prettier. Unit tests use the Vitest runner of `@angular/build:unit-test` with jsdom, so they need no browser, and mock the API with `HttpTestingController`.
+
+| Screen | What it shows | API |
+|---|---|---|
+| Live decisions | Polls every 2 seconds (pause and resume): decisions and their share by outcome, pending reviews, fallbacks, idempotent replays, latency p50, p95, p99 and max; the newest 100 events, newest first and new rows highlighted, each with amount, merchant, country, decision, score on a bar showing the live review and decline bands, reason codes, `rule hit` and `fallback` markers, and analyst resolutions; filter by decision or fallback only | `GET /v1/stats`, `GET /v1/admin/events?limit=100` |
+| Score a transaction | A form for a synthetic transaction with five scenarios (everyday purchase, night electronics on a new device, gift cards abroad, blocked country, over the amount limit) and client-side checks matching the API's validation. The result: decision, score against the thresholds, hard and fallback rule hits, the model's reasons in order with plain labels, fallback, the latency the service measured, idempotent replay (from the `Idempotent-Replay` header, with a "Send again (same id)" button), and what the feature store now holds for the account | `POST /v1/transactions/score`, `GET /v1/admin/features/{accountId}`, `GET /v1/model` |
+| Review queue | Pending cases, oldest first, with amount, score and reasons; a case panel to approve or decline with a note (up to 500 characters); a 409 (resolved meanwhile) or 404 is explained and the list reloaded; the resolved tab shows outcome, note and time | `GET /v1/reviews?status=`, `POST /v1/reviews/{id}/resolve` |
+| Model and rules | Model version, type, intercept, timeout and active stores; the approve, review and decline bands; hard rules (blocked countries, amount limit) and fallback rules; every feature with its reason code and coefficient, by weight; with the `demo` profile, model fault injection (off, error, slow) | `GET /v1/model`, `GET` and `PUT /v1/admin/fault-injection` |
+
+Every page has loading, empty and error states. When the service cannot be reached the page says so ("The fraud decisioning API is not reachable (HTTP 502). Check that the service is running.") with a Retry button, and the live page keeps polling until it is back; problem details from the service are shown with their field errors. Everything shown comes from the API; the UI has no sample data, and the toolbar says that the transactions are synthetic. The service has no authentication, so neither does the UI; put both behind your own access control before exposing them.
+
+Per-event latency is not part of the decision event stream, so the live page shows latency as the service's percentiles; the scoring page shows the exact latency of each request.
+
+How it reaches the API: the browser calls `/api/...` on the UI's own origin. `ng serve` forwards it to `http://localhost:8080` (`frontend/proxy.conf.json`), and in the container nginx forwards it to `API_UPSTREAM` (default `http://api:8080`, the compose service), with the `/api` prefix removed. The service therefore needs no CORS configuration.
+
+```bash
+cd frontend
+npm ci
+npm start                 # dev server on :4200 with the /api proxy; the service must run on :8080
+npm run lint              # ESLint (angular-eslint, typescript-eslint)
+npm run format:check      # Prettier
+npm run typecheck         # tsc on the app and the specs
+npm test                  # Vitest + jsdom, no browser
+npm run build             # production build in dist/fraud-operations/browser
+```
+
+The container image (`frontend/Dockerfile`) builds with `node:22-alpine` and serves the result with `nginxinc/nginx-unprivileged:1.27-alpine` on port 8080 as a non-root user. The nginx config (`frontend/nginx/default.conf.template`, rendered by the image's envsubst step with `API_UPSTREAM` only) serves the single page app with a history fallback, sets a Content-Security-Policy (scripts from `'self'` only), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, gzips text responses, caches hashed assets for a year and `index.html` not at all, answers `/healthz` for the `HEALTHCHECK` and the probes, and proxies `/api/` to the service. No image was built here (no Docker daemon), but the same nginx config, rendered the same way, was run locally with nginx 1.24 in front of the jar (demo profile): deep links returned `index.html`, and scoring (including a 400 with field errors and an idempotent replay), the review queue (resolve, then 409 on a second resolve), fault injection with a fallback decision, the event stream, stats, account features and the model endpoint all worked through `/api/`.
+
+There are no screenshots: this environment has no browser to take one with.
+
 ## Run on Docker and Kubernetes
 
-None of this was run here: the environment has no Docker daemon and no Kubernetes cluster. The files were written for the commands below; the YAML was parsed with PyYAML, the kustomize layout (resources, patch targets, image names, ConfigMap references, probes, `runAsNonRoot`, `readOnlyRootFilesystem`) was checked with a small Python script, and the image's health check command was run by hand against a locally started jar.
+None of this was run here: the environment has no Docker daemon and no Kubernetes cluster. The files were written for the commands below; `docker compose config --quiet` passes and both kustomizations render with `kubectl kustomize`; the YAML was parsed with PyYAML, the kustomize layout (resources, patch targets, image names, ConfigMap references, probes, `runAsNonRoot`, `readOnlyRootFilesystem`) was checked with a small Python script, and the image's health check command was run by hand against a locally started jar.
 
 **Image.** `Dockerfile` (build context: this directory) has a Maven stage (`maven:3.9.11-eclipse-temurin-21`) that resolves dependencies in their own layer and packages the jar with the model and schemas, and a runtime stage (`eclipse-temurin:21.0.8_9-jre-noble`) that runs as uid 10001 with a `HEALTHCHECK` on `/actuator/health/liveness` (bash `/dev/tcp`, because the JRE image has no curl).
 
@@ -374,24 +417,26 @@ None of this was run here: the environment has no Docker daemon and no Kubernete
 docker build -t realtime-fraud-decisioning:local .
 ```
 
-**docker compose.** `docker-compose.yml` starts `postgres` (`pgvector/pgvector:pg16`), `redis` (`redis:7-alpine`, append-only file), `kafka` (`apache/kafka:3.9.0`, KRaft, auto topic creation off), `kafka-init` (creates the four topics), `api` (port 8080, outbox relay on, consumers off) and `worker` (consumers on, relay off), with health checks, `depends_on` conditions and named volumes for the three stores.
+**docker compose.** `docker-compose.yml` starts `postgres` (`pgvector/pgvector:pg16`), `redis` (`redis:7-alpine`, append-only file), `kafka` (`apache/kafka:3.9.0`, KRaft, auto topic creation off), `kafka-init` (creates the four topics), `api` (port 8080, outbox relay on, consumers off), `worker` (consumers on, relay off) and `ui` (the web UI on port 4200, built from `frontend/`, proxying `/api/` to `http://api:8080`), with health checks, `depends_on` conditions and named volumes for the three stores.
 
 ```bash
-docker compose up --build
+docker compose up --build             # web UI on http://localhost:4200
 BASE_URL=http://localhost:8080 bash scripts/demo.sh
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --all-groups
 docker compose down -v
 ```
 
-**Kubernetes (kind).** `k8s/base` holds the application only: Deployments `fraud-api` and `fraud-worker` (startup, readiness and liveness probes on the actuator endpoints, requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, all capabilities dropped), a Service for the API, a ConfigMap, an HPA on CPU for the API (2 to 8 replicas at 70%), and a PodDisruptionBudget per Deployment. Both Deployments read `DATABASE_URL` from the Secret `fraud-decisioning-secrets`, which base names but never defines. `k8s/overlays/local` sets the image to `realtime-fraud-decisioning:local` with `imagePullPolicy: IfNotPresent`, generates that Secret with local-only values, sets one replica of each Deployment and a replication factor of 1, and adds single replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka plus a Job that creates the topics.
+**Kubernetes (kind).** `k8s/base` holds the application only: Deployments `fraud-api` and `fraud-worker` (startup, readiness and liveness probes on the actuator endpoints, requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, all capabilities dropped), a Service for the API, a ConfigMap, an HPA on CPU for the API (2 to 8 replicas at 70%), and a PodDisruptionBudget per Deployment; and the web UI as Deployment and Service `fraud-ui` (nginx as uid 101, `readOnlyRootFilesystem` with `emptyDir` volumes for `/tmp` and the rendered `/etc/nginx/conf.d`, `/healthz` probes, requests and limits), which proxies `/api/` to the `fraud-api` Service, so `/` and `/api` share one origin without an Ingress. The API and worker Deployments read `DATABASE_URL` from the Secret `fraud-decisioning-secrets`, which base names but never defines. `k8s/overlays/local` sets the images to `realtime-fraud-decisioning:local` and `realtime-fraud-decisioning-ui:local` with `imagePullPolicy: IfNotPresent`, generates that Secret with local-only values, sets one replica of each Deployment and a replication factor of 1, and adds single replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka plus a Job that creates the topics.
 
 ```bash
 kind create cluster --name fraud
 docker build -t realtime-fraud-decisioning:local .
-kind load docker-image realtime-fraud-decisioning:local --name fraud
+docker build -t realtime-fraud-decisioning-ui:local frontend
+kind load docker-image realtime-fraud-decisioning:local realtime-fraud-decisioning-ui:local --name fraud
 kubectl apply -k k8s/overlays/local
 kubectl -n fraud-decisioning rollout status deploy/fraud-api
 kubectl -n fraud-decisioning port-forward svc/fraud-api 8080:80
+kubectl -n fraud-decisioning port-forward svc/fraud-ui 4200:8080      # web UI
 ```
 
 In production the StatefulSets would be replaced by managed Postgres, Redis and Kafka, the Secret would come from a secret manager, and the ConfigMap's hosts would point at those endpoints.
@@ -400,13 +445,14 @@ In production the StatefulSets would be replaced by managed Postgres, Redis and 
 
 ```bash
 python3 -m pytest -q training/tests                 # 6 tests
-cd service && mvn -B verify                         # 66 tests, no services needed
+cd service && mvn -B verify                         # 68 tests, no services needed
+cd frontend && npm test                             # 24 web UI tests, no browser needed
 # integration tests (tag "integration"); each class is skipped unless its variables are set
 cd service && DATABASE_URL=postgresql://user:pass@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
   KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration      # 19 tests
 ```
 
-Offline (66 Java, 6 Python):
+Offline (68 Java, 6 Python, 24 web UI):
 
 * Python: export format and array lengths, parity samples against the plain logistic formula, metrics file, rejection of malformed exports, seeded and imbalanced generator, validity of the committed model.
 * `RulesEngineTest` (13): blocked country, amount limit, threshold band edges, invalid thresholds, rules only fallback.
@@ -421,6 +467,8 @@ Offline (66 Java, 6 Python):
 * `ConsumerListenersTest` (5): cases opened and closed with an ack after each message, redelivery is a duplicate, poison and conflicting messages are not acknowledged.
 * `PlatformEnvironmentPostProcessorTest` (4): `DATABASE_URL` to JDBC properties, profiles switched on by the variables, the Redis database index reaching the connection factory.
 * `ApiExceptionHandlerTest` (1): an unreachable store is a 503 with `Retry-After`.
+* `ModelInfoApiTest` (2): `GET /v1/model` reports the loaded model, the configured thresholds next to the exported one, the rule settings, no stores and fault injection off; the reason code for each model feature.
+* Web UI (24, Vitest with jsdom, in 6 files): problem details and unreachable-service mapping, reason code labels and rule hit sorting, formatters, the transaction id and UTC time helpers; the live page (counters, newest-first stream with rule hits, fallback and resolutions, polling every 2 s, pause, decision filter, recovery after the service was unreachable); the scoring page (request body from a scenario, decision with rule hits, latency and account features, idempotent replay on resend, invalid input never sent, 400 field errors shown); the review queue (list, resolve with a note and reload, 409 explained, resolved tab); the model page (thresholds, rules, features by weight, configured versus exported threshold, fault injection switch, retry); the app shell. All 24 passed in a local run, as did lint, the format check, the typecheck and the production build.
 
 Integration (19), run here against local Postgres 16.16, Redis 7.0.15 and the local Kafka broker, each with its own schema (`it_<run>`), key prefix (`fraud:it-<run>:`), topics (`it-<run>.fraud.*`) and consumer groups, all removed afterwards:
 
@@ -433,7 +481,7 @@ Integration (19), run here against local Postgres 16.16, Redis 7.0.15 and the lo
 
 Last local result: `Tests run: 19, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS in 29.4 s. With only `KAFKA_BOOTSTRAP_SERVERS` set, the 2 `KafkaInMemoryOutboxIT` tests run and the other 17 are skipped; with only `DATABASE_URL` and `REDIS_URL`, the 14 Postgres and Redis tests run and 5 are skipped.
 
-CI: the repository workflow `java-realtime-fraud-decisioning.yml` runs the training script, the Python tests and `mvn -B verify` on Java 21. The integration tests need service containers and are not part of it yet.
+CI: the repository workflow `java-realtime-fraud-decisioning.yml` runs the training script and the Python tests, `mvn -B verify` on Java 21, the integration tests against service containers, a `frontend` job (`npm ci`, lint, format check, typecheck, unit tests, production build) and a `container` job that builds both images and renders the compose file and manifests.
 
 ## Configuration
 
@@ -476,7 +524,7 @@ Properties (as environment variables: upper case, dots to underscores, dashes re
 
 Profiles: `demo` (fault injection on), and `postgres`, `redis`, `kafka`, normally switched on by the variables above. The producer settings (`acks=all`, idempotence, `delivery.timeout.ms` 10 s, `max.block.ms` 2 s) and consumer settings (auto commit off, manual immediate ack, 3 listener threads) are in `application-kafka.yml`.
 
-What was run here: the offline build and the Python tests; the 19 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. What was not run here: Docker builds, docker compose, kind or any Kubernetes cluster, and a Postgres outage while the service is running.
+What was run here: the offline build and the Python tests; the 19 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. The web UI's checks and its nginx config in front of a local jar were run too (see Web UI). What was not run here: Docker builds, docker compose up, kind or any Kubernetes cluster, and a Postgres outage while the service is running.
 
 ## Structure
 
@@ -494,7 +542,7 @@ What was run here: the offline build and the Python tests; the 19 integration te
 │   ├── pom.xml                       Maven profile "integration" runs the tagged integration tests
 │   └── src/
 │       ├── main/java/dev/frauddecisioning/
-│       │   ├── api/                  controllers (scoring, reviews, cases, admin, messaging), problem responses
+│       │   ├── api/                  controllers (scoring, reviews, cases, admin, model, messaging), problem responses
 │       │   ├── config/               properties, wiring per profile, DATABASE_URL and REDIS_URL mapping
 │       │   ├── decision/             DecisionService pipeline and DTOs
 │       │   ├── events/               in-memory event log and replay
@@ -510,8 +558,14 @@ What was run here: the offline build and the Python tests; the 19 integration te
 │       ├── main/resources/           application*.yml, db/migration (Flyway)
 │       └── test/java/.../it/         integration tests
 ├── k8s/
-│   ├── base/                         API and worker Deployments, Service, ConfigMap, HPA, PDBs
-│   └── overlays/local/               kind: image, Secret, Postgres, Redis, Kafka, topic Job
+│   ├── base/                         API, worker and web UI Deployments, Services, ConfigMap, HPA, PDBs
+│   └── overlays/local/               kind: images, Secret, Postgres, Redis, Kafka, topic Job
+├── frontend/                         Fraud Operations web UI (Angular 22, Angular Material)
+│   ├── src/app/core/                 API client (httpResource), DTO types, error mapping, reason codes
+│   ├── src/app/features/             live, score, reviews, model pages (with specs)
+│   ├── src/app/shared/               decision pill, score bar, reason chips, page header, formatters
+│   ├── nginx/                        nginx config template and security headers
+│   └── Dockerfile                    node:22-alpine build, nginx-unprivileged runtime
 ├── scripts/                          demo.sh, load_check.py
 ├── docs/architecture.png
 ├── Dockerfile                        multi-stage, non-root, health check

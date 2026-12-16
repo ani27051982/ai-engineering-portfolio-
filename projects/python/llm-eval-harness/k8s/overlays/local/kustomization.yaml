@@ -2,8 +2,10 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # For a local kind cluster:
 #   docker build -t llm-eval-harness:local .
-#   kind load docker-image llm-eval-harness:local
+#   docker build -t llm-eval-harness-ui:local frontend
+#   kind load docker-image llm-eval-harness:local llm-eval-harness-ui:local
 #   kubectl apply -k k8s/overlays/local
+#   kubectl port-forward svc/evalh-ui 8501:80     # or through an ingress-nginx controller
 # Postgres, Redis and Kafka run here as single-replica StatefulSets; production would use managed services.
 resources:
   - ../../base
@@ -12,6 +14,8 @@ resources:
   - kafka.yaml
 images:
   - name: llm-eval-harness
+    newTag: local
+  - name: llm-eval-harness-ui
     newTag: local
 secretGenerator:
   # Local-only values. Production provides evalh-secrets from its secret store.
@@ -53,6 +57,13 @@ patches:
       - op: add
         path: /spec/template/spec/initContainers/1/imagePullPolicy
         value: IfNotPresent
+  - target:
+      kind: Ingress
+      name: evalh
+    patch: |-
+      - op: add
+        path: /spec/ingressClassName
+        value: nginx
   # One worker is enough on a laptop; the HPA may still add up to 6.
   - target:
       kind: HorizontalPodAutoscaler

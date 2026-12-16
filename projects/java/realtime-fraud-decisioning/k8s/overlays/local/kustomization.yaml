@@ -5,8 +5,10 @@ kind: Kustomization
 # and a secret manager instead.
 #
 #   docker build -t realtime-fraud-decisioning:local .
-#   kind load docker-image realtime-fraud-decisioning:local
+#   docker build -t realtime-fraud-decisioning-ui:local frontend
+#   kind load docker-image realtime-fraud-decisioning:local realtime-fraud-decisioning-ui:local
 #   kubectl apply -k k8s/overlays/local
+#   kubectl -n fraud-decisioning port-forward svc/fraud-ui 4200:8080   # http://localhost:4200
 namespace: fraud-decisioning
 resources:
   - namespace.yaml
@@ -18,6 +20,9 @@ resources:
 images:
   - name: realtime-fraud-decisioning
     newName: realtime-fraud-decisioning
+    newTag: local
+  - name: realtime-fraud-decisioning-ui
+    newName: realtime-fraud-decisioning-ui
     newTag: local
 # Local-only values; never real credentials.
 secretGenerator:

@@ -1,0 +1,62 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector),
+# Redis and Kafka. The cloud overlays use managed services and a secret manager instead.
+#
+#   docker build -t customer-support-agents:local .
+#   docker build -t customer-support-agents-ui:local frontend
+#   kind load docker-image customer-support-agents:local customer-support-agents-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n customer-support-agents port-forward svc/support-ui 8080:80   # http://localhost:8080
+namespace: customer-support-agents
+resources:
+  - namespace.yaml
+  - ../../base
+  - infra.yaml
+images:
+  - name: customer-support-agents
+    newName: customer-support-agents
+    newTag: local
+  - name: customer-support-agents-ui
+    newName: customer-support-agents-ui
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: support-secrets
+    literals:
+      - DATABASE_URL=postgres://support:support-local@postgres:5432/supportagents
+      - REDIS_URL=redis://redis:6379/0
+      - CONSOLE_API_KEYS=local-console-key
+      - POSTGRES_PASSWORD=support-local
+replicas:
+  - name: support-api
+    count: 1
+  - name: support-worker
+    count: 1
+  - name: support-ui
+    count: 1
+patches:
+  # Images loaded with `kind load` are never pulled.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=customer-support-agents
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: Job
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: support-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

@@ -1,0 +1,71 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS) and
+# Managed Service for Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder
+# with the values from
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository, after
+# adding the project to the Terraform `projects` variable.
+#
+# Cloud SQL: DATABASE_URL points at the private IP with sslmode=require; to use the Cloud
+# SQL Auth Proxy instead, enable the cloud-sql-proxy.yaml patch and point DATABASE_URL at
+# 127.0.0.1:5432 with sslmode=disable. Memorystore: REDIS_URL is rediss://...:6378 and
+# REDIS_CA_CERT in the same secret holds the instance's server CA.
+namespace: llm-guardrail-proxy
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: llm-guardrail-proxy
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/llm-guardrail-proxy
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-guardrail-proxy-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/llm-guardrail-proxy-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: guard-config
+    behavior: merge
+    literals:
+      - KAFKA_REPLICATION_FACTOR=3
+      - KAFKA_CREATE_TOPICS=true
+patches:
+  - target:
+      kind: ServiceAccount
+      name: llm-guardrail-proxy
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+  # Managed Kafka with SASL/PLAIN: the user is the service account email and the password
+  # the base64 encoded service account key. Container env entries take precedence over
+  # the runtime secret. Both the proxy and the consumer talk to Kafka.
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      name: guard-(api|analytics)
+  - target:
+      kind: Service
+      name: guard-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "guard-api"}'
+  - target:
+      kind: Service
+      name: guard-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "guard-ui"}'
+  # - path: cloud-sql-proxy.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: guard-(api|analytics)

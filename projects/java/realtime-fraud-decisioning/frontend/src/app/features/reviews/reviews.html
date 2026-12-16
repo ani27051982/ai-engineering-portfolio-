@@ -1,0 +1,189 @@
+<app-page-header
+  heading="Review queue"
+  subtitle="Transactions scored into the review band wait here for an analyst. Resolving one records the outcome and your note, and adds a REVIEW_RESOLVED event to the decision stream."
+>
+  <mat-button-toggle-group
+    [value]="status()"
+    (change)="showStatus($event.value)"
+    aria-label="Case status"
+    hideSingleSelectionIndicator
+  >
+    <mat-button-toggle value="PENDING">Pending</mat-button-toggle>
+    <mat-button-toggle value="RESOLVED">Resolved</mat-button-toggle>
+  </mat-button-toggle-group>
+  <button mat-stroked-button type="button" (click)="cases.reload()" [disabled]="cases.isLoading()">
+    <app-icon name="refresh" [size]="18" /> Refresh
+  </button>
+</app-page-header>
+
+@if (resolved(); as r) {
+  <div class="notice" role="status" data-testid="resolved-notice">
+    <app-icon name="check" [size]="20" />
+    Case <code>{{ r.id }}</code> resolved as
+    <app-decision-pill [decision]="r.outcome ?? 'REVIEW'" />.
+  </div>
+}
+@if (cases.isLoading()) {
+  <mat-progress-bar mode="indeterminate" aria-label="Loading cases" />
+}
+@if (listProblem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the review queue"
+    [retryable]="true"
+    (retry)="cases.reload()"
+  />
+}
+
+<div class="layout" [class.with-detail]="selected()">
+  <section class="panel">
+    @if (rows().length) {
+      <div class="scroll">
+        <table class="data" data-testid="cases-table">
+          <thead>
+            <tr>
+              <th scope="col">Created</th>
+              <th scope="col">Transaction</th>
+              <th scope="col" class="num">Amount</th>
+              <th scope="col">Score</th>
+              <th scope="col">Reasons</th>
+              @if (status() === 'RESOLVED') {
+                <th scope="col">Outcome</th>
+                <th scope="col">Note</th>
+              } @else {
+                <th scope="col"><span class="visually-hidden">Action</span></th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (c of rows(); track c.id) {
+              <tr [class.active]="c.id === selectedId()">
+                <td class="nowrap">{{ fmt.formatTime(c.createdAt) }}</td>
+                <td>
+                  <code>{{ c.id }}</code>
+                  <div class="muted small">{{ c.accountId }}</div>
+                </td>
+                <td class="num nowrap">{{ fmt.formatMoney(c.amount, c.currency) }}</td>
+                <td>
+                  <app-score-bar
+                    [score]="c.score"
+                    [review]="model.value()?.thresholds?.review"
+                    [decline]="model.value()?.thresholds?.decline"
+                  />
+                </td>
+                <td><app-reason-list [reasons]="c.reasons" [compact]="true" /></td>
+                @if (status() === 'RESOLVED') {
+                  <td>
+                    @if (c.outcome) {
+                      <app-decision-pill [decision]="c.outcome" />
+                    }
+                    <div class="muted small">{{ fmt.formatTime(c.resolvedAt) }}</div>
+                  </td>
+                  <td class="note">{{ c.note ?? '' }}</td>
+                } @else {
+                  <td>
+                    <button
+                      mat-stroked-button
+                      type="button"
+                      (click)="open(c)"
+                      [attr.aria-label]="'Review ' + c.id"
+                    >
+                      Review
+                    </button>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else if (!cases.isLoading() && !listProblem()) {
+      <div class="empty">
+        @if (status() === 'PENDING') {
+          No transactions are waiting for review. Scores between the review and decline thresholds
+          land here: on the <a routerLink="/score">scoring page</a>, send Everyday purchase and then
+          Night electronics, new device for the same account.
+        } @else {
+          No resolved cases yet.
+        }
+      </div>
+    }
+  </section>
+
+  @if (selected(); as c) {
+    <section class="panel detail" aria-labelledby="case-heading" data-testid="case-detail">
+      <div class="detail-head">
+        <h2 id="case-heading">Case {{ c.id }}</h2>
+        <button mat-icon-button type="button" (click)="close()" aria-label="Close the case">
+          <app-icon name="close" [size]="18" />
+        </button>
+      </div>
+      <dl class="facts">
+        <dt>Account</dt>
+        <dd>
+          <code>{{ c.accountId }}</code>
+        </dd>
+        <dt>Amount</dt>
+        <dd>{{ fmt.formatMoney(c.amount, c.currency) }}</dd>
+        <dt>Score</dt>
+        <dd>
+          <app-score-bar
+            [score]="c.score"
+            [review]="model.value()?.thresholds?.review"
+            [decline]="model.value()?.thresholds?.decline"
+          />
+        </dd>
+        <dt>Created</dt>
+        <dd>{{ fmt.formatTime(c.createdAt) }}</dd>
+      </dl>
+      <h3>Reasons</h3>
+      <app-reason-list [reasons]="c.reasons" />
+
+      <mat-form-field appearance="outline" class="full-width note-field">
+        <mat-label>Analyst note</mat-label>
+        <textarea matInput rows="4" [formControl]="note" data-testid="note"></textarea>
+        <mat-hint align="end">{{ note.value.length }} / {{ maxNote }}</mat-hint>
+        @if (note.hasError('maxlength')) {
+          <mat-error>At most {{ maxNote }} characters</mat-error>
+        }
+      </mat-form-field>
+      <div class="actions">
+        <button
+          mat-flat-button
+          type="button"
+          class="approve"
+          (click)="resolve('APPROVE')"
+          [disabled]="resolving()"
+          data-testid="approve"
+        >
+          Approve
+        </button>
+        <button
+          mat-flat-button
+          type="button"
+          class="decline"
+          (click)="resolve('DECLINE')"
+          [disabled]="resolving()"
+          data-testid="decline"
+        >
+          Decline
+        </button>
+      </div>
+      @if (resolving()) {
+        <mat-progress-bar mode="indeterminate" aria-label="Resolving" />
+      }
+      @if (resolveProblem(); as p) {
+        <app-problem
+          [problem]="p"
+          [title]="
+            p.status === 409
+              ? 'Already resolved by someone else'
+              : p.status === 404
+                ? 'This case no longer exists'
+                : 'The case was not resolved'
+          "
+        />
+      }
+    </section>
+  }
+</div>

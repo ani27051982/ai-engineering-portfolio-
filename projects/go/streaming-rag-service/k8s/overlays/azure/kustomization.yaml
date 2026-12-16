@@ -22,6 +22,9 @@ images:
   - name: streaming-rag-service
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/streaming-rag-service
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: streaming-rag-service-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/streaming-rag-service-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: rag-config
     behavior: merge
@@ -42,7 +45,7 @@ patches:
   # The workload identity webhook injects the federated token into labelled pods only.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=streaming-rag-service
+      labelSelector: app.kubernetes.io/part-of=streaming-rag-service,app.kubernetes.io/component!=ui
     patch: |-
       - op: add
         path: /spec/template/metadata/labels/azure.workload.identity~1use

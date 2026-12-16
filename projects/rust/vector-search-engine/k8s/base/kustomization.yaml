@@ -1,7 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # The application only: the vector search API (which also runs the Kafka ingestion
-# consumer and the change-event listener). PostgreSQL (pgvector), Redis and Kafka are
+# consumer and the change-event listener) and the Vector Console web UI (vse-ui, nginx
+# serving the React build and proxying /api/ to vse-api). PostgreSQL (pgvector), Redis and Kafka are
 # external (managed services in the cloud overlays); overlays/local adds single replica
 # instances of them for kind.
 #
@@ -20,6 +21,7 @@ resources:
   - api-hpa.yaml
   - api-pdb.yaml
   - networkpolicy.yaml
+  - ui-deployment.yaml
 configMapGenerator:
   - name: vse-config
     literals:
@@ -52,4 +54,7 @@ configMapGenerator:
 images:
   - name: vector-search-engine
     newName: vector-search-engine
+    newTag: latest
+  - name: vector-search-engine-ui
+    newName: vector-search-engine-ui
     newTag: latest

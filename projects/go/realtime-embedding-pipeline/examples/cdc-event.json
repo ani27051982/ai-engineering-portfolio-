@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "event_id": "42fef924-1dde-4989-92c6-a23aa0a1cb73",
+  "op": "c",
+  "tenant_id": "demo",
+  "kind": "article",
+  "entity_id": "KB-0101",
+  "version": 1,
+  "before": null,
+  "after": {
+    "id": "KB-0101",
+    "title": "Why was my card charged twice?",
+    "body": "Symptoms: Two identical charges appear on the card statement for one Fieldnote renewal, usually on the same day.\n\nCause: When a payment is retried after a bank timeout, the first authorisation can stay pending for up to five business days. Only one of the two charges settles.\n\nResolution: Wait for the pending authorisation to drop off, which happens automatically. If both charges have settled after five business days, an owner can request a refund of the duplicate from Billing portal > Payments > Request refund.",
+    "product": "Billing portal",
+    "tags": [
+      "payments",
+      "refund",
+      "renewal"
+    ],
+    "created_at": "2026-11-02T08:00:02.553Z",
+    "updated_at": "2026-11-02T08:00:02.553Z"
+  },
+  "source": {
+    "system": "helpdesk",
+    "db": "helpdesk",
+    "table": "kb_articles",
+    "ts_ms": 1793606402553,
+    "lsn": 1000096
+  },
+  "ts_ms": 1793606402653
+}

@@ -1,0 +1,195 @@
+<app-page-header
+  heading="Model and rules"
+  subtitle="The configuration this API instance decides with, read from GET /v1/model. Hard rules run first and decline outright; otherwise the model's score is compared with the thresholds; when the model fails or times out the fallback rules decide."
+>
+  <button mat-stroked-button type="button" (click)="model.reload()">Refresh</button>
+</app-page-header>
+
+@if (model.isLoading()) {
+  <mat-progress-bar mode="indeterminate" aria-label="Loading the model" />
+}
+@if (problem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the model"
+    [retryable]="true"
+    (retry)="model.reload()"
+  />
+}
+
+@if (model.value(); as m) {
+  <div class="grid two">
+    <section class="panel" aria-labelledby="model-heading">
+      <h2 id="model-heading">Model</h2>
+      <dl class="facts" data-testid="model-facts">
+        <dt>Version</dt>
+        <dd>
+          <code>{{ m.modelVersion }}</code>
+        </dd>
+        <dt>Type</dt>
+        <dd>{{ m.modelType }} (schema v{{ m.schemaVersion }})</dd>
+        <dt>Intercept</dt>
+        <dd>{{ m.intercept.toFixed(4) }}</dd>
+        <dt>Timeout</dt>
+        <dd>{{ m.timeoutMs }} ms per score, then the fallback rules decide</dd>
+        <dt>Stores</dt>
+        <dd>
+          @for (s of m.stores; track s) {
+            <span class="pill">{{ s }}</span>
+          } @empty {
+            in process memory (no Postgres, Redis or Kafka)
+          }
+        </dd>
+      </dl>
+    </section>
+
+    <section class="panel" aria-labelledby="thresholds-heading">
+      <h2 id="thresholds-heading">Decision thresholds</h2>
+      <div
+        class="bands"
+        role="img"
+        [attr.aria-label]="
+          'Approve below ' +
+          m.thresholds.review.toFixed(3) +
+          ', review below ' +
+          m.thresholds.decline.toFixed(3) +
+          ', decline above'
+        "
+      >
+        <div class="band approve" [style.flex-basis.%]="m.thresholds.review * 100">APPROVE</div>
+        <div
+          class="band review"
+          [style.flex-basis.%]="(m.thresholds.decline - m.thresholds.review) * 100"
+        >
+          REVIEW
+        </div>
+        <div class="band decline" [style.flex-basis.%]="(1 - m.thresholds.decline) * 100">
+          DECLINE
+        </div>
+      </div>
+      <div class="scale muted"><span>0</span><span>1</span></div>
+      <dl class="facts" data-testid="thresholds">
+        <dt>Review from</dt>
+        <dd>
+          {{ m.thresholds.review.toFixed(3) }}
+          @if (m.thresholds.review === m.thresholds.exportedReview) {
+            <span class="muted">(exported with the model)</span>
+          } @else {
+            <span class="muted"
+              >(configured; the model exported {{ m.thresholds.exportedReview.toFixed(3) }})</span
+            >
+          }
+        </dd>
+        <dt>Decline from</dt>
+        <dd>{{ m.thresholds.decline.toFixed(3) }}</dd>
+      </dl>
+    </section>
+  </div>
+
+  <div class="grid two">
+    <section class="panel" aria-labelledby="rules-heading">
+      <h2 id="rules-heading">Hard rules</h2>
+      <p class="muted">Checked before the model; a hit declines the transaction.</p>
+      <ul class="rules" data-testid="hard-rules">
+        <li>
+          <code>BLOCKED_COUNTRY</code>: country is one of
+          @for (c of m.rules.blockedCountries; track c) {
+            <span class="pill bad">{{ c }}</span>
+          }
+        </li>
+        <li>
+          <code>AMOUNT_OVER_LIMIT</code>: amount above
+          {{ fmt.formatMoney(m.rules.maxAmount, null) }}
+        </li>
+      </ul>
+    </section>
+    <section class="panel" aria-labelledby="fallback-heading">
+      <h2 id="fallback-heading">Fallback rules</h2>
+      <p class="muted">Used only when the model is not: any hit sends the transaction to review.</p>
+      <ul class="rules" data-testid="fallback-rules">
+        <li>
+          <code>FALLBACK_HIGH_AMOUNT</code>: amount above
+          {{ fmt.formatMoney(m.rules.fallbackReviewAmount, null) }}
+        </li>
+        <li>
+          <code>FALLBACK_VELOCITY_1H</code>: more than
+          {{ m.rules.fallbackVelocity1hLimit }} transactions in the last hour
+        </li>
+        <li><code>FALLBACK_NEW_DEVICE_AND_COUNTRY</code>: new device and new country together</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="panel" aria-labelledby="features-heading">
+    <h2 id="features-heading">Features</h2>
+    <p class="muted">
+      Logistic regression over standardised features. A positive coefficient raises the fraud score;
+      the reason codes of a decision are the features with the largest positive contributions.
+    </p>
+    <div class="scroll">
+      <table class="data" data-testid="features-table">
+        <thead>
+          <tr>
+            <th scope="col">Feature</th>
+            <th scope="col">Reason code</th>
+            <th scope="col" class="num">Coefficient</th>
+            <th scope="col">Weight</th>
+            <th scope="col" class="num">Mean</th>
+            <th scope="col" class="num">Std</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (f of features(); track f.name) {
+            <tr>
+              <td>
+                <code>{{ f.name }}</code>
+              </td>
+              <td>
+                <code>{{ f.reasonCode }}</code>
+              </td>
+              <td class="num">{{ f.coefficient.toFixed(3) }}</td>
+              <td>
+                <span
+                  class="weight"
+                  [class.negative]="f.coefficient < 0"
+                  [style.width.px]="f.width * 1.6"
+                ></span>
+              </td>
+              <td class="num">{{ f.mean.toFixed(3) }}</td>
+              <td class="num">{{ f.std.toFixed(3) }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  @if (m.faultInjectionEnabled) {
+    <section class="panel" aria-labelledby="fault-heading" data-testid="fault-panel">
+      <h2 id="fault-heading">Model fault injection (demo profile)</h2>
+      <p class="muted">
+        Makes this instance's model fail or time out, to show the fallback path on the live stream.
+        Reset it to Off when you are done.
+      </p>
+      <mat-button-toggle-group
+        [value]="fault.value()?.mode"
+        (change)="setFault($event.value)"
+        [disabled]="settingFault()"
+        aria-label="Fault injection mode"
+        hideSingleSelectionIndicator
+      >
+        @for (f of faultModes; track f.mode) {
+          <mat-button-toggle [value]="f.mode" [title]="f.hint">{{ f.label }}</mat-button-toggle>
+        }
+      </mat-button-toggle-group>
+      @if (fault.value(); as current) {
+        <p data-testid="fault-mode">
+          Current mode: <strong>{{ current.mode }}</strong>
+        </p>
+      }
+      @if (faultProblem(); as p) {
+        <app-problem [problem]="p" title="The mode was not changed" />
+      }
+    </section>
+  }
+}

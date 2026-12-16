@@ -1,0 +1,33 @@
+<a class="skip-link" href="#main">Skip to content</a>
+<mat-toolbar class="topbar">
+  <span class="brand">
+    <span class="logo" aria-hidden="true">F</span>
+    Fraud Operations
+  </span>
+  <span class="spacer"></span>
+  <span class="key-state">Synthetic transactions only</span>
+</mat-toolbar>
+<mat-sidenav-container class="container">
+  <mat-sidenav mode="side" opened class="sidenav">
+    <mat-nav-list aria-label="Main">
+      @for (item of nav; track item.path) {
+        <a
+          mat-list-item
+          [routerLink]="item.path"
+          routerLinkActive
+          #active="routerLinkActive"
+          [activated]="active.isActive"
+          [attr.aria-current]="active.isActive ? 'page' : null"
+        >
+          <app-icon matListItemIcon [name]="item.icon" />
+          <span matListItemTitle>{{ item.label }}</span>
+        </a>
+      }
+    </mat-nav-list>
+  </mat-sidenav>
+  <mat-sidenav-content>
+    <main id="main" class="content">
+      <router-outlet />
+    </main>
+  </mat-sidenav-content>
+</mat-sidenav-container>

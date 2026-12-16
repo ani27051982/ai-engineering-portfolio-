@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The application only: the API (llm-gateway) and the billing worker (llm-gateway-billing, consumer group
-# gateway-billing). Postgres with pgvector, Redis and Kafka are external here (managed services in production);
+# The application only: the API (llm-gateway), the billing worker (llm-gateway-billing, consumer group
+# gateway-billing) and the Gateway Console web UI (llm-gateway-console, nginx proxying /api/ to llm-gateway). Postgres with pgvector, Redis and Kafka are external here (managed services in production);
 # overlays/local adds single replica StatefulSets of them for kind.
 #
 # Both Deployments read the Secret llm-gateway-secrets (DATABASE_URL, admin and tenant keys, provider keys). It
@@ -19,3 +19,5 @@ resources:
   - api-pdb.yaml
   - billing-deployment.yaml
   - billing-pdb.yaml
+  - console-deployment.yaml
+  - console-service.yaml

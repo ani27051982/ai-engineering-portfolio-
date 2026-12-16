@@ -1,0 +1,27 @@
+# Creates the two topics (retried by the Job until the broker is up): name:partitions:retention.ms
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      containers:
+        - name: topics
+          image: apache/kafka:3.9.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              for spec in guard.decisions:3:604800000 guard.decisions.dlt:1:2419200000; do
+                name=${spec%%:*}; rest=${spec#*:}; partitions=${rest%%:*}; retention=${rest#*:}
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+                  --topic "$name" --partitions "$partitions" --replication-factor 1 \
+                  --config retention.ms="$retention"
+              done
+          resources:
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}

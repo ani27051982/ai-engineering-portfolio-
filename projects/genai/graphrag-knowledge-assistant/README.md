@@ -6,9 +6,11 @@ The data is a deterministic synthetic corpus about a fictional company, Corvane:
 
 With no services configured the graph lives in memory and is saved as a JSON snapshot. With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record (graph tables, HNSW vector indexes, extraction runs with token and cost accounting, numbered SQL migrations) and local search finds its paths with a recursive CTE. With `REDIS_URL` set, Redis caches LLM calls and answers and rate limits the API. With `KAFKA_BOOTSTRAP_SERVERS` set, indexing becomes event driven: `POST /documents` publishes `kg.document.ingested`, an extraction worker updates the graph and publishes `kg.graph.updated`, and a debounced community worker rebuilds communities and reports. A Dockerfile, a docker compose file for the whole stack and kustomize manifests (kind plus AWS, Azure and GCP overlays) are included.
 
+A Streamlit web UI, the Knowledge Graph Explorer (`frontend/`), sits on top of the HTTP API: ask a question in any mode or in all four side by side, search entities and draw their neighbourhood graph, read the community reports, browse the evaluation results and add documents. See [Web UI](#web-ui).
+
 ## Architecture
 
-![Architecture: indexing pipeline, graph stores, query modes with an answer gate, Kafka workers and evaluation](docs/architecture.png)
+![Architecture: web UI, indexing pipeline, graph stores, query modes with an answer gate, Kafka workers and evaluation](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
@@ -39,6 +41,8 @@ flowchart LR
     W1 --> CH
     W2 --> COM
 
+    UI["Knowledge Graph Explorer<br/>Streamlit (frontend/)"] -->|"HTTP: POST /query"| Q
+    UI -->|"HTTP: GET /entities, /communities,<br/>/evaluation; POST /documents"| API202
     Q["POST /query"] --> AC{"answer cache<br/>key: graph revision,<br/>mode, question"}
     AC -->|"hit"| OUT
     AC -->|"miss"| RT{"router"}
@@ -118,6 +122,8 @@ mode naive (heuristic: no thematic cue and no known entity), support 0.502,
 
 The Makefile wraps these steps: `make install corpus-check index ask ask-global eval test run`.
 
+For the web UI, run `make eval` (so the Evaluation page has a report) and `make run` in one shell, then `make ui-install ui-run` in another and open http://localhost:8501.
+
 ## API
 
 Start it with `make run` (uvicorn on port 8000, graph from `KG_SNAPSHOT`, default `var/graph.json`). `examples/requests.http` has every call.
@@ -127,13 +133,40 @@ Start it with `make run` (uvicorn on port 8000, graph from `KG_SNAPSHOT`, defaul
 | `POST /documents` | Store a Markdown document (`content`, optional `doc_id`, `source`). Needs `X-API-Key` (keys in `KG_API_KEYS`; without keys writes are disabled with 503). Returns 201 and indexes it synchronously, 200 when the content hash is unchanged, or 202 with the Kafka offset in Kafka mode. |
 | `POST /index` | Incremental (default) or `{"mode": "full"}` re-index of the stored documents. Needs `X-API-Key`. |
 | `POST /query` | `{"question": ..., "mode": "auto" \| "naive" \| "local" \| "global"}`. Returns the answer, citations (chunk id, document, section, snippet, grounded flag), the entity path, the communities used, support, the refusal reason and token estimates. `X-Cache: hit` or `miss`. |
+| `GET /entities?q=&type=&limit=` | Entity search: a case-insensitive substring of the name or an alias, optional type, exact name matches first, then by degree (no `q`: the most connected entities). Added for the web UI. |
 | `GET /entities/{id}` | An entity with aliases, neighbours (relation type, direction, evidence chunks), claims and communities. |
 | `GET /communities?level=` | Communities with their parent, size and report title, rating and summary. |
+| `GET /communities/{id}` | One community: its report with every finding (summary, explanation, evidence chunk ids), its members by degree, its parent and its child communities. Added for the web UI. |
+| `GET /evaluation` | The evaluation report that `graphrag_kb eval` wrote to `KG_EVAL_REPORT` (default `var/eval_report.json`; the image builds one), 404 when there is none. Added for the web UI. |
 | `GET /documents` | Stored documents and whether each is indexed at its current hash. |
 | `GET /healthz`, `GET /readyz` | Liveness; readiness checks the store and cache and reports the active components and graph revision. |
 | `GET /metrics` | Prometheus text: queries by mode and refusal, query duration, answer cache hits, graph object counts, LLM tokens, rate-limited requests. |
 
 Observed against the running API (memory store) with `examples/new-team.md`: the first upload without a key returned 401, with the key 201 (`"result":"created"`, `"graph_revision":3`, 2 chunks extracted), the same upload again 200 (`"result":"unchanged"`). "Who leads the Reliability Engineering team?" was then answered in local mode from the new document with the path Reliability Engineering -> Priya Raman. A repeated `POST /query` returned `X-Cache: hit`.
+
+## Web UI
+
+The **Knowledge Graph Explorer** in `frontend/` is a Streamlit app (Streamlit 1.68, httpx, pandas, Altair, all pinned in `frontend/requirements.txt`). It calls this API over HTTP from the Streamlit server (`API_BASE_URL`) and nothing else: it does not import `graphrag_kb` or open the store. Everything it shows comes from the API; when the API is down every page says so.
+
+| Page | What it shows |
+|------|---------------|
+| Overview | Readiness, which components are offline stand-ins (embedder, extractor, reporter, generator), counts of documents, entities and communities, entities by type, the most connected entities and the routed fact recall from the evaluation report |
+| Ask and compare modes | A question in `auto`, `naive`, `local` or `global` mode: the answer with its `[n]` citations (snippet, section, grounded flag), the route the router chose and why, support, prompt tokens, latency and `X-Cache`, the entity path as a graph, the communities used and any sentences the citation validator dropped. "Compare all four modes" asks the same question in every mode and shows the answers side by side with a table and a chart of context size |
+| Entities | Search by name or alias and type; an entity's description, aliases, neighbourhood graph (optionally two hops), relations with their evidence, claims and communities; any neighbour opens with one click; `?entity=<id>` links to an entity |
+| Communities and reports | Every community by level with size, rating and number of findings; a community's report with each finding and its evidence chunks, its members and links to its parent and child communities |
+| Evaluation | The API's evaluation report: the four quality metrics and token and latency figures per mode, a heatmap by question type, where `auto` routed each type, and every per-question result with filters (mode, type, misses only) |
+| Documents | Stored documents and their index state, adding a Markdown document (201 indexed, 202 queued on Kafka, 200 unchanged) and an incremental or full re-index |
+
+Graphs are Graphviz DOT drawn in the browser by `st.graphviz_chart`, so neither image needs Graphviz installed. The API key (needed only for adding documents and re-indexing) is typed in the sidebar and kept in that browser session's `st.session_state`; it is never written to disk or baked into the image. Reads are cached for 15 seconds; questions are never cached by the UI (the API's answer cache reports hits in `X-Cache`). The page URLs (`/ask`, `/explore`, `/community-reports`, `/quality`, `/library`) avoid the API's own paths, so one host can serve both.
+
+Run it against a local API:
+
+```bash
+make eval && make run          # shell 1: evaluation report, then the API on :8000 (key dev-api-key)
+make ui-install && make ui-run # shell 2: http://localhost:8501 (API_BASE_URL=http://127.0.0.1:8000)
+```
+
+With docker compose the `ui` service is on http://localhost:8501. The image (`frontend/Dockerfile`) is `python:3.13.5-slim-bookworm`, runs as uid 10001 on port 8501 with a health check on `/_stcore/health`. No screenshots are included: no browser was available where this was built.
 
 ## CLI
 
@@ -282,11 +315,13 @@ docker build -t graphrag-knowledge-assistant:local .
 docker run --rm -p 8000:8000 graphrag-knowledge-assistant:local
 ```
 
-A multi-stage build on `python:3.12.8-slim-bookworm`. The build stage installs the pinned requirements and indexes the corpus into `/app/var/graph.json`, so the image answers questions with no services attached. The runtime stage runs as uid 10001 with a health check on `/readyz`.
+A multi-stage build on `python:3.12.8-slim-bookworm`. The build stage installs the pinned requirements and indexes the corpus into `/app/var/graph.json`, so the image answers questions with no services attached. The build stage also runs the evaluation (into a throwaway snapshot) and ships the report as `/app/var/eval_report.json` (`KG_EVAL_REPORT`), which `GET /evaluation` serves to the web UI; it describes the in-memory stand-in run, as its `store` and `generator` fields say. The runtime stage runs as uid 10001 with a health check on `/readyz`.
+
+The web UI has its own image: `docker build -t graphrag-knowledge-assistant-ui:local frontend` (`make ui-docker`).
 
 ### docker compose: the whole stack
 
-`docker compose up --build` starts PostgreSQL with pgvector, Redis, Kafka in KRaft mode, a one-off job that creates the four topics, a one-off job that migrates and indexes, the API on port 8000, the extract worker and the community worker. All services share one environment block (Redis DB 10, `KAFKA_CREATE_TOPICS=false` because the init job creates topics, no snapshot).
+`docker compose up --build` starts PostgreSQL with pgvector, Redis, Kafka in KRaft mode, a one-off job that creates the four topics, a one-off job that migrates and indexes, the API on port 8000, the extract worker, the community worker and the web UI on port 8501. All services share one environment block (Redis DB 10, `KAFKA_CREATE_TOPICS=false` because the init job creates topics, no snapshot).
 
 ### Kubernetes (kustomize)
 
@@ -294,7 +329,8 @@ A multi-stage build on `python:3.12.8-slim-bookworm`. The build stage installs t
 k8s/base                 API Deployment (migrate init container, probes, restricted security context),
                          Service, HPA, PDB, extract worker (2 replicas), community worker (1 replica,
                          Recreate), NetworkPolicy, ServiceAccount, ConfigMap; Secret graphrag-secrets
-                         is referenced, not included
+                         is referenced, not included; web UI Deployment (2 replicas, /_stcore/health
+                         probes, own ServiceAccount), Service, PDB and NetworkPolicy
 k8s/overlays/local       kind: Postgres, Redis and Kafka in the namespace, topic and seed Jobs,
                          dev secrets from a secretGenerator, image :local with IfNotPresent
 k8s/overlays/aws         EKS: IRSA, ALB ingress, ExternalSecret from AWS Secrets Manager, ECR image,
@@ -314,10 +350,14 @@ On kind:
 
 ```bash
 docker build -t graphrag-knowledge-assistant:local .
-kind load docker-image graphrag-knowledge-assistant:local
+docker build -t graphrag-knowledge-assistant-ui:local frontend
+kind load docker-image graphrag-knowledge-assistant:local graphrag-knowledge-assistant-ui:local
 kubectl apply -k k8s/overlays/local
 kubectl -n graphrag-knowledge-assistant port-forward svc/graphrag-api 8000:80
+kubectl -n graphrag-knowledge-assistant port-forward svc/graphrag-ui 8501:80   # the web UI
 ```
+
+In the cloud overlays the ingress sends the API's paths (`/query`, `/documents`, `/index`, `/entities`, `/communities`, `/evaluation`, `/healthz`, `/readyz`, `/metrics`) to the API and everything else to the web UI. A Streamlit session lives on one replica over a WebSocket, so the UI backend gets sticky sessions and long timeouts: ALB target group stickiness and a 300 s idle timeout on AWS, a second Ingress with NGINX cookie affinity on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP. Patches that select Deployments by label (Azure workload identity, GCP Kafka credentials) leave the UI out.
 
 The cloud overlays expect the infrastructure from `../../../infra/terraform/` (one directory per cloud). They use its names: namespace and service account `graphrag-knowledge-assistant`, database `graphrag_knowledge_assistant`, and the runtime secret it writes to each cloud's secret store. Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`. Three points to check against the Terraform outputs:
 
@@ -325,7 +365,7 @@ The cloud overlays expect the infrastructure from `../../../infra/terraform/` (o
 - **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. Event Hubs topics are created by Terraform, so `KAFKA_CREATE_TOPICS=false`.
 - **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement. The overlay overrides it with SASL_SSL PLAIN and a service account key from the secret `graphrag-kafka-sasl`, which Managed Kafka accepts.
 
-Every overlay renders with `kubectl kustomize` (local 21 objects, aws 14, azure 14, gcp 17); none was applied to a real cluster.
+Every overlay renders with `kubectl kustomize` (local 26 objects, aws 19, azure 20, gcp 23); none was applied to a real cluster.
 
 ## Configuration
 
@@ -347,6 +387,7 @@ Every overlay renders with `kubectl kustomize` (local 21 objects, aws 14, azure 
 | `ROUTER_USE_LLM` | false | LLM routing instead of the heuristic |
 | `MIN_SUPPORT`, `LOCAL_MAX_HOPS`, `LOCAL_TOKEN_BUDGET`, `GLOBAL_TOKEN_BUDGET`, `GLOBAL_COMMUNITY_LEVEL`, `NAIVE_TOP_K` | 0.5, 3, 1500, 1800, 0, 5 | query tuning |
 | `RESOLUTION_SIMILARITY`, `COMMUNITY_RESOLUTION`, `COMMUNITY_SEED`, `CHUNK_MAX_TOKENS` | 0.88, 1.0, 42, 160 | indexing tuning |
+| `KG_EVAL_REPORT` | `var/eval_report.json` | evaluation report served by `GET /evaluation` (empty: none) |
 | `KG_API_KEYS`, `RATE_LIMIT_PER_MINUTE`, `ANSWER_CACHE_TTL_S`, `LLM_CACHE_TTL_S` | unset, 120, 600, 604800 | API |
 
 Configuration parsing, including `sslmode`, `rediss://` and the Kafka security settings, is covered by unit tests.
@@ -356,22 +397,29 @@ Configuration parsing, including `sslmode`, `rediss://` and the Kafka security s
 Measured in this repository on 2026-12-16:
 
 ```bash
-# offline: no services, about 3 seconds
+# offline: no services, about 5 seconds
 python -m pytest -m "not postgres and not redis and not kafka"
-# 121 passed, 22 deselected
+# 124 passed, 22 deselected
 
 # integration: PostgreSQL with pgvector, Redis and Kafka on localhost
 DATABASE_URL=postgresql://user:password@localhost:5432/graphrag \
 REDIS_URL=redis://localhost:6379/10 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
 python -m pytest -m "postgres or redis or kafka"
-# 22 passed, 121 deselected (about 22 seconds)
+# 22 passed, 124 deselected (about 23 seconds)
+
+# web UI: Streamlit AppTest pages against a mocked API (respx), about 5 seconds
+cd frontend && pip install -r requirements-dev.txt
+ruff check . && ruff format --check . && python -m pytest
+# 42 passed
 ```
 
 The offline tests cover configuration, chunking, extraction validation and retry, resolution rules, Louvain determinism and hierarchy, reports, incremental indexing, the router and each query mode, the answer gate and citation checks, the OpenAI and Anthropic adapters against recorded HTTP responses (respx), caches and metrics, the API, event schemas and both workers against an in-memory broker (retries, dead-lettering, commit order, debounce), the evaluation and the CLI.
 
+The web UI tests use response bodies recorded from this API (`frontend/tests/fixtures/api_bodies.json`). They cover the HTTP client (paths, parameters, the key header on writes only, the 401, 422, 429 and 503 messages, an unreachable API), the graph and table helpers, and every page run with `streamlit.testing.v1.AppTest`: readiness and stand-in notices, one-mode and four-mode answers, refusals, entity search, neighbourhood and two-hop graphs, community navigation, evaluation filters, adding a document and re-indexing with the session key, and the offline states. The pages were also run against the live API (memory store), and `streamlit run` answered `/_stcore/health` with 200.
+
 The integration tests run against real services: migrations (idempotent, edited-migration detection, `sslmode`), PostgreSQL parity with the memory store over all 48 questions in all 4 modes, recursive CTE path parity, vector search, atomic graph replacement, the advisory graph lock between two stores, the API on PostgreSQL, Redis DB selection, TTLs, a rate limit and caches shared between two instances, and Kafka: topic creation, publisher acknowledgements and keys, both workers end to end, dead-lettering of poison and unknown documents, and redelivery after a worker dies before committing. Each run uses its own schema, key prefix and topic and group names and removes them afterwards.
 
-The CI workflow (`.github/workflows/genai-graphrag-knowledge-assistant.yml`) runs ruff, compileall, the corpus check, the offline tests and a smoke run with an evaluation gate on Python 3.12 and 3.13; the integration tests against service containers; and a container job that builds and queries the image, validates the compose file and renders every overlay.
+The CI workflow (`.github/workflows/genai-graphrag-knowledge-assistant.yml`) runs ruff, compileall, the corpus check, the offline tests and a smoke run with an evaluation gate on Python 3.12 and 3.13; the integration tests against service containers; a `frontend` job that lints, compiles and tests the web UI; and a container job that builds and queries the image, checks `GET /evaluation`, builds the web UI image and runs it against the API image, validates the compose file and renders every overlay.
 
 ## Limitations and next steps
 
@@ -381,7 +429,8 @@ The CI workflow (`.github/workflows/genai-graphrag-knowledge-assistant.yml`) run
 - **Global search** is fixed to one community level; it does not choose a level by question breadth or use dynamic community selection.
 - **Kafka authentication** supports PLAIN and SCRAM. AWS MSK IAM and GCP OAUTHBEARER are not implemented, which is why the GCP overlay uses a service account key over PLAIN.
 - **Communities** are always recomputed over the whole graph; that is cheap at this size (65 entities) but would need incremental community maintenance at scale.
-- **Not verified here:** the Docker image build and run (no Docker daemon was available while this was written; the build steps were run by hand outside Docker), deployment of any overlay to a cluster, and calls to real model APIs.
+- **Web UI:** it reads; the only writes are adding a document and re-indexing. There is no sign-in: anyone who can reach the UI can read the graph (as with the API's read endpoints), and writes need an API key.
+- **Not verified here:** the Docker image builds and runs, the API's and the web UI's (no Docker daemon was available while this was written; the build steps were run by hand outside Docker), deployment of any overlay to a cluster, and calls to real model APIs.
 
 ## Project structure
 
@@ -398,6 +447,8 @@ schemas/                JSON Schemas of the Kafka events
 data/corpus/            46 generated documents; data/eval/questions.jsonl: 48 labelled questions
 scripts/                corpus generator
 tests/                  offline and integration tests
+frontend/               Knowledge Graph Explorer web UI (Streamlit): app.py, pages/, kg_ui/ (HTTP client,
+                        cached reads, graph and table helpers), tests/ (AppTest, respx), Dockerfile
 k8s/                    kustomize base and overlays
 examples/               HTTP requests and an extra document
 docs/diagram-spec.md    specification of the architecture diagram

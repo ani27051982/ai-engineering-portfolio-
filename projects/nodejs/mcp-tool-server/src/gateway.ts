@@ -69,6 +69,11 @@ export class ToolGateway {
     );
   }
 
+  /** Every tool this server offers, with the scope it needs and the arguments the audit log redacts. */
+  catalog(): { definition: McpToolDefinition; scope: Tool['scope']; sensitiveFields: string[]; tool: Tool }[] {
+    return this.deps.tools.map((t) => ({ definition: this.definitions.get(t.name)!, scope: t.scope, sensitiveFields: [...t.sensitiveFields], tool: t }));
+  }
+
   /** Tools the principal may call; the others are not listed at all. */
   listTools(principal: Principal): McpToolDefinition[] {
     return this.deps.tools.filter((t) => canUse(principal, t)).map((t) => this.definitions.get(t.name)!);

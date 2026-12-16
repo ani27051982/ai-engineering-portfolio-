@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/realtime-embedding-pipeline/enrichment.v1.json",
+  "title": "enrichment v1",
+  "description": "The JSON object a language model must return when it enriches a ticket or article. Anything else is rejected and the deterministic stand-in is used.",
+  "type": "object",
+  "required": ["summary", "category", "sentiment", "contains_pii"],
+  "additionalProperties": false,
+  "properties": {
+    "summary": {"type": "string", "minLength": 1, "maxLength": 400},
+    "category": {"enum": ["billing", "authentication", "integrations", "performance", "data", "notifications", "account", "other"]},
+    "sentiment": {"enum": ["negative", "neutral", "positive"]},
+    "contains_pii": {"type": "boolean"}
+  }
+}

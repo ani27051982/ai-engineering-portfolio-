@@ -1,6 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The harness processes. Postgres, Redis and Kafka are not part of the base: production uses managed
+# The harness processes, the read API over the run history (api.yaml) and the Eval Dashboard with its
+# Ingress (ui.yaml). Postgres, Redis and Kafka are not part of the base: production uses managed
 # services and puts their addresses in the ConfigMap and the evalh-secrets Secret; overlays/local adds
 # single-replica StatefulSets for a kind cluster.
 labels:
@@ -13,3 +14,5 @@ resources:
   - worker.yaml
   - results-sink.yaml
   - eval-job.yaml
+  - api.yaml
+  - ui.yaml

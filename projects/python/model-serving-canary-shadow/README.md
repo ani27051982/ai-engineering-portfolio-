@@ -2,7 +2,7 @@
 
 A personal reference implementation of a model serving gateway that releases new model versions safely. A FastAPI router serves a production model, can score a candidate in shadow mode (logged, never returned) or send it a stable, hash based share of traffic as a canary, compares the two versions online (agreement, probability delta, latency, errors), promotes the candidate only when configurable gates pass, and rolls back to the previous production version in one call.
 
-The gateway runs in two modes. With no external services it is one process with a local file registry and an in-memory prediction log, which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, any number of stateless gateway replicas share one system: PostgreSQL holds the model registry, the release audit trail and the prediction log; Redis holds the router state (candidate, mode, canary percent) and a release lock, with pub/sub so an admin change reaches every replica at once; every prediction is published to Kafka and a consumer group writes it to Postgres, so the comparison report is computed in SQL over the traffic of all replicas. Promotions and rollbacks are published to a releases topic. MLflow can still be used as the registry. It is built from scratch as a compact, runnable version of a common ML release workflow.
+The gateway runs in two modes. With no external services it is one process with a local file registry and an in-memory prediction log, which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, any number of stateless gateway replicas share one system: PostgreSQL holds the model registry, the release audit trail and the prediction log; Redis holds the router state (candidate, mode, canary percent) and a release lock, with pub/sub so an admin change reaches every replica at once; every prediction is published to Kafka and a consumer group writes it to Postgres, so the comparison report is computed in SQL over the traffic of all replicas. Promotions and rollbacks are published to a releases topic. MLflow can still be used as the registry. A Streamlit web UI, Release Control, shows the router state, the live traffic split and the comparison metrics, lists the registered versions with their stage, and runs the promote and rollback actions through the same admin API (see [Web UI](#web-ui)). It is built from scratch as a compact, runnable version of a common ML release workflow.
 
 ## Architecture
 
@@ -17,6 +17,8 @@ flowchart LR
         TR["train"] --> RG["register"] --> SH["start shadow"]
     end
 
+    OP["Operator"] --> UI["Release Control UI (Streamlit)<br/>overview, canary and shadow,<br/>model versions, playground"]
+    UI -->|"HTTP /admin/*, /predict<br/>X-Admin-Token from the session"| GW
     CL["Client"] -->|"POST /predict"| GW["Gateway replicas gw-a, gw-b, ...<br/>mode: off, shadow, canary"]
     SH -->|"POST /admin/router on any replica"| GW
     GW <-->|"router state, cached 2 s<br/>pub/sub invalidation, release lock"| RD[("Redis DB 3<br/>msg:router:*, msg:lock:*")]
@@ -75,6 +77,7 @@ Requires Python 3.12 or 3.13.
 make install          # pip install -r requirements-dev.txt
 make train            # trains and registers v1 (production) and v2 (candidate)
 make run              # serves on http://localhost:8000 with ADMIN_TOKEN=dev-admin-token
+make ui-install ui    # second terminal: Release Control UI on http://localhost:8501 (token: dev-admin-token)
 ```
 
 `make train` prints the offline metrics it stores in the registry. Local run on the bundled scikit-learn breast cancer dataset (143 held out rows):
@@ -250,6 +253,30 @@ curl -s localhost:8000/health                                                   
 
 The same run, seen from Kafka: the `customer-42` records landed on partition 5 of `model-serving.predictions` (offsets 0 and 1, served and mirror copy), and `model-serving.releases` holds a `model.promoted` event with the gate evidence followed by a `model.rolled_back` event, both keyed by the model name. Gateway gw-a's `/metrics` after the run showed `gateway_kafka_events{outcome="delivered"} 911`, the same as `enqueued`, with no drops. The log consumer's `/metrics` on port 9102 showed `log_consumer_lag` 0 on all 6 partitions. Stopping a replica with Ctrl-C flushes the producer and closes the pool ("Application shutdown complete"); the consumer finishes its batch, commits and exits on SIGTERM.
 
+## Web UI
+
+`frontend/` holds Release Control, a Streamlit app (pinned `streamlit` 1.68, `httpx`, `pandas`, `altair`) that is a separate deployable. It talks to the gateway only over HTTP (`API_BASE_URL`, default `http://localhost:8000`) through a small typed client (`release_ui/client.py`); it does not import the gateway's code or touch the registry, Redis, Kafka or Postgres. The admin token is typed into the sidebar, sent as `X-Admin-Token`, and kept in the browser session only (`st.session_state`), never in a file or the image. Reads are cached for 5 seconds per gateway and token (`st.cache_data`), and every write clears the cache.
+
+| Page | What it shows and does | Endpoints |
+|------|------------------------|-----------|
+| Overview | production and candidate version, mode and canary target; the live traffic split of the current comparison window (requests answered per version); gate verdict with paired samples, agreement and mean probability delta; per version served, mirrored, errors, error rate, p50 and p95 latency | `/health`, `/admin/compare` |
+| Canary and shadow | a router form (candidate, mode, canary percent); agreement rate, mean probability delta, candidate error rate, latency per version as a chart; every promotion gate with its value and threshold; Promote (behind a confirmation, refused with the failing gates listed when the gateway answers 409), Roll back (disabled when there is no earlier production version) and Reset window | `/admin/router`, `/admin/compare`, `/admin/models`, `/admin/promote`, `/admin/rollback`, `/admin/compare/reset` |
+| Model versions | every registered version with its stage (production, candidate in shadow or canary, previous production, registered), held out accuracy, ROC AUC and F1 as a table and chart, the rollback stack, the release audit trail (Postgres registry) and training parameters | `/admin/models`, `/admin/router` |
+| Prediction playground | sends one row (or the bundled sample row of the public breast cancer dataset) to `/predict` with a chosen request id and shows the version, route and probability; "Route these ids" sends the row once per id to show the sticky canary split | `/predict` |
+
+When the gateway is down every page says so instead of showing stale or made-up numbers; without a token the admin pages ask for one; an empty window, an empty registry and a missing audit trail each have their own message.
+
+```bash
+make run                                 # terminal 1: the gateway on :8000 (ADMIN_TOKEN=dev-admin-token)
+make ui-install                          # once: pip install -r frontend/requirements-dev.txt
+make ui                                  # terminal 2: http://localhost:8501, API_BASE_URL=http://localhost:8000
+make ui-test ui-lint                     # 61 tests (AppTest + respx), ruff check and format check
+```
+
+In Docker Compose the UI is the `release-ui` service on port 8501 (it calls `gateway-a`); in Kubernetes it is the `release-ui` Deployment and Service, published by the `model-serving` Ingress, which routes `/` to the UI only: the UI reaches the gateway through the in-cluster `model-gateway` Service, so the admin API is not exposed through the Ingress. The image is `python:3.13.5-slim` based, runs as user 10001 and has a `HEALTHCHECK` on `/_stcore/health`.
+
+The UI was exercised here against a live gateway (offline mode, local registry) with `streamlit.testing.v1.AppTest`: putting v2 in shadow from the router form, a prediction from the playground, then, after `make traffic`, the Canary and shadow page showed 301 paired samples, agreement 98.01 percent and a mean probability delta of 0.0391 with all six gates passing; Promote made v2 production and Roll back restored v1. `streamlit run` served the app and `/_stcore/health` answered `ok`. No screenshots are included: there is no browser in the environment this was built in.
+
 ## Data stores
 
 ### PostgreSQL (`DATABASE_URL`)
@@ -313,23 +340,25 @@ None of the commands in this section were run here: there was no Docker daemon o
 docker compose up --build
 curl -s localhost:8000/health     # gateway-a
 curl -s localhost:8001/health     # gateway-b, same router state
+open http://localhost:8501        # Release Control UI
 ```
 
-The image is a multi-stage build on a pinned `python:3.13.5-slim-bookworm`, runs as a non root user, has a `HEALTHCHECK` on `/health` and bakes a local registry for offline use. Compose starts PostgreSQL (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`) and Kafka (`apache/kafka:3.9.0` in KRaft mode) with healthchecks, then `kafka-init` (topics), `seed` (`scripts.train --if-empty` into Postgres), `gateway-a` on port 8000, `gateway-b` on port 8001 and `log-consumer` (metrics on 9102), ordered with `depends_on` conditions. An MLflow service is included, commented out.
+The image is a multi-stage build on a pinned `python:3.13.5-slim-bookworm`, runs as a non root user, has a `HEALTHCHECK` on `/health` and bakes a local registry for offline use. Compose starts PostgreSQL (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`) and Kafka (`apache/kafka:3.9.0` in KRaft mode) with healthchecks, then `kafka-init` (topics), `seed` (`scripts.train --if-empty` into Postgres), `gateway-a` on port 8000, `gateway-b` on port 8001, `log-consumer` (metrics on 9102) and `release-ui` on port 8501, ordered with `depends_on` conditions. An MLflow service is included, commented out.
 
 ### Kubernetes with kind
 
 ```bash
 docker build -t model-serving-canary-shadow:local .
+docker build -t model-serving-canary-shadow-ui:local frontend
 kind create cluster
-kind load docker-image model-serving-canary-shadow:local
+kind load docker-image model-serving-canary-shadow:local model-serving-canary-shadow-ui:local
 kubectl apply -k k8s/overlays/local
 kubectl -n model-serving rollout status deployment/model-gateway
 kubectl -n model-serving port-forward svc/model-gateway 8000:80
 curl -s localhost:8000/health
 ```
 
-* `k8s/base/`: the gateway Deployment (2 replicas, an init container that runs the migrations, readiness on `/health`, liveness on `/livez`, a `preStop` delay, read only root filesystem), its Service, a HorizontalPodAutoscaler (2 to 6 replicas at 70 percent CPU) and a PodDisruptionBudget; the log consumer Deployment (2 replicas, probes on `/healthz`) and its PodDisruptionBudget; the seed Job; a ConfigMap and a placeholder Secret from generators.
+* `k8s/base/`: the gateway Deployment (2 replicas, an init container that runs the migrations, readiness on `/health`, liveness on `/livez`, a `preStop` delay, read only root filesystem), its Service, a HorizontalPodAutoscaler (2 to 6 replicas at 70 percent CPU) and a PodDisruptionBudget; the log consumer Deployment (2 replicas, probes on `/healthz`) and its PodDisruptionBudget; the seed Job; the `release-ui` Deployment (Streamlit, probes on `/_stcore/health`, non root, read only root filesystem) and Service; an Ingress `model-serving` that routes `/` to the UI; a ConfigMap and a placeholder Secret from generators.
 * `k8s/overlays/local/`: namespace `model-serving`, image tag `local` with `imagePullPolicy: IfNotPresent`, a `secretGenerator` with local only credentials, StatefulSets for PostgreSQL, Redis and Kafka so the whole stack runs in kind, and a Job that creates the topics. In production these three would be managed services (a managed PostgreSQL, a managed Redis and a managed Kafka), and the overlay for that environment would only point the Secret and ConfigMap at them.
 * `k8s/examples/kserve-inferenceservice.yaml`: the same release pattern with KServe (`canaryTrafficPercent`) plus an Istio `VirtualService` that mirrors traffic for shadow testing. It is an example and is not part of the kustomize build.
 
@@ -400,7 +429,7 @@ Changing the candidate, promoting and rolling back start a new comparison window
 make test             # offline: python -m pytest
 ```
 
-Offline: **111 passed, 23 skipped** (local run). No service is needed: the 23 integration tests skip themselves, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service. The 111 are the 59 original tests (routing in every mode, canary stickiness and share within 1.5 points of the target over 20,000 keys, shadow never changing returned results even with an inverted or crashing candidate, promotion blocked by each gate and allowed when all pass, rollback restoring the previous version and surviving a restart, admin authentication on every admin endpoint, the local registry, the MLflow fallback, the training script and the pipeline) plus 52 new ones: event encoding and schema validation, the publishers with a fake producer (buffer full, broker down, invalid payload), the gateway publishing served and mirror records and release events, the log consumer with a fake consumer (commit after write, poison and database rejections to the DLQ with headers, retries, stopping without a commit), settings, migration discovery, Redis down handling, and parsing every Kubernetes and compose file.
+Offline: **113 passed, 23 skipped** (local run). No service is needed: the 23 integration tests skip themselves, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service. The 113 are the 59 original tests (routing in every mode, canary stickiness and share within 1.5 points of the target over 20,000 keys, shadow never changing returned results even with an inverted or crashing candidate, promotion blocked by each gate and allowed when all pass, rollback restoring the previous version and surviving a restart, admin authentication on every admin endpoint, the local registry, the MLflow fallback, the training script and the pipeline) plus 54 newer ones: event encoding and schema validation, the publishers with a fake producer (buffer full, broker down, invalid payload), the gateway publishing served and mirror records and release events, the log consumer with a fake consumer (commit after write, poison and database rejections to the DLQ with headers, retries, stopping without a commit), settings, migration discovery, Redis down handling, and parsing every Kubernetes and compose file.
 
 Integration tests run against real local services and are selected by pytest markers (`postgres`, `redis`, `kafka`). Each test uses its own Postgres schema, its own Redis key prefix under `msg:` and its own Kafka topics and consumer group, and removes them afterwards.
 
@@ -408,9 +437,11 @@ Integration tests run against real local services and are selected by pytest mar
 |---------|-------|--------------------|
 | `make test-integration` (`DATABASE_URL=... REDIS_URL=... python -m pytest -m "postgres or redis" tests/integration`) | PostgreSQL, Redis | 21 passed, 2 skipped (the Kafka tests) |
 | `make test-kafka` (all three variables, `python -m pytest -m kafka tests/integration`) | Kafka, PostgreSQL, Redis | 2 passed |
-| `make test-all` (all three variables, `python -m pytest`) | all three | 134 passed |
+| `make test-all` (all three variables, `python -m pytest`) | all three | 136 passed |
 
 The 23 integration tests cover the Postgres registry (migrations applied once, concurrent registrations getting distinct versions, artifacts in bytea and on disk with hash checks, promote and rollback with audit rows, the train script seeding once), the prediction log (the SQL report equal to the in-memory report, idempotent inserts, constraints, the direct writer), Redis router state (seeding, pub/sub reaching another store, the release lock admitting one holder and released only by it), two gateway apps sharing Redis and Postgres (shadow, compare, promote and rollback across both, a window reset and the canary split seen by both, a promotion refused with 409 while the lock is held), and the full path from two gateways through a live Kafka broker and the log consumer into Postgres, plus poison and database rejected records reaching the DLQ. They were run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 on localhost. GitHub Actions runs the offline suite on Python 3.12 and 3.13.
+
+The web UI has its own suite in `frontend/tests` (`make ui-test`): **61 passed** (local run). It covers the HTTP client against a mocked gateway (respx: the token header, error mapping for 401, 409 with the gate detail, 422, 503, timeouts and an unreachable gateway), the table builders on the gateway's response shapes, and every page run with `streamlit.testing.v1.AppTest` (offline gateway, missing token, empty window, router change request body, promote confirmation and blocked promotion, rollback, window reset, the models and audit tables, playground validation and the multi-id routing table). `ruff check` and `ruff format --check` pass.
 
 ## Project structure
 
@@ -437,9 +468,10 @@ scripts/           train.py, send_traffic.py
 pipelines/         steps.py, run_pipeline.py, retrain_dag.py (Airflow example)
 tests/             offline suite, Kafka fakes
 tests/integration/ Postgres, Redis and Kafka tests
-k8s/base/          gateway, log consumer, seed Job, HPA, PDBs, config
+k8s/base/          gateway, log consumer, seed Job, HPA, PDBs, config, release UI, Ingress
 k8s/overlays/local/  kind overlay with Postgres, Redis and Kafka StatefulSets
 k8s/examples/      KServe InferenceService and Istio mirroring example
+frontend/          Release Control UI (Streamlit): app.py, pages/, release_ui/ (client, state, views), tests/, Dockerfile
 Dockerfile, .dockerignore, docker-compose.yml
 examples/          predict_request.json
 ```

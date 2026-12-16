@@ -1,0 +1,311 @@
+# Semantic layer of the synthetic retail warehouse.
+#
+# Tables, columns and their descriptions, the joins between tables, business metrics with
+# their exact SQL, business definitions (active customer, fiscal calendar, ...), the
+# dimensions questions group and filter by, and the tenancy rule the SQL guard injects.
+# All SQL is PostgreSQL dialect over unqualified table names with the aliases below; the
+# guard qualifies table names and sqlglot transpiles to DuckDB for the offline warehouse.
+version: 1
+as_of_date: "2025-12-31"   # "today" for relative dates (last 90 days, year to date, ...)
+data_starts: "2024-01-01"
+
+aliases:
+  order_items: oi
+  orders: o
+  returns: r
+  products: p
+  stores: s
+  customers: c
+  calendar: d
+  promotions: pr
+
+tables:
+  orders:
+    description: One row per customer order (header). Cancelled orders stay in the table with status 'cancelled'.
+    grain: one row per order
+    columns:
+      order_id: {type: integer, description: Order identifier (primary key).}
+      customer_id: {type: integer, description: Customer who placed the order, references customers.}
+      store_id: {type: integer, description: Store that sold or fulfilled the order, references stores; online and mobile orders are fulfilled by the regional flagship store.}
+      order_date: {type: date, description: Date the order was placed, references calendar.date.}
+      channel: {type: text, description: Sales channel, values store, online or mobile.}
+      payment_method: {type: text, description: Payment method, values card, wallet, cash or gift_card.}
+      status: {type: text, description: Order status, completed or cancelled. Revenue metrics count completed orders only.}
+      promotion_id: {type: integer, description: Promotion applied to the order (null when none), references promotions.}
+  order_items:
+    description: One row per order line (product within an order) with quantity, unit price and line discount.
+    grain: one row per order line
+    columns:
+      order_item_id: {type: integer, description: Order line identifier (primary key).}
+      order_id: {type: integer, description: Order this line belongs to, references orders.}
+      product_id: {type: integer, description: Product sold, references products.}
+      quantity: {type: integer, description: Units sold on this line.}
+      unit_price: {type: "numeric(10,2)", description: Price per unit charged on the order date, before discount.}
+      discount_amount: {type: "numeric(10,2)", description: Total promotional discount on the line in dollars.}
+  returns:
+    description: One row per returned order line (at most one return per line) with the refunded amount.
+    grain: one row per returned order line
+    columns:
+      return_id: {type: integer, description: Return identifier (primary key).}
+      order_item_id: {type: integer, description: Returned order line, references order_items; unique.}
+      return_date: {type: date, description: Date the return was processed.}
+      quantity_returned: {type: integer, description: Units returned (at most the line quantity).}
+      refund_amount: {type: "numeric(10,2)", description: Amount refunded to the customer in dollars.}
+      reason: {type: text, description: Return reason, values damaged, wrong_size, not_as_described, changed_mind or late_delivery.}
+  products:
+    description: Product catalog with category hierarchy, brand, list price and unit cost.
+    grain: one row per product
+    columns:
+      product_id: {type: integer, description: Product identifier (primary key).}
+      product_name: {type: text, description: Product name.}
+      category: {type: text, description: "Product category: Electronics, Home & Kitchen, Apparel, Sports & Outdoors, Beauty, Toys, Grocery or Books."}
+      subcategory: {type: text, description: Product subcategory within the category, for example Audio, Footwear or Snacks.}
+      brand: {type: text, description: Brand name.}
+      unit_price: {type: "numeric(10,2)", description: Current list price in dollars.}
+      unit_cost: {type: "numeric(10,2)", description: Cost of goods per unit in dollars, used for gross margin.}
+      launch_date: {type: date, description: Date the product was launched.}
+  stores:
+    description: Physical stores with region and format; each region has one flagship that also fulfils online orders.
+    grain: one row per store
+    columns:
+      store_id: {type: integer, description: Store identifier (primary key).}
+      store_name: {type: text, description: Store name, for example Ashford Flagship.}
+      city: {type: text, description: City of the store.}
+      store_region: {type: text, description: "Sales region of the store: North, South, East or West. Also the tenant key."}
+      format: {type: text, description: Store format, flagship, standard or outlet.}
+      opened_date: {type: date, description: Date the store opened.}
+      square_feet: {type: integer, description: Selling area in square feet.}
+  customers:
+    description: Customers with home region, segment and loyalty tier.
+    grain: one row per customer
+    columns:
+      customer_id: {type: integer, description: Customer identifier (primary key).}
+      first_name: {type: text, description: First name (synthetic).}
+      last_name: {type: text, description: Last name (synthetic).}
+      city: {type: text, description: Home city.}
+      region: {type: text, description: "Home region of the customer: North, South, East or West (not the store region)."}
+      segment: {type: text, description: Marketing segment, value, mainstream or premium.}
+      loyalty_tier: {type: text, description: Loyalty tier, none, silver, gold or platinum.}
+      signup_date: {type: date, description: Date the customer signed up.}
+  calendar:
+    description: Date dimension for 2024 and 2025 with ISO weekdays and the fiscal calendar (fiscal year starts February 1).
+    grain: one row per day
+    columns:
+      date: {type: date, description: Calendar date (primary key); join with orders.order_date.}
+      year: {type: integer, description: Calendar year.}
+      quarter: {type: integer, description: Calendar quarter 1 to 4.}
+      month: {type: integer, description: Calendar month 1 to 12.}
+      month_name: {type: text, description: Month name, January to December.}
+      week_of_year: {type: integer, description: ISO week number.}
+      day_of_week: {type: integer, description: ISO day of week, 1 Monday to 7 Sunday.}
+      day_name: {type: text, description: Day name, Monday to Sunday.}
+      is_weekend: {type: boolean, description: True on Saturday and Sunday.}
+      fiscal_year: {type: integer, description: Fiscal year, named after the calendar year it starts in (FY2024 runs 2024-02-01 to 2025-01-31).}
+      fiscal_quarter: {type: integer, description: Fiscal quarter 1 to 4 (Q1 is February to April).}
+      fiscal_month: {type: integer, description: Fiscal month 1 to 12 (1 is February).}
+  promotions:
+    description: Promotional campaigns with discount percentage, channel and dates.
+    grain: one row per promotion
+    columns:
+      promotion_id: {type: integer, description: Promotion identifier (primary key).}
+      promotion_name: {type: text, description: Promotion name including the year, for example Black Friday 2025.}
+      promo_type: {type: text, description: Promotion type, percent_off, clearance or bogo.}
+      discount_pct: {type: "numeric(5,2)", description: Discount percentage applied to order lines.}
+      channel: {type: text, description: Channel the promotion applies to, all, store, online or mobile.}
+      start_date: {type: date, description: First day of the promotion.}
+      end_date: {type: date, description: Last day of the promotion.}
+
+relationships:
+  - {left: order_items, right: orders, join: "oi.order_id = o.order_id"}
+  - {left: returns, right: order_items, join: "r.order_item_id = oi.order_item_id", kind: left}
+  - {left: order_items, right: products, join: "oi.product_id = p.product_id"}
+  - {left: orders, right: stores, join: "o.store_id = s.store_id"}
+  - {left: orders, right: customers, join: "o.customer_id = c.customer_id"}
+  - {left: orders, right: calendar, join: "o.order_date = d.date"}
+  - {left: orders, right: promotions, join: "o.promotion_id = pr.promotion_id", kind: left}
+
+# Every metric is computed over order lines of completed orders:
+#   FROM order_items oi JOIN orders o ON oi.order_id = o.order_id
+#   LEFT JOIN returns r ON r.order_item_id = oi.order_item_id   (when a metric needs it)
+#   WHERE o.status = 'completed'
+# Returns have at most one row per line, so the left join never duplicates lines.
+metrics:
+  net_revenue:
+    label: Net revenue
+    description: Line revenue after promotional discounts and refunds, completed orders only. The default meaning of revenue or sales.
+    sql: "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0))"
+    needs_returns: true
+    synonyms: [net revenue, net sales, revenue, sales, turnover, income]
+    format: currency
+  gross_revenue:
+    label: Gross revenue
+    description: Quantity times unit price before discounts and refunds, completed orders only.
+    sql: "SUM(oi.quantity * oi.unit_price)"
+    synonyms: [gross revenue, gross sales, list price revenue, revenue before discounts]
+    format: currency
+  discount_amount:
+    label: Discounts
+    description: Total promotional discount given on completed orders.
+    sql: "SUM(oi.discount_amount)"
+    synonyms: [discounts, discount amount, total discount, promotional discount, discount given]
+    format: currency
+  refund_amount:
+    label: Refunds
+    description: Total amount refunded for returned lines of completed orders.
+    sql: "SUM(COALESCE(r.refund_amount, 0))"
+    needs_returns: true
+    synonyms: [refunds, refund amount, refunded, total refunds]
+    format: currency
+  units_sold:
+    label: Units sold
+    description: Units sold on completed orders (returns not subtracted).
+    sql: "SUM(oi.quantity)"
+    synonyms: [units sold, units, quantity sold, items sold, volume]
+    format: integer
+  order_count:
+    label: Orders
+    description: Number of distinct completed orders.
+    sql: "COUNT(DISTINCT o.order_id)"
+    synonyms: [number of orders, order count, orders, how many orders, count of orders]
+    format: integer
+  customer_count:
+    label: Customers
+    description: Number of distinct customers with a completed order.
+    sql: "COUNT(DISTINCT o.customer_id)"
+    synonyms: [number of customers, unique customers, distinct customers, customers, buyers, shoppers]
+    format: integer
+  average_order_value:
+    label: Average order value
+    description: Net revenue divided by the number of completed orders.
+    sql: "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) / NULLIF(COUNT(DISTINCT o.order_id), 0)"
+    needs_returns: true
+    synonyms: [average order value, aov, average basket, average order size, basket size]
+    format: currency
+  gross_margin:
+    label: Gross margin
+    description: Net revenue minus cost of goods sold (quantity times product unit cost), completed orders only.
+    sql: "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0) - oi.quantity * p.unit_cost)"
+    needs_returns: true
+    needs_products: true
+    synonyms: [gross margin, margin, gross profit, profit]
+    format: currency
+  return_rate:
+    label: Return rate
+    description: Units returned divided by units sold on completed orders (0 to 1).
+    sql: "SUM(COALESCE(r.quantity_returned, 0))::numeric / NULLIF(SUM(oi.quantity), 0)"
+    needs_returns: true
+    synonyms: [return rate, returns rate, rate of returns, share of units returned]
+    format: percent
+  units_returned:
+    label: Units returned
+    description: Units returned on completed orders.
+    sql: "SUM(COALESCE(r.quantity_returned, 0))"
+    needs_returns: true
+    synonyms: [units returned, returned units, number of returns, returns, returned items]
+    format: integer
+
+# Business definitions that questions refer to by name.
+definitions:
+  completed_order:
+    label: Completed order
+    description: An order with status 'completed'. Cancelled orders never count toward revenue, units, orders or customers.
+    sql: "o.status = 'completed'"
+    synonyms: [completed, valid order, cancelled orders excluded]
+  active_customer:
+    label: Active customer
+    description: A customer with at least one completed order in the 90 days up to the as-of date (2025-10-03 to 2025-12-31).
+    sql: "o.status = 'completed' AND o.order_date > DATE '2025-12-31' - INTERVAL '90 days'"
+    synonyms: [active customers, active customer, active buyers, active users]
+  repeat_customer:
+    label: Repeat customer
+    description: A customer with two or more completed orders in the period being asked about.
+    sql: "HAVING COUNT(DISTINCT o.order_id) >= 2"
+    tables: [orders]
+    synonyms: [repeat customers, returning customers, repeat buyers, loyal customers]
+  fiscal_calendar:
+    label: Fiscal calendar
+    description: The fiscal year starts on February 1 and is named after the calendar year it starts in; FY2024 is 2024-02-01 to 2025-01-31. Use calendar.fiscal_year and calendar.fiscal_quarter joined on orders.order_date.
+    sql: "JOIN calendar d ON o.order_date = d.date ... d.fiscal_year"
+    tables: [orders, calendar]
+    synonyms: [fiscal year, fiscal quarter, fy, financial year, fiscal]
+  as_of_date:
+    label: As-of date
+    description: "The data ends on 2025-12-31, which is treated as today. This month is December 2025, last month is November 2025, this quarter is Q4 2025, last quarter is Q3 2025, this year and year to date are 2025, last year is 2024; the last N days are order_date > DATE '2025-12-31' - INTERVAL 'N days'."
+    sql: "DATE '2025-12-31'"
+    synonyms: [today, last month, last quarter, year to date, ytd, recent, last 30 days, last 90 days]
+  promotion_order:
+    label: Promoted order
+    description: An order with a promotion_id; its lines carry a discount_amount from the promotion's discount_pct.
+    sql: "o.promotion_id IS NOT NULL"
+    synonyms: [promoted orders, orders with a promotion, promotional orders, discounted orders]
+
+# Dimensions the stand-in generator and the retrieval index know about.
+dimensions:
+  category: {sql: p.category, table: products, synonyms: [category, categories, product category, product categories]}
+  subcategory: {sql: p.subcategory, table: products, synonyms: [subcategory, subcategories, sub-category]}
+  brand: {sql: p.brand, table: products, synonyms: [brand, brands]}
+  product: {sql: p.product_name, table: products, synonyms: [product, products, item, items, sku]}
+  store_region: {sql: s.store_region, table: stores, synonyms: [region, regions, store region, sales region]}
+  store: {sql: s.store_name, table: stores, synonyms: [store, stores, shop, location, locations]}
+  store_format: {sql: s.format, table: stores, synonyms: [store format, format, formats]}
+  channel: {sql: o.channel, table: orders, synonyms: [channel, channels, sales channel]}
+  payment_method: {sql: o.payment_method, table: orders, synonyms: [payment method, payment methods, payment type]}
+  customer_region: {sql: c.region, table: customers, synonyms: [customer region, home region]}
+  segment: {sql: c.segment, table: customers, synonyms: [segment, segments, customer segment]}
+  loyalty_tier: {sql: c.loyalty_tier, table: customers, synonyms: [loyalty tier, tier, tiers, loyalty tiers, loyalty level]}
+  promotion: {sql: pr.promotion_name, table: promotions, synonyms: [promotion, promotions, campaign, campaigns, promo]}
+  promo_type: {sql: pr.promo_type, table: promotions, synonyms: [promotion type, promotion types, promo type, promo types, type of promotion]}
+  return_reason: {sql: r.reason, table: returns, synonyms: [return reason, reason, reasons, why returned]}
+  month: {sql: "date_trunc('month', o.order_date)::date", table: orders, time: month, synonyms: [month, monthly, months, per month, by month]}
+  quarter: {sql: "date_trunc('quarter', o.order_date)::date", table: orders, time: quarter, synonyms: [quarter, quarterly, quarters]}
+  year: {sql: "EXTRACT(YEAR FROM o.order_date)::int", table: orders, time: year, synonyms: [year, yearly, annual, years]}
+  week: {sql: "date_trunc('week', o.order_date)::date", table: orders, time: week, synonyms: [week, weekly, weeks]}
+  day_of_week: {sql: d.day_name, table: calendar, synonyms: [day of week, weekday, day of the week]}
+  fiscal_quarter: {sql: d.fiscal_quarter, table: calendar, synonyms: [fiscal quarter, fiscal quarters]}
+
+# Questions about these are outside the warehouse; the stand-in refuses them, and the LLM
+# prompt says to return cannot_answer for anything the schema does not contain.
+unsupported:
+  supplier: no supplier or vendor data
+  vendor: no supplier or vendor data
+  employee: no employee or staffing data
+  staff: no employee or staffing data
+  salary: no employee or staffing data
+  inventory: no inventory or stock levels
+  stock level: no inventory or stock levels
+  in stock: no inventory or stock levels
+  website: no web analytics (visits, sessions, traffic)
+  traffic: no web analytics (visits, sessions, traffic)
+  sessions: no web analytics (visits, sessions, traffic)
+  page views: no web analytics (visits, sessions, traffic)
+  weather: no weather data
+  marketing spend: no marketing spend or advertising cost data
+  advertising: no marketing spend or advertising cost data
+  ad spend: no marketing spend or advertising cost data
+  shipping cost: no shipping or logistics cost data
+  delivery time: no shipping or logistics data
+  competitor: no competitor data
+  net promoter: no survey or satisfaction data
+  satisfaction: no survey or satisfaction data
+  rating: no product ratings or reviews
+  reviews: no product ratings or reviews
+  forecast: the warehouse holds history only; forecasting is not supported
+  predict: the warehouse holds history only; forecasting is not supported
+  next year: the warehouse holds history only; forecasting is not supported
+  2026: the warehouse holds 2024 and 2025 only
+  2023: the warehouse holds 2024 and 2025 only
+  age: no customer age or birth date
+  gender: no customer gender
+  email: no customer contact details
+
+# Row-level tenancy: a tenant (store region) sees only rows that belong to its stores.
+# The SQL guard replaces every reference to a scoped table with a filtered subquery;
+# :tenant becomes a validated string literal (one of the regions below).
+tenancy:
+  regions: [North, South, East, West]
+  scoped_tables:
+    stores: "store_region = :tenant"
+    orders: "store_id IN (SELECT store_id FROM stores WHERE store_region = :tenant)"
+    order_items: "order_id IN (SELECT o.order_id FROM orders o JOIN stores s ON s.store_id = o.store_id WHERE s.store_region = :tenant)"
+    returns: "order_item_id IN (SELECT oi.order_item_id FROM order_items oi JOIN orders o ON o.order_id = oi.order_id JOIN stores s ON s.store_id = o.store_id WHERE s.store_region = :tenant)"
+    customers: "customer_id IN (SELECT o.customer_id FROM orders o JOIN stores s ON s.store_id = o.store_id WHERE s.store_region = :tenant)"

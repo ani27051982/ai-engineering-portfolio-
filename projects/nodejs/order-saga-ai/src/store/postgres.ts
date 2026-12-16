@@ -13,6 +13,7 @@ import type {
   InventoryRepository,
   ModelCallRecord,
   OrderRecord,
+  OrderSummaryRecord,
   OrdersRepository,
   OutboxRepository,
   OutboxRow,
@@ -99,6 +100,25 @@ class PgOrders implements OrdersRepository {
   async count(): Promise<number> {
     const { rows } = await this.q(`SELECT count(*)::int AS n FROM orders.orders`);
     return Number(rows[0]?.n ?? 0);
+  }
+
+  async list(options: { status?: string; limit: number }): Promise<OrderSummaryRecord[]> {
+    const { rows } = await this.q(
+      `SELECT o.id, o.customer_id, o.status, s.state AS saga_state, o.total_cents, o.created_at, o.updated_at
+       FROM orders.orders o LEFT JOIN orders.saga_instances s ON s.order_id = o.id
+       WHERE $1::text IS NULL OR o.status = $1
+       ORDER BY o.created_at DESC, o.id DESC LIMIT $2`,
+      [options.status ?? null, options.limit],
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      customerId: String(r.customer_id),
+      status: String(r.status),
+      sagaState: str(r.saga_state),
+      totalCents: Number(r.total_cents),
+      createdAt: ms(r.created_at),
+      updatedAt: ms(r.updated_at),
+    }));
   }
 
   async findIdempotencyKey(key: string): Promise<IdempotencyRecord | null> {
@@ -299,6 +319,16 @@ class PgAgent implements AgentRepository {
   async countDecisions(): Promise<number> {
     const { rows } = await this.q(`SELECT count(*)::int AS n FROM agent.decisions`);
     return Number(rows[0]?.n ?? 0);
+  }
+
+  async decisions<T>(options: { outcome?: string; limit: number }) {
+    const { rows } = await this.q(
+      `SELECT issue_id, order_id, decision, created_at FROM agent.decisions
+       WHERE $1::text IS NULL OR decision ->> 'outcome' = $1
+       ORDER BY created_at DESC, issue_id DESC LIMIT $2`,
+      [options.outcome ?? null, options.limit],
+    );
+    return rows.map((r) => ({ issueId: String(r.issue_id), orderId: String(r.order_id), decision: r.decision as T, createdAt: ms(r.created_at) }));
   }
 
   async call(issueId: string): Promise<ModelCallRecord | null> {

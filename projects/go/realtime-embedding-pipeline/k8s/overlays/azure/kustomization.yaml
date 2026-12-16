@@ -1,0 +1,54 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector allow-listed through
+# the azure.extensions server parameter, sslmode=require), Azure Cache for Redis (TLS on
+# 6380) and Event Hubs through its Kafka endpoint (9093). Replace every REPLACE_WITH_...
+# and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server, once the slug
+# realtime-embedding-pipeline is in the Terraform projects list.
+#
+# Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString" and the namespace connection
+# string as password, both from the runtime secret. Each topic is an event hub; with a
+# SAS rule holding the Manage right the pipeline creates its three topics through the
+# Kafka admin API, otherwise create them in Terraform and set KAFKA_CREATE_TOPICS=false.
+namespace: realtime-embedding-pipeline
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: realtime-embedding-pipeline
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/realtime-embedding-pipeline
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: realtime-embedding-pipeline-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/realtime-embedding-pipeline-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: emb-config
+    behavior: merge
+    literals:
+      - KAFKA_CREATE_TOPICS=true
+      - KAFKA_REPLICATION_FACTOR=1        # Event Hubs replicates internally
+      - "REDIS_KEY_PREFIX=emb:"
+      - "KAFKA_TOPIC_PREFIX=emb."
+patches:
+  - target:
+      kind: ServiceAccount
+      name: realtime-embedding-pipeline
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: REPLACE_WITH_WORKLOAD_CLIENT_ID
+          azure.workload.identity/tenant-id: REPLACE_WITH_TENANT_ID
+  # The workload identity webhook injects the federated token into labelled pods only.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=realtime-embedding-pipeline,app.kubernetes.io/component!=ui
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

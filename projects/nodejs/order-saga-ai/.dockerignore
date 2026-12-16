@@ -18,3 +18,5 @@ schemas
 docker-compose.yml
 Dockerfile
 .dockerignore
+# The web UI has its own image (frontend/Dockerfile).
+frontend

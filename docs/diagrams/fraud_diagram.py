@@ -1,7 +1,18 @@
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f; Q=(75,85,99)
-g=D(1800,1800,"Real-time Fraud Decisioning: transaction to decision to Kafka","Java 21 • Spring Boot 3.4 • PostgreSQL 16 • Redis 7 • Kafka (KRaft) • Python training • Docker • Kubernetes")
-g.band("Request path: POST /v1/transactions/score (API process)",140,320,0)
+g=D(1800,1880,"Real-time Fraud Decisioning: transaction to decision to Kafka","Java 21 • Spring Boot 3.4 • PostgreSQL 16 • Redis 7 • Kafka (KRaft) • Angular UI • Python training • Kubernetes")
+# The top band is DY px taller than the original layout, to hold the web UI above the client. Every y from 150 on
+# moves down by DY, except the two caller boxes, which are drawn with the unshifted functions.
+DY=80
+def sy(y): return y+DY if y>=150 else y
+_box,_arrow,_band,_foot=g.box,g.arrow,g.band,g.foot
+g.box=lambda x0,y0,x1,y1,*a,**k: _box(x0,sy(y0),x1,sy(y1),*a,**k)
+g.band=lambda n,y0,y1,i: _band(n,sy(y0),sy(y1),i)
+g.foot=lambda y,*a: _foot(sy(y),*a)
+def _shift_arrow(pts,label=None,lp=None,**k):
+    return _arrow([(x,sy(y)) for x,y in pts],label,(lp[0],sy(lp[1])) if lp else None,**k)
+g.arrow=_shift_arrow
+g.band("Callers and request path: POST /v1/transactions/score (API process)",140,320,0)
 g.band("Decision path",340,560,1)
 g.band("Data stores (DATABASE_URL, REDIS_URL); otherwise in memory",580,805,0)
 g.band("Kafka (KAFKA_BOOTSTRAP_SERVERS)",820,1215,1)
@@ -10,7 +21,9 @@ g.band("Deployment (not run here: no Docker daemon or cluster)",1420,1530,1)
 
 # request path
 Y0,Y1=170,305
-g.box(40,Y0,310,Y1,"Client",["POST /v1/transactions/","score"],'gray')
+_box(40,170,310,262,"Fraud Operations",["Angular UI + nginx"],'blue')
+_box(40,274,310,sy(Y1),"Client",["POST /v1/transactions/","score"],'gray')
+_arrow([(310,204),(525,204),(525,sy(Y0)-2)],"HTTPS /api",(336,176))
 g.box(370,Y0,680,Y1,"REST API",["validates the request,","400 on bad input"],'blue',step=1)
 g.box(740,Y0,1050,Y1,"Idempotency",["in-flight map, then","Redis SET NX EX 24 h,","then Postgres key"],'teal',step=2)
 g.box(1110,Y0,1420,Y1,"Feature store",["velocity 1h and 24h,","device and country;","Redis or memory"],'purp',step=3)
@@ -65,14 +78,14 @@ for a,b in [(500,558),(990,1048),(1420,1478)]: g.arrow([(a,1327),(b,1327)])
 # deployment
 Y0,Y1=1452,1520
 g.box(40,Y0,560,Y1,"Docker",[],'gray')
-g.d.text((180,Y0+18),"multi-stage, non-root, HEALTHCHECK",font=_f(19),fill=Q)
+g.d.text((180,sy(Y0)+18),"2 images (JRE, nginx), non-root",font=_f(19),fill=Q)
 g.box(620,Y0,1160,Y1,"compose",[],'gray')
-g.d.text((770,Y0+18),"API, worker, pgvector, redis, kafka",font=_f(19),fill=Q)
+g.d.text((762,sy(Y0)+18),"API, worker, UI, Postgres, Redis, Kafka",font=_f(19),fill=Q)
 g.box(1220,Y0,1760,Y1,"Kubernetes",[],'gray')
-g.d.text((1400,Y0+18),"kustomize base + kind overlay",font=_f(19),fill=Q)
+g.d.text((1400,sy(Y0)+18),"kustomize base + kind overlay",font=_f(19),fill=Q)
 
 g.foot(1550,"1 validate  •  2 idempotency  •  3 features  •  4 score  •  5 rules  •  6 decide  •  7 store decision and outbox event  •  8 relay to Kafka",
        "One image, two processes: the API (scoring, reviews, cases, outbox relay) and the worker (both consumer groups)  •  fault injection off by default",
        "A decision and its event commit together; Kafka gets each event at least once, in order per account",
-       "Synthetic data only. 72 offline tests (66 Java, 6 Python); 19 integration tests against local Postgres, Redis and Kafka pass.")
+       "Synthetic data only. 98 offline tests (68 Java, 6 Python, 24 web UI); 19 integration tests (Postgres, Redis, Kafka) pass.")
 g.save(sys.argv[1])

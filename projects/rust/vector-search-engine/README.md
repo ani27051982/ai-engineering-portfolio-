@@ -6,15 +6,18 @@ Around the index sits an HTTP service (axum 0.8, tokio): collections are created
 
 PostgreSQL with pgvector is the system of record: collections, documents and chunks (with a `vector` column) and the newest index snapshot per collection, behind numbered migrations. Each service replica holds the HNSW indexes in memory, loads them from the snapshot at start (or rebuilds them from the chunks when the snapshot is stale) and learns about other replicas' writes from Kafka. With no `DATABASE_URL` everything runs in memory. Kafka carries an ingestion topic with a consumer that commits after the write, retries with backoff and dead-letters with error headers, and a change-event topic written by an idempotent producer. Redis caches search and ask results under the collection's version and holds a Lua token bucket per API key. The `vse` command line serves, migrates, ingests a 31-document corpus about a fictional cloud provider, asks, evaluates retrieval and citations, and benchmarks the index. A Dockerfile, a compose file for the whole stack and kustomize manifests (kind plus AWS, Azure and GCP overlays) are included.
 
+Vector Console (`frontend/`, React and TypeScript) is the web UI: it lists, creates and drops collections, shows each index's size, tombstones and HNSW parameters, adds documents or vectors, runs searches by text or vector with `k`, `ef` and a metadata filter, showing scores, distances and the server's search statistics, and streams cited answers from `/ask/stream`. See [Web UI](#web-ui).
+
 ## Architecture
 
-![Architecture: API and CLI, per-replica engine with the HNSW index, Postgres, Redis, the answer path and Kafka](docs/architecture.png)
+![Architecture: web UI, API and CLI, per-replica engine with the HNSW index, Postgres, Redis, the answer path and Kafka](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
 
 ```mermaid
 flowchart LR
+    UI["Vector Console (React, nginx)<br/>collections, search playground,<br/>ask with citations"] -->|"HTTPS /api: JSON + SSE"| API
     subgraph ENTRY["Entry points"]
         API["HTTP API (axum)<br/>/v1/collections ..., search, ask, ask/stream<br/>/healthz /readyz /metrics"]
         CLI["vse CLI<br/>serve migrate ingest ask<br/>search eval bench"]
@@ -71,6 +74,7 @@ make build                     # cargo build --release; target dir defaults to ~
 make ask                       # in memory: loads the bundled corpus, answers one question
 make run                       # serves http://127.0.0.1:8080 in memory mode, no key required
 sh examples/requests.sh        # in another shell: collections, documents, search, ask, SSE, vectors
+make ui-install && make ui-dev # Vector Console on http://localhost:5173, /api proxied to :8080
 ```
 
 ```text
@@ -125,6 +129,25 @@ vse bench [--quick] [--n --dim --queries --k --m --ef-construction --ef 10,32,64
 ```
 
 `ask`, `search` and `eval` work against the configured store; in memory mode they load the bundled corpus first. `make criterion` runs the criterion benchmarks in `benches/hnsw.rs`.
+
+## Web UI
+
+Vector Console (`frontend/`) is a separate deployable that uses only the HTTP API above. It is Vite, React 19 and TypeScript (strict), React Router, TanStack Query for server state and Tailwind CSS v4, with no component kit.
+
+| Screen | What it does |
+|---|---|
+| Overview | `/readyz` (store kind and health, Redis, change events, collections loaded) and totals over all collections: vectors, documents, index memory, tombstones. A banner says when collections use the hashing stand-in embedder. |
+| Collections | Every collection with its content (text with the embedder's dimension, or raw vectors), metric, vectors, tombstones (flagged above 20%), memory and version; a form to create one for text or raw vectors with a metric and optional `M`, `ef_construction` and `ef_search`. |
+| Collection | Index statistics (vectors, documents, tombstone share of graph nodes, memory, version) and parameters (dimension, metric, `M`, `ef_construction`, `ef_search`, max level, seed, embedder); Snapshot, Compact and Delete (with confirmation); a form that upserts a text document or a vector with JSON metadata (the vector's length is checked against the dimension first) or deletes an id. |
+| Search | Text or vector queries with `k`, `ef`, a metadata filter (a row builder for `=`, `!=`, `in`, `>=`, `<=`, `exists` combined with AND, or the raw JSON expression) and whether to return chunk text. Each hit shows its score, distance, id, chunk, heading and metadata; the statistics show the strategy the engine chose (`hnsw` or `brute_force`), `ef`, distance computations, the filter's estimated selectivity, the index time on the server, the round trip measured in the browser, and cache hit or miss. |
+| Ask (RAG) | `POST .../ask/stream` read with `fetch`: the `retrieval` event fills the retrieved chunks, `sentence` events add each sentence that passed the citation check, `done` adds support against `min_support`, refused with the reason, dropped sentences, cache hit or miss and the generator, and marks the cited chunks. `k`, `min_support` and a filter are per question; Stop aborts the request. |
+| Settings | The API key, kept in `sessionStorage` for the tab and sent as `X-API-Key`; never stored in the build. With `VSE_ALLOW_ANONYMOUS=true` (as in `make run`) no key is needed. |
+
+The engine's benchmark (`vse bench`) and evaluation (`vse eval`) are CLI commands that write JSON files; they are not exposed over HTTP, so the console does not show them. The tables under [Results](#results) are their output.
+
+EventSource cannot send a POST body or headers, so the stream is read with `fetch` and a small incremental SSE parser (`src/api/sse.ts`, unit tested with frames split mid-line and multi-byte characters split across chunks). Every screen has loading, empty and error states; when the API is down or refuses a request, the UI shows the API's own message.
+
+In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy from `/api/` to `API_UPSTREAM` with response buffering off so streamed sentences are not held back. `docker compose up --build` serves it on http://localhost:3001. No screenshots are included: there was no browser on the machine this was built on.
 
 ## Design decisions
 
@@ -261,7 +284,7 @@ A two-stage build on `rust:1.97-slim-bookworm`. Dependencies are compiled first 
 
 ### docker compose: the whole stack
 
-`docker compose up --build` starts PostgreSQL with pgvector, Redis, Kafka in KRaft mode, a job that creates the three topics, a job that runs the migrations, and two replicas of the service on ports 8080 and 8081 that share the store and keep their indexes in step through `vse.collection.changed`. The first replica loads the corpus into `larkspur`. `docker compose --profile demo run --rm ingest-kafka` writes the corpus into a second collection through `vse.vectors.upsert`. The API key in the compose file is a local placeholder; set `VSE_API_KEYS`.
+`docker compose up --build` starts PostgreSQL with pgvector, Redis, Kafka in KRaft mode, a job that creates the three topics, a job that runs the migrations, two replicas of the service on ports 8080 and 8081 that share the store and keep their indexes in step through `vse.collection.changed`, and Vector Console on port 3001 (nginx proxying `/api/` to the first replica). The first replica loads the corpus into `larkspur`. `docker compose --profile demo run --rm ingest-kafka` writes the corpus into a second collection through `vse.vectors.upsert`. The API key in the compose file is a local placeholder; set `VSE_API_KEYS`.
 
 ### Kubernetes (kustomize)
 
@@ -269,9 +292,11 @@ A two-stage build on `rust:1.97-slim-bookworm`. Dependencies are compiled first 
 k8s/base                 Deployment vse-api (2 replicas, migrate init container, POD_NAME as instance id,
                          probes, restricted security context, read-only root), Service, HPA (CPU),
                          PDB, NetworkPolicy, ServiceAccount, ConfigMap; Secret vse-secrets is
-                         referenced, not included
+                         referenced, not included; Vector Console: Deployment vse-ui (2 replicas,
+                         nginx as uid 101, read-only root, API_UPSTREAM=vse-api:80), Service, PDB,
+                         NetworkPolicy, its own ServiceAccount
 k8s/overlays/local       kind: Postgres, Redis and Kafka in the namespace, topic Job, dev secrets from a
-                         secretGenerator, image :local with IfNotPresent, corpus seeded on start
+                         secretGenerator, images :local with IfNotPresent, corpus seeded on start
 k8s/overlays/aws         EKS: IRSA role annotation, ALB ingress (alb.ingress.kubernetes.io/*), ExternalSecret
                          from Secrets Manager, ECR image, RDS (sslmode=require), ElastiCache rediss://,
                          MSK SASL/SCRAM on 9096 (TLS-only 9094 documented)
@@ -290,10 +315,14 @@ On kind:
 
 ```bash
 docker build -t vector-search-engine:local .
-kind load docker-image vector-search-engine:local
+docker build -t vector-search-engine-ui:local frontend
+kind load docker-image vector-search-engine:local vector-search-engine-ui:local
 kubectl apply -k k8s/overlays/local
 kubectl -n vector-search-engine port-forward svc/vse-api 8080:80
+kubectl -n vector-search-engine port-forward svc/vse-ui 3000:80   # Vector Console on :3000
 ```
+
+In the cloud overlays the ingress sends `/v1` to `vse-api` and everything else to `vse-ui`, whose own health check is nginx's `/healthz` (an ALB Service annotation on AWS, a second BackendConfig on GCP). Each UI image is set next to the API image in the overlay's `images:` list.
 
 The cloud overlays expect the infrastructure from `../../../infra/terraform/` (one directory per cloud) and use its names: namespace and service account `vector-search-engine`, database `vector_search_engine`, and the runtime secret it writes to each cloud's secret store (`DATABASE_URL`, `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`; the service reads `KAFKA_BOOTSTRAP_SERVERS` when `KAFKA_BROKERS` is unset). Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`. Three points to check:
 
@@ -301,7 +330,7 @@ The cloud overlays expect the infrastructure from `../../../infra/terraform/` (o
 - **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. The service creates its topics (event hubs) through the admin API, which needs the Manage right on the SAS rule (the Terraform default).
 - **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which librdkafka cannot satisfy without a Google token provider. The overlay overrides it with SASL_SSL PLAIN and a service account key from the Secret `vse-kafka-sasl`, which Managed Kafka accepts.
 
-Every overlay renders with `kubectl kustomize` (base 7 objects, local 17, aws 11, azure 11, gcp 14); none was applied to a real cluster.
+Every overlay renders with `kubectl kustomize` (base 12 objects, local 22, aws 16, azure 16, gcp 20); none was applied to a real cluster.
 
 ## Configuration
 
@@ -348,13 +377,19 @@ cargo test --locked --features integration
 
 # smoke run, as in CI
 vse bench --quick && vse ingest && vse ask "How long are automatic snapshots kept?" && vse eval
+
+# web UI (Node 22)
+cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
+# 39 Vitest tests passed in 10 files; production build 396 kB of JavaScript (121 kB gzipped), 21 kB of CSS
 ```
+
+The web UI's tests render the whole app in jsdom with the API mocked by MSW, using response bodies recorded from `vse serve` (memory mode, seeded corpus): readiness and totals, a store that is down, the API key prompt and anonymous mode, the collection list, creating a vector collection with custom HNSW parameters, a name conflict, index statistics, upserting a document with metadata, the vector length check, compaction and deletion, text and vector searches with builder and JSON filters (the exact request bodies are asserted), an SSE answer streamed in chunks split mid-line, a refusal, and an error before the stream starts; plus the SSE parser, the API client, the filter builder and the formatters. The Vite dev proxy was also checked against a running `vse serve` (readiness and a streamed answer through `/api`).
 
 The offline tests cover the HNSW index (exact match first for every metric, recall@10 >= 0.95 on 2,000 random Gaussian vectors of dimension 32 with M = 16 and ef_search = 100, recall rising with ef, tombstones, upserts, rebuilds, filtered search and the cost model, reproducible builds, the layer distribution, memory accounting), snapshots (round trip, corruption and truncation detection), filters, the brute-force index, chunking and tokenising, the support gate, the citation checker, configuration validation, cache keys and the local rate limiter, the ingest decoder, retry and dead-letter headers, the engine over the in-memory store (versions, no-op writes, unchanged documents, compaction, snapshot loading, remote change events, reconciliation, caching rules), the HTTP API (auth, rate limit, errors, every route, SSE) and the OpenAI and Anthropic adapters against a mock HTTP server (wiremock): request shape, batching, ordering, refusals and error classification.
 
 The integration tests run against real services, each in its own Postgres schema, Redis key prefix and Kafka topics and groups, which are removed afterwards: idempotent migrations and schema creation, concurrent writers and version order, snapshot storage, pgvector exact search equal to the in-memory exact search for all three metrics, rebuild then snapshot load, reconciliation, the evaluation on Postgres; Redis TTLs, the token bucket, caches keyed by version, a rate limit shared by two replicas and the fallback when Redis is unreachable; topic creation with leaders, schema-valid change events, ingestion with dead-lettering and committed offsets, two replicas converging through change events; and the HTTP API on Postgres, Redis and Kafka together, with Kafka ingestion surviving a restart.
 
-The CI workflow (`.github/workflows/rust-vector-search-engine.yml`) has three jobs: `test` (rustfmt, clippy with `-D warnings` on all targets, offline tests, release build, `vse bench --quick`, ingest and ask in memory mode, eval), `integration` (service containers `pgvector/pgvector:pg16`, `redis:7-alpine`, `apache/kafka:3.9.0`; the integration tests, then migrate, ask and eval against Postgres) and `container` (docker build, a non-root and CLI check of the image, `docker compose config --quiet`, `kubectl kustomize` for the base and every overlay). Every step except the Docker image build and run was reproduced locally from a clean copy of the project.
+The CI workflow (`.github/workflows/rust-vector-search-engine.yml`) has four jobs: `test` (rustfmt, clippy with `-D warnings` on all targets, offline tests, release build, `vse bench --quick`, ingest and ask in memory mode, eval), `integration` (service containers `pgvector/pgvector:pg16`, `redis:7-alpine`, `apache/kafka:3.9.0`; the integration tests, then migrate, ask and eval against Postgres) `frontend` (npm ci, ESLint, Prettier, typecheck, Vitest, production build of Vector Console) and `container` (docker build of the API and the UI images, a non-root and CLI check of the API image, `docker compose config --quiet`, `kubectl kustomize` for the base and every overlay). Every step except the Docker image builds and runs was reproduced locally from a clean copy of the project.
 
 ## Limitations and next steps
 
@@ -364,7 +399,7 @@ The CI workflow (`.github/workflows/rust-vector-search-engine.yml`) has three jo
 - **Writes are applied one batch at a time** under the collection lock, and the index is updated in place; there is no write-ahead log of its own (Postgres is the log) and no background segment merging. Bulk loads of millions of vectors would want parallel graph construction.
 - **Kafka authentication** supports PLAIN, SCRAM and TLS. AWS MSK IAM (9098) and Google OAUTHBEARER need token providers that are not implemented.
 - **Stand-in quality.** The hashing embedder and the extractive answerer make the evaluation reproducible and offline, but they measure the pipeline, not model quality. The support gate is lexical and refuses paraphrased questions (5 of 40 here); with a real embedder, a semantic support score would be the next step. Real model APIs were only exercised against a mock server.
-- **Not verified here:** the Docker image build and run (no Docker daemon was available; the same commands run in the CI `container` job), deployment of any overlay to a cluster, TLS connections to managed Postgres, Redis and Kafka, and calls to the real OpenAI and Anthropic APIs.
+- **Not verified here:** the Docker image builds and runs, API and web UI, and so the nginx configuration of the UI image (no Docker daemon was available; the same commands run in the CI `container` job), deployment of any overlay to a cluster, TLS connections to managed Postgres, Redis and Kafka, and calls to the real OpenAI and Anthropic APIs.
 
 ## Project structure
 
@@ -389,6 +424,8 @@ tests/              adapter tests (offline) and integration tests (--features in
 k8s/                kustomize base and overlays
 examples/           curl walkthrough, request bodies, Kafka messages and producer script, .env.example
 docs/diagram-spec.md  specification of the architecture diagram
+frontend/           Vector Console: React + TypeScript (src/api, src/pages, src/components, src/test),
+                    nginx template, Dockerfile
 ```
 
 ## Built with AI assistance

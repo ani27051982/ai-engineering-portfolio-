@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
-g=D(1800,2250,"Document QA with citations: hybrid retrieval, cited answers, refusals","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • SQLite and numpy offline • Docker • Kubernetes; OpenAI or Anthropic optional")
+g=D(1800,2470,"Document QA with citations: hybrid retrieval, cited answers, refusals","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • SQLite offline • React UI • Docker • Kubernetes; OpenAI or Anthropic optional")
 _f=__import__('dlib').f
 g.band("Ingestion: POST /documents (default, synchronous) or python -m docqa ingest",140,330,0)
 g.band("Kafka mode (INGEST_MODE=kafka): 202, then a worker ingests",350,640,1)
@@ -8,7 +8,8 @@ g.band("Retrieval: /search and /ask",920,1230,1)
 g.band("Answer: POST /ask",1250,1460,0)
 g.band("Analytics: every POST /ask publishes question.answered without waiting",1480,1660,1)
 g.band("Evaluation: python -m docqa eval",1680,1860,0)
-g.band("Deployment (not run here: no Docker daemon or cluster)",1880,1995,1)
+g.band("Web UI: Document Q&A (frontend/, a separate image; talks to the API over HTTP only)",1880,2080,1)
+g.band("Deployment (not run here: no Docker daemon or cluster)",2100,2215,0)
 
 # ingestion
 Y0,Y1=172,315
@@ -82,17 +83,25 @@ g.box(920,Y0,1300,Y1,"Retrieval metrics",["recall@1, 3 and 5,","MRR@10, nDCG@5,"
 g.box(1360,Y0,1760,Y1,"Answer metrics",["valid citations, cited page","precision, refusals, and a","support threshold sweep"],'amber')
 g.arrow([(400,1780),(458,1780)]); g.arrow([(860,1780),(918,1780)]); g.arrow([(1300,1780),(1358,1780)])
 
+# web UI
+Y0,Y1=1915,2065
+g.box(40,Y0,330,Y1,"Browser",["Ask, Documents,","Search, System;","API key per tab"],'gray')
+g.box(390,Y0,860,Y1,"Document Q&A (React 19, TS)",["[n] buttons highlight citations","(title, page, snippet); refusal","with its reason; mode picker"],'teal',w=4)
+g.box(920,Y0,1300,Y1,"nginx, port 8080",["static build, SPA fallback,","/api/ proxied to the API,","security headers, /healthz"],'gray')
+g.box(1360,Y0,1760,Y1,"FastAPI (docqa.api)",["/health lists the modes;","/documents, /search, /ask;","queued uploads polled"],'green')
+g.arrow([(330,1990),(388,1990)]); g.arrow([(860,1990),(918,1990)]); g.arrow([(1300,1990),(1358,1990)])
+
 # deployment
-Y0,Y1=1912,1985
+Y0,Y1=2132,2205
 g.box(40,Y0,560,Y1,"Docker",[],'gray')
 g.d.text((190,Y0+18),"multi-stage, non-root, HEALTHCHECK",font=_f(19),fill=(75,85,99))
 g.box(620,Y0,1160,Y1,"compose",[],'gray')
-g.d.text((780,Y0+18),"pgvector, redis, kafka, init jobs",font=_f(19),fill=(75,85,99))
+g.d.text((780,Y0+18),"pgvector, redis, kafka, init jobs, ui",font=_f(19),fill=(75,85,99))
 g.box(1220,Y0,1760,Y1,"Kubernetes",[],'gray')
-g.d.text((1410,Y0+18),"kustomize base + kind overlay",font=_f(19),fill=(75,85,99))
+g.d.text((1410,Y0+18),"base (+ UI, Ingress) + kind",font=_f(19),fill=(75,85,99))
 
-g.foot(2010,"1 upload  •  2 parse  •  3 chunk  •  4 embed and store  •  5 keyword and vector search  •  6 fuse  •  7 support gate  •  8 generate  •  9 check citations",
+g.foot(2230,"1 upload  •  2 parse  •  3 chunk  •  4 embed and store  •  5 keyword and vector search  •  6 fuse  •  7 support gate  •  8 generate  •  9 check citations",
        "Every answer sentence must cite a retrieved source [n]; each [n] maps to a title and page  •  Kafka, Postgres and Redis are off by default (SQLite, no cache)",
        "Answers are grounded or refused: unsupported questions get Not found in the documents",
-       "Synthetic sample corpus; runs offline with no API key or server. 111 offline tests; 26 integration tests (Postgres 16, Redis 6, Kafka 3, all three 1) pass locally.")
+       "Synthetic sample corpus; runs offline with no API key or server. 111 offline tests; 26 integration tests (Postgres 16, Redis 6, Kafka 3, all three 1) pass locally; 34 web UI tests.")
 g.save(sys.argv[1])

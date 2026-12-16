@@ -115,12 +115,39 @@ jobs:
       - name: Evaluate on PostgreSQL + pgvector
         run: go run ./cmd/ragsvc eval --out /tmp/eval-postgres.json
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/go/streaming-rag-service/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: projects/go/streaming-rag-service/frontend/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Lint (ESLint, typescript-eslint strict type-checked, react-hooks)
+        run: npm run lint
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build --build-arg VERSION=${{ github.sha }} -t streaming-rag-service:ci .
+      - name: Build the web UI image
+        run: docker build -t streaming-rag-service-ui:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

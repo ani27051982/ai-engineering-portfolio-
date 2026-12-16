@@ -7,6 +7,7 @@ GET  /incidents/{id}              incident, latest run state, trace, pending app
 GET  /incidents/{id}/stream       the trace as Server-Sent Events until the run settles
 POST /incidents/{id}/approvals    approve or reject the pending action (X-API-Key)
 GET  /incidents/{id}/audit        the incident's audit entries and whether the chain verifies
+GET  /scenarios                   simulated scenarios an alert can name (no expected outcome)
 GET  /healthz, /readyz, /metrics
 """
 
@@ -243,6 +244,23 @@ def create_app(platform: Platform | None = None, settings: Settings | None = Non
         entries = platform.store.audit_entries(incident_id)
         ok, message = verify_chain(platform.store.audit_entries())
         return {"entries": _jsonable(entries), "chain_ok": ok, "chain_message": message}
+
+    @app.get("/scenarios")
+    def list_scenarios() -> dict[str, Any]:
+        # What a client needs to fire a simulated alert. The fault, red herrings, injected
+        # text and expected outcome stay on the server: they are the evaluation's answers.
+        return {
+            "scenarios": [
+                {
+                    "id": sc.id,
+                    "title": sc.title,
+                    "description": sc.description,
+                    "tags": sc.tags,
+                    "alert": sc.alert.model_dump(include={"service", "signal", "summary", "value"}),
+                }
+                for sc in sorted(platform.scenarios.values(), key=lambda sc: sc.id)
+            ]
+        }
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

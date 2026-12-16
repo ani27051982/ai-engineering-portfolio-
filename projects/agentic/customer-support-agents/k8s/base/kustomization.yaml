@@ -1,0 +1,62 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the API (support-api), the Kafka worker (support-worker, consumer group
+# support-agents), the Kestrel Support web UI (support-ui: nginx serving the React build and
+# proxying /api/ to support-api), a topic Job and a seed Job (migrations, the synthetic store
+# and the help-centre index).
+# PostgreSQL (pgvector), Redis and Kafka are external (managed services in the cloud overlays);
+# overlays/local adds single replica instances of them for kind.
+#
+# Connection settings and keys (DATABASE_URL, REDIS_URL, KAFKA_* security, CONSOLE_API_KEYS,
+# provider API keys) come from the Secret "support-secrets", which this base names but does not
+# contain: overlays/local generates it, the cloud overlays sync it from the cloud's secret
+# service with External Secrets Operator. envFrom lists the Secret after the ConfigMap, so a key
+# present in both takes the Secret's value.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: customer-support-agents
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - worker-deployment.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+  - jobs.yaml
+  - ui.yaml
+configMapGenerator:
+  - name: support-config
+    literals:
+      - INGEST_MODE=kafka # the API publishes support.message.received; the worker runs the agents
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - "KAFKA_TOPIC_PREFIX=support."
+      - KAFKA_GROUP=support-agents
+      - KAFKA_SECURITY_PROTOCOL=PLAINTEXT
+      - KAFKA_PARTITIONS=3
+      - KAFKA_REPLICATION_FACTOR=1
+      - KAFKA_CREATE_TOPICS=false # the topic Job creates them; the services only check
+      - KAFKA_MAX_ATTEMPTS=3
+      - "REDIS_KEY_PREFIX=support:"
+      - DB_MIGRATE=false # the API's init container migrates
+      - DB_POOL_MAX=5
+      - LLM_PROVIDER=standin # openai or anthropic once a key is in support-secrets
+      - OPENAI_MODEL=gpt-4o-mini
+      - OPENAI_EMBED_MODEL=text-embedding-3-small
+      - ANTHROPIC_MODEL=claude-sonnet-5-5
+      - EMBEDDINGS_PROVIDER=hashing
+      - MESSAGES_PER_MINUTE=20
+      - REFUND_CAP_STANDARD_CENTS=10000
+      - REFUND_CAP_PLUS_CENTS=25000
+      - REFUND_CAP_VIP_CENTS=50000
+      - MAX_STEPS_PER_TURN=12
+      - MAX_TOOL_CALLS_PER_TURN=8
+      - LOG_LEVEL=info
+images:
+  - name: customer-support-agents
+    newName: customer-support-agents
+    newTag: latest
+  - name: customer-support-agents-ui
+    newName: customer-support-agents-ui
+    newTag: latest

@@ -1,5 +1,6 @@
 # AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM, routing to
-# pod IPs; its health check uses /readyz. The idle timeout covers streamed answers (SSE).
+# pod IPs. Health checks: /readyz for the API (below) and /healthz for the web UI (an
+# annotation on the rag-ui Service). The idle timeout covers streamed answers (SSE).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -18,10 +19,19 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          # The API for programmatic clients (the UI reaches it through its own /api/ proxy).
+          - path: /v1
             pathType: Prefix
             backend:
               service:
                 name: rag-api
+                port:
+                  name: http
+          # Everything else is the Knowledge Chat web UI.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rag-ui
                 port:
                   name: http

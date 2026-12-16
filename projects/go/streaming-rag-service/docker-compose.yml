@@ -1,7 +1,8 @@
 # The full stack: PostgreSQL with pgvector (documents, chunks, embeddings,
 # full-text index), Redis (semantic answer cache and per-tenant rate limit),
 # Kafka in KRaft mode (document.submitted / document.indexed / DLT), one-shot
-# topic creation, migrations and seeding, the API and the indexing worker.
+# topic creation, migrations and seeding, the API, the indexing worker and the
+# Knowledge Chat web UI (http://localhost:3000, nginx proxying /api/ to the API).
 #
 #   docker compose up --build
 #   curl -s localhost:8080/v1/ask -H 'X-API-Key: dev-key-0001' -H 'Content-Type: application/json' \
@@ -162,6 +163,24 @@ services:
       start_period: 20s
       retries: 3
     read_only: true
+    restart: unless-stopped
+
+  # Knowledge Chat web UI: static React build on unprivileged nginx, which proxies /api/
+  # to the API, so the browser needs no CORS. Enter dev-key-0001 under Settings.
+  ui:
+    build: ./frontend
+    image: streaming-rag-service-ui:local
+    environment:
+      API_UPSTREAM: api:8080
+    ports:
+      - "3000:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d
     restart: unless-stopped
 
 volumes:

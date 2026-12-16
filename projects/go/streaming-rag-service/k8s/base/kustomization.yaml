@@ -1,7 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The application only: the API (HTTP + SSE, publishes document.submitted) and the
-# indexing worker (consumer group rag-indexer). PostgreSQL with pgvector, Redis and
+# The application only: the API (HTTP + SSE, publishes document.submitted), the
+# indexing worker (consumer group rag-indexer) and the Knowledge Chat web UI (rag-ui,
+# nginx serving the React build and proxying /api/ to rag-api). PostgreSQL with pgvector, Redis and
 # Kafka are external (managed services in the cloud overlays); overlays/local adds
 # single replica StatefulSets of them for kind.
 #
@@ -22,3 +23,4 @@ resources:
   - api-pdb.yaml
   - worker-deployment.yaml
   - worker-pdb.yaml
+  - ui-deployment.yaml

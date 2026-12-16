@@ -1,6 +1,6 @@
 # LLM Eval Harness: Rule Checks, LLM-as-Judge and a CI Regression Gate for AI Agents
 
-A personal reference implementation of an evaluation harness for LLM agents. Test suites are YAML files of cases; each case is run against an agent several times (trials), every run is recorded as a trace (messages, tool calls, latency, tokens), and the trace is scored by rule checks (text, regex, JSON schema, which tools were called with which arguments, budgets) and by an LLM judge with a rubric. Results are written as JSON, a Markdown summary and JUnit XML, and a regression gate compares them with a committed baseline: the command exits non-zero when the pass rate drops, a critical case that used to pass now fails, or the mean judge score drops. It ships with a demo support agent for a fictional online store, a deliberately degraded variant that the gate catches, and an HTTP target for any agent endpoint. Runs can also be distributed over Kafka: a coordinator publishes one message per trial, a consumer group of workers runs the agent and the scoring and streams the results back, and every finished run is published to a history topic. With `DATABASE_URL` set, PostgreSQL is the system of record for results: runs, case results, trials with their traces as JSONB, judge scores and gate verdicts, written by `evalh run` or, for Kafka runs, by a separate results sink that consumes the result topics idempotently. `evalh trend` and `evalh compare` read that history, and the gate can use the latest passing run on `main` as its baseline instead of a committed file. With `REDIS_URL` set, judge verdicts are cached by a hash of what the judge saw, so re-running unchanged cases does not pay for the judge again, and a Redis lock stops two coordinators from running the same suite on the same commit at once. Everything still runs offline with no API key, no broker, no database and no Redis, using deterministic stand-ins that are clearly labelled as such.
+A personal reference implementation of an evaluation harness for LLM agents. Test suites are YAML files of cases; each case is run against an agent several times (trials), every run is recorded as a trace (messages, tool calls, latency, tokens), and the trace is scored by rule checks (text, regex, JSON schema, which tools were called with which arguments, budgets) and by an LLM judge with a rubric. Results are written as JSON, a Markdown summary and JUnit XML, and a regression gate compares them with a committed baseline: the command exits non-zero when the pass rate drops, a critical case that used to pass now fails, or the mean judge score drops. It ships with a demo support agent for a fictional online store, a deliberately degraded variant that the gate catches, and an HTTP target for any agent endpoint. Runs can also be distributed over Kafka: a coordinator publishes one message per trial, a consumer group of workers runs the agent and the scoring and streams the results back, and every finished run is published to a history topic. With `DATABASE_URL` set, PostgreSQL is the system of record for results: runs, case results, trials with their traces as JSONB, judge scores and gate verdicts, written by `evalh run` or, for Kafka runs, by a separate results sink that consumes the result topics idempotently. `evalh trend` and `evalh compare` read that history, and the gate can use the latest passing run on `main` as its baseline instead of a committed file. With `REDIS_URL` set, judge verdicts are cached by a hash of what the judge saw, so re-running unchanged cases does not pay for the judge again, and a Redis lock stops two coordinators from running the same suite on the same commit at once. A read-only HTTP API (`evalh serve`) exposes that history (suites, runs, per-case results with rule and judge details, trends, the diff between two runs), and the **Eval Dashboard**, a Streamlit web UI in `frontend/`, shows it: gate status per agent, run and case drill-down, pass-rate trends and a regression diff. Everything still runs offline with no API key, no broker, no database and no Redis, using deterministic stand-ins that are clearly labelled as such.
 
 ## Architecture
 
@@ -62,6 +62,13 @@ flowchart LR
     PG -->|"latest passing run on main"| GATE
     PG --> TREND["evalh trend<br/>(Postgres, or evalh.runs)"]
     RUNS --> TREND
+
+    subgraph WEB["Web UI (frontend/, separate image)"]
+        USER(["Engineer, browser"]) --> UI["Eval Dashboard<br/>Streamlit: gate status, runs and cases,<br/>trends, regression diff"]
+    end
+    UI -->|"HTTP GET, optional X-API-Token"| API["evalh serve<br/>read-only FastAPI"]
+    PG -->|"runs, cases, trials, verdicts"| API
+    REP -.->|"no DATABASE_URL: results.json files"| API
 ```
 
 </details>
@@ -109,7 +116,7 @@ Requires Python 3.12 or 3.13.
 
 ```bash
 make install          # prints the install command: pip install -r requirements-dev.txt
-make test             # 94 offline tests; 18 integration tests are skipped without Postgres, Redis and Kafka
+make test             # 111 offline tests; 22 integration tests are skipped without Postgres, Redis and Kafka
 make validate         # checks suites/support_agent.yaml
 make eval             # demo agent vs the committed baseline: gate passes, exit 0
 make eval-regressed   # degraded agent vs the same baseline: gate fails, exit non-zero
@@ -119,6 +126,8 @@ make migrate          # apply the SQL migrations to DATABASE_URL
 make eval-db          # make eval with Postgres and Redis: run stored, judge verdicts cached
 make trend-db         # pass-rate history and per-case trend from Postgres
 make test-integration # Postgres and Redis integration tests (make test-kafka, make test-all for the rest)
+make serve            # read-only API over reports/ on localhost:8000 (make serve-db: over Postgres)
+make ui-install ui    # the Eval Dashboard on http://localhost:8501 (see Web UI below)
 ```
 
 None of the store targets is needed for the offline commands; with `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` unset the harness behaves exactly as before.
@@ -544,7 +553,51 @@ docker run --rm llm-eval-harness:local                 # make eval equivalent, e
 docker run --rm llm-eval-harness:local validate suites/support_agent.yaml
 ```
 
-For the whole stack (Kafka, Postgres, Redis, workers, results sink) see [Run on Docker and Kubernetes](#run-on-docker-and-kubernetes). No image was built in the environment where this README was written.
+For the whole stack (Kafka, Postgres, Redis, workers, results sink, read API and dashboard) see [Run on Docker and Kubernetes](#run-on-docker-and-kubernetes). No image was built in the environment where this README was written.
+
+## Web UI: Eval Dashboard
+
+`frontend/` is a Streamlit app (Streamlit 1.68, httpx, pandas, Altair) and a separate deployable with its own image. It reads the run history only through the read API below over HTTP (`API_BASE_URL`, default `http://localhost:8000`) and never opens Postgres or a report file itself. Reads are cached for 10 seconds (`st.cache_data`); **Refresh data** in the sidebar clears the cache. When the API is down every page says so ("Eval API offline ...") instead of showing stale or made-up data, and a 503 from the API (store unreachable) is shown as such.
+
+| Page | What it shows |
+|------|---------------|
+| Overview | runs, suites and agents in the history; for the newest run of each agent (suite and target): pass rate, judge score, failed and flaky cases, critical cases not passing, and the gate verdict with its reasons and baseline; the 25 most recent runs |
+| Regression diff | any two runs of a suite compared with the same rules as the CI gate (`evalh compare`), thresholds adjustable: verdict, failures, gate metrics, and the case table (regressed critical first, unchanged cases hidden by default) |
+| Runs and cases | one run: summary, gate verdict and metrics, pass rate by tag (chart), cases filtered by status; one case: the input, the suite's rule checks and judge rubric, every trial's check results, judge score and reason, agent output and tool calls |
+| Trends | pass rate and mean judge score over time per agent (gate verdict as the point shape), and a heat map of each case's pass rate over the last N runs, optionally only the cases that changed |
+| Suites | the suite files the API knows (cases, critical, judged, checks, runs), the latest run per agent, and the case definitions |
+
+The read API is optional-token: when `EVALH_API_TOKEN` is set on the API, the dashboard asks for it in the sidebar, keeps it in the browser session (`st.session_state`) only and sends it as `X-API-Token`. Nothing is baked into the image.
+
+```bash
+make eval && make eval-regressed            # two runs in reports/ (the second exits 1: its gate fails)
+make serve                                  # API over reports/ (no database needed)
+make ui-install ui                          # http://localhost:8501
+# or with the Postgres history: make eval-db a few times, then make serve-db and make ui
+make ui-test ui-lint                        # 37 tests (AppTest + respx), ruff check and format
+docker build -t llm-eval-harness-ui:local frontend   # python:3.13-slim, non-root, port 8501, /_stcore/health
+```
+
+### Read API (`evalh serve`)
+
+A small FastAPI app (`evalh/api.py`) that writes nothing. It reads the Postgres results store when `DATABASE_URL` is set (or `EVALH_API_SOURCE=postgres`), otherwise the `results.json` files under `EVALH_REPORTS_DIR` (`reports/`); a report file has no stored gate verdict, so for files the gate is evaluated on read against the baseline file of the same suite with the default thresholds. Postgres being down makes `/health` and the data endpoints answer 503 while the process stays up and recovers by itself; `/livez` is the liveness probe.
+
+| Endpoint | Returns |
+|----------|---------|
+| `GET /livez`, `GET /health` | liveness; source, store reachability and run count (503 when the store is unreachable) |
+| `GET /suites`, `GET /suites/{name}` | suite files with case, critical, judged and check counts, run count and latest run per target; with `{name}` also the case definitions |
+| `GET /runs?suite=&target=&limit=` | completed runs, newest first, with summary and gate verdict |
+| `GET /runs/{run_id}` | one run with its case results in suite order |
+| `GET /runs/{run_id}/cases/{case_id}` | the case result, its definition from the suite file, and every trial with check results, judge verdict and trace |
+| `GET /trends?suite=&target=&last=` | pass rate, judge score and gate verdict per run, oldest first |
+| `GET /trends/cases?suite=&target=&last=` | each case's pass rate in the last N runs |
+| `GET /diff?base=&head=&max_pass_rate_drop=&max_judge_drop=` | `gate.compare(head, base)`: verdict, failures, notes, metrics and the per-case rows; 422 for runs of different suites |
+
+OpenAPI docs are at `/docs`. CORS is off unless `EVALH_API_CORS_ORIGINS` is set, since the dashboard calls the API from its server side.
+
+### Verified here
+
+Against a live API on Postgres (a throwaway schema in the local `eval_harness` database, dropped afterwards) holding four runs stored by `evalh run --baseline baselines/support_agent.json` (demo, demo, demo-regressed, demo), every page was driven with Streamlit's `AppTest`: the sidebar showed "API up: 4 runs (postgres)"; Overview showed 2 agents and 1 failing gate (demo-regressed: pass rate 33.3%, judge score 2.50, 11 failed and 2 flaky cases, 7 critical cases not passing, 9 gate reasons) next to demo's passed gate; Runs and cases showed the newest demo run at 100.0% (54/54 trials, judge 4.17) and, for the regressed run, `status-shipped` first with its three trials; Trends drew its three charts with 13 cases whose pass rate changed; the default Regression diff (regressed run as base, newest demo run as head) passed with 13 cases improved. `streamlit run app.py` answered `ok` on `/_stcore/health` and 200 on `/`. No browser was available here, so there are no screenshots.
 
 ## Data stores
 
@@ -725,11 +778,11 @@ Against the compose broker use `localhost:9094`. Run here against the local brok
 
 ## Run on Docker and Kubernetes
 
-None of this was run in the environment where this README was written: there is no Docker daemon or Kubernetes cluster here, so the image was not built, the compose file was not started and the manifests were not applied. The YAML files were parsed, and the same processes (`migrate`, `topics`, two workers, `results-sink`, a coordinator) were run locally against Postgres, Redis and Kafka, as shown in the walkthroughs.
+None of this was run in the environment where this README was written: there is no Docker daemon or Kubernetes cluster here, so the image was not built, the compose file was not started and the manifests were not applied. The YAML files were parsed, and the same processes (`migrate`, `topics`, two workers, `results-sink`, a coordinator, `serve` and the dashboard) were run locally against Postgres, Redis and Kafka, as shown in the walkthroughs.
 
 ### Docker Compose
 
-`docker-compose.yml` starts the whole stack: `apache/kafka:3.9.0` (single-node KRaft, also on `localhost:9094`), `pgvector/pgvector:pg16` (database `eval_harness`, on `localhost:5433`), `redis:7-alpine` (no persistence, `maxmemory 256mb`, `volatile-lru`, on `localhost:6380`), one-shot `migrate` and `topics` services, two workers, the results sink and a one-shot coordinator. Postgres and Redis have health checks, and the workers and the sink have heartbeat health checks (`evalh healthcheck`).
+`docker-compose.yml` starts the whole stack: `apache/kafka:3.9.0` (single-node KRaft, also on `localhost:9094`), `pgvector/pgvector:pg16` (database `eval_harness`, on `localhost:5433`), `redis:7-alpine` (no persistence, `maxmemory 256mb`, `volatile-lru`, on `localhost:6380`), one-shot `migrate` and `topics` services, two workers, the results sink and a one-shot coordinator, the read API (`api`, on `localhost:8000`, reading Postgres) and the Eval Dashboard (`eval-ui`, built from `frontend/`, on `localhost:8501`). Postgres, Redis and the API have health checks, and the workers and the sink have heartbeat health checks (`evalh healthcheck`).
 
 ```bash
 docker compose build
@@ -738,6 +791,7 @@ docker compose run --rm coordinator                                        # dem
 docker compose run --rm coordinator run suites/support_agent.yaml --target demo-regressed \
     --transport kafka --baseline-from-db --out reports/kafka-regressed
 docker compose run --rm coordinator trend support-agent --by-case          # from Postgres
+docker compose up -d eval-ui                                               # API + dashboard: http://localhost:8501
 docker compose down                                                        # add -v to drop the Postgres volume
 ```
 
@@ -745,15 +799,17 @@ Set `GIT_SHA` and `GIT_BRANCH` in the shell to tag runs; the run lock needs `GIT
 
 ### Kubernetes (kind)
 
-`k8s/base` holds the application: a ConfigMap, a ServiceAccount without a token, the worker Deployment (2 replicas, HorizontalPodAutoscaler 2 to 6 on CPU, PodDisruptionBudget), the results-sink Deployment (1 replica) and the `evalh-eval-demo` Job (init containers `migrate` and `topics`, then the coordinator; exit codes 1, 2 and 4 fail the Job at once instead of retrying, since a failed gate, a bad suite or a held lock will not change on retry). Every container runs as a non-root user with a read-only root filesystem and all capabilities dropped; liveness is the heartbeat file checked by `evalh healthcheck` in an exec probe, since nothing listens on a port. Connection strings come from the Secret `evalh-secrets` (`DATABASE_URL`, `REDIS_URL`).
+`k8s/base` holds the application: a ConfigMap, a ServiceAccount without a token, the worker Deployment (2 replicas, HorizontalPodAutoscaler 2 to 6 on CPU, PodDisruptionBudget), the results-sink Deployment (1 replica) and the `evalh-eval-demo` Job (init containers `migrate` and `topics`, then the coordinator; exit codes 1, 2 and 4 fail the Job at once instead of retrying, since a failed gate, a bad suite or a held lock will not change on retry). Every container runs as a non-root user with a read-only root filesystem and all capabilities dropped; liveness is the heartbeat file checked by `evalh healthcheck` in an exec probe, since nothing listens on a port. Connection strings come from the Secret `evalh-secrets` (`DATABASE_URL`, `REDIS_URL`). `api.yaml` runs `evalh serve` (Deployment and Service `evalh-api`, readiness on `/health`, liveness on `/livez`) and `ui.yaml` the dashboard (Deployment and Service `evalh-ui`, probes on `/_stcore/health`, `API_BASE_URL=http://evalh-api:80`) with an Ingress `evalh` that routes `/` to the dashboard only; the API stays inside the cluster.
 
 `k8s/overlays/local` adds single-node Postgres, Redis and Kafka StatefulSets for a laptop cluster, generates the secrets, sets the topic replication factor to 1 and the worker count to 1, and uses the locally loaded image:
 
 ```bash
 docker build -t llm-eval-harness:local .
+docker build -t llm-eval-harness-ui:local frontend
 kind create cluster --name evalh
-kind load docker-image llm-eval-harness:local --name evalh
+kind load docker-image llm-eval-harness:local llm-eval-harness-ui:local --name evalh
 kubectl apply -k k8s/overlays/local
+kubectl port-forward svc/evalh-ui 8501:80        # the dashboard (the overlay sets ingressClassName nginx)
 kubectl wait --for=condition=complete job/evalh-eval-demo --timeout=10m
 kubectl logs job/evalh-eval-demo -c coordinator
 kubectl port-forward svc/postgres 5432:5432     # then: DATABASE_URL=postgresql://evalh:evalh-local@localhost:5432/eval_harness python -m evalh trend support-agent
@@ -778,6 +834,7 @@ The local overlay is for trying it out. In production, Postgres, Redis and Kafka
 | `migrate [--status]` | apply the pending SQL migrations, or list them |
 | `results-sink [--batch-size N] [--exit-when-idle S] [--stats-interval S]` | persist `trial.completed` and `run.completed` from Kafka to Postgres; migrates first; stops cleanly on SIGTERM or SIGINT |
 | `judge-cache stats\|clear` | show entries, hits, misses and TTL of the judge cache, or delete its entries |
+| `serve [--host H] [--port P]` | the read-only HTTP API for the Eval Dashboard (default `127.0.0.1:8000`); see [Read API](#read-api-evalh-serve) |
 | `healthcheck [--max-age S]` | exit 0 if `EVALH_HEARTBEAT_FILE` was touched within S seconds (default 120), or if no heartbeat file is configured; used by the Docker and Kubernetes probes |
 
 Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: the suite's `target` and `trials`, `--concurrency 4`, `--seed 7`, `--transport local`, `--workers 2` (memory transport only), `--timeout 600`, `--out reports`, `--max-pass-rate-drop 0.05`, `--max-judge-drop 0.25`; worker `--max-attempts 3`, `--backoff 0.5`, `--stats-interval 30`. `--concurrency` applies to the local transport; with Kafka, parallelism is the number of workers (up to the 6 partitions of `evalh.trials`). Exit codes: 0 ok, 1 gate failed, 2 invalid suite, unknown target or misconfiguration (including a missing `KAFKA_BOOTSTRAP_SERVERS`), 3 Kafka unreachable or a message not acknowledged, 4 run lock held by another coordinator, 5 Postgres unavailable, a migration error or (for `judge-cache`) Redis unavailable.
@@ -833,23 +890,32 @@ Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: t
 | `EVALH_RUN_LOCK_TTL_S` | `120` | run lock expiry; renewed every third of it while the run lasts |
 | `EVALH_REDIS_TIMEOUT_S` | `2` | Redis connect and socket timeout |
 | `EVALH_HEARTBEAT_FILE` | unset | workers and the results sink touch this file every 5 s; `evalh healthcheck` reads it |
+| `EVALH_API_SOURCE` | `auto` | `evalh serve`: `postgres`, `reports`, or `auto` (Postgres when `DATABASE_URL` is set) |
+| `EVALH_REPORTS_DIR`, `EVALH_BASELINES_DIR`, `EVALH_SUITES_DIR` | `reports`, `baselines`, `suites` | `evalh serve`: report files (reports source), baselines for their gate, suite files listed by `/suites` |
+| `EVALH_API_TOKEN` | unset | `evalh serve`: when set, every endpoint but `/livez` and `/health` needs the header `X-API-Token` |
+| `EVALH_API_CORS_ORIGINS` | unset | `evalh serve`: comma-separated origins allowed by CORS |
+| `EVALH_API_MAX_RUNS` | `500` | `evalh serve`: runs read for `/suites` and `/health` |
+| `API_BASE_URL` | `http://localhost:8000` | the dashboard (`frontend/`): where the read API is |
 | `EVALH_SCHEMA_DIR` | `schemas/` in the project | where the message JSON Schemas are read from |
 
 ## Tests
 
-112 tests (pytest): 94 offline, and 18 integration tests that are skipped unless their services are configured. Results from local runs here:
+133 tests (pytest): 111 offline, and 22 integration tests that are skipped unless their services are configured. Results from local runs here:
 
 ```bash
-python -m pytest                                                  # 94 passed, 18 skipped (make test)
+python -m pytest                                                  # 111 passed, 22 skipped (make test)
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness REDIS_URL=redis://localhost:6379/4 \
-  python -m pytest -m "postgres or redis"                         # 13 passed, 1 skipped (make test-integration)
+  python -m pytest -m "postgres or redis"                         # 17 passed, 1 skipped (make test-integration)
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka  # 4 passed, 1 skipped (make test-kafka)
-DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 112 passed (make test-all)
+DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 133 passed (make test-all)
+cd frontend && python -m pytest                                   # 37 passed: the Eval Dashboard (make ui-test)
 ```
+
+The dashboard's 37 tests (`frontend/tests`) run every page with `streamlit.testing.v1.AppTest` against the API mocked with respx, using response bodies captured from `evalh serve` over the reports of `make eval` and `make eval-regressed`: the client (paths, parameters, token header, error mapping, offline and timeout), the table helpers, and each page with data, without data, with the API offline, with a 401 and with a 404.
 
 The skipped test in each of the two marker runs is the platform test, which needs all three services.
 
-The 94 offline tests cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. Reading partition offsets retries while a new topic has no leader yet. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
+The 111 offline tests are the 94 that cover the harness itself and 17 for the read API (`tests/test_api.py`: runs made by the CLI into a temporary reports directory, then every endpoint, the gate evaluated from the baseline file, filters and limits, 404 and 422 cases, the optional token, CORS off by default, 503 for a missing reports directory and for an unreachable Postgres, and source selection). The 94 cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. Reading partition offsets retries while a new topic has no leader yet. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
 
 The integration tests use their own resources and remove them: a random Postgres schema `evalh_it_<suffix>` dropped afterwards, Redis keys under a random prefix deleted afterwards, and Kafka topics and consumer groups with a random suffix, topics deleted afterwards.
 
@@ -858,16 +924,19 @@ The integration tests use their own resources and remove them: a random Postgres
 | `test_store_integration.py` | `postgres` | 8 | migrations apply once and refuse an edited file; a saved run has 1 run, 18 case results, 54 trials, 18 judge scores and 1 gate verdict, and saving it again inserts nothing; JSONB containment on traces; check and foreign key constraints; the baseline read from Postgres gives the same gate verdict as the committed file; history and the trend view; the sink writing a Kafka-shaped run twice through two groups (0 inserted the second time, 54 duplicates); the CLI `run`, `compare` and `trend` against Postgres; exit 5 for a missing schema |
 | `test_redis_integration.py` | `redis` | 5 | cache round trip with its TTL; errors not cached, `clear`; lock exclusivity, owner-only release and extend; renewal past the TTL and expiry after a crash; a second CLI run with 18 cache hits, and exit 4 while the lock is held |
 | `test_kafka_integration.py` | `kafka` | 4 | described under [Kafka design](#integration-tests-against-a-real-broker) |
+| `test_api_integration.py` | `postgres` | 4 | the read API over two runs stored with their gate verdicts: health with a masked URL, run list and filters, run and case detail with trials, judge scores and suite definitions, trends, case trends, the diff and the suite list |
 | `test_platform_integration.py` | `postgres`, `redis`, `kafka` | 1 | a distributed run with two workers and the results sink: 54 trials, 18 case results and 18 judge scores in Postgres, the trend read from Postgres, and a second run gated against the first from Postgres with all 18 verdicts from the judge cache (18 hits, 0 misses) |
 
-Suggested CI jobs: an offline job running `python -m pytest`; a job with Postgres and Redis service containers running `python -m pytest -m "postgres or redis"`; a job with a Kafka service running `python -m pytest -m kafka` (or one job with all three running `python -m pytest -m "postgres or redis or kafka"`); and `docker build -t llm-eval-harness:local .`.
+CI (`.github/workflows/python-llm-eval-harness.yml`): `test` (Python 3.12 and 3.13: compile check, `pytest`, suite validation, `make eval` must pass and `make eval-regressed` must fail), `frontend` (ruff check, ruff format check, compile check, the dashboard's tests), `integration` (Postgres, Redis and Kafka service containers: migrations, then the marked tests) and `container` (both images built, the API and dashboard containers started and probed on `/livez` and `/_stcore/health`, `docker compose config`, both kustomizations rendered).
 
 ## Project structure
 
 ```
 evalh/
   cli.py             argparse commands: run, compare, baseline, validate, worker, trend, topics, migrate,
-                     results-sink, judge-cache, healthcheck
+                     results-sink, judge-cache, healthcheck, serve
+  api.py             read-only FastAPI over the run history (evalh serve)
+  history.py         where the API reads runs from: Postgres results store or results.json files
   wiring.py          builds the target and judge from the environment (run and workers)
   judge_cache.py     Redis judge-result cache around any judge
   run_lock.py        Redis run lock: SET NX EX, owner-checked release and renewal
@@ -896,7 +965,7 @@ evalh/
   store/
     db.py            Postgres settings and connection pool
     migrate.py       numbered SQL migration runner
-    results_store.py writes (runs, results, Kafka messages) and reads (baseline, history, trend)
+    results_store.py writes (runs, results, Kafka messages) and reads (baseline, history, trend, API)
     sink.py          the results sink: Kafka consumer, one transaction per batch, commit after write
     migrations/      001_results_store.sql, 002_case_pass_rate_trend.sql
 schemas/             trial.requested, trial.completed, run.completed (JSON Schema, v1)
@@ -904,15 +973,19 @@ suites/              support_agent.yaml
 baselines/           support_agent.json (recorded with the stand-ins)
 examples/            http_agent_server.py, invalid_suite.yaml, trend_demo.py
 tests/               pytest suite; *_integration.py need Postgres, Redis or Kafka
+frontend/            the Eval Dashboard (Streamlit): app.py, pages/, eval_ui/ (HTTP client, cached reads,
+                     table helpers), tests/ (AppTest + respx), Dockerfile, requirements*.txt
 docs/                architecture.png
-k8s/                 base (workers, results sink, eval Job) and overlays/local (kind, with Postgres, Redis, Kafka)
+k8s/                 base (workers, results sink, eval Job, read API, dashboard and Ingress) and overlays/local
+                     (kind, with Postgres, Redis, Kafka)
 Dockerfile           multi-stage build, non-root, heartbeat health check
-docker-compose.yml   Kafka (KRaft), Postgres, Redis, migrate, topics, two workers, results sink, coordinator
+docker-compose.yml   Kafka (KRaft), Postgres, Redis, migrate, topics, two workers, results sink, coordinator,
+                     read API, dashboard
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost, and the walkthroughs and integration tests used them. Not run here: building the Docker image, Docker Compose, and the Kubernetes manifests (no Docker daemon or cluster).
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost, and the walkthroughs and integration tests used them. The dashboard was run with `streamlit run` and driven with Streamlit's `AppTest` against the live read API. Not run here: building the Docker images, Docker Compose, and the Kubernetes manifests (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them.
 
 ## License
 

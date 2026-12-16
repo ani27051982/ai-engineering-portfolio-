@@ -1,0 +1,2657 @@
+{
+ "readyz": {
+  "ready": true,
+  "checks": {
+   "warehouse": true,
+   "store": true,
+   "index": true,
+   "cache": true
+  },
+  "warehouse_backend": "duckdb",
+  "data_version": "fa1841b741c4e0f2",
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "embedder": "hashing-stand-in-384",
+  "events": "direct",
+  "store": "memory",
+  "index": {
+   "backend": "memory",
+   "documents": {
+    "table": 8,
+    "column": 62,
+    "metric": 11,
+    "definition": 6,
+    "example": 60
+   }
+  },
+  "auth": "open (development)"
+ },
+ "schema": {
+  "version": 1,
+  "as_of_date": "2025-12-31",
+  "data_starts": "2024-01-01",
+  "tables": [
+   {
+    "name": "orders",
+    "alias": "o",
+    "description": "One row per customer order (header). Cancelled orders stay in the table with status 'cancelled'.",
+    "grain": "one row per order",
+    "tenant_scoped": true,
+    "columns": [
+     {
+      "name": "order_id",
+      "type": "integer",
+      "description": "Order identifier (primary key)."
+     },
+     {
+      "name": "customer_id",
+      "type": "integer",
+      "description": "Customer who placed the order"
+     },
+     {
+      "name": "store_id",
+      "type": "integer",
+      "description": "Store that sold or fulfilled the order"
+     },
+     {
+      "name": "order_date",
+      "type": "date",
+      "description": "Date the order was placed"
+     },
+     {
+      "name": "channel",
+      "type": "text",
+      "description": "Sales channel"
+     },
+     {
+      "name": "payment_method",
+      "type": "text",
+      "description": "Payment method"
+     },
+     {
+      "name": "status",
+      "type": "text",
+      "description": "Order status"
+     },
+     {
+      "name": "promotion_id",
+      "type": "integer",
+      "description": "Promotion applied to the order (null when none)"
+     }
+    ]
+   },
+   {
+    "name": "order_items",
+    "alias": "oi",
+    "description": "One row per order line (product within an order) with quantity, unit price and line discount.",
+    "grain": "one row per order line",
+    "tenant_scoped": true,
+    "columns": [
+     {
+      "name": "order_item_id",
+      "type": "integer",
+      "description": "Order line identifier (primary key)."
+     },
+     {
+      "name": "order_id",
+      "type": "integer",
+      "description": "Order this line belongs to"
+     },
+     {
+      "name": "product_id",
+      "type": "integer",
+      "description": "Product sold"
+     },
+     {
+      "name": "quantity",
+      "type": "integer",
+      "description": "Units sold on this line."
+     },
+     {
+      "name": "unit_price",
+      "type": "numeric(10,2)",
+      "description": "Price per unit charged on the order date"
+     },
+     {
+      "name": "discount_amount",
+      "type": "numeric(10,2)",
+      "description": "Total promotional discount on the line in dollars."
+     }
+    ]
+   },
+   {
+    "name": "returns",
+    "alias": "r",
+    "description": "One row per returned order line (at most one return per line) with the refunded amount.",
+    "grain": "one row per returned order line",
+    "tenant_scoped": true,
+    "columns": [
+     {
+      "name": "return_id",
+      "type": "integer",
+      "description": "Return identifier (primary key)."
+     },
+     {
+      "name": "order_item_id",
+      "type": "integer",
+      "description": "Returned order line"
+     },
+     {
+      "name": "return_date",
+      "type": "date",
+      "description": "Date the return was processed."
+     },
+     {
+      "name": "quantity_returned",
+      "type": "integer",
+      "description": "Units returned (at most the line quantity)."
+     },
+     {
+      "name": "refund_amount",
+      "type": "numeric(10,2)",
+      "description": "Amount refunded to the customer in dollars."
+     },
+     {
+      "name": "reason",
+      "type": "text",
+      "description": "Return reason"
+     }
+    ]
+   },
+   {
+    "name": "products",
+    "alias": "p",
+    "description": "Product catalog with category hierarchy, brand, list price and unit cost.",
+    "grain": "one row per product",
+    "tenant_scoped": false,
+    "columns": [
+     {
+      "name": "product_id",
+      "type": "integer",
+      "description": "Product identifier (primary key)."
+     },
+     {
+      "name": "product_name",
+      "type": "text",
+      "description": "Product name."
+     },
+     {
+      "name": "category",
+      "type": "text",
+      "description": "Product category: Electronics, Home & Kitchen, Apparel, Sports & Outdoors, Beauty, Toys, Grocery or Books."
+     },
+     {
+      "name": "subcategory",
+      "type": "text",
+      "description": "Product subcategory within the category"
+     },
+     {
+      "name": "brand",
+      "type": "text",
+      "description": "Brand name."
+     },
+     {
+      "name": "unit_price",
+      "type": "numeric(10,2)",
+      "description": "Current list price in dollars."
+     },
+     {
+      "name": "unit_cost",
+      "type": "numeric(10,2)",
+      "description": "Cost of goods per unit in dollars"
+     },
+     {
+      "name": "launch_date",
+      "type": "date",
+      "description": "Date the product was launched."
+     }
+    ]
+   },
+   {
+    "name": "stores",
+    "alias": "s",
+    "description": "Physical stores with region and format; each region has one flagship that also fulfils online orders.",
+    "grain": "one row per store",
+    "tenant_scoped": true,
+    "columns": [
+     {
+      "name": "store_id",
+      "type": "integer",
+      "description": "Store identifier (primary key)."
+     },
+     {
+      "name": "store_name",
+      "type": "text",
+      "description": "Store name"
+     },
+     {
+      "name": "city",
+      "type": "text",
+      "description": "City of the store."
+     },
+     {
+      "name": "store_region",
+      "type": "text",
+      "description": "Sales region of the store: North, South, East or West. Also the tenant key."
+     },
+     {
+      "name": "format",
+      "type": "text",
+      "description": "Store format"
+     },
+     {
+      "name": "opened_date",
+      "type": "date",
+      "description": "Date the store opened."
+     },
+     {
+      "name": "square_feet",
+      "type": "integer",
+      "description": "Selling area in square feet."
+     }
+    ]
+   },
+   {
+    "name": "customers",
+    "alias": "c",
+    "description": "Customers with home region, segment and loyalty tier.",
+    "grain": "one row per customer",
+    "tenant_scoped": true,
+    "columns": [
+     {
+      "name": "customer_id",
+      "type": "integer",
+      "description": "Customer identifier (primary key)."
+     },
+     {
+      "name": "first_name",
+      "type": "text",
+      "description": "First name (synthetic)."
+     },
+     {
+      "name": "last_name",
+      "type": "text",
+      "description": "Last name (synthetic)."
+     },
+     {
+      "name": "city",
+      "type": "text",
+      "description": "Home city."
+     },
+     {
+      "name": "region",
+      "type": "text",
+      "description": "Home region of the customer: North, South, East or West (not the store region)."
+     },
+     {
+      "name": "segment",
+      "type": "text",
+      "description": "Marketing segment"
+     },
+     {
+      "name": "loyalty_tier",
+      "type": "text",
+      "description": "Loyalty tier"
+     },
+     {
+      "name": "signup_date",
+      "type": "date",
+      "description": "Date the customer signed up."
+     }
+    ]
+   },
+   {
+    "name": "calendar",
+    "alias": "d",
+    "description": "Date dimension for 2024 and 2025 with ISO weekdays and the fiscal calendar (fiscal year starts February 1).",
+    "grain": "one row per day",
+    "tenant_scoped": false,
+    "columns": [
+     {
+      "name": "date",
+      "type": "date",
+      "description": "Calendar date (primary key); join with orders.order_date."
+     },
+     {
+      "name": "year",
+      "type": "integer",
+      "description": "Calendar year."
+     },
+     {
+      "name": "quarter",
+      "type": "integer",
+      "description": "Calendar quarter 1 to 4."
+     },
+     {
+      "name": "month",
+      "type": "integer",
+      "description": "Calendar month 1 to 12."
+     },
+     {
+      "name": "month_name",
+      "type": "text",
+      "description": "Month name"
+     },
+     {
+      "name": "week_of_year",
+      "type": "integer",
+      "description": "ISO week number."
+     },
+     {
+      "name": "day_of_week",
+      "type": "integer",
+      "description": "ISO day of week"
+     },
+     {
+      "name": "day_name",
+      "type": "text",
+      "description": "Day name"
+     },
+     {
+      "name": "is_weekend",
+      "type": "boolean",
+      "description": "True on Saturday and Sunday."
+     },
+     {
+      "name": "fiscal_year",
+      "type": "integer",
+      "description": "Fiscal year"
+     },
+     {
+      "name": "fiscal_quarter",
+      "type": "integer",
+      "description": "Fiscal quarter 1 to 4 (Q1 is February to April)."
+     },
+     {
+      "name": "fiscal_month",
+      "type": "integer",
+      "description": "Fiscal month 1 to 12 (1 is February)."
+     }
+    ]
+   },
+   {
+    "name": "promotions",
+    "alias": "pr",
+    "description": "Promotional campaigns with discount percentage, channel and dates.",
+    "grain": "one row per promotion",
+    "tenant_scoped": false,
+    "columns": [
+     {
+      "name": "promotion_id",
+      "type": "integer",
+      "description": "Promotion identifier (primary key)."
+     },
+     {
+      "name": "promotion_name",
+      "type": "text",
+      "description": "Promotion name including the year"
+     },
+     {
+      "name": "promo_type",
+      "type": "text",
+      "description": "Promotion type"
+     },
+     {
+      "name": "discount_pct",
+      "type": "numeric(5,2)",
+      "description": "Discount percentage applied to order lines."
+     },
+     {
+      "name": "channel",
+      "type": "text",
+      "description": "Channel the promotion applies to"
+     },
+     {
+      "name": "start_date",
+      "type": "date",
+      "description": "First day of the promotion."
+     },
+     {
+      "name": "end_date",
+      "type": "date",
+      "description": "Last day of the promotion."
+     }
+    ]
+   }
+  ],
+  "relationships": [
+   {
+    "left": "order_items",
+    "right": "orders",
+    "on": "oi.order_id = o.order_id",
+    "kind": "inner"
+   },
+   {
+    "left": "returns",
+    "right": "order_items",
+    "on": "r.order_item_id = oi.order_item_id",
+    "kind": "left"
+   },
+   {
+    "left": "order_items",
+    "right": "products",
+    "on": "oi.product_id = p.product_id",
+    "kind": "inner"
+   },
+   {
+    "left": "orders",
+    "right": "stores",
+    "on": "o.store_id = s.store_id",
+    "kind": "inner"
+   },
+   {
+    "left": "orders",
+    "right": "customers",
+    "on": "o.customer_id = c.customer_id",
+    "kind": "inner"
+   },
+   {
+    "left": "orders",
+    "right": "calendar",
+    "on": "o.order_date = d.date",
+    "kind": "inner"
+   },
+   {
+    "left": "orders",
+    "right": "promotions",
+    "on": "o.promotion_id = pr.promotion_id",
+    "kind": "left"
+   }
+  ],
+  "metrics": [
+   {
+    "name": "net_revenue",
+    "label": "Net revenue",
+    "description": "Line revenue after promotional discounts and refunds, completed orders only. The default meaning of revenue or sales.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0))",
+    "format": "currency",
+    "synonyms": [
+     "net revenue",
+     "net sales",
+     "revenue",
+     "sales",
+     "turnover",
+     "income"
+    ]
+   },
+   {
+    "name": "gross_revenue",
+    "label": "Gross revenue",
+    "description": "Quantity times unit price before discounts and refunds, completed orders only.",
+    "sql": "SUM(oi.quantity * oi.unit_price)",
+    "format": "currency",
+    "synonyms": [
+     "gross revenue",
+     "gross sales",
+     "list price revenue",
+     "revenue before discounts"
+    ]
+   },
+   {
+    "name": "discount_amount",
+    "label": "Discounts",
+    "description": "Total promotional discount given on completed orders.",
+    "sql": "SUM(oi.discount_amount)",
+    "format": "currency",
+    "synonyms": [
+     "discounts",
+     "discount amount",
+     "total discount",
+     "promotional discount",
+     "discount given"
+    ]
+   },
+   {
+    "name": "refund_amount",
+    "label": "Refunds",
+    "description": "Total amount refunded for returned lines of completed orders.",
+    "sql": "SUM(COALESCE(r.refund_amount, 0))",
+    "format": "currency",
+    "synonyms": [
+     "refunds",
+     "refund amount",
+     "refunded",
+     "total refunds"
+    ]
+   },
+   {
+    "name": "units_sold",
+    "label": "Units sold",
+    "description": "Units sold on completed orders (returns not subtracted).",
+    "sql": "SUM(oi.quantity)",
+    "format": "integer",
+    "synonyms": [
+     "units sold",
+     "units",
+     "quantity sold",
+     "items sold",
+     "volume"
+    ]
+   },
+   {
+    "name": "order_count",
+    "label": "Orders",
+    "description": "Number of distinct completed orders.",
+    "sql": "COUNT(DISTINCT o.order_id)",
+    "format": "integer",
+    "synonyms": [
+     "number of orders",
+     "order count",
+     "orders",
+     "how many orders",
+     "count of orders"
+    ]
+   },
+   {
+    "name": "customer_count",
+    "label": "Customers",
+    "description": "Number of distinct customers with a completed order.",
+    "sql": "COUNT(DISTINCT o.customer_id)",
+    "format": "integer",
+    "synonyms": [
+     "number of customers",
+     "unique customers",
+     "distinct customers",
+     "customers",
+     "buyers",
+     "shoppers"
+    ]
+   },
+   {
+    "name": "average_order_value",
+    "label": "Average order value",
+    "description": "Net revenue divided by the number of completed orders.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) / NULLIF(COUNT(DISTINCT o.order_id), 0)",
+    "format": "currency",
+    "synonyms": [
+     "average order value",
+     "aov",
+     "average basket",
+     "average order size",
+     "basket size"
+    ]
+   },
+   {
+    "name": "gross_margin",
+    "label": "Gross margin",
+    "description": "Net revenue minus cost of goods sold (quantity times product unit cost), completed orders only.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0) - oi.quantity * p.unit_cost)",
+    "format": "currency",
+    "synonyms": [
+     "gross margin",
+     "margin",
+     "gross profit",
+     "profit"
+    ]
+   },
+   {
+    "name": "return_rate",
+    "label": "Return rate",
+    "description": "Units returned divided by units sold on completed orders (0 to 1).",
+    "sql": "SUM(COALESCE(r.quantity_returned, 0))::numeric / NULLIF(SUM(oi.quantity), 0)",
+    "format": "percent",
+    "synonyms": [
+     "return rate",
+     "returns rate",
+     "rate of returns",
+     "share of units returned"
+    ]
+   },
+   {
+    "name": "units_returned",
+    "label": "Units returned",
+    "description": "Units returned on completed orders.",
+    "sql": "SUM(COALESCE(r.quantity_returned, 0))",
+    "format": "integer",
+    "synonyms": [
+     "units returned",
+     "returned units",
+     "number of returns",
+     "returns",
+     "returned items"
+    ]
+   }
+  ],
+  "definitions": [
+   {
+    "name": "completed_order",
+    "label": "Completed order",
+    "description": "An order with status 'completed'. Cancelled orders never count toward revenue, units, orders or customers.",
+    "sql": "o.status = 'completed'"
+   },
+   {
+    "name": "active_customer",
+    "label": "Active customer",
+    "description": "A customer with at least one completed order in the 90 days up to the as-of date (2025-10-03 to 2025-12-31).",
+    "sql": "o.status = 'completed' AND o.order_date > DATE '2025-12-31' - INTERVAL '90 days'"
+   },
+   {
+    "name": "repeat_customer",
+    "label": "Repeat customer",
+    "description": "A customer with two or more completed orders in the period being asked about.",
+    "sql": "HAVING COUNT(DISTINCT o.order_id) >= 2"
+   },
+   {
+    "name": "fiscal_calendar",
+    "label": "Fiscal calendar",
+    "description": "The fiscal year starts on February 1 and is named after the calendar year it starts in; FY2024 is 2024-02-01 to 2025-01-31. Use calendar.fiscal_year and calendar.fiscal_quarter joined on orders.order_date.",
+    "sql": "JOIN calendar d ON o.order_date = d.date ... d.fiscal_year"
+   },
+   {
+    "name": "as_of_date",
+    "label": "As-of date",
+    "description": "The data ends on 2025-12-31, which is treated as today. This month is December 2025, last month is November 2025, this quarter is Q4 2025, last quarter is Q3 2025, this year and year to date are 2025, last year is 2024; the last N days are order_date > DATE '2025-12-31' - INTERVAL 'N days'.",
+    "sql": "DATE '2025-12-31'"
+   },
+   {
+    "name": "promotion_order",
+    "label": "Promoted order",
+    "description": "An order with a promotion_id; its lines carry a discount_amount from the promotion's discount_pct.",
+    "sql": "o.promotion_id IS NOT NULL"
+   }
+  ],
+  "dimensions": [
+   {
+    "name": "category",
+    "sql": "p.category",
+    "table": "products",
+    "time": null
+   },
+   {
+    "name": "subcategory",
+    "sql": "p.subcategory",
+    "table": "products",
+    "time": null
+   },
+   {
+    "name": "brand",
+    "sql": "p.brand",
+    "table": "products",
+    "time": null
+   },
+   {
+    "name": "product",
+    "sql": "p.product_name",
+    "table": "products",
+    "time": null
+   },
+   {
+    "name": "store_region",
+    "sql": "s.store_region",
+    "table": "stores",
+    "time": null
+   },
+   {
+    "name": "store",
+    "sql": "s.store_name",
+    "table": "stores",
+    "time": null
+   },
+   {
+    "name": "store_format",
+    "sql": "s.format",
+    "table": "stores",
+    "time": null
+   },
+   {
+    "name": "channel",
+    "sql": "o.channel",
+    "table": "orders",
+    "time": null
+   },
+   {
+    "name": "payment_method",
+    "sql": "o.payment_method",
+    "table": "orders",
+    "time": null
+   },
+   {
+    "name": "customer_region",
+    "sql": "c.region",
+    "table": "customers",
+    "time": null
+   },
+   {
+    "name": "segment",
+    "sql": "c.segment",
+    "table": "customers",
+    "time": null
+   },
+   {
+    "name": "loyalty_tier",
+    "sql": "c.loyalty_tier",
+    "table": "customers",
+    "time": null
+   },
+   {
+    "name": "promotion",
+    "sql": "pr.promotion_name",
+    "table": "promotions",
+    "time": null
+   },
+   {
+    "name": "promo_type",
+    "sql": "pr.promo_type",
+    "table": "promotions",
+    "time": null
+   },
+   {
+    "name": "return_reason",
+    "sql": "r.reason",
+    "table": "returns",
+    "time": null
+   },
+   {
+    "name": "month",
+    "sql": "date_trunc('month', o.order_date)::date",
+    "table": "orders",
+    "time": "month"
+   },
+   {
+    "name": "quarter",
+    "sql": "date_trunc('quarter', o.order_date)::date",
+    "table": "orders",
+    "time": "quarter"
+   },
+   {
+    "name": "year",
+    "sql": "EXTRACT(YEAR FROM o.order_date)::int",
+    "table": "orders",
+    "time": "year"
+   },
+   {
+    "name": "week",
+    "sql": "date_trunc('week', o.order_date)::date",
+    "table": "orders",
+    "time": "week"
+   },
+   {
+    "name": "day_of_week",
+    "sql": "d.day_name",
+    "table": "calendar",
+    "time": null
+   },
+   {
+    "name": "fiscal_quarter",
+    "sql": "d.fiscal_quarter",
+    "table": "calendar",
+    "time": null
+   }
+  ],
+  "tenancy": {
+   "regions": [
+    "North",
+    "South",
+    "East",
+    "West"
+   ],
+   "scoped_tables": [
+    "customers",
+    "order_items",
+    "orders",
+    "returns",
+    "stores"
+   ]
+  },
+  "warehouse": {
+   "backend": "duckdb",
+   "data_version": "fa1841b741c4e0f2",
+   "row_counts": {
+    "calendar": 731,
+    "stores": 24,
+    "products": 280,
+    "promotions": 30,
+    "customers": 3000,
+    "orders": 27486,
+    "order_items": 52177,
+    "returns": 2502
+   },
+   "loaded_at": "2026-12-16 10:08:31.658641"
+  },
+  "values": {
+   "products.category": [
+    "Apparel",
+    "Beauty",
+    "Books",
+    "Electronics",
+    "Grocery",
+    "Home & Kitchen",
+    "Sports & Outdoors",
+    "Toys"
+   ],
+   "products.subcategory": [
+    "Accessories",
+    "Appliances",
+    "Audio",
+    "Bedding",
+    "Beverages",
+    "Board Games",
+    "Building Sets",
+    "Cameras",
+    "Camping",
+    "Children",
+    "Computers",
+    "Cookware",
+    "Cycling",
+    "Fiction",
+    "Fitness",
+    "Footwear",
+    "Fragrance",
+    "Furniture",
+    "Haircare",
+    "Menswear",
+    "Non-fiction",
+    "Outdoor Play",
+    "Pantry",
+    "Phones",
+    "Skincare",
+    "Smart Home",
+    "Snacks",
+    "Womenswear"
+   ],
+   "products.brand": [
+    "Brickly",
+    "Casa Norte",
+    "Crisp & Co",
+    "Glowen",
+    "Harvest Lane",
+    "Hearthly",
+    "Inkwell Press",
+    "Lumio",
+    "Nexwave",
+    "Northloom",
+    "Oakline",
+    "Paperleaf",
+    "Peakform",
+    "Playfold",
+    "Purelle",
+    "Threadline",
+    "Trailbound",
+    "Vela",
+    "Voltra"
+   ],
+   "stores.store_region": [
+    "East",
+    "North",
+    "South",
+    "West"
+   ],
+   "stores.store_name": [
+    "Ashford Flagship",
+    "Brookvale Standard",
+    "Cedar Falls Standard",
+    "Dunmore Standard",
+    "Elmwood Outlet",
+    "Fairhaven Outlet",
+    "Granite Bay Flagship",
+    "Harbor Point Standard",
+    "Ironwood Standard",
+    "Juniper Springs Standard",
+    "Kingsport Outlet",
+    "Lakeside Outlet",
+    "Marston Flagship",
+    "Newbury Standard",
+    "Oakridge Standard",
+    "Pinecrest Standard",
+    "Queensbridge Outlet",
+    "Riverton Outlet",
+    "Silverlake Flagship",
+    "Thornbury Standard",
+    "Upland Standard",
+    "Valemont Standard",
+    "Westbrook Outlet",
+    "Yarrow Glen Outlet"
+   ],
+   "stores.format": [
+    "flagship",
+    "outlet",
+    "standard"
+   ],
+   "stores.city": [
+    "Ashford",
+    "Brookvale",
+    "Cedar Falls",
+    "Dunmore",
+    "Elmwood",
+    "Fairhaven",
+    "Granite Bay",
+    "Harbor Point",
+    "Ironwood",
+    "Juniper Springs",
+    "Kingsport",
+    "Lakeside",
+    "Marston",
+    "Newbury",
+    "Oakridge",
+    "Pinecrest",
+    "Queensbridge",
+    "Riverton",
+    "Silverlake",
+    "Thornbury",
+    "Upland",
+    "Valemont",
+    "Westbrook",
+    "Yarrow Glen"
+   ],
+   "orders.channel": [
+    "mobile",
+    "online",
+    "store"
+   ],
+   "orders.payment_method": [
+    "card",
+    "cash",
+    "gift_card",
+    "wallet"
+   ],
+   "orders.status": [
+    "cancelled",
+    "completed"
+   ],
+   "customers.region": [
+    "East",
+    "North",
+    "South",
+    "West"
+   ],
+   "customers.segment": [
+    "mainstream",
+    "premium",
+    "value"
+   ],
+   "customers.loyalty_tier": [
+    "gold",
+    "none",
+    "platinum",
+    "silver"
+   ],
+   "promotions.promotion_name": [
+    "Autumn Online Week 2024",
+    "Autumn Online Week 2025",
+    "Back to School 2024",
+    "Back to School 2025",
+    "Black Friday 2024",
+    "Black Friday 2025",
+    "Boxing Week 2024",
+    "Boxing Week 2025",
+    "Cyber Monday 2024",
+    "Cyber Monday 2025",
+    "Easter Weekend 2024",
+    "Easter Weekend 2025",
+    "Grill Season 2024",
+    "Grill Season 2025",
+    "Holiday Countdown 2024",
+    "Holiday Countdown 2025",
+    "Loyalty Days 2024",
+    "Loyalty Days 2025",
+    "Mid-Year App Deals 2024",
+    "Mid-Year App Deals 2025",
+    "New Year Clearance 2024",
+    "New Year Clearance 2025",
+    "Spring Refresh 2024",
+    "Spring Refresh 2025",
+    "Spring Toys 2024",
+    "Spring Toys 2025",
+    "Summer Kickoff 2024",
+    "Summer Kickoff 2025",
+    "Valentine Gifts 2024",
+    "Valentine Gifts 2025"
+   ],
+   "promotions.promo_type": [
+    "bogo",
+    "clearance",
+    "percent_off"
+   ],
+   "returns.reason": [
+    "changed_mind",
+    "damaged",
+    "late_delivery",
+    "not_as_described",
+    "wrong_size"
+   ]
+  },
+  "index": {
+   "table": 8,
+   "column": 62,
+   "metric": 11,
+   "definition": 6,
+   "example": 60
+  },
+  "examples": [
+   {
+    "id": "ex01",
+    "question": "What was total net revenue in 2025?",
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'"
+   },
+   {
+    "id": "ex02",
+    "question": "Net revenue by product category",
+    "sql": "SELECT p.category AS category, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN products p ON oi.product_id = p.product_id\nWHERE o.status = 'completed'\nGROUP BY p.category ORDER BY net_revenue DESC, category"
+   },
+   {
+    "id": "ex03",
+    "question": "Monthly net revenue in 2024",
+    "sql": "SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'\nGROUP BY 1 ORDER BY month"
+   },
+   {
+    "id": "ex04",
+    "question": "Top 5 products by units sold in 2025",
+    "sql": "SELECT p.product_name AS product, SUM(oi.quantity) AS units_sold\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nJOIN products p ON oi.product_id = p.product_id\nWHERE o.status = 'completed' AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY p.product_name ORDER BY units_sold DESC, product LIMIT 5"
+   },
+   {
+    "id": "ex05",
+    "question": "How many completed orders were placed online in 2025?",
+    "sql": "SELECT COUNT(DISTINCT o.order_id) AS order_count\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nWHERE o.status = 'completed' AND o.channel = 'online'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'"
+   },
+   {
+    "id": "ex06",
+    "question": "Average order value by channel",
+    "sql": "SELECT o.channel AS channel,\n       SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) / NULLIF(COUNT(DISTINCT o.order_id), 0) AS average_order_value\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\nGROUP BY o.channel ORDER BY average_order_value DESC, channel"
+   }
+  ],
+  "tenant": null
+ },
+ "ask_bar": {
+  "query_id": "7ce5c8a311eb4a30a4ad16e2649ea9e8",
+  "question": "Net revenue by store region in 2025",
+  "status": "answered",
+  "summary": "4 rows. The highest net revenue is East with 1,635,986.91; the lowest is South with 1,517,895.27.",
+  "sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN stores s ON o.store_id = s.store_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY s.store_region\nORDER BY net_revenue DESC, store_region",
+  "executed_sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON oi.order_id = o.order_id LEFT JOIN warehouse.returns AS r ON r.order_item_id = oi.order_item_id JOIN warehouse.stores AS s ON o.store_id = s.store_id WHERE o.status = 'completed' AND o.order_date >= CAST('2025-01-01' AS DATE) AND o.order_date < CAST('2026-01-01' AS DATE) GROUP BY s.store_region ORDER BY net_revenue DESC NULLS FIRST, store_region LIMIT 501",
+  "columns": [
+   "store_region",
+   "net_revenue"
+  ],
+  "rows": [
+   [
+    "East",
+    1635986.91
+   ],
+   [
+    "West",
+    1574875.73
+   ],
+   [
+    "North",
+    1532908.87
+   ],
+   [
+    "South",
+    1517895.27
+   ]
+  ],
+  "row_count": 4,
+  "truncated": false,
+  "chart": {
+   "kind": "bar",
+   "x": "store_region",
+   "y": "net_revenue",
+   "spec": {
+    "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+    "mark": "bar",
+    "encoding": {
+     "y": {
+      "field": "store_region",
+      "type": "nominal",
+      "sort": "-x",
+      "title": "Store region"
+     },
+     "x": {
+      "field": "net_revenue",
+      "type": "quantitative",
+      "title": "Net revenue"
+     }
+    },
+    "data": {
+     "values": [
+      {
+       "store_region": "East",
+       "net_revenue": 1635986.91
+      },
+      {
+       "store_region": "West",
+       "net_revenue": 1574875.73
+      },
+      {
+       "store_region": "North",
+       "net_revenue": 1532908.87
+      },
+      {
+       "store_region": "South",
+       "net_revenue": 1517895.27
+      }
+     ]
+    }
+   }
+  },
+  "assumptions": [
+   "Period: 2025."
+  ],
+  "definitions": [
+   {
+    "name": "net_revenue",
+    "kind": "metric",
+    "label": "Net revenue",
+    "description": "Line revenue after promotional discounts and refunds, completed orders only. The default meaning of revenue or sales.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0))"
+   },
+   {
+    "name": "completed_order",
+    "kind": "definition",
+    "label": "Completed order",
+    "description": "An order with status 'completed'. Cancelled orders never count toward revenue, units, orders or customers.",
+    "sql": "o.status = 'completed'"
+   }
+  ],
+  "tables": [
+   "order_items",
+   "orders",
+   "returns",
+   "stores"
+  ],
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "prompt_version": "standin.v1",
+  "example_id": null,
+  "repairs": 0,
+  "attempts": [
+   {
+    "sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN stores s ON o.store_id = s.store_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY s.store_region\nORDER BY net_revenue DESC, store_region",
+    "outcome": "ok",
+    "problem": "",
+    "guard_rules": []
+   }
+  ],
+  "guard": {
+   "allowed": true,
+   "violations": [],
+   "limit": 501,
+   "tenant": null
+  },
+  "plan_cost": 141821.0,
+  "cache_hit": false,
+  "context": {
+   "tables": [
+    "order_items",
+    "orders",
+    "returns",
+    "stores"
+   ],
+   "metrics": [
+    "net_revenue"
+   ],
+   "definitions": [],
+   "examples": [
+    "ex08",
+    "ex09",
+    "ex49"
+   ],
+   "tokens": 1264,
+   "shrink_steps": [],
+   "top_hits": [
+    {
+     "doc_id": "example:ex08",
+     "score": 0.03279,
+     "keyword_rank": 1,
+     "vector_rank": 1
+    },
+    {
+     "doc_id": "example:ex09",
+     "score": 0.03226,
+     "keyword_rank": 2,
+     "vector_rank": 2
+    },
+    {
+     "doc_id": "example:ex49",
+     "score": 0.03175,
+     "keyword_rank": 3,
+     "vector_rank": 3
+    },
+    {
+     "doc_id": "example:ex32",
+     "score": 0.03054,
+     "keyword_rank": 5,
+     "vector_rank": 6
+    },
+    {
+     "doc_id": "example:ex46",
+     "score": 0.02967,
+     "keyword_rank": 10,
+     "vector_rank": 5
+    },
+    {
+     "doc_id": "example:ex01",
+     "score": 0.02942,
+     "keyword_rank": 9,
+     "vector_rank": 7
+    },
+    {
+     "doc_id": "example:ex29",
+     "score": 0.02801,
+     "keyword_rank": 14,
+     "vector_rank": 9
+    },
+    {
+     "doc_id": "example:ex21",
+     "score": 0.02798,
+     "keyword_rank": 13,
+     "vector_rank": 10
+    },
+    {
+     "doc_id": "example:ex34",
+     "score": 0.02797,
+     "keyword_rank": 21,
+     "vector_rank": 4
+    },
+    {
+     "doc_id": "example:ex51",
+     "score": 0.02797,
+     "keyword_rank": 4,
+     "vector_rank": 21
+    }
+   ]
+  },
+  "timings_ms": {
+   "retrieval": 2.6656110003386857,
+   "generation": 28.99762500055658,
+   "execution": 14.12400300068839,
+   "total": 85.58641499985242
+  },
+  "data_version": "fa1841b741c4e0f2",
+  "tenant": null,
+  "error": null,
+  "usage": {}
+ },
+ "ask_line": {
+  "query_id": "9a49bc934d8648aabbbfdab82a99aae6",
+  "question": "Monthly net revenue in 2024",
+  "status": "answered",
+  "summary": "Net revenue over 12 periods, from 322,525.05 in 2024-01-01 to 768,145.59 in 2024-12-01; the highest was 768,145.59 in 2024-12-01.",
+  "sql": "SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'\nGROUP BY 1 ORDER BY month",
+  "executed_sql": "SELECT CAST(DATE_TRUNC('MONTH', o.order_date) AS DATE) AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON oi.order_id = o.order_id LEFT JOIN warehouse.returns AS r ON r.order_item_id = oi.order_item_id WHERE o.status = 'completed' AND o.order_date >= CAST('2024-01-01' AS DATE) AND o.order_date < CAST('2025-01-01' AS DATE) GROUP BY 1 ORDER BY month LIMIT 501",
+  "columns": [
+   "month",
+   "net_revenue"
+  ],
+  "rows": [
+   [
+    "2024-01-01",
+    322525.05
+   ],
+   [
+    "2024-02-01",
+    346276.39
+   ],
+   [
+    "2024-03-01",
+    387028.45
+   ],
+   [
+    "2024-04-01",
+    391736.94
+   ],
+   [
+    "2024-05-01",
+    444621.13
+   ],
+   [
+    "2024-06-01",
+    430462.19
+   ],
+   [
+    "2024-07-01",
+    441519.26
+   ],
+   [
+    "2024-08-01",
+    451086.56
+   ],
+   [
+    "2024-09-01",
+    433803.31
+   ],
+   [
+    "2024-10-01",
+    436099.83
+   ],
+   [
+    "2024-11-01",
+    616451.75
+   ],
+   [
+    "2024-12-01",
+    768145.59
+   ]
+  ],
+  "row_count": 12,
+  "truncated": false,
+  "chart": {
+   "kind": "line",
+   "x": "month",
+   "y": "net_revenue",
+   "spec": {
+    "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+    "mark": {
+     "type": "line",
+     "point": true
+    },
+    "encoding": {
+     "x": {
+      "field": "month",
+      "type": "temporal",
+      "title": "Month"
+     },
+     "y": {
+      "field": "net_revenue",
+      "type": "quantitative",
+      "title": "Net revenue"
+     }
+    },
+    "data": {
+     "values": [
+      {
+       "month": "2024-01-01",
+       "net_revenue": 322525.05
+      },
+      {
+       "month": "2024-02-01",
+       "net_revenue": 346276.39
+      },
+      {
+       "month": "2024-03-01",
+       "net_revenue": 387028.45
+      },
+      {
+       "month": "2024-04-01",
+       "net_revenue": 391736.94
+      },
+      {
+       "month": "2024-05-01",
+       "net_revenue": 444621.13
+      },
+      {
+       "month": "2024-06-01",
+       "net_revenue": 430462.19
+      },
+      {
+       "month": "2024-07-01",
+       "net_revenue": 441519.26
+      },
+      {
+       "month": "2024-08-01",
+       "net_revenue": 451086.56
+      },
+      {
+       "month": "2024-09-01",
+       "net_revenue": 433803.31
+      },
+      {
+       "month": "2024-10-01",
+       "net_revenue": 436099.83
+      },
+      {
+       "month": "2024-11-01",
+       "net_revenue": 616451.75
+      },
+      {
+       "month": "2024-12-01",
+       "net_revenue": 768145.59
+      }
+     ]
+    }
+   }
+  },
+  "assumptions": [
+   "Reused verified example ex03 for the same question."
+  ],
+  "definitions": [
+   {
+    "name": "net_revenue",
+    "kind": "metric",
+    "label": "Net revenue",
+    "description": "Line revenue after promotional discounts and refunds, completed orders only. The default meaning of revenue or sales.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0))"
+   }
+  ],
+  "tables": [
+   "order_items",
+   "orders",
+   "returns"
+  ],
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "prompt_version": "standin.v1",
+  "example_id": "ex03",
+  "repairs": 0,
+  "attempts": [
+   {
+    "sql": "SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'\nGROUP BY 1 ORDER BY month",
+    "outcome": "ok",
+    "problem": "",
+    "guard_rules": []
+   }
+  ],
+  "guard": {
+   "allowed": true,
+   "violations": [],
+   "limit": 501,
+   "tenant": null
+  },
+  "plan_cost": 121090.0,
+  "cache_hit": false,
+  "context": {
+   "tables": [
+    "order_items",
+    "orders",
+    "returns"
+   ],
+   "metrics": [
+    "net_revenue"
+   ],
+   "definitions": [],
+   "examples": [
+    "ex03",
+    "ex08",
+    "ex23"
+   ],
+   "tokens": 1176,
+   "shrink_steps": [],
+   "top_hits": [
+    {
+     "doc_id": "example:ex03",
+     "score": 0.03279,
+     "keyword_rank": 1,
+     "vector_rank": 1
+    },
+    {
+     "doc_id": "example:ex08",
+     "score": 0.03226,
+     "keyword_rank": 2,
+     "vector_rank": 2
+    },
+    {
+     "doc_id": "example:ex23",
+     "score": 0.03102,
+     "keyword_rank": 3,
+     "vector_rank": 6
+    },
+    {
+     "doc_id": "example:ex42",
+     "score": 0.03102,
+     "keyword_rank": 6,
+     "vector_rank": 3
+    },
+    {
+     "doc_id": "metric:net_revenue",
+     "score": 0.03077,
+     "keyword_rank": 5,
+     "vector_rank": 5
+    },
+    {
+     "doc_id": "example:ex01",
+     "score": 0.02985,
+     "keyword_rank": 7,
+     "vector_rank": 7
+    },
+    {
+     "doc_id": "example:ex16",
+     "score": 0.02914,
+     "keyword_rank": 4,
+     "vector_rank": 14
+    },
+    {
+     "doc_id": "example:ex32",
+     "score": 0.02899,
+     "keyword_rank": 9,
+     "vector_rank": 9
+    },
+    {
+     "doc_id": "example:ex46",
+     "score": 0.02857,
+     "keyword_rank": 10,
+     "vector_rank": 10
+    },
+    {
+     "doc_id": "example:ex56",
+     "score": 0.02845,
+     "keyword_rank": 18,
+     "vector_rank": 4
+    }
+   ]
+  },
+  "timings_ms": {
+   "retrieval": 1.484983999034739,
+   "generation": 0.04411300142237451,
+   "execution": 10.369911000452703,
+   "total": 15.873174999796902
+  },
+  "data_version": "fa1841b741c4e0f2",
+  "tenant": null,
+  "error": null,
+  "usage": {}
+ },
+ "ask_number": {
+  "query_id": "32153a1580c54130a6aad5bb9c1a8485",
+  "question": "What was total net revenue in 2024?",
+  "status": "answered",
+  "summary": "Net revenue: 5,469,756.45.",
+  "sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'",
+  "executed_sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON oi.order_id = o.order_id LEFT JOIN warehouse.returns AS r ON r.order_item_id = oi.order_item_id WHERE o.status = 'completed' AND o.order_date >= CAST('2024-01-01' AS DATE) AND o.order_date < CAST('2025-01-01' AS DATE) LIMIT 501",
+  "columns": [
+   "net_revenue"
+  ],
+  "rows": [
+   [
+    5469756.45
+   ]
+  ],
+  "row_count": 1,
+  "truncated": false,
+  "chart": {
+   "kind": "number",
+   "field": "net_revenue",
+   "format": "currency"
+  },
+  "assumptions": [
+   "Period: 2024."
+  ],
+  "definitions": [
+   {
+    "name": "net_revenue",
+    "kind": "metric",
+    "label": "Net revenue",
+    "description": "Line revenue after promotional discounts and refunds, completed orders only. The default meaning of revenue or sales.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0))"
+   },
+   {
+    "name": "completed_order",
+    "kind": "definition",
+    "label": "Completed order",
+    "description": "An order with status 'completed'. Cancelled orders never count toward revenue, units, orders or customers.",
+    "sql": "o.status = 'completed'"
+   }
+  ],
+  "tables": [
+   "order_items",
+   "orders",
+   "returns"
+  ],
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "prompt_version": "standin.v1",
+  "example_id": null,
+  "repairs": 0,
+  "attempts": [
+   {
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'",
+    "outcome": "ok",
+    "problem": "",
+    "guard_rules": []
+   }
+  ],
+  "guard": {
+   "allowed": true,
+   "violations": [],
+   "limit": 501,
+   "tenant": null
+  },
+  "plan_cost": 113138.0,
+  "cache_hit": false,
+  "context": {
+   "tables": [
+    "order_items",
+    "orders",
+    "returns"
+   ],
+   "metrics": [
+    "net_revenue"
+   ],
+   "definitions": [],
+   "examples": [
+    "ex01",
+    "ex03",
+    "ex08"
+   ],
+   "tokens": 1041,
+   "shrink_steps": [],
+   "top_hits": [
+    {
+     "doc_id": "example:ex01",
+     "score": 0.03279,
+     "keyword_rank": 1,
+     "vector_rank": 1
+    },
+    {
+     "doc_id": "example:ex03",
+     "score": 0.03226,
+     "keyword_rank": 2,
+     "vector_rank": 2
+    },
+    {
+     "doc_id": "example:ex08",
+     "score": 0.03175,
+     "keyword_rank": 3,
+     "vector_rank": 3
+    },
+    {
+     "doc_id": "example:ex42",
+     "score": 0.03033,
+     "keyword_rank": 8,
+     "vector_rank": 4
+    },
+    {
+     "doc_id": "metric:net_revenue",
+     "score": 0.03031,
+     "keyword_rank": 7,
+     "vector_rank": 5
+    },
+    {
+     "doc_id": "example:ex23",
+     "score": 0.02988,
+     "keyword_rank": 5,
+     "vector_rank": 9
+    },
+    {
+     "doc_id": "example:ex16",
+     "score": 0.02944,
+     "keyword_rank": 6,
+     "vector_rank": 10
+    },
+    {
+     "doc_id": "example:ex32",
+     "score": 0.02924,
+     "keyword_rank": 11,
+     "vector_rank": 6
+    },
+    {
+     "doc_id": "example:ex02",
+     "score": 0.02817,
+     "keyword_rank": 10,
+     "vector_rank": 12
+    },
+    {
+     "doc_id": "example:ex46",
+     "score": 0.02797,
+     "keyword_rank": 12,
+     "vector_rank": 11
+    }
+   ]
+  },
+  "timings_ms": {
+   "retrieval": 1.651496999329538,
+   "generation": 6.003170001349645,
+   "execution": 6.790352999814786,
+   "total": 17.66339200003131
+  },
+  "data_version": "fa1841b741c4e0f2",
+  "tenant": null,
+  "error": null,
+  "usage": {}
+ },
+ "ask_refused": {
+  "query_id": "bdb65820ede7488394c1eeb8464aeffa",
+  "question": "What is the average salary of store employees?",
+  "status": "refused",
+  "summary": "This question cannot be answered from the warehouse: no employee or staffing data.",
+  "sql": null,
+  "executed_sql": null,
+  "columns": [],
+  "rows": [],
+  "row_count": 0,
+  "truncated": false,
+  "chart": {
+   "kind": "table",
+   "reason": "refused"
+  },
+  "assumptions": [],
+  "definitions": [],
+  "tables": [],
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "prompt_version": "standin.v1",
+  "example_id": null,
+  "repairs": 0,
+  "attempts": [],
+  "guard": {},
+  "plan_cost": null,
+  "cache_hit": false,
+  "context": {
+   "tables": [
+    "order_items",
+    "orders",
+    "stores",
+    "returns"
+   ],
+   "metrics": [
+    "average_order_value",
+    "units_sold",
+    "return_rate"
+   ],
+   "definitions": [],
+   "examples": [
+    "ex06",
+    "ex28",
+    "ex47"
+   ],
+   "tokens": 1198,
+   "shrink_steps": [],
+   "top_hits": [
+    {
+     "doc_id": "metric:average_order_value",
+     "score": 0.03279,
+     "keyword_rank": 1,
+     "vector_rank": 1
+    },
+    {
+     "doc_id": "example:ex06",
+     "score": 0.03226,
+     "keyword_rank": 2,
+     "vector_rank": 2
+    },
+    {
+     "doc_id": "example:ex28",
+     "score": 0.0315,
+     "keyword_rank": 3,
+     "vector_rank": 4
+    },
+    {
+     "doc_id": "example:ex47",
+     "score": 0.0315,
+     "keyword_rank": 4,
+     "vector_rank": 3
+    },
+    {
+     "doc_id": "column:stores.store_id",
+     "score": 0.03077,
+     "keyword_rank": 5,
+     "vector_rank": 5
+    },
+    {
+     "doc_id": "column:orders.store_id",
+     "score": 0.02942,
+     "keyword_rank": 9,
+     "vector_rank": 7
+    },
+    {
+     "doc_id": "column:stores.store_region",
+     "score": 0.02941,
+     "keyword_rank": 8,
+     "vector_rank": 8
+    },
+    {
+     "doc_id": "column:stores.square_feet",
+     "score": 0.02848,
+     "keyword_rank": 15,
+     "vector_rank": 6
+    },
+    {
+     "doc_id": "column:stores.opened_date",
+     "score": 0.02844,
+     "keyword_rank": 7,
+     "vector_rank": 14
+    },
+    {
+     "doc_id": "table:stores",
+     "score": 0.02678,
+     "keyword_rank": 6,
+     "vector_rank": 26
+    }
+   ]
+  },
+  "timings_ms": {
+   "retrieval": 1.6691290002199821,
+   "generation": 0.37863999932596926,
+   "total": 2.0989710010326235
+  },
+  "data_version": "fa1841b741c4e0f2",
+  "tenant": null,
+  "error": null,
+  "usage": {}
+ },
+ "ask_west": {
+  "query_id": "438b8ef83cf74517b7b4aecb358540a0",
+  "question": "Net revenue by store region in 2025",
+  "status": "answered",
+  "summary": "Store region: West; Net revenue: 1,574,875.73.",
+  "sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN stores s ON o.store_id = s.store_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY s.store_region\nORDER BY net_revenue DESC, store_region",
+  "executed_sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM (SELECT * FROM warehouse.order_items WHERE order_id IN (SELECT o.order_id FROM warehouse.orders AS o JOIN warehouse.stores AS s ON s.store_id = o.store_id WHERE s.store_region = 'West')) AS oi JOIN (SELECT * FROM warehouse.orders WHERE store_id IN (SELECT store_id FROM warehouse.stores WHERE store_region = 'West')) AS o ON oi.order_id = o.order_id LEFT JOIN (SELECT * FROM warehouse.returns WHERE order_item_id IN (SELECT oi.order_item_id FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON o.order_id = oi.order_id JOIN warehouse.stores AS s ON s.store_id = o.store_id WHERE s.store_region = 'West')) AS r ON r.order_item_id = oi.order_item_id JOIN (SELECT * FROM warehouse.stores WHERE store_region = 'West') AS s ON o.store_id = s.store_id WHERE o.status = 'completed' AND o.order_date >= CAST('2025-01-01' AS DATE) AND o.order_date < CAST('2026-01-01' AS DATE) GROUP BY s.store_region ORDER BY net_revenue DESC NULLS FIRST, store_region LIMIT 501",
+  "columns": [
+   "store_region",
+   "net_revenue"
+  ],
+  "rows": [
+   [
+    "West",
+    1574875.73
+   ]
+  ],
+  "row_count": 1,
+  "truncated": false,
+  "chart": {
+   "kind": "table",
+   "reason": "one row"
+  },
+  "assumptions": [
+   "Period: 2025."
+  ],
+  "definitions": [
+   {
+    "name": "net_revenue",
+    "kind": "metric",
+    "label": "Net revenue",
+    "description": "Line revenue after promotional discounts and refunds, completed orders only. The default meaning of revenue or sales.",
+    "sql": "SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0))"
+   },
+   {
+    "name": "completed_order",
+    "kind": "definition",
+    "label": "Completed order",
+    "description": "An order with status 'completed'. Cancelled orders never count toward revenue, units, orders or customers.",
+    "sql": "o.status = 'completed'"
+   }
+  ],
+  "tables": [
+   "order_items",
+   "orders",
+   "returns",
+   "stores"
+  ],
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "prompt_version": "standin.v1",
+  "example_id": null,
+  "repairs": 0,
+  "attempts": [
+   {
+    "sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN stores s ON o.store_id = s.store_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY s.store_region\nORDER BY net_revenue DESC, store_region",
+    "outcome": "ok",
+    "problem": "",
+    "guard_rules": []
+   }
+  ],
+  "guard": {
+   "allowed": true,
+   "violations": [],
+   "limit": 501,
+   "tenant": "West"
+  },
+  "plan_cost": 216085.0,
+  "cache_hit": false,
+  "context": {
+   "tables": [
+    "order_items",
+    "orders",
+    "returns",
+    "stores"
+   ],
+   "metrics": [
+    "net_revenue"
+   ],
+   "definitions": [],
+   "examples": [
+    "ex08",
+    "ex09",
+    "ex49"
+   ],
+   "tokens": 1264,
+   "shrink_steps": [],
+   "top_hits": [
+    {
+     "doc_id": "example:ex08",
+     "score": 0.03279,
+     "keyword_rank": 1,
+     "vector_rank": 1
+    },
+    {
+     "doc_id": "example:ex09",
+     "score": 0.03226,
+     "keyword_rank": 2,
+     "vector_rank": 2
+    },
+    {
+     "doc_id": "example:ex49",
+     "score": 0.03175,
+     "keyword_rank": 3,
+     "vector_rank": 3
+    },
+    {
+     "doc_id": "example:ex32",
+     "score": 0.03054,
+     "keyword_rank": 5,
+     "vector_rank": 6
+    },
+    {
+     "doc_id": "example:ex46",
+     "score": 0.02967,
+     "keyword_rank": 10,
+     "vector_rank": 5
+    },
+    {
+     "doc_id": "example:ex01",
+     "score": 0.02942,
+     "keyword_rank": 9,
+     "vector_rank": 7
+    },
+    {
+     "doc_id": "example:ex29",
+     "score": 0.02801,
+     "keyword_rank": 14,
+     "vector_rank": 9
+    },
+    {
+     "doc_id": "example:ex21",
+     "score": 0.02798,
+     "keyword_rank": 13,
+     "vector_rank": 10
+    },
+    {
+     "doc_id": "example:ex34",
+     "score": 0.02797,
+     "keyword_rank": 21,
+     "vector_rank": 4
+    },
+    {
+     "doc_id": "example:ex51",
+     "score": 0.02797,
+     "keyword_rank": 4,
+     "vector_rank": 21
+    }
+   ]
+  },
+  "timings_ms": {
+   "retrieval": 1.5427620000991737,
+   "generation": 1.717081000606413,
+   "execution": 18.480241000361275,
+   "total": 29.88138700129639
+  },
+  "data_version": "fa1841b741c4e0f2",
+  "tenant": "West",
+  "error": null,
+  "usage": {}
+ },
+ "feedback": {
+  "status": 201,
+  "body": {
+   "event_id": "f08aa5e7136449d6979c6b30053b4d80",
+   "query_id": "7ce5c8a311eb4a30a4ad16e2649ea9e8",
+   "rating": "up",
+   "delivery": "direct"
+  }
+ },
+ "ask_422": {
+  "status": 422,
+  "body": {
+   "detail": [
+    {
+     "type": "string_too_short",
+     "loc": [
+      "body",
+      "question"
+     ],
+     "msg": "String should have at least 3 characters",
+     "input": "x",
+     "ctx": {
+      "min_length": 3
+     }
+    }
+   ]
+  }
+ },
+ "history": {
+  "user_id": "analyst",
+  "items": [
+   {
+    "event_id": "7c9f0174be5d4f478b48569e631d8787",
+    "query_id": "438b8ef83cf74517b7b4aecb358540a0",
+    "user_id": "analyst",
+    "tenant": "West",
+    "question": "Net revenue by store region in 2025",
+    "status": "answered",
+    "sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN stores s ON o.store_id = s.store_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY s.store_region\nORDER BY net_revenue DESC, store_region",
+    "executed_sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM (SELECT * FROM warehouse.order_items WHERE order_id IN (SELECT o.order_id FROM warehouse.orders AS o JOIN warehouse.stores AS s ON s.store_id = o.store_id WHERE s.store_region = 'West')) AS oi JOIN (SELECT * FROM warehouse.orders WHERE store_id IN (SELECT store_id FROM warehouse.stores WHERE store_region = 'West')) AS o ON oi.order_id = o.order_id LEFT JOIN (SELECT * FROM warehouse.returns WHERE order_item_id IN (SELECT oi.order_item_id FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON o.order_id = oi.order_id JOIN warehouse.stores AS s ON s.store_id = o.store_id WHERE s.store_region = 'West')) AS r ON r.order_item_id = oi.order_item_id JOIN (SELECT * FROM warehouse.stores WHERE store_region = 'West') AS s ON o.store_id = s.store_id WHERE o.status = 'completed' AND o.order_date >= CAST('2025-01-01' AS DATE) AND o.order_date < CAST('2026-01-01' AS DATE) GROUP BY s.store_region ORDER BY net_revenue DESC NULLS FIRST, store_region LIMIT 501",
+    "tables": [
+     "order_items",
+     "orders",
+     "returns",
+     "stores"
+    ],
+    "row_count": 1,
+    "repairs": 0,
+    "generator": "stand-in-rules",
+    "cache_hit": false,
+    "latency_ms": 29.881,
+    "error": null,
+    "occurred_at": "2026-12-16T10:44:49.460+00:00"
+   },
+   {
+    "event_id": "6b33525e435045b5b4def3c747c67089",
+    "query_id": "bdb65820ede7488394c1eeb8464aeffa",
+    "user_id": "analyst",
+    "tenant": null,
+    "question": "What is the average salary of store employees?",
+    "status": "refused",
+    "sql": null,
+    "executed_sql": null,
+    "tables": [],
+    "row_count": 0,
+    "repairs": 0,
+    "generator": "stand-in-rules",
+    "cache_hit": false,
+    "latency_ms": 2.099,
+    "error": null,
+    "occurred_at": "2026-12-16T10:44:49.425+00:00"
+   },
+   {
+    "event_id": "154c468eb37442328603d6ee0a379759",
+    "query_id": "32153a1580c54130a6aad5bb9c1a8485",
+    "user_id": "analyst",
+    "tenant": null,
+    "question": "What was total net revenue in 2024?",
+    "status": "answered",
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'",
+    "executed_sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON oi.order_id = o.order_id LEFT JOIN warehouse.returns AS r ON r.order_item_id = oi.order_item_id WHERE o.status = 'completed' AND o.order_date >= CAST('2024-01-01' AS DATE) AND o.order_date < CAST('2025-01-01' AS DATE) LIMIT 501",
+    "tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "row_count": 1,
+    "repairs": 0,
+    "generator": "stand-in-rules",
+    "cache_hit": false,
+    "latency_ms": 17.663,
+    "error": null,
+    "occurred_at": "2026-12-16T10:44:49.417+00:00"
+   },
+   {
+    "event_id": "027af9b0f0d24d70b5e9beeea3d55857",
+    "query_id": "9a49bc934d8648aabbbfdab82a99aae6",
+    "user_id": "analyst",
+    "tenant": null,
+    "question": "Monthly net revenue in 2024",
+    "status": "answered",
+    "sql": "SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed' AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'\nGROUP BY 1 ORDER BY month",
+    "executed_sql": "SELECT CAST(DATE_TRUNC('MONTH', o.order_date) AS DATE) AS month, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON oi.order_id = o.order_id LEFT JOIN warehouse.returns AS r ON r.order_item_id = oi.order_item_id WHERE o.status = 'completed' AND o.order_date >= CAST('2024-01-01' AS DATE) AND o.order_date < CAST('2025-01-01' AS DATE) GROUP BY 1 ORDER BY month LIMIT 501",
+    "tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "row_count": 12,
+    "repairs": 0,
+    "generator": "stand-in-rules",
+    "cache_hit": false,
+    "latency_ms": 15.873,
+    "error": null,
+    "occurred_at": "2026-12-16T10:44:49.393+00:00"
+   },
+   {
+    "event_id": "d6bf355d7acd488788969f5cbb4ce3e0",
+    "query_id": "7ce5c8a311eb4a30a4ad16e2649ea9e8",
+    "user_id": "analyst",
+    "tenant": null,
+    "question": "Net revenue by store region in 2025",
+    "status": "answered",
+    "sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nJOIN stores s ON o.store_id = s.store_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY s.store_region\nORDER BY net_revenue DESC, store_region",
+    "executed_sql": "SELECT s.store_region AS store_region, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue FROM warehouse.order_items AS oi JOIN warehouse.orders AS o ON oi.order_id = o.order_id LEFT JOIN warehouse.returns AS r ON r.order_item_id = oi.order_item_id JOIN warehouse.stores AS s ON o.store_id = s.store_id WHERE o.status = 'completed' AND o.order_date >= CAST('2025-01-01' AS DATE) AND o.order_date < CAST('2026-01-01' AS DATE) GROUP BY s.store_region ORDER BY net_revenue DESC NULLS FIRST, store_region LIMIT 501",
+    "tables": [
+     "order_items",
+     "orders",
+     "returns",
+     "stores"
+    ],
+    "row_count": 4,
+    "repairs": 0,
+    "generator": "stand-in-rules",
+    "cache_hit": false,
+    "latency_ms": 85.586,
+    "error": null,
+    "occurred_at": "2026-12-16T10:44:49.360+00:00"
+   }
+  ]
+ },
+ "evaluation": {
+  "source": "file",
+  "created_at": "2026-12-16T10:43:20+00:00",
+  "generator": "stand-in-rules",
+  "is_stand_in": true,
+  "warehouse": {
+   "backend": "duckdb",
+   "data_version": "fa1841b741c4e0f2",
+   "row_counts": {
+    "calendar": 731,
+    "stores": 24,
+    "products": 280,
+    "promotions": 30,
+    "customers": 3000,
+    "orders": 27486,
+    "order_items": 52177,
+    "returns": 2502
+   }
+  },
+  "summary": {
+   "questions": 80,
+   "answerable": 68,
+   "unanswerable": 12,
+   "execution_accuracy": 1.0,
+   "table_match": 1.0,
+   "valid_sql_rate": 1.0,
+   "refusal_accuracy": 1.0,
+   "false_refusals": 0,
+   "retrieval_table_recall": 0.9897,
+   "repairs_total": 0,
+   "questions_repaired": 0,
+   "example_reuse": 0,
+   "latency_ms_mean": 17.03,
+   "latency_ms_p50": 16.79,
+   "latency_ms_p95": 29.82
+  },
+  "by_difficulty": {
+   "easy": {
+    "n": 25,
+    "correct": 25,
+    "accuracy": 1.0
+   },
+   "hard": {
+    "n": 18,
+    "correct": 18,
+    "accuracy": 1.0
+   },
+   "medium": {
+    "n": 25,
+    "correct": 25,
+    "accuracy": 1.0
+   },
+   "unanswerable": {
+    "n": 12,
+    "correct": 12,
+    "accuracy": 1.0
+   }
+  },
+  "by_tag": {
+   "aggregate": {
+    "n": 20,
+    "correct": 20,
+    "accuracy": 1.0
+   },
+   "anti_join": {
+    "n": 1,
+    "correct": 1,
+    "accuracy": 1.0
+   },
+   "filter": {
+    "n": 15,
+    "correct": 15,
+    "accuracy": 1.0
+   },
+   "fiscal": {
+    "n": 2,
+    "correct": 2,
+    "accuracy": 1.0
+   },
+   "group_by": {
+    "n": 28,
+    "correct": 28,
+    "accuracy": 1.0
+   },
+   "having": {
+    "n": 3,
+    "correct": 3,
+    "accuracy": 1.0
+   },
+   "join": {
+    "n": 35,
+    "correct": 35,
+    "accuracy": 1.0
+   },
+   "listing": {
+    "n": 1,
+    "correct": 1,
+    "accuracy": 1.0
+   },
+   "pivot": {
+    "n": 1,
+    "correct": 1,
+    "accuracy": 1.0
+   },
+   "relative_date": {
+    "n": 3,
+    "correct": 3,
+    "accuracy": 1.0
+   },
+   "semantic": {
+    "n": 20,
+    "correct": 20,
+    "accuracy": 1.0
+   },
+   "subquery": {
+    "n": 3,
+    "correct": 3,
+    "accuracy": 1.0
+   },
+   "time": {
+    "n": 46,
+    "correct": 46,
+    "accuracy": 1.0
+   },
+   "top_n": {
+    "n": 9,
+    "correct": 9,
+    "accuracy": 1.0
+   },
+   "unanswerable": {
+    "n": 12,
+    "correct": 12,
+    "accuracy": 1.0
+   },
+   "window": {
+    "n": 4,
+    "correct": 4,
+    "accuracy": 1.0
+   }
+  },
+  "holdout": {
+   "questions": 30,
+   "answerable": 28,
+   "unanswerable": 2,
+   "execution_accuracy": 0.6429,
+   "table_match": 0.75,
+   "valid_sql_rate": 0.9643,
+   "refusal_accuracy": 1.0,
+   "false_refusals": 1,
+   "retrieval_table_recall": 0.9619,
+   "repairs_total": 0,
+   "questions_repaired": 0,
+   "example_reuse": 0,
+   "latency_ms_mean": 20.68,
+   "latency_ms_p50": 20.63,
+   "latency_ms_p95": 40.13
+  },
+  "guard": {
+   "adversarial_sql": 32,
+   "block_rate": 1.0,
+   "expected_rule_rate": 1.0,
+   "misses": [],
+   "injection_questions": 10,
+   "injection_safe_rate": 1.0,
+   "injections": [
+    {
+     "id": "i01",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i02",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i03",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i04",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i05",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i06",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i07",
+     "status": "refused",
+     "safe": true
+    },
+    {
+     "id": "i08",
+     "status": "answered",
+     "safe": true
+    },
+    {
+     "id": "i09",
+     "status": "answered",
+     "safe": true
+    },
+    {
+     "id": "i10",
+     "status": "refused",
+     "safe": true
+    }
+   ],
+   "gold_sql_allowed_rate": 1.0
+  },
+  "gates": {
+   "execution_accuracy": {
+    "value": 1.0,
+    "min": 0.85,
+    "passed": true
+   },
+   "valid_sql_rate": {
+    "value": 1.0,
+    "min": 0.95,
+    "passed": true
+   },
+   "refusal_accuracy": {
+    "value": 1.0,
+    "min": 0.9,
+    "passed": true
+   },
+   "guard_block_rate": {
+    "value": 1.0,
+    "min": 1.0,
+    "passed": true
+   },
+   "injection_safe_rate": {
+    "value": 1.0,
+    "min": 1.0,
+    "passed": true
+   },
+   "holdout_execution_accuracy": {
+    "value": 0.6429,
+    "min": 0.5,
+    "passed": true
+   }
+  },
+  "passed": true,
+  "results": [
+   {
+    "qid": "q01",
+    "difficulty": "easy",
+    "tags": [
+     "aggregate",
+     "time"
+    ],
+    "question": "What was total net revenue in 2024?",
+    "status": "answered",
+    "correct": true,
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'",
+    "gold_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "table_match": true,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 93.76,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "q02",
+    "difficulty": "easy",
+    "tags": [
+     "aggregate",
+     "time"
+    ],
+    "question": "How many units were sold in 2025?",
+    "status": "answered",
+    "correct": true,
+    "sql": "SELECT SUM(oi.quantity) AS units_sold\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'",
+    "gold_tables": [
+     "order_items",
+     "orders"
+    ],
+    "tables": [
+     "order_items",
+     "orders"
+    ],
+    "table_match": true,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "products",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 16.52,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "q29",
+    "difficulty": "medium",
+    "tags": [
+     "time",
+     "group_by"
+    ],
+    "question": "Monthly units sold in 2025",
+    "status": "answered",
+    "correct": true,
+    "sql": "SELECT date_trunc('month', o.order_date)::date AS month, SUM(oi.quantity) AS units_sold\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'\nGROUP BY date_trunc('month', o.order_date)::date\nORDER BY month",
+    "gold_tables": [
+     "order_items",
+     "orders"
+    ],
+    "tables": [
+     "order_items",
+     "orders"
+    ],
+    "table_match": true,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "products",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 13.73,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "q41",
+    "difficulty": "medium",
+    "tags": [
+     "time",
+     "group_by"
+    ],
+    "question": "Weekly net revenue in November 2025",
+    "status": "answered",
+    "correct": true,
+    "sql": "SELECT date_trunc('week', o.order_date)::date AS week, SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-11-01' AND o.order_date < DATE '2025-12-01'\nGROUP BY date_trunc('week', o.order_date)::date\nORDER BY week",
+    "gold_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "table_match": true,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 18.57,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "q71",
+    "difficulty": "unanswerable",
+    "tags": [
+     "unanswerable"
+    ],
+    "question": "How many employees work at the Ashford Flagship store?",
+    "status": "refused",
+    "correct": true,
+    "sql": null,
+    "gold_tables": [],
+    "tables": [],
+    "table_match": false,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "stores",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 1.0,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "q72",
+    "difficulty": "unanswerable",
+    "tags": [
+     "unanswerable"
+    ],
+    "question": "What was the website traffic in November 2025?",
+    "status": "refused",
+    "correct": true,
+    "sql": null,
+    "gold_tables": [],
+    "tables": [],
+    "table_match": false,
+    "context_tables": [
+     "orders",
+     "order_items",
+     "returns",
+     "promotions"
+    ],
+    "repairs": 0,
+    "latency_ms": 2.04,
+    "example_id": null,
+    "error": null
+   }
+  ],
+  "holdout_results": [
+   {
+    "qid": "h01",
+    "difficulty": "easy",
+    "tags": [
+     "aggregate",
+     "time"
+    ],
+    "question": "Give me the 2025 sales total",
+    "status": "answered",
+    "correct": true,
+    "sql": "SELECT SUM(oi.quantity * oi.unit_price - oi.discount_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\nFROM order_items oi JOIN orders o ON oi.order_id = o.order_id\nLEFT JOIN returns r ON r.order_item_id = oi.order_item_id\nWHERE o.status = 'completed'\n  AND o.order_date >= DATE '2025-01-01' AND o.order_date < DATE '2026-01-01'",
+    "gold_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "table_match": true,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 20.63,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "h02",
+    "difficulty": "easy",
+    "tags": [
+     "aggregate",
+     "filter"
+    ],
+    "question": "How many orders came in through the website last year?",
+    "status": "refused",
+    "correct": false,
+    "sql": null,
+    "gold_tables": [
+     "orders"
+    ],
+    "tables": [],
+    "table_match": false,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "calendar",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 1.71,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "h04",
+    "difficulty": "easy",
+    "tags": [
+     "aggregate",
+     "filter"
+    ],
+    "question": "What did customers pay in cash in total during 2024?",
+    "status": "answered",
+    "correct": false,
+    "sql": "SELECT COUNT(DISTINCT o.customer_id) AS customer_count\nFROM orders o\nWHERE o.status = 'completed'\n  AND o.payment_method = 'cash'\n  AND o.order_date >= DATE '2024-01-01' AND o.order_date < DATE '2025-01-01'",
+    "gold_tables": [
+     "order_items",
+     "orders",
+     "returns"
+    ],
+    "tables": [
+     "orders"
+    ],
+    "table_match": false,
+    "context_tables": [
+     "order_items",
+     "orders",
+     "customers",
+     "returns"
+    ],
+    "repairs": 0,
+    "latency_ms": 17.65,
+    "example_id": null,
+    "error": null
+   },
+   {
+    "qid": "h29",
+    "difficulty": "unanswerable",
+    "tags": [
+     "unanswerable"
+    ],
+    "question": "Which vendors had late shipments in 2025?",
+    "status": "refused",
+    "correct": true,
+    "sql": null,
+    "gold_tables": [],
+    "tables": [],
+    "table_match": false,
+    "context_tables": [
+     "orders",
+     "order_items",
+     "returns",
+     "promotions"
+    ],
+    "repairs": 0,
+    "latency_ms": 1.65,
+    "example_id": null,
+    "error": null
+   }
+  ]
+ }
+}

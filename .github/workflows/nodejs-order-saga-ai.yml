@@ -94,12 +94,39 @@ jobs:
       - name: Integration tests against Postgres, Redis and Kafka
         run: npm run test:integration
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/nodejs/order-saga-ai/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: projects/nodejs/order-saga-ai/frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t order-saga-ai:ci .
+      - name: Build the web UI image
+        run: docker build -t order-saga-ui:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

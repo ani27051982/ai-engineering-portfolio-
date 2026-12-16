@@ -57,6 +57,7 @@ output "workloads" {
       gsa_email       = google_service_account.workload[slug].email
       secret_id       = google_secret_manager_secret.runtime[slug].secret_id
       image           = "${var.region}-docker.pkg.dev/${var.project_id}/${slug}/${slug}"
+      ui_image        = "${var.region}-docker.pkg.dev/${var.project_id}/${slug}/${slug}-ui"
       redis_db        = p.redis_db
     }
   }

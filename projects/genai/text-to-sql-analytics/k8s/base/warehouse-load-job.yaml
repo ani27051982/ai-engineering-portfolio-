@@ -1,0 +1,56 @@
+# Migrates the application schema, loads the synthetic warehouse into the schema `warehouse`
+# (deterministic: a reload gives the same data version), grants SELECT on it to the NOLOGIN
+# role texttosql_reader and builds the schema index (examples approved from feedback are
+# kept). Retried by the Job until Postgres is ready. To reload, delete the Job and apply again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sql-warehouse-load
+  labels:
+    app.kubernetes.io/name: sql-warehouse-load
+    app.kubernetes.io/component: warehouse-load
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sql-warehouse-load
+        app.kubernetes.io/component: warehouse-load
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: text-to-sql-analytics
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: load
+          image: text-to-sql-analytics
+          command:
+            - sh
+            - -c
+            - python -m sqlagent migrate && python -m sqlagent load-warehouse --backend postgres && python -m sqlagent index-schema
+          envFrom:
+            - configMapRef:
+                name: sql-config
+            - secretRef:
+                name: sql-secrets
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

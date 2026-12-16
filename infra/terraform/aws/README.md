@@ -58,7 +58,7 @@ terraform init -backend=false && terraform validate && terraform test
 | Variable | Default | Purpose |
 |---|---|---|
 | `region` | `us-east-1` | region |
-| `projects` | all eleven slugs | what to provision; list position is the Redis index |
+| `projects` | all fifteen slugs | what to provision; list position is the Redis index |
 | `high_availability` | `false` | Multi-AZ RDS, Redis replica, NAT per AZ, three-node floor |
 | `deletion_protection` | `true` | EKS and RDS protection, final snapshot, secret recovery window, ECR force delete off |
 | `cluster_endpoint_public_access_cidrs` | `0.0.0.0/0` | who may reach the public EKS API |

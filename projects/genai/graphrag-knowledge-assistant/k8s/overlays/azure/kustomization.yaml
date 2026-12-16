@@ -16,6 +16,9 @@ images:
   - name: graphrag-knowledge-assistant
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/graphrag-knowledge-assistant
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: graphrag-knowledge-assistant-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/graphrag-knowledge-assistant-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: graphrag-config
     behavior: merge
@@ -40,7 +43,7 @@ patches:
   # Workload identity webhook: inject the federated token into the application pods.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=graphrag-knowledge-assistant
+      labelSelector: app.kubernetes.io/part-of=graphrag-knowledge-assistant,app.kubernetes.io/component!=ui
     patch: |-
       - op: add
         path: /spec/template/metadata/labels/azure.workload.identity~1use

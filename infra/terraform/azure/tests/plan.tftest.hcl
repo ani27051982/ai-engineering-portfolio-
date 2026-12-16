@@ -41,7 +41,7 @@ run "dev_defaults" {
   command = plan
 
   assert {
-    condition     = length(azurerm_postgresql_flexible_server_database.project) == 11
+    condition     = length(azurerm_postgresql_flexible_server_database.project) == 15
     error_message = "Expected one database per default project."
   }
 
@@ -56,12 +56,12 @@ run "dev_defaults" {
   }
 
   assert {
-    condition     = length(azurerm_federated_identity_credential.workload) == 12
+    condition     = length(azurerm_federated_identity_credential.workload) == 16
     error_message = "Expected a federated credential per project plus the bootstrap Job."
   }
 
   assert {
-    condition     = length(azurerm_eventhub_namespace.project) == 11
+    condition     = length(azurerm_eventhub_namespace.project) == 15
     error_message = "Expected one Event Hubs namespace per project."
   }
 
@@ -100,7 +100,7 @@ run "prod_with_openai" {
   }
 
   assert {
-    condition     = length(azurerm_cognitive_deployment.openai) == 2 && length(azurerm_role_assignment.openai_user) == 11
+    condition     = length(azurerm_cognitive_deployment.openai) == 2 && length(azurerm_role_assignment.openai_user) == 15
     error_message = "Expected two deployments and an OpenAI User role per project."
   }
 

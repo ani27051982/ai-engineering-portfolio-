@@ -1,0 +1,63 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. The
+# /api goes to the API (health check /readyz through its BackendConfig); everything else
+# goes to the web UI (health check /_stcore/health, cookie affinity and a long backend timeout
+# for its WebSocket sessions, through the sql-ui BackendConfig).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sql-api
+  annotations:
+    networking.gke.io/managed-certificates: sql-api
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          # the API is served under /api (API_PATH_PREFIX); health checks hit /readyz on the pod
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: sql-api
+                port:
+                  name: http
+          # everything else is the SQL Analyst web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sql-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: sql-api
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: sql-api
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8000
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: sql-ui
+spec:
+  timeoutSec: 3600
+  sessionAffinity:
+    affinityType: GENERATED_COOKIE
+    affinityCookieTtlSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /_stcore/health
+    port: 8501

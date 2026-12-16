@@ -1,0 +1,148 @@
+<app-page-header heading="Overview" [subtitle]="subtitle()">
+  <button mat-stroked-button type="button" (click)="reload()" [disabled]="loading()">
+    <app-icon name="refresh" [size]="18" /> Refresh
+  </button>
+</app-page-header>
+
+@if (loading()) {
+  <mat-progress-bar mode="indeterminate" aria-label="Loading" />
+}
+
+@if (problem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the overview"
+    [retryable]="true"
+    (retry)="reload()"
+  />
+}
+
+@if (usage.value(); as u) {
+  <div class="stats">
+    <app-stat-card
+      label="Requests"
+      [value]="fmt.formatInt(u.requests)"
+      [hint]="'Rate limit ' + fmt.formatInt(u.requestsPerMinute) + ' per minute'"
+    />
+    <app-stat-card
+      label="Cache hit rate"
+      [value]="cacheHitRate()"
+      [hint]="fmt.formatInt(u.cacheHits) + ' answered from the response cache'"
+    />
+    <app-stat-card
+      label="Spend"
+      [value]="fmt.formatUsd(u.costUsd)"
+      hint="From the price table in the gateway configuration"
+    />
+    <app-stat-card
+      label="Tokens used"
+      [value]="fmt.formatInt(u.totalTokens)"
+      [hint]="
+        fmt.formatInt(u.promptTokens) +
+        ' prompt, ' +
+        fmt.formatInt(u.completionTokens) +
+        ' completion'
+      "
+    />
+  </div>
+
+  <section class="panel budget" aria-labelledby="budget-heading">
+    <div class="budget-head">
+      <h2 id="budget-heading">Monthly token budget</h2>
+      <span class="muted">
+        {{ fmt.formatInt(u.remainingTokens) }} of {{ fmt.formatInt(u.monthlyTokenBudget) }} tokens
+        left
+      </span>
+    </div>
+    <mat-progress-bar
+      mode="determinate"
+      [value]="budgetUsedPercent()"
+      [class.high]="budgetUsedPercent() >= 80"
+      aria-label="Share of the monthly token budget used"
+    />
+    <p class="muted small">
+      {{ budgetUsedPercent().toFixed(1) }} % used. The gateway reserves the prompt estimate before
+      each call and answers 429 once the budget would be exceeded.
+    </p>
+  </section>
+}
+
+<div class="two-col">
+  <section class="panel" aria-labelledby="breakdown-heading">
+    <h2 id="breakdown-heading">Spend by model and provider</h2>
+    @if (rows().length === 0 && !breakdown.isLoading()) {
+      <div class="empty">
+        No billable requests this month yet. Send one from the
+        <a routerLink="/playground">playground</a>.
+      </div>
+    } @else {
+      <table class="data">
+        <thead>
+          <tr>
+            <th scope="col">Model</th>
+            <th scope="col">Served by</th>
+            <th scope="col" class="num">Requests</th>
+            <th scope="col" class="num">Cache hits</th>
+            <th scope="col" class="num">Tokens</th>
+            <th scope="col" class="num">Cost</th>
+            <th scope="col">Share{{ sharesByCost() ? ' of cost' : ' of requests' }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of rows(); track row.model + row.providerModel; let i = $index) {
+            <tr>
+              <td>
+                <code>{{ row.model }}</code>
+              </td>
+              <td>
+                {{ row.provider ?? '–' }}
+                <span class="muted">/ {{ row.providerModel ?? '–' }}</span>
+                @if (fmt.isStandIn(row.provider)) {
+                  <span class="pill neutral">stand-in</span>
+                }
+              </td>
+              <td class="num">{{ fmt.formatInt(row.requests) }}</td>
+              <td class="num">{{ fmt.formatInt(row.cacheHits) }}</td>
+              <td class="num">{{ fmt.formatInt(row.totalTokens) }}</td>
+              <td class="num">{{ fmt.formatUsd(row.costUsd) }}</td>
+              <td class="share">
+                <span class="bar" [style.width.%]="shares()[i]"></span>
+                <span class="share-label">{{ shares()[i].toFixed(0) }} %</span>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
+  </section>
+
+  @if (tenant.value(); as t) {
+    <section class="panel" aria-labelledby="policy-heading">
+      <h2 id="policy-heading">Policy</h2>
+      <dl class="policy">
+        <dt>Tenant</dt>
+        <dd>
+          <code>{{ t.tenantId }}</code>
+        </dd>
+        <dt>Models</dt>
+        <dd>
+          @for (m of t.allowedModels; track m) {
+            <span class="pill">{{ m }}</span>
+          }
+        </dd>
+        <dt>Tools</dt>
+        <dd>
+          @for (tool of t.allowedTools; track tool) {
+            <span class="pill neutral">{{ tool }}</span>
+          } @empty {
+            <span class="muted">none</span>
+          }
+        </dd>
+        <dt>Rate limit</dt>
+        <dd>{{ fmt.formatInt(t.requestsPerMinute) }} requests per minute</dd>
+        <dt>Budget</dt>
+        <dd>{{ fmt.formatInt(t.monthlyTokenBudget) }} tokens per month</dd>
+      </dl>
+    </section>
+  }
+</div>

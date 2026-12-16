@@ -1,7 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # The application only. Postgres, Redis and Kafka are external here (managed services in
-# production); overlays/local adds single replica StatefulSets of them for kind.
+# production); overlays/local adds single replica StatefulSets of them for kind. The web UI
+# (docqa-ui) is a separate image and Deployment; the Ingress sends / to it.
 labels:
   - pairs:
       app.kubernetes.io/part-of: doc-qa-citations
@@ -14,3 +15,5 @@ resources:
   - api-pdb.yaml
   - worker-deployment.yaml
   - worker-pdb.yaml
+  - ui-deployment.yaml
+  - ingress.yaml

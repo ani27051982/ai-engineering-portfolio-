@@ -1,10 +1,12 @@
 # The full stack: Postgres (registry and prediction log), Redis (shared router state and
 # release lock), Kafka in KRaft mode with a one-shot topic setup, a seed job that registers
-# v1 and v2, two gateway replicas sharing all of it, and the Kafka log consumer.
+# v1 and v2, two gateway replicas sharing all of it, the Kafka log consumer and the
+# Release Control UI.
 #
 #   docker compose up --build
 #   curl localhost:8000/health     # gateway-a
 #   curl localhost:8001/health     # gateway-b, same router state
+#   open http://localhost:8501     # Release Control UI
 #
 # Without Docker, `make run` keeps the original single process mode (local files, memory).
 x-app-env: &app-env
@@ -161,6 +163,20 @@ services:
       retries: 3
     restart: unless-stopped
     stop_grace_period: 30s   # SIGTERM: finish the batch, commit, close
+
+  # Release Control UI (Streamlit) on http://localhost:8501. It calls gateway-a over HTTP;
+  # the admin token is typed into the UI and kept in the browser session.
+  release-ui:
+    build: ./frontend
+    image: model-serving-canary-shadow-ui:local
+    environment:
+      API_BASE_URL: http://gateway-a:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      gateway-a:
+        condition: service_healthy
+    restart: unless-stopped
 
   # Optional MLflow tracking server and model registry. Uncomment, set
   # REGISTRY_BACKEND=mlflow and MLFLOW_TRACKING_URI above, and add "mlflow" to requirements.txt.

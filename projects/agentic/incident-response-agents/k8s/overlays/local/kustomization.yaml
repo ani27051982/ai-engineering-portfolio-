@@ -5,8 +5,10 @@ kind: Kustomization
 # and a secret manager instead.
 #
 #   docker build -t incident-response-agents:local .
-#   kind load docker-image incident-response-agents:local
+#   docker build -t incident-response-agents-ui:local frontend
+#   kind load docker-image incident-response-agents:local incident-response-agents-ui:local
 #   kubectl apply -k k8s/overlays/local
+#   kubectl -n agentops port-forward svc/agentops-ui 3000:80   # Incident Command
 namespace: agentops
 resources:
   - namespace.yaml
@@ -20,6 +22,9 @@ images:
   - name: incident-response-agents
     newName: incident-response-agents
     newTag: local
+  - name: incident-response-agents-ui
+    newName: incident-response-agents-ui
+    newTag: local
 # Local-only values; never real credentials.
 secretGenerator:
   - name: agentops-secrets
@@ -32,6 +37,8 @@ replicas:
   - name: agentops-api
     count: 1
   - name: agentops-worker
+    count: 1
+  - name: agentops-ui
     count: 1
 patches:
   - path: pull-policy.yaml

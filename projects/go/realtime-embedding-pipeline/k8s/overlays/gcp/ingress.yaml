@@ -1,0 +1,60 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate.
+# BackendConfigs point the health checks at /readyz (API) and /healthz (web UI).
+# / is the web UI, /v1 the API.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: emb
+  annotations:
+    networking.gke.io/managed-certificates: emb
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          # The API for programmatic clients (the UI reaches it through its own /api/ proxy).
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: emb-api
+                port:
+                  name: http
+          # Everything else is the web UI.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: emb-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: emb
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: emb-api
+spec:
+  timeoutSec: 60
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8080
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: emb-ui
+spec:
+  timeoutSec: 60
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

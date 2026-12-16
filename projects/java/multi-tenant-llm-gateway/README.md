@@ -6,6 +6,8 @@ With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set it runs as a 
 
 This is a personal reference implementation that I built from scratch to show how I structure such a gateway. It runs offline out of the box: a deterministic `echo` provider stands in for a real model, so every feature can be tried and tested without API keys. Real OpenAI and Anthropic adapters switch on when their keys are present.
 
+The **Gateway Console** (`frontend/`, Angular 22 with Angular Material) is a web UI on the same API: a tenant overview with budget, spend by provider and model and cache hit rate, a chat playground that shows how each request was served, the tenant's RAG collection with a retrieval check, the usage ledger with CSV export, and admin views. See [Web UI](#web-ui).
+
 ## Architecture
 
 ![Multi-Tenant LLM Gateway architecture: request path, usage pipeline and stores](docs/architecture.png)
@@ -15,6 +17,7 @@ This is a personal reference implementation that I built from scratch to show ho
 
 ```mermaid
 flowchart LR
+    ui([Gateway Console<br/>Angular + nginx]) -->|HTTPS /api<br/>X-Api-Key, X-Admin-Key| audit_in
     client([Client app]) -->|POST /v1/chat<br/>X-Api-Key| audit_in[Audit interceptor]
     audit_in --> auth[Tenant auth<br/>SHA-256 key hash lookup]
     auth --> policy[Tenant policy<br/>model and tool allow-list<br/>shared token bucket RPM]
@@ -88,6 +91,8 @@ Request pipeline in `ChatService` (the numbers match the diagram):
 * Audit trail at `GET /v1/admin/audit` and as JSON log lines; pipeline counters and consumer lag at `GET /v1/admin/pipeline`
 * Uniform JSON errors via `@RestControllerAdvice`
 * Actuator health with liveness and readiness probes, graceful shutdown
+* Read endpoints for a console: the caller's tenant profile, its document list, its recent usage records and its month's spend grouped by model and provider
+* A web console (Angular) for tenants and operators, served by nginx with `/api` proxied to the gateway
 
 ## Quick start
 
@@ -120,6 +125,14 @@ The default configuration defines two demo tenants:
 | `beta` | `beta-local-key` | `fast` | 5 | 20000 | `calculator` |
 
 The admin key is `admin-local-key`. All of these are local demo values; override them with environment variables (`ALPHA_API_KEY`, `BETA_API_KEY`, `GATEWAY_ADMIN_KEY`) anywhere else.
+
+To use the web console against the running gateway (Node 22):
+
+```bash
+cd frontend && npm ci && npm start     # ng serve on http://localhost:4200, /api proxied to localhost:8080
+```
+
+Open http://localhost:4200, enter `alpha-local-key` on the API keys page, and optionally `admin-local-key` as the admin key.
 
 The sample outputs below come from one local run of the jar with all three stores on (PostgreSQL 16 with pgvector 0.6.0, Redis 7, Apache Kafka 3.9.0, each on localhost). The run used another local port and a uniquely named topic and consumer group on a shared broker; they are shown here as port 8080 and the default names. Ids, timestamps and latencies will differ on your machine. Token counts are local estimates (about four characters per token) from the echo provider, and costs use the illustrative price table in `application.yml`, not vendor billing figures.
 
@@ -246,6 +259,40 @@ curl -s localhost:8080/actuator/health
 
 With Postgres on, `/v1/usage` and `/v1/admin/audit` read the database, which the billing consumer fills asynchronously, so they trail the requests by the pipeline delay (the run above read them 3 seconds later, with lag 0). Of the 17 events, 10 were billable chat requests (ledger rows) and 7 were rejected or non-chat requests (audit rows only). Audit entries also appear in the application log as JSON lines from the `AUDIT` logger, written on the request thread whatever happens to the pipeline.
 
+## Web UI
+
+`frontend/` holds the **Gateway Console**, a separate deployable that talks to the gateway over its HTTP API only.
+
+Stack: Angular 22 (standalone components, signals and `httpResource`, the built-in control flow, zoneless change detection, OnPush everywhere), Angular Material 22, strict TypeScript, ESLint with angular-eslint (template accessibility rules on), Prettier. Unit tests use the Vitest runner of `@angular/build:unit-test` with jsdom, so they need no browser, and mock the API with `HttpTestingController`.
+
+| Screen | What it shows | API |
+|---|---|---|
+| API keys | Enter the tenant key and, optionally, the admin key. Each key is checked against the gateway before it is kept, in `sessionStorage` for this tab only; nothing is built into the bundle. | `GET /v1/tenant`, `GET /v1/admin/pipeline` |
+| Overview | Requests, cache hit rate, tokens and spend this month, monthly token budget used and left, spend by model and provider with each row's share, and the tenant's policy (models, tools, requests per minute) | `GET /v1/tenant`, `/v1/usage`, `/v1/usage/breakdown` |
+| Playground | Chat as the tenant: model, RAG on or off, allowed tools, system prompt, multi-turn history. For each answer: provider and provider model, `offline stand-in` for `echo`, cached or not, `fallback used` with every routing attempt (outcome, latency, error), tokens, cost from the usage ledger, retrieved sources and tool calls | `POST /v1/chat`, `GET /v1/usage/records` |
+| Documents | The tenant's RAG collection (document id, chunks, last ingest), ingest from a text box or a local file (validated like the API: id pattern, 200,000 characters), and a retrieval check that asks a question with RAG on and lists the chunks and scores the gateway retrieved | `GET` and `POST /v1/tenants/{id}/documents`, `POST /v1/chat` |
+| Usage and billing | The newest 50, 200 or 1000 ledger rows: time, request id, model, provider, cache hit, tokens, cost; totals of the listed rows; CSV export (formula cells neutralised) | `GET /v1/usage/records` |
+| Admin | Usage pipeline counters and active stores, the audit trail with a tenant filter, and API key issue (the new key is shown once with a copy button) | `GET /v1/admin/pipeline`, `/v1/admin/audit`, `POST /v1/admin/tenants/{id}/api-keys` |
+
+Every page has loading, empty and error states. When the gateway cannot be reached the page says so ("The gateway API is not reachable (HTTP 502). Check that the backend is running.") with a Retry button; gateway errors are shown with their code and message (for example `model_not_allowed`, or `rate_limited` with its `Retry-After`). Everything shown comes from the API; the console has no sample data. The tenant key is only sent as `X-Api-Key` and the admin key only as `X-Admin-Key` to `/api/v1/admin/*`, both only to the console's own origin.
+
+How it reaches the API: the browser calls `/api/...` on the console's own origin. `ng serve` forwards it to `http://localhost:8080` (`frontend/proxy.conf.json`), and in the container nginx forwards it to `API_UPSTREAM` (default `http://gateway:8080`, the compose service), with the `/api` prefix removed. The gateway therefore needs no CORS configuration. With Postgres on, the usage records and breakdown come from the ledger, which the billing worker writes asynchronously, so the playground retries the cost lookup twice and otherwise says the row is not in the ledger yet.
+
+```bash
+cd frontend
+npm ci
+npm start                 # dev server on :4200 with the /api proxy; the gateway must run on :8080
+npm run lint              # ESLint (angular-eslint, typescript-eslint)
+npm run format:check      # Prettier
+npm run typecheck         # tsc on the app and the specs
+npm test                  # Vitest + jsdom, no browser
+npm run build             # production build in dist/gateway-console/browser
+```
+
+The container image (`frontend/Dockerfile`) builds with `node:22-alpine` and serves the result with `nginxinc/nginx-unprivileged:1.27-alpine` on port 8080 as a non-root user. The nginx config (`frontend/nginx/default.conf.template`, rendered by the image's envsubst step with `API_UPSTREAM` only) serves the single page app with a history fallback, sets a Content-Security-Policy (scripts from `'self'` only), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, gzips text responses, caches hashed assets for a year and `index.html` not at all, answers `/healthz` for the `HEALTHCHECK` and the probes, and proxies `/api/` to the gateway with a 120 s read timeout for slow providers. No image was built here (no Docker daemon), but the same nginx config, rendered the same way, was run locally with nginx 1.24 in front of the jar: deep links returned `index.html` with the security headers, `/healthz` answered, JavaScript was served gzipped with the one-year cache header, and ingest, document list, chat with RAG and fallback, usage records, breakdown and the admin pipeline all worked through `/api/` (and beta's key got 403 on alpha's documents).
+
+There are no screenshots: this environment has no browser to take one with.
+
 ## Data stores
 
 All three stores are optional and independent. Without them the gateway keeps its in-memory implementations, which is how the offline tests and the default run work.
@@ -311,32 +358,34 @@ When Redis is down or slow (command timeout 250 ms, connect timeout 500 ms), not
 
 ## Run on Docker and Kubernetes
 
-None of this was run here: there is no Docker daemon, kind or kubectl in the environment where this was built. The Dockerfile, compose file and manifests are written to work; the YAML files were parsed with PyYAML and the layered jar extraction the Dockerfile uses was tried locally with `java -Djarmode=tools`.
+None of this was run here: there is no Docker daemon or kind cluster in the environment where this was built, so no image was built and nothing was deployed. The Dockerfiles, compose file and manifests are written to work; `docker compose config --quiet` passes, both kustomizations render with `kubectl kustomize`, and the layered jar extraction the Dockerfile uses was tried locally with `java -Djarmode=tools`.
 
 One image runs both processes. The API Deployment sets `GATEWAY_BILLING_CONSUMER_ENABLED=false`; the billing worker sets `GATEWAY_PUBLISHER_ENABLED=false` and runs only the consumer group.
 
 ### Docker Compose
 
 ```bash
-docker compose up --build
+docker compose up --build             # Gateway Console on http://localhost:4200
 curl -s localhost:8080/v1/chat -H 'X-Api-Key: alpha-local-key' -H 'Content-Type: application/json' \
   -d '{"model":"fast","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Services: `postgres` (`pgvector/pgvector:pg16`, volume, `pg_isready` healthcheck), `redis` (`redis:7-alpine`, no persistence), `kafka` (`apache/kafka:3.9.0`, single-node KRaft, volume), `kafka-init` (creates `gateway.usage` and `gateway.usage.DLT` and exits), `gateway` (port 8080) and `billing`. The gateway waits for healthy Postgres and Redis and a finished `kafka-init`. The Dockerfile builds with `maven:3.9.11-eclipse-temurin-21`, runs on `eclipse-temurin:21.0.8_9-jre-noble` as user 10001, copies the Spring Boot layers separately so a code change rebuilds only the last layer, and has a `HEALTHCHECK` on `/actuator/health/liveness`.
+Services: `postgres` (`pgvector/pgvector:pg16`, volume, `pg_isready` healthcheck), `redis` (`redis:7-alpine`, no persistence), `kafka` (`apache/kafka:3.9.0`, single-node KRaft, volume), `kafka-init` (creates `gateway.usage` and `gateway.usage.DLT` and exits), `gateway` (port 8080), `billing` and `console` (the web UI on port 4200, built from `frontend/`, proxying `/api/` to `http://gateway:8080`). The gateway waits for healthy Postgres and Redis and a finished `kafka-init`. The Dockerfile builds with `maven:3.9.11-eclipse-temurin-21`, runs on `eclipse-temurin:21.0.8_9-jre-noble` as user 10001, copies the Spring Boot layers separately so a code change rebuilds only the last layer, and has a `HEALTHCHECK` on `/actuator/health/liveness`.
 
 ### Kubernetes (kind)
 
 ```bash
 docker build -t multi-tenant-llm-gateway:local .
+docker build -t multi-tenant-llm-gateway-console:local frontend
 kind create cluster
-kind load docker-image multi-tenant-llm-gateway:local
+kind load docker-image multi-tenant-llm-gateway:local multi-tenant-llm-gateway-console:local
 kubectl apply -k k8s/overlays/local
 kubectl -n llm-gateway rollout status deploy/llm-gateway
 kubectl -n llm-gateway port-forward svc/llm-gateway 8080:8080
+kubectl -n llm-gateway port-forward svc/llm-gateway-console 4200:8080   # web UI
 ```
 
-`k8s/base` holds the application: Deployments `llm-gateway` (API) and `llm-gateway-billing` (worker), each with startup, readiness and liveness probes, CPU and memory requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, dropped capabilities and a PodDisruptionBudget; a Service and a HorizontalPodAutoscaler on CPU (2 to 6 replicas at 70 %) for the API; a ConfigMap for non-secret settings; and both Deployments read the Secret `llm-gateway-secrets` by name, which base never defines. `k8s/overlays/local` adds the namespace, the image tag `multi-tenant-llm-gateway:local` with `imagePullPolicy: IfNotPresent`, a `secretGenerator` with local-only values, single-replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka, and a Job that creates the topics. In production Postgres, Redis and Kafka would be managed services, the Secret would come from a secret manager, and the gateway would connect to Postgres as a non-superuser role so row-level security applies.
+`k8s/base` holds the application: Deployments `llm-gateway` (API) and `llm-gateway-billing` (worker), each with startup, readiness and liveness probes, CPU and memory requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, dropped capabilities and a PodDisruptionBudget; a Service and a HorizontalPodAutoscaler on CPU (2 to 6 replicas at 70 %) for the API; a ConfigMap for non-secret settings; the web UI as Deployment and Service `llm-gateway-console` (nginx as uid 101, `readOnlyRootFilesystem` with `emptyDir` volumes for `/tmp` and the rendered `/etc/nginx/conf.d`, `/healthz` readiness and liveness probes, requests and limits), which proxies `/api/` to the `llm-gateway` Service, so `/` and `/api` share one origin without an Ingress; and the gateway Deployments read the Secret `llm-gateway-secrets` by name, which base never defines. `k8s/overlays/local` adds the namespace, the image tags `multi-tenant-llm-gateway:local` and `multi-tenant-llm-gateway-console:local` with `imagePullPolicy: IfNotPresent`, a `secretGenerator` with local-only values, single-replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka, and a Job that creates the topics. In production Postgres, Redis and Kafka would be managed services, the Secret would come from a secret manager, and the gateway would connect to Postgres as a non-superuser role so row-level security applies.
 
 ## API reference
 
@@ -344,7 +393,11 @@ kubectl -n llm-gateway port-forward svc/llm-gateway 8080:8080
 |---|---|---|---|
 | POST | `/v1/chat` | `X-Api-Key` | Chat completion. Body: `{model, messages[], useRag?, tools?}` |
 | POST | `/v1/tenants/{id}/documents` | `X-Api-Key` of that tenant | Ingest text: `{documentId, text}`; invalidates the tenant's cached responses |
+| GET | `/v1/tenants/{id}/documents` | `X-Api-Key` of that tenant | The tenant's documents with chunk count and last ingest time, newest first (403 `tenant_mismatch` for another tenant) |
+| GET | `/v1/tenant` | `X-Api-Key` | The caller's tenant profile: allowed models and tools, requests per minute, monthly token budget |
 | GET | `/v1/usage` | `X-Api-Key` | Current month usage and cost for the caller |
+| GET | `/v1/usage/records?limit=50` | `X-Api-Key` | The caller's newest ledger rows (1 to 1000): request id, time, model, provider, provider model, cache hit, tokens, cost |
+| GET | `/v1/usage/breakdown` | `X-Api-Key` | The caller's current month grouped by model, provider and provider model: requests, cache hits, tokens, cost |
 | GET | `/v1/admin/audit?tenantId=&limit=` | `X-Admin-Key` | Recent audit entries, newest first |
 | POST | `/v1/admin/tenants/{id}/api-keys` | `X-Admin-Key` | Issue a new API key (201, plaintext shown once; 404 `unknown_tenant`) |
 | GET | `/v1/admin/pipeline` | `X-Admin-Key` | Active stores, usage dispatcher, Redis and Kafka counters, consumer lag |
@@ -411,7 +464,7 @@ With no keys set those targets are reported as `SKIPPED` and the router falls th
 mvn -B verify
 ```
 
-77 offline tests (JUnit 5, Spring Boot Test with MockMvc, AssertJ) run with no database, Redis or broker, using the `test` profile in `src/test/resources/application-test.yml`. In a local run they all passed. They cover:
+88 offline tests (JUnit 5, Spring Boot Test with MockMvc, AssertJ) run with no database, Redis or broker, using the `test` profile in `src/test/resources/application-test.yml`. In a local run they all passed. They cover:
 
 * 401 for missing and unknown keys, 403 for disallowed model and tool, 400 for invalid bodies and unknown tools
 * 429 with `Retry-After` for the per-minute quota and for the monthly token budget
@@ -424,11 +477,12 @@ mvn -B verify
 * Kafka publisher mapping (topic, key, headers, JSON, schema rejection) with a `MockProducer`, and the consumer's handling of good, duplicate and five kinds of poison records with a fake recorder
 * Redis unreachable: rate limiter falls back, budget fails open, cache misses, no request fails
 * Mapping of `DATABASE_URL` and `REDIS_URL` to Spring properties
+* The console read endpoints: tenant profile, per-tenant document lists (and 403 for another tenant's), usage records newest first with cost and cache hits, rejected requests left out, breakdown grouping, and the bounded in-memory ledger behind them
 * Unit tests for the token bucket, calculator parser, tool call parser, vector store, text chunker and router
 
 ### Integration tests
 
-13 tests tagged `integration` start the real application (one or two instances on random ports) against real stores. Each is skipped unless its environment variables are set, and each run isolates itself: its own Postgres schema, its own Redis key prefix `gw:it:<random>:`, its own Kafka topics and consumer group, all deleted at the end.
+14 tests tagged `integration` start the real application (one or two instances on random ports) against real stores. Each is skipped unless its environment variables are set, and each run isolates itself: its own Postgres schema, its own Redis key prefix `gw:it:<random>:`, its own Kafka topics and consumer group, all deleted at the end.
 
 ```bash
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/llm_gateway \
@@ -439,13 +493,17 @@ mvn -B verify -Pintegration        # or: mvn -B verify -Dgroups=integration
 
 | Class | Needs | Tests | What it proves |
 |---|---|---|---|
-| `PostgresIntegrationTest` | `DATABASE_URL` | 5 | vector search never returns another tenant's chunks; the HNSW index serves the tenant-filtered query; RLS hides other tenants from a non-superuser role even without a `WHERE`; only key hashes are stored; served requests land in the ledger and daily totals once |
+| `PostgresIntegrationTest` | `DATABASE_URL` | 6 | vector search never returns another tenant's chunks; the HNSW index serves the tenant-filtered query; RLS hides other tenants from a non-superuser role even without a `WHERE`; only key hashes are stored; served requests land in the ledger and daily totals once; the console read endpoints list documents and ledger rows from Postgres |
 | `RedisIntegrationTest` | `REDIS_URL` | 4 | two gateway instances share one per-minute quota (200, 200, 429, 429 across them), one token budget, one cache, and an ingest on one invalidates the cache for both; keys carry TTLs |
 | `KafkaIntegrationTest` | `KAFKA_BOOTSTRAP_SERVERS` and `DATABASE_URL` | 4 | a chat request is published keyed by tenant and aggregated in Postgres with lag 0; a duplicated event is counted once; a poison record goes to the DLT with its headers and the next record on the partition is still processed; a record that keeps failing (unknown tenant, foreign key violation) is retried with backoff (2 retries in the test, 3 by default) and then dead-lettered, with its transaction rolled back |
 
-All 13 passed in a local run against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 (KRaft, single node) on localhost; the Maven run took 34 s and 23 s in two local runs. With only `DATABASE_URL` and `REDIS_URL` set, 9 run and the 4 Kafka tests are skipped. Testcontainers is not used.
+All 14 passed in a local run against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 (KRaft, single node) on localhost. With only `DATABASE_URL` and `REDIS_URL` set, 10 run and the 4 Kafka tests are skipped. Testcontainers is not used.
 
-The workflow `.github/workflows/java-multi-tenant-llm-gateway.yml` at the repository root runs `mvn -B verify` on JDK 21 for every push and pull request.
+### Web UI tests
+
+38 unit tests in 9 files (`cd frontend && npm test`) cover the key store and the interceptor (which key goes to which path, never to another origin), error mapping, the route guard, the formatters and CSV export, and every page against a mocked API: requests carry the right key and body, results render (provider, stand-in label, fallback attempts, sources, cost), the cost lookup retries while the ledger trails, invalid input never reaches the API, and empty and unreachable-backend states. All 38 passed in a local run, as did lint, the format check, the typecheck and the production build.
+
+The workflow `.github/workflows/java-multi-tenant-llm-gateway.yml` at the repository root runs `mvn -B verify` on JDK 21, the integration tests against service containers, a `frontend` job (`npm ci`, lint, format check, typecheck, unit tests, production build) and a `container` job that builds both images and renders the compose file and manifests, for every push and pull request that touches the project.
 
 ## Project structure
 
@@ -467,8 +525,14 @@ src/main/resources
 └── redis        token_bucket.lua, budget_reserve.lua
 src/test/java/.../integration   Postgres, Redis and Kafka integration tests
 schemas/         gateway.usage.v1.json (JSON Schema, packaged into the jar)
-k8s/base         Deployments, Service, HPA, PDBs, ConfigMap
-k8s/overlays/local  kind: namespace, secrets, Postgres, Redis, Kafka, topic Job
+k8s/base         Deployments, Services, HPA, PDBs, ConfigMap (API, billing worker, web UI)
+k8s/overlays/local  kind: namespace, secrets, Postgres, Redis, Kafka, topic Job, image tags
+frontend/        Gateway Console (Angular 22, Angular Material)
+├── src/app/core      API client (httpResource), DTO types, key store, interceptor, guard, error mapping
+├── src/app/features  overview, playground, documents, usage, admin, connect pages (with specs)
+├── src/app/shared    page header, stat card, problem panel, icons, formatters
+├── nginx/            nginx config template and security headers
+└── Dockerfile        node:22-alpine build, nginx-unprivileged runtime
 Dockerfile, .dockerignore, docker-compose.yml
 ```
 

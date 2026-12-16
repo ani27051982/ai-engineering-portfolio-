@@ -26,3 +26,14 @@ spec:
       containers:
         - name: worker
           imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentops-ui
+spec:
+  template:
+    spec:
+      containers:
+        - name: ui
+          imagePullPolicy: IfNotPresent

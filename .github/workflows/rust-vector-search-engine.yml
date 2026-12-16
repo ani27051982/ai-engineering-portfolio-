@@ -113,12 +113,39 @@ jobs:
           ./target/release/vse ask "Which region do new projects use by default?"
           ./target/release/vse eval
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/rust/vector-search-engine/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: projects/rust/vector-search-engine/frontend/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Lint (ESLint, typescript-eslint strict type-checked, react-hooks)
+        run: npm run lint
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t vector-search-engine:ci .
+      - name: Build the web UI image
+        run: docker build -t vector-search-engine-ui:ci frontend
       - name: The image runs the CLI as a non-root user
         run: |
           test "$(docker run --rm --entrypoint id vector-search-engine:ci -u)" = "10001"

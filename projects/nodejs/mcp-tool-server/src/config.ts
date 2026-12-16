@@ -12,6 +12,8 @@ export interface Settings {
   defaultRatePerSecond: number;
   maxOutputBytes: number;
   maxRequestBytes: string;
+  /** SHA-256 digest of the admin key; the read-only /admin API is off when unset. */
+  adminKeySha256?: string;
   /** Kafka is off unless KAFKA_ENABLED=true. */
   kafka: KafkaSettings;
   /** Set when DATABASE_URL is: Postgres becomes the system of record for clients, audit and tickets. */
@@ -34,6 +36,13 @@ function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]
   return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 }
 
+function adminDigest(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env.ADMIN_KEY_SHA256?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (!/^[0-9a-f]{64}$/.test(raw)) throw new Error('ADMIN_KEY_SHA256 must be a SHA-256 hex digest (npm run hash-key), not a plaintext key');
+  return raw;
+}
+
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   return {
     host: env.HOST ?? '127.0.0.1',
@@ -44,6 +53,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     defaultRatePerSecond: intEnv(env, 'RATE_LIMIT_REFILL_PER_SEC', 2),
     maxOutputBytes: intEnv(env, 'MAX_OUTPUT_BYTES', 32_768),
     maxRequestBytes: env.MAX_REQUEST_BYTES ?? '64kb',
+    ...optional('adminKeySha256', adminDigest(env)),
     kafka: loadKafkaSettings(env),
     ...optional('database', loadDatabaseSettings(env)),
     ...optional('redis', loadRedisSettings(env)),

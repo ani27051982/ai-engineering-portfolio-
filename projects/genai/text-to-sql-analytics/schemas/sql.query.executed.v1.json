@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sql.query.executed.v1",
+  "title": "A question was answered (or refused, blocked or failed) by the text-to-SQL agent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "event_type", "occurred_at", "query_id", "user_id", "question", "status", "generator",
+               "is_stand_in", "latency_ms", "row_count", "repairs", "cache_hit", "data_version"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 8, "maxLength": 64},
+    "event_type": {"const": "sql.query.executed"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "query_id": {"type": "string", "minLength": 8, "maxLength": 64},
+    "user_id": {"type": "string", "minLength": 1, "maxLength": 200},
+    "tenant": {"type": ["string", "null"], "maxLength": 50},
+    "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "status": {"enum": ["answered", "empty", "refused", "blocked", "error"]},
+    "sql": {"type": ["string", "null"], "maxLength": 20000},
+    "executed_sql": {"type": ["string", "null"], "maxLength": 40000},
+    "tables": {"type": "array", "items": {"type": "string", "maxLength": 63}, "maxItems": 20},
+    "guard_rules": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": 20},
+    "generator": {"type": "string", "minLength": 1, "maxLength": 100},
+    "is_stand_in": {"type": "boolean"},
+    "prompt_version": {"type": "string", "maxLength": 50},
+    "latency_ms": {"type": "number", "minimum": 0},
+    "row_count": {"type": "integer", "minimum": 0},
+    "repairs": {"type": "integer", "minimum": 0, "maximum": 5},
+    "cache_hit": {"type": "boolean"},
+    "plan_cost": {"type": ["number", "null"], "minimum": 0},
+    "data_version": {"type": "string", "maxLength": 64},
+    "error": {"type": ["string", "null"], "maxLength": 2000}
+  }
+}

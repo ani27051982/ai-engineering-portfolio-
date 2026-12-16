@@ -5,9 +5,11 @@ kind: Kustomization
 # overlays use managed services and a secret manager instead.
 #
 #   docker build -t streaming-rag-service:local .
-#   kind load docker-image streaming-rag-service:local
+#   docker build -t streaming-rag-service-ui:local frontend
+#   kind load docker-image streaming-rag-service:local streaming-rag-service-ui:local
 #   kubectl apply -k k8s/overlays/local
 #   kubectl -n streaming-rag-service port-forward svc/rag-api 8080:80
+#   kubectl -n streaming-rag-service port-forward svc/rag-ui 3000:80   # web UI
 namespace: streaming-rag-service
 resources:
   - namespace.yaml
@@ -20,6 +22,9 @@ resources:
 images:
   - name: streaming-rag-service
     newName: streaming-rag-service
+    newTag: local
+  - name: streaming-rag-service-ui
+    newName: streaming-rag-service-ui
     newTag: local
 # Local-only values; never real credentials.
 secretGenerator:
@@ -40,6 +45,8 @@ replicas:
   - name: rag-api
     count: 1
   - name: rag-worker
+    count: 1
+  - name: rag-ui
     count: 1
 patches:
   - path: pull-policy.yaml

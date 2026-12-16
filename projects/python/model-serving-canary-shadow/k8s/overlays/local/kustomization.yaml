@@ -3,7 +3,8 @@
 # (KRaft) so the whole stack runs in the cluster. Production would use managed services.
 #
 #   docker build -t model-serving-canary-shadow:local .
-#   kind load docker-image model-serving-canary-shadow:local
+#   docker build -t model-serving-canary-shadow-ui:local frontend
+#   kind load docker-image model-serving-canary-shadow:local model-serving-canary-shadow-ui:local
 #   kubectl apply -k k8s/overlays/local
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -22,6 +23,9 @@ images:
   - name: model-serving-canary-shadow
     newName: model-serving-canary-shadow
     newTag: local
+  - name: model-serving-canary-shadow-ui
+    newName: model-serving-canary-shadow-ui
+    newTag: local
 
 patches:
   - path: pull-policy-gateway.yaml
@@ -36,6 +40,17 @@ patches:
     target:
       kind: Job
       name: model-serving-seed
+  - path: pull-policy-single.yaml
+    target:
+      kind: Deployment
+      name: release-ui
+  - target:
+      kind: Ingress
+      name: model-serving
+    patch: |-
+      - op: add
+        path: /spec/ingressClassName
+        value: nginx
 
 secretGenerator:
   - name: model-serving-secrets

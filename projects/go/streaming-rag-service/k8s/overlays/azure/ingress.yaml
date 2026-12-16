@@ -1,6 +1,6 @@
 # AKS application routing add-on (managed NGINX). Streamed answers (SSE) need response
 # buffering off (the API also sends X-Accel-Buffering: no) and a read timeout longer
-# than the slowest answer.
+# than the slowest answer. / is the web UI, /v1 the API.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -17,10 +17,19 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          # The API for programmatic clients (the UI reaches it through its own /api/ proxy).
+          - path: /v1
             pathType: Prefix
             backend:
               service:
                 name: rag-api
+                port:
+                  name: http
+          # Everything else is the Knowledge Chat web UI.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rag-ui
                 port:
                   name: http

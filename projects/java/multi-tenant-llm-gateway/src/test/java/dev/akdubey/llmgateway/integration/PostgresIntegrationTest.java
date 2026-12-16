@@ -6,6 +6,8 @@ import com.pgvector.PGvector;
 import dev.akdubey.llmgateway.rag.Embedder;
 import dev.akdubey.llmgateway.rag.ScoredChunk;
 import dev.akdubey.llmgateway.rag.VectorStore;
+import dev.akdubey.llmgateway.usage.JdbcUsageLedgerReader;
+import dev.akdubey.llmgateway.usage.UsageLedgerReader;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -186,5 +188,39 @@ class PostgresIntegrationTest {
         var usage = gateway.get("/v1/usage", "X-Api-Key", "limited-test-key").body();
         assertThat(usage.get("requests").asLong()).isEqualTo(2);
         assertThat(usage.get("cacheHits").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void consoleReadEndpointsServeDocumentsAndLedgerFromPostgres() {
+        assertThat(gateway.bean(UsageLedgerReader.class)).isInstanceOf(JdbcUsageLedgerReader.class);
+        assertThat(gateway.post("/v1/tenants/beta/documents", "X-Api-Key", "beta-test-key",
+                Map.of("documentId", "console-doc", "text", "Console listing check for the pgvector store.")).status())
+                .isEqualTo(201);
+        var served = gateway.chat("beta-test-key", "console ledger one");
+        var hit = gateway.chat("beta-test-key", "Console LEDGER one");
+        assertThat(hit.body().get("cached").asBoolean()).isTrue();
+        GatewayInstance.await("ledger rows", Duration.ofSeconds(10), () -> jdbc.queryForObject(
+                "SELECT count(*) FROM usage_ledger WHERE request_id IN (?, ?)", Integer.class,
+                served.requestId(), hit.requestId()) == 2);
+
+        var docs = gateway.get("/v1/tenants/beta/documents", "X-Api-Key", "beta-test-key").body();
+        List<String> docIds = new ArrayList<>();
+        docs.forEach(d -> docIds.add(d.get("documentId").asText()));
+        assertThat(docIds).contains("console-doc").doesNotContain("alpha-secrets", "rls-a");
+
+        var records = gateway.get("/v1/usage/records?limit=1000", "X-Api-Key", "beta-test-key").body();
+        assertThat(records.size()).isEqualTo(jdbc.queryForObject(
+                "SELECT count(*) FROM usage_ledger WHERE tenant_id = 'beta'", Integer.class));
+        assertThat(records.get(0).get("requestId").asText()).isEqualTo(hit.requestId());
+        assertThat(records.get(0).get("cacheHit").asBoolean()).isTrue();
+        assertThat(records.get(1).get("totalTokens").asLong()).isEqualTo(served.body().at("/usage/totalTokens").asLong());
+
+        var breakdown = gateway.get("/v1/usage/breakdown", "X-Api-Key", "beta-test-key").body();
+        assertThat(breakdown.get("tenantId").asText()).isEqualTo("beta");
+        var fast = breakdown.get("rows").get(0);
+        assertThat(fast.get("model").asText()).isEqualTo("fast");
+        assertThat(fast.get("providerModel").asText()).isEqualTo("echo-fast");
+        assertThat(fast.get("requests").asLong()).isEqualTo(records.size());
+        assertThat(fast.get("cacheHits").asLong()).isGreaterThanOrEqualTo(1);
     }
 }

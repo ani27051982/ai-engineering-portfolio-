@@ -1,6 +1,36 @@
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f
-g=D(1800,1790,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
+DY=210  # height of the web UI band added on top; everything below it is drawn shifted down by DY
+
+
+class _Shifted:
+    """Wraps the ImageDraw of D and moves every y coordinate down by DY (dlib stays unchanged)."""
+    def __init__(self, d, dy): self._d, self._dy = d, dy
+    def _xy(self, xy):
+        if len(xy) == 4 and all(isinstance(v, (int, float)) for v in xy):
+            return (xy[0], xy[1] + self._dy, xy[2], xy[3] + self._dy)
+        if len(xy) == 2 and all(isinstance(v, (int, float)) for v in xy):
+            return (xy[0], xy[1] + self._dy)
+        return [self._xy(p) for p in xy]
+    def rounded_rectangle(self, xy, *a, **k): return self._d.rounded_rectangle(self._xy(xy), *a, **k)
+    def ellipse(self, xy, *a, **k): return self._d.ellipse(self._xy(xy), *a, **k)
+    def text(self, xy, *a, **k): return self._d.text(self._xy(xy), *a, **k)
+    def line(self, xy, *a, **k): return self._d.line(self._xy(xy), *a, **k)
+    def polygon(self, xy, *a, **k): return self._d.polygon(self._xy(xy), *a, **k)
+    def __getattr__(self, name): return getattr(self._d, name)
+
+
+g=D(1800,1790+DY,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
+# web UI band (unshifted)
+g.band("Operators: Release Control web UI (frontend/, Streamlit)",140,330,1)
+Y0,Y1=172,315
+g.box(40,Y0,300,Y1,"Operator",["release manager","or on-call engineer","in a browser (HTTPS)"],'gray')
+g.box(360,Y0,1170,Y1,"Release Control UI",["Streamlit on :8501: overview, canary and shadow, model versions,","prediction playground; promote and roll back via the admin API;","admin token kept in the browser session, reads cached 5 s"],'blue',w=4)
+g.box(1230,Y0,1760,Y1,"Published by the Ingress",["routes / to the UI only; the UI calls","the gateway inside the cluster, so","the admin API is not exposed"],'gray')
+g.arrow([(300,243),(358,243)])
+g.arrow([(1228,243),(1172,243)])
+g.d=_Shifted(g.d,DY)
+
 g.band("Request path: stateless gateway replicas",140,330,0)
 g.band("Candidate and Kafka log",350,650,1)
 g.band("Shared state",670,900,0)
@@ -15,6 +45,8 @@ g.box(360,Y0,760,Y1,"Gateway replicas",["gw-a, gw-b, ... (HPA 2 to 6);","SHA-256
 g.box(820,Y0,1170,Y1,"Production model",["serves the caller","(off, shadow, and the","rest of canary traffic)"],'blue',step=2)
 g.box(1230,Y0,1760,Y1,"Response",["prediction, probability,","model version, route:","production, shadow or canary"],'green',w=4)
 g.arrow([(300,243),(358,243)]); g.arrow([(760,243),(818,243)]); g.arrow([(1170,243),(1228,243)])
+# UI to gateway, drawn here so the request band does not cover it (shifted coordinates)
+g.arrow([(640,315-DY),(640,170)],"HTTP /admin/*, /predict (X-Admin-Token)",(652,315-DY+6))
 
 # second version and the log
 Y0,Y1=380,520
@@ -66,11 +98,11 @@ g.arrow([(450,1307),(508,1307)]); g.arrow([(980,1307),(1038,1307)],"register",(9
 
 # deployment
 g.d.text((40,1452),"Docker: multi-stage image, non-root, HEALTHCHECK. Compose: Postgres (pgvector image), Redis, Kafka (KRaft) + topic init,",font=_f(18),fill=(31,41,55))
-g.d.text((40,1478),"seed job, gateway-a, gateway-b, log-consumer. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB, log-consumer,",font=_f(18),fill=(31,41,55))
-g.d.text((40,1500),"seed Job; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind; KServe example under k8s/examples/",font=_f(18),fill=(31,41,55))
+g.d.text((40,1478),"seed job, gateway-a, gateway-b, log-consumer, release-ui. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1500),"log-consumer, seed Job, release-ui, Ingress; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind",font=_f(18),fill=(31,41,55))
 
 g.foot(1545,"1 route  •  2 production serves  •  3 candidate scores  •  4 publish  •  5 write the log  •  6 compare  •  7 gates  •  8 promote  •  9 roll back",
        "Admin endpoints need X-Admin-Token  •  with no DATABASE_URL, REDIS_URL or Kafka it runs as one process with local files and memory",
        "Releases are gated: a candidate is promoted only when every gate passes, and rollback is one call",
-       "Demo model on scikit-learn's breast cancer dataset. 134 tests: 111 offline, 23 against local Postgres, Redis and Kafka.")
+       "Demo model on scikit-learn's breast cancer dataset. 136 tests: 113 offline, 23 against local Postgres, Redis and Kafka; web UI: 61 tests.")
 g.save(sys.argv[1])

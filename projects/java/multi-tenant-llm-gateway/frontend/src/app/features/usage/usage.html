@@ -1,0 +1,94 @@
+<app-page-header
+  heading="Usage and billing"
+  subtitle="Every billable request of this tenant with its tokens and cost, newest first. Cache hits are listed with zero tokens. With Postgres and Kafka on, rows appear once the billing worker has written them."
+>
+  <mat-button-toggle-group
+    [value]="limit()"
+    (change)="limit.set($event.value)"
+    aria-label="Number of records"
+    hideSingleSelectionIndicator
+  >
+    @for (l of limits; track l) {
+      <mat-button-toggle [value]="l">Last {{ l }}</mat-button-toggle>
+    }
+  </mat-button-toggle-group>
+  <button
+    mat-stroked-button
+    type="button"
+    (click)="records.reload()"
+    [disabled]="records.isLoading()"
+  >
+    <app-icon name="refresh" [size]="18" /> Refresh
+  </button>
+  <button mat-stroked-button type="button" (click)="download()" [disabled]="!rows().length">
+    <app-icon name="download" [size]="18" /> CSV
+  </button>
+</app-page-header>
+
+@if (records.isLoading()) {
+  <mat-progress-bar mode="indeterminate" aria-label="Loading usage records" />
+}
+@if (problem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the usage records"
+    [retryable]="true"
+    (retry)="records.reload()"
+  />
+}
+
+<section class="panel">
+  @if (rows().length) {
+    <p class="summary" data-testid="usage-summary">
+      {{ fmt.formatInt(totals().requests) }} requests listed,
+      {{ fmt.formatInt(totals().cacheHits) }} cache hits,
+      {{ fmt.formatInt(totals().tokens) }} tokens, {{ fmt.formatUsd(totals().cost) }}.
+    </p>
+    <div class="scroll">
+      <table class="data" data-testid="records-table">
+        <thead>
+          <tr>
+            <th scope="col">Time</th>
+            <th scope="col">Request</th>
+            <th scope="col">Model</th>
+            <th scope="col">Served by</th>
+            <th scope="col">Cache</th>
+            <th scope="col" class="num">Prompt</th>
+            <th scope="col" class="num">Completion</th>
+            <th scope="col" class="num">Total</th>
+            <th scope="col" class="num">Cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (r of rows(); track r.requestId) {
+            <tr>
+              <td class="nowrap">{{ fmt.formatTime(r.occurredAt) }}</td>
+              <td>
+                <code>{{ r.requestId }}</code>
+              </td>
+              <td>
+                <code>{{ r.model }}</code>
+              </td>
+              <td>
+                {{ r.provider ?? '–' }} <span class="muted">/ {{ r.providerModel ?? '–' }}</span>
+              </td>
+              <td>
+                @if (r.cacheHit) {
+                  <span class="pill ok">hit</span>
+                } @else {
+                  <span class="pill neutral">miss</span>
+                }
+              </td>
+              <td class="num">{{ fmt.formatInt(r.promptTokens) }}</td>
+              <td class="num">{{ fmt.formatInt(r.completionTokens) }}</td>
+              <td class="num">{{ fmt.formatInt(r.totalTokens) }}</td>
+              <td class="num">{{ fmt.formatUsd(r.costUsd) }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  } @else if (!records.isLoading() && !problem()) {
+    <div class="empty">No billable requests yet.</div>
+  }
+</section>

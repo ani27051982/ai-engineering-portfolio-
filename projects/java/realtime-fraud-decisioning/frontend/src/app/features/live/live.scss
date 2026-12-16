@@ -1,0 +1,70 @@
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+app-problem {
+  display: block;
+  margin-bottom: 16px;
+}
+
+.updated {
+  font-size: 13px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+
+  h2 {
+    margin: 0;
+  }
+}
+
+.thresholds {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.link {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--app-primary);
+}
+
+tr.fresh {
+  animation: arrive 2s ease-out;
+}
+
+@keyframes arrive {
+  from {
+    background: #dbeafe;
+  }
+  to {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  tr.fresh {
+    animation: none;
+  }
+}

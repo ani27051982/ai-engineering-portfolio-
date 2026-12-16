@@ -1,5 +1,6 @@
 /**
- * Express app: /health, /metrics and the Streamable HTTP MCP endpoint at /mcp.
+ * Express app: /health, /metrics, the Streamable HTTP MCP endpoint at /mcp and, when
+ * ADMIN_KEY_SHA256 is set, the read-only admin API at /admin (src/admin.ts) for the web UI.
  *
  * The bearer check runs before the body is parsed and before any MCP object exists, so an
  * unauthenticated request costs one hash and gets a 401. Each authenticated POST gets a fresh,
@@ -8,6 +9,7 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { hostHeaderValidation, localhostHostValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { adminRouter } from './admin.js';
 import type { Services } from './app.js';
 import { bearerToken, type Principal } from './clients.js';
 import { buildMcpServer, SERVER_INFO } from './mcp.js';
@@ -57,6 +59,9 @@ export function createHttpApp(services: Services, opts: { allowedHosts?: string[
   app.get('/metrics', (_req, res) => {
     res.type('text/plain; version=0.0.4').send(metrics.render());
   });
+
+  // Read-only admin API for the web UI, only when an admin key digest is configured.
+  if (settings.adminKeySha256) app.use('/admin', adminRouter(services, settings.adminKeySha256));
 
   const authenticate = async (req: Request, res: AuthedResponse, next: NextFunction): Promise<void> => {
     const token = bearerToken(req.header('authorization'));

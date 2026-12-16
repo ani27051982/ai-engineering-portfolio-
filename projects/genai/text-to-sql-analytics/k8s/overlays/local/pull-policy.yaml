@@ -1,0 +1,4 @@
+# kind: the image is loaded with `kind load docker-image`, never pulled.
+- op: add
+  path: /spec/template/spec/containers/0/imagePullPolicy
+  value: IfNotPresent

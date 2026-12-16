@@ -1,0 +1,68 @@
+# Gateway Console: the Angular build served by unprivileged nginx, which proxies /api/* to the llm-gateway
+# Service. The browser reaches one origin (this Service), so the gateway needs no CORS. Expose it with
+# `kubectl port-forward svc/llm-gateway-console 4200:8080` or an Ingress of your own.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway-console
+  labels:
+    app.kubernetes.io/name: llm-gateway-console
+    app.kubernetes.io/component: web-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-gateway-console
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-gateway-console
+        app.kubernetes.io/component: web-ui
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: console
+          image: multi-tenant-llm-gateway-console
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Base URL of the gateway API (Service llm-gateway, port 8080).
+            - {name: API_UPSTREAM, value: "http://llm-gateway:8080"}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # nginx writes its pid and temp files to /tmp and the rendered config to /etc/nginx/conf.d.
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: nginx-conf
+          emptyDir:
+            sizeLimit: 1Mi

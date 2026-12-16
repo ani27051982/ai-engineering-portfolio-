@@ -69,3 +69,23 @@ docker-build:
 
 traffic-shared:
 	$(PYTHON) -m scripts.send_traffic --base-url http://localhost:8000 --base-url http://localhost:8001 --n 300
+
+# ---- Release Control UI (frontend/, Streamlit) -----------------------------------
+API_BASE_URL ?= http://localhost:$(PORT)
+UI_PORT ?= 8501
+
+ui-install:
+	$(PYTHON) -m pip install -r frontend/requirements-dev.txt
+
+# Start the gateway first (make run); then open http://localhost:8501
+ui:
+	cd frontend && API_BASE_URL=$(API_BASE_URL) $(PYTHON) -m streamlit run app.py --server.port $(UI_PORT)
+
+ui-test:
+	cd frontend && $(PYTHON) -m pytest
+
+ui-lint:
+	cd frontend && $(PYTHON) -m ruff check . && $(PYTHON) -m ruff format --check .
+
+docker-build-ui:
+	docker build -t model-serving-canary-shadow-ui:local frontend

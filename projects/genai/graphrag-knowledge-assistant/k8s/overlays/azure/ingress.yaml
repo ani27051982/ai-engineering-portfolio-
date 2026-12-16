@@ -1,4 +1,6 @@
-# AKS application routing add-on (managed NGINX).
+# AKS application routing add-on (managed NGINX). Two Ingresses on one host: the API's
+# paths go to the API; everything else goes to the web UI, with cookie affinity and long
+# timeouts for its WebSocket sessions (NGINX annotations apply per Ingress).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -12,10 +14,92 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          - path: /query
             pathType: Prefix
             backend:
               service:
                 name: graphrag-api
+                port:
+                  name: http
+          - path: /documents
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /index
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /entities
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /communities
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /evaluation
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /healthz
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /readyz
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+          - path: /metrics
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: graphrag-ui
+  annotations:
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/session-cookie-name: graphrag-ui
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: graphrag-api-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-ui
                 port:
                   name: http

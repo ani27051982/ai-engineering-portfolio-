@@ -40,6 +40,29 @@ jobs:
       - name: Smoke test the training script
         run: python -m scripts.train --registry-dir /tmp/ci-registry
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/python/model-serving-canary-shadow/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: projects/python/model-serving-canary-shadow/frontend/requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Lint
+        run: python -m ruff check .
+      - name: Format check
+        run: python -m ruff format --check .
+      - name: Compile check
+        run: python -m compileall -q app.py release_ui pages tests
+      - name: Unit and page tests (AppTest, gateway mocked with respx)
+        run: python -m pytest
+
   integration:
     runs-on: ubuntu-latest
     services:
@@ -100,6 +123,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t model-serving-canary-shadow:ci .
+      - name: Build the UI image
+        run: docker build -t model-serving-canary-shadow-ui:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

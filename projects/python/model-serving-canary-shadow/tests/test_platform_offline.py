@@ -118,7 +118,7 @@ def test_deployments_use_the_config_and_secret_the_base_defines():
     secrets = {g["name"] for g in spec.get("secretGenerator", [])}
     deployments = [d for f in base.glob("*.yaml") for d in yaml.safe_load_all(f.read_text())
                    if d and d.get("kind") == "Deployment"]
-    assert {d["metadata"]["name"] for d in deployments} == {"model-gateway", "log-consumer"}
+    assert {d["metadata"]["name"] for d in deployments} == {"model-gateway", "log-consumer", "release-ui"}
     for d in deployments:
         pod = d["spec"]["template"]["spec"]
         assert pod["securityContext"]["runAsNonRoot"] is True

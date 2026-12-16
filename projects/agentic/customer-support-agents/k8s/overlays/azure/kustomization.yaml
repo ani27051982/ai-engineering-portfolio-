@@ -1,0 +1,57 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector allow-listed, sslmode=require),
+# Azure Cache for Redis (TLS on 6380, rediss://) and Event Hubs through its Kafka endpoint (9093).
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server, once
+# customer-support-agents is in that stack's projects list.
+namespace: customer-support-agents
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: customer-support-agents
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/customer-support-agents
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: customer-support-agents-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/customer-support-agents-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: support-config
+    behavior: merge
+    literals:
+      # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
+      # connection string (both from the runtime secret). The topic Job creates the four event
+      # hubs through the Kafka admin API when the SAS rule has the Manage right; with
+      # kafka_topics managed by Terraform instead it reports that all topics exist.
+      - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+patches:
+  - target:
+      kind: ServiceAccount
+      name: customer-support-agents
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: REPLACE_WITH_WORKLOAD_CLIENT_ID
+          azure.workload.identity/tenant-id: REPLACE_WITH_TENANT_ID
+  # Workload identity webhook: inject the federated token into the application pods and Jobs.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=customer-support-agents,app.kubernetes.io/component!=ui
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"
+  - target:
+      kind: Job
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

@@ -1,0 +1,93 @@
+# The read-only HTTP API over the run history (`evalh serve`), used by the Eval Dashboard. It reads the
+# Postgres results store (DATABASE_URL from evalh-secrets) and writes nothing. It is reached in the cluster
+# only: the Ingress publishes the dashboard, which calls this Service server-side.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: evalh-api
+  labels:
+    app.kubernetes.io/name: evalh-api
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: evalh-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: evalh-api
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: evalh
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: llm-eval-harness:0.1.0
+          args: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: EVALH_API_SOURCE
+              value: postgres
+          envFrom:
+            - configMapRef:
+                name: evalh-config
+            - secretRef:
+                name: evalh-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          # Ready only while the results store answers; alive as long as the process serves HTTP.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: evalh-api
+  labels:
+    app.kubernetes.io/name: evalh-api
+spec:
+  selector:
+    app.kubernetes.io/name: evalh-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

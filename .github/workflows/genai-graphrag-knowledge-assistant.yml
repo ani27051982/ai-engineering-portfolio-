@@ -55,6 +55,30 @@ jobs:
           python -m graphrag_kb eval --out /tmp/eval_report.json \
             --min-fact-recall 0.9 --min-refusal-correctness 0.9
 
+  # Knowledge Graph Explorer (frontend/): Streamlit pages tested with AppTest against a mocked API.
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/genai/graphrag-knowledge-assistant/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: projects/genai/graphrag-knowledge-assistant/frontend/requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Lint and format check
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Compile check
+        run: python -m compileall -q app.py kg_ui pages tests
+      - name: Unit and page tests (AppTest, respx)
+        run: python -m pytest
+
   integration:
     runs-on: ubuntu-latest
     services:
@@ -130,7 +154,23 @@ jobs:
           curl -fsS localhost:8000/query -H 'content-type: application/json' \
             -d '{"question": "Who leads the team that owns the Ledger API?"}' | tee /tmp/answer.json
           grep -q "Dana Whitlock" /tmp/answer.json
+          curl -fsS localhost:8000/evaluation | grep -q '"overall"'
           docker rm -f kg
+      - name: Build the web UI image
+        run: docker build -t graphrag-knowledge-assistant-ui:ci frontend
+      - name: Run the web UI against the API image
+        run: |
+          docker network create kg-ci
+          docker run -d --name api --network kg-ci graphrag-knowledge-assistant:ci
+          docker run -d --name ui --network kg-ci -p 8501:8501 -e API_BASE_URL=http://api:8000 \
+            graphrag-knowledge-assistant-ui:ci
+          for i in $(seq 1 30); do curl -fsS localhost:8501/_stcore/health > /dev/null && break; sleep 1; done
+          curl -fsS localhost:8501/_stcore/health
+          # the UI container reaches the API at API_BASE_URL (what every page calls)
+          check="import urllib.request; urllib.request.urlopen('http://api:8000/readyz', timeout=5)"
+          for i in $(seq 1 30); do docker exec ui python -c "$check" && break; sleep 1; done
+          docker exec ui python -c "$check"
+          docker rm -f ui api
       - name: Check the compose file
         run: docker compose config --quiet
       - name: Render the Kubernetes manifests

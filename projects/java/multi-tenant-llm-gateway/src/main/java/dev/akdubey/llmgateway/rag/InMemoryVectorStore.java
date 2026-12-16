@@ -1,5 +1,6 @@
 package dev.akdubey.llmgateway.rag;
 
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class InMemoryVectorStore implements VectorStore {
 
     private final Map<String, Map<String, List<DocumentChunk>>> partitions = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Instant>> updatedAt = new ConcurrentHashMap<>();
 
     @Override
     public void upsert(String tenantId, String documentId, List<DocumentChunk> chunks) {
@@ -22,6 +24,7 @@ public class InMemoryVectorStore implements VectorStore {
             }
         }
         partitions.computeIfAbsent(tenantId, id -> new ConcurrentHashMap<>()).put(documentId, List.copyOf(chunks));
+        updatedAt.computeIfAbsent(tenantId, id -> new ConcurrentHashMap<>()).put(documentId, Instant.now());
     }
 
     @Override
@@ -40,5 +43,15 @@ public class InMemoryVectorStore implements VectorStore {
     @Override
     public int count(String tenantId) {
         return partitions.getOrDefault(tenantId, Map.of()).values().stream().mapToInt(List::size).sum();
+    }
+
+    @Override
+    public List<DocumentSummary> documents(String tenantId) {
+        Map<String, Instant> times = updatedAt.getOrDefault(tenantId, Map.of());
+        return partitions.getOrDefault(tenantId, Map.of()).entrySet().stream()
+                .map(e -> new DocumentSummary(e.getKey(), e.getValue().size(), times.get(e.getKey())))
+                .sorted(Comparator.comparing(DocumentSummary::updatedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(DocumentSummary::documentId))
+                .toList();
     }
 }

@@ -11,6 +11,8 @@ def test_defaults_are_offline():
     assert s.llm_provider == "standin" and s.embeddings_provider == "hashing"
     assert s.redis_prefix == "kg:" and s.topic_prefix == "kg."
     assert str(s.snapshot_path) == "var/graph.json"
+    assert str(s.eval_report_path) == "var/eval_report.json"
+    assert Settings.from_env({"KG_EVAL_REPORT": ""}).eval_report_path is None
 
 
 def test_topic_and_group_names():

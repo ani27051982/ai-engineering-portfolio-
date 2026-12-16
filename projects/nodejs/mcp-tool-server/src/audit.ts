@@ -88,6 +88,10 @@ export interface AuditStore {
   status(): MaybePromise<{ entries: number; head_hash: string }>;
   /** Chain length as last seen by this process (for the metrics gauge). */
   readonly entries: number;
+  /** The newest entries, newest first (read-only admin listing). */
+  recent(limit: number): MaybePromise<AuditEntry[]>;
+  /** Re-checks the whole chain from the genesis hash. */
+  verify(): MaybePromise<VerifyResult>;
 }
 
 export class AuditLog implements AuditStore {
@@ -132,6 +136,24 @@ export class AuditLog implements AuditStore {
 
   status(): { entries: number; head_hash: string } {
     return { entries: this.seq, head_hash: this.head };
+  }
+
+  recent(limit: number): AuditEntry[] {
+    if (!existsSync(this.path)) return [];
+    const lines = readFileSync(this.path, 'utf8').split('\n').filter((l) => l.trim() !== '');
+    const out: AuditEntry[] = [];
+    for (const line of lines.slice(-limit).reverse()) {
+      try {
+        out.push(JSON.parse(line) as AuditEntry);
+      } catch {
+        // a damaged line is reported by verify(); the listing skips it
+      }
+    }
+    return out;
+  }
+
+  verify(): VerifyResult {
+    return existsSync(this.path) ? verifyAuditFile(this.path) : { ok: true, entries: 0, headHash: GENESIS_HASH };
   }
 
   /** Appends synchronously, so entries from concurrent requests are chained in a single order. */

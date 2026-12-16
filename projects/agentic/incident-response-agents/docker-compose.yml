@@ -1,8 +1,9 @@
 # The full stack: PostgreSQL with pgvector (incidents, runs, checkpoints, audit log, runbook
 # and incident memory), Redis (incident locks with fencing tokens, the alert dedup window,
 # the agents' scratchpad and rate limits), Kafka in KRaft mode (alerts in, incident and action
-# events out), a one-shot topic setup, a one-shot migration plus runbook indexing, the API and
-# the alert worker.
+# events out), a one-shot topic setup, a one-shot migration plus runbook indexing, the API,
+# the alert worker and the Incident Command web UI on http://localhost:3002 (nginx proxying
+# /api/ to the API).
 #
 #   docker compose up --build
 #   curl -s localhost:8000/alerts -H 'content-type: application/json' \
@@ -141,6 +142,23 @@ services:
       disable: true
     restart: unless-stopped
     stop_grace_period: 30s
+
+  # Incident Command: the React build served by unprivileged nginx, which proxies /api/ to
+  # the API so the browser needs no CORS. Approvals need a key from APPROVER_API_KEYS.
+  ui:
+    build: ./frontend
+    image: incident-response-agents-ui:local
+    environment:
+      API_UPSTREAM: api:8000
+    ports:
+      - "3002:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d
 
 volumes:
   postgres-data:

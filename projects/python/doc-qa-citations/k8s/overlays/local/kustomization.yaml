@@ -5,8 +5,10 @@ kind: Kustomization
 # managed Postgres, Redis and Kafka and a secret manager instead.
 #
 #   docker build -t doc-qa-citations:local .
-#   kind load docker-image doc-qa-citations:local
+#   docker build -t doc-qa-citations-ui:local frontend
+#   kind load docker-image doc-qa-citations:local doc-qa-citations-ui:local
 #   kubectl apply -k k8s/overlays/local
+#   kubectl -n docqa port-forward svc/docqa-ui 8080:80    # or the ingress-nginx address
 namespace: docqa
 resources:
   - namespace.yaml
@@ -20,6 +22,9 @@ images:
   - name: doc-qa-citations
     newName: doc-qa-citations
     newTag: local
+  - name: doc-qa-citations-ui
+    newName: doc-qa-citations-ui
+    newTag: local
 # Local-only values; never real credentials.
 secretGenerator:
   - name: docqa-secrets
@@ -32,8 +37,17 @@ replicas:
     count: 1
   - name: docqa-worker
     count: 1
+  - name: docqa-ui
+    count: 1
 patches:
   - path: pull-policy.yaml
+  - target:
+      kind: Ingress
+      name: docqa
+    patch: |-
+      - op: add
+        path: /spec/ingressClassName
+        value: nginx
   - target:
       kind: HorizontalPodAutoscaler
       name: docqa-api

@@ -106,6 +106,27 @@ describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60
     expect(Number(log[0]!.n)).toBeGreaterThan(0);
   });
 
+  it("lists orders and agent decisions newest first, with the same filters as SQLite (read-only UI endpoints)", async () => {
+    const { system: pg, clock } = await system({ policy: { confidenceThreshold: 0.95 } });
+    const first = await place(pg, { lines: [{ sku: "TENT-2P", quantity: 1 }] }, "pg-list-1");
+    clock.advance(1000);
+    const second = await place(pg, { lines: [{ sku: "STOVE-MINI", quantity: 3 }] }, "pg-list-2");
+    await pg.drain();
+
+    const all = await store.orders.list({ limit: 50 });
+    expect(all.map((o) => o.id)).toEqual([second, first]);
+    expect(all[1]).toMatchObject({ status: "completed", sagaState: "COMPLETED", totalCents: 18900, customerId: "cust-001" });
+    expect(all[0]).toMatchObject({ status: "on_hold", sagaState: "AWAITING_HUMAN" });
+    expect((await store.orders.list({ status: "completed", limit: 50 })).map((o) => o.id)).toEqual([first]);
+    expect(await store.orders.list({ limit: 1 })).toHaveLength(1);
+
+    const decisions = await store.agent.decisions<{ outcome: string; reasons: string[] }>({ limit: 50 });
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ orderId: second, decision: { outcome: "escalated", reasons: ["low_confidence"] } });
+    expect(await store.agent.decisions({ outcome: "escalated", limit: 50 })).toHaveLength(1);
+    expect(await store.agent.decisions({ outcome: "accepted", limit: 50 })).toHaveLength(0);
+  });
+
   it("two concurrent requests with one Idempotency-Key create one order; the loser replays it", async () => {
     const { system: pg } = await system();
     const input = orderInput({ lines: [{ sku: "LAMP-150", quantity: 1 }] });

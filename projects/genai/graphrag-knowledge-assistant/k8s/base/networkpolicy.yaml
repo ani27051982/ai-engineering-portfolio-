@@ -1,5 +1,6 @@
-# The API accepts traffic on its HTTP port only; the workers accept none (they only
-# connect out to Postgres, Redis, Kafka and, if configured, a model provider).
+# The API accepts traffic on its HTTP port only (from the ingress and the web UI); the
+# workers accept none (they only connect out to Postgres, Redis, Kafka and, if configured,
+# a model provider).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -25,3 +26,18 @@ spec:
         operator: In
         values: ["extract-worker", "community-worker"]
   policyTypes: ["Ingress"]
+---
+# The web UI accepts traffic on the Streamlit port only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: graphrag-ui-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: graphrag-ui
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8501
+          protocol: TCP

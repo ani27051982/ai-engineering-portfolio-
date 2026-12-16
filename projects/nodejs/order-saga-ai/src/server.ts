@@ -1,6 +1,7 @@
 import { SpanStatusCode, type Context, type Span } from "@opentelemetry/api";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
+import { CATALOG } from "./catalog.js";
 import { CreateOrderSchema } from "./services/orders.js";
 import type { OrderSystem } from "./system.js";
 import { SpanKind, extractTraceparent, startSpan } from "./tracing.js";
@@ -17,6 +18,12 @@ const ResolveReviewSchema = z.object({
   reviewer: z.string().min(1).max(64),
   note: z.string().max(500).optional(),
   substituteSku: z.string().optional(),
+});
+
+const ORDER_STATUSES = ["processing", "on_hold", "completed", "cancelled"] as const;
+
+const ListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
 function issues(error: z.ZodError): { path: string; message: string }[] {
@@ -69,6 +76,40 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     if (result.kind === "replayed") return reply.code(200).header("idempotent-replayed", "true").send(body);
     return reply.code(201).send(body);
   });
+
+  // Read-only listings for the operations UI. Newest first; no payment tokens or addresses.
+  app.get<{ Querystring: { status?: string; limit?: string } }>("/orders", async (request, reply) => {
+    const query = ListQuerySchema.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "invalid query", issues: issues(query.error) });
+    const status = request.query.status;
+    if (status !== undefined && !(ORDER_STATUSES as readonly string[]).includes(status)) {
+      return reply.code(400).send({ error: `status must be one of: ${ORDER_STATUSES.join(", ")}` });
+    }
+    return { orders: await system.store.orders.list({ status, limit: query.data.limit }) };
+  });
+
+  app.get<{ Querystring: { outcome?: string; limit?: string } }>("/agent/decisions", async (request, reply) => {
+    const query = ListQuerySchema.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "invalid query", issues: issues(query.error) });
+    const outcome = request.query.outcome;
+    if (outcome !== undefined && outcome !== "accepted" && outcome !== "escalated") {
+      return reply.code(400).send({ error: "outcome must be accepted or escalated" });
+    }
+    return { decisions: await system.store.agent.decisions({ outcome, limit: query.data.limit }) };
+  });
+
+  // The synthetic catalog with the stock that is free right now, so a client can build a valid order.
+  app.get("/catalog", async () => ({
+    products: await Promise.all(
+      CATALOG.map(async (p) => ({
+        sku: p.sku,
+        name: p.name,
+        priceCents: p.priceCents,
+        available: await system.store.inventory.available(p.sku),
+        substitutes: p.substitutes,
+      })),
+    ),
+  }));
 
   app.get<{ Params: { id: string } }>("/orders/:id", async (request, reply) => {
     const order = await system.orders.getOrder(request.params.id);

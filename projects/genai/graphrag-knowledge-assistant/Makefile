@@ -11,7 +11,7 @@ export KG_API_KEYS
 
 .PHONY: install corpus corpus-check lint test index ask ask-global eval run export \
         migrate index-pg eval-pg run-pg worker community-worker test-integration \
-        k8s-render clean
+        k8s-render ui-install ui-run ui-check ui-docker clean
 
 install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
@@ -73,6 +73,22 @@ community-worker:
 
 test-integration:
 	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) KAFKA_BOOTSTRAP_SERVERS=$(KAFKA) $(PYTHON) -m pytest -m "postgres or redis or kafka"
+
+# Knowledge Graph Explorer (frontend/): Streamlit over this API. `make run` in one shell,
+# `make ui-run` in another, then open http://localhost:8501.
+UI_PORT ?= 8501
+
+ui-install:
+	cd frontend && $(PYTHON) -m pip install -r requirements-dev.txt
+
+ui-run:
+	cd frontend && API_BASE_URL=http://127.0.0.1:$(PORT) $(PYTHON) -m streamlit run app.py --server.port $(UI_PORT)
+
+ui-check:
+	cd frontend && ruff check . && ruff format --check . && $(PYTHON) -m pytest
+
+ui-docker:
+	docker build -t graphrag-knowledge-assistant-ui:local frontend
 
 k8s-render:
 	kubectl kustomize k8s/base > /dev/null

@@ -1,0 +1,172 @@
+<app-page-header
+  heading="Live decisions"
+  subtitle="Every decision this service makes, newest first, refreshed every 2 seconds. Counters and latency percentiles cover this API instance since it started."
+>
+  <span class="updated muted" aria-live="polite">
+    @if (paused()) {
+      Paused
+    } @else if (lastUpdated(); as t) {
+      Live · updated {{ t.toLocaleTimeString('en-GB') }}
+    } @else {
+      Connecting…
+    }
+  </span>
+  <button mat-stroked-button type="button" (click)="togglePause()" data-testid="pause">
+    <app-icon [name]="paused() ? 'play' : 'pause'" [size]="18" />
+    {{ paused() ? 'Resume' : 'Pause' }}
+  </button>
+  <button mat-stroked-button type="button" (click)="refreshNow()">
+    <app-icon name="refresh" [size]="18" /> Refresh
+  </button>
+</app-page-header>
+
+@if (problem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the decision stream"
+    [retryable]="true"
+    (retry)="refreshNow()"
+  />
+}
+
+@if (stats(); as s) {
+  <div class="stats" data-testid="stats">
+    <app-stat-card
+      label="Decisions"
+      [value]="fmt.formatInt(s.total)"
+      [hint]="'model ' + s.modelVersion"
+    />
+    <app-stat-card
+      label="Approved"
+      [value]="fmt.formatInt(s.byDecision.APPROVE)"
+      [hint]="share('APPROVE')"
+    />
+    <app-stat-card
+      label="In review"
+      [value]="fmt.formatInt(s.byDecision.REVIEW)"
+      [hint]="share('REVIEW')"
+    />
+    <app-stat-card
+      label="Declined"
+      [value]="fmt.formatInt(s.byDecision.DECLINE)"
+      [hint]="share('DECLINE')"
+    />
+    <app-stat-card
+      label="Pending reviews"
+      [value]="fmt.formatInt(s.pendingReviews)"
+      [hint]="
+        fmt.formatInt(s.fallbacks) +
+        ' fallbacks · ' +
+        fmt.formatInt(s.idempotentReplays) +
+        ' replays'
+      "
+    >
+      <a routerLink="/reviews" class="link">Open the queue</a>
+    </app-stat-card>
+    <app-stat-card
+      label="Latency p50 / p95 / p99"
+      [value]="fmt.formatMs(s.latencyMs.p50)"
+      [hint]="
+        fmt.formatMs(s.latencyMs.p95) +
+        ' / ' +
+        fmt.formatMs(s.latencyMs.p99) +
+        ' · max ' +
+        fmt.formatMs(s.latencyMs.max) +
+        ' · ' +
+        fmt.formatInt(s.latencyMs.samples) +
+        ' samples'
+      "
+    />
+  </div>
+}
+
+<section class="panel">
+  <div class="toolbar">
+    <h2>Decision stream</h2>
+    <mat-button-toggle-group
+      [value]="decisionFilter()"
+      (change)="decisionFilter.set($event.value)"
+      aria-label="Filter by decision"
+      hideSingleSelectionIndicator
+    >
+      @for (f of filters; track f) {
+        <mat-button-toggle [value]="f">{{ f === 'ALL' ? 'All' : f }}</mat-button-toggle>
+      }
+    </mat-button-toggle-group>
+    <mat-checkbox [checked]="fallbackOnly()" (change)="fallbackOnly.set($event.checked)">
+      Fallback only
+    </mat-checkbox>
+    @if (stats(); as s) {
+      <span class="muted thresholds">
+        Review from {{ s.thresholds.review.toFixed(3) }}, decline from
+        {{ s.thresholds.decline.toFixed(3) }}
+      </span>
+    }
+  </div>
+
+  @if (visible().length) {
+    <div class="scroll">
+      <table class="data" data-testid="events-table">
+        <thead>
+          <tr>
+            <th scope="col">Recorded</th>
+            <th scope="col">Transaction</th>
+            <th scope="col" class="num">Amount</th>
+            <th scope="col">Merchant, country</th>
+            <th scope="col">Decision</th>
+            <th scope="col">Score</th>
+            <th scope="col">Reasons</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (e of visible(); track e.sequence) {
+            <tr [class.fresh]="e.sequence > seenUpTo()">
+              <td class="nowrap">{{ fmt.formatTime(e.recordedAt) }}</td>
+              <td>
+                <code>{{ e.transactionId }}</code>
+                <div class="muted small">{{ e.accountId }}</div>
+              </td>
+              @if (e.type === 'DECISION' && e.transaction; as t) {
+                <td class="num nowrap">{{ fmt.formatMoney(t.amount, t.currency) }}</td>
+                <td>{{ t.merchantCategory }}, {{ t.country }}</td>
+                <td>
+                  <app-decision-pill [decision]="e.decision" />
+                  @if (e.fallbackUsed) {
+                    <span class="pill neutral" title="Decided by the fallback rules">fallback</span>
+                  }
+                  @if (fmt.ruleHits(e.reasons).length) {
+                    <span class="pill bad">rule hit</span>
+                  }
+                </td>
+                <td>
+                  <app-score-bar
+                    [score]="e.score"
+                    [review]="stats()?.thresholds?.review"
+                    [decline]="stats()?.thresholds?.decline"
+                  />
+                </td>
+                <td><app-reason-list [reasons]="e.reasons" [compact]="true" /></td>
+              } @else {
+                <td colspan="2" class="muted">Analyst review resolved</td>
+                <td><app-decision-pill [decision]="e.decision" /></td>
+                <td></td>
+                <td></td>
+              }
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  } @else if (loaded()) {
+    <div class="empty">
+      @if (events().length) {
+        No decisions match the filter.
+      } @else {
+        No decisions yet. <a routerLink="/score">Score a transaction</a> or run
+        <code>make demo</code> to see them arrive here.
+      }
+    </div>
+  } @else if (!problem()) {
+    <div class="empty">Loading the decision stream…</div>
+  }
+</section>

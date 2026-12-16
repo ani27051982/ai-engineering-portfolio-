@@ -1,0 +1,54 @@
+# Rendered at container start by the nginx image's envsubst step (only ${API_UPSTREAM} is substituted, see
+# NGINX_ENVSUBST_FILTER in the Dockerfile). API_UPSTREAM is the gateway's base URL: http://gateway:8080 in
+# docker compose, http://llm-gateway:8080 in Kubernetes.
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_types text/css application/javascript application/json image/svg+xml text/plain text/csv;
+
+    # Container and Kubernetes health check; does not touch the gateway.
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # The gateway API, same origin for the browser (no CORS). /api/v1/usage -> ${API_UPSTREAM}/v1/usage.
+    # The API keys travel as X-Api-Key / X-Admin-Key request headers and are passed through unchanged.
+    location /api/ {
+        proxy_pass ${API_UPSTREAM}/;
+        proxy_http_version 1.1;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Prefix /api;
+        proxy_connect_timeout 5s;
+        # A chat request may wait on a slow provider and its fallbacks.
+        proxy_read_timeout 120s;
+        # Documents are up to 200,000 characters of JSON.
+        client_max_body_size 2m;
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # Hashed build output: cache for a year.
+    location ~* "-[A-Za-z0-9_]{8,}\.(js|css)$" {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # Single page app: unknown paths get index.html so deep links (/usage, /documents) work on reload.
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri $uri/ /index.html;
+    }
+}

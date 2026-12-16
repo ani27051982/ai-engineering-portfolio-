@@ -62,6 +62,10 @@ variable "projects" {
     "vector-search-engine",
     "graphrag-knowledge-assistant",
     "incident-response-agents",
+    "realtime-embedding-pipeline",
+    "llm-guardrail-proxy",
+    "text-to-sql-analytics",
+    "customer-support-agents",
   ]
 
   validation {

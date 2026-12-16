@@ -4,7 +4,7 @@ kind: Kustomization
 #   docker build -t mcp-tool-server:local . && kind load docker-image mcp-tool-server:local
 #   kubectl apply -k k8s/overlays/local
 # Adds single-replica Postgres (pgvector image), Redis and Kafka with their Services, a topic
-# creation Job and a Job that seeds the demo clients. Production would use managed services instead.
+# creation Job and a Job that seeds the demo clients, and the web UI with one replica. Production would use managed services instead.
 namespace: mcp-tool-server
 resources:
   - namespace.yaml
@@ -17,6 +17,10 @@ images:
   - name: mcp-tool-server
     newName: mcp-tool-server
     newTag: local
+  # docker build -t mcp-tool-server-ui:local frontend && kind load docker-image mcp-tool-server-ui:local
+  - name: mcp-tool-server-ui
+    newName: mcp-tool-server-ui
+    newTag: local
 secretGenerator:
   # Local-only credentials, matching postgres.yaml. Never use these outside a throwaway cluster.
   - name: mcp-tool-server-secrets
@@ -25,6 +29,9 @@ secretGenerator:
       - DATABASE_URL=postgresql://mcp:mcp-local-only@postgres:5432/mcp_server
       - REDIS_URL=redis://redis:6379/0
       - POSTGRES_PASSWORD=mcp-local-only
+      # Turns on the read-only /admin API for the web UI. Digest of the README's local demo admin
+      # key; the base sets none, so /admin answers 404 unless an overlay provides one.
+      - ADMIN_KEY_SHA256=7892fc4e6baace579aeec8ac5460aa70633ccdaf938f24e46c77e112f90302c8
 generatorOptions:
   disableNameSuffixHash: true
 patches:
@@ -43,6 +50,13 @@ patches:
       - op: add
         path: /spec/template/spec/initContainers/0/imagePullPolicy
         value: IfNotPresent
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: mcp-tool-server-ui
+    patch: |-
       - op: replace
         path: /spec/replicas
         value: 1

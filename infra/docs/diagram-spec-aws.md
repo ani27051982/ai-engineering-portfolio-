@@ -23,7 +23,7 @@ A large box "Amazon EKS (managed node group, IMDSv2, KMS-encrypted Secrets)" con
 
 | Id | Box | Sub-label |
 |---|---|---|
-| K1 | Namespace per project | 11 namespaces: llm-gateway, fraud-decisioning, model-serving, llm-eval-harness, docqa, mcp-tool-server, order-saga, streaming-rag-service, vector-search-engine, graphrag-knowledge-assistant, incident-response-agents |
+| K1 | Namespace per project | 15 namespaces: llm-gateway, fraud-decisioning, model-serving, llm-eval-harness, docqa, mcp-tool-server, order-saga, streaming-rag-service, vector-search-engine, graphrag-knowledge-assistant, incident-response-agents, realtime-embedding-pipeline, llm-guardrail-proxy, text-to-sql-analytics, customer-support-agents |
 | K2 | App pods | API and worker Deployments, HPA, PDB; service account = project slug |
 | K3 | External Secrets Operator | SecretStore per namespace |
 | K4 | Kubernetes Secret | <project>-secrets: DATABASE_URL, REDIS_URL, KAFKA_* |

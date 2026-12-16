@@ -14,4 +14,7 @@ public interface VectorStore {
     List<ScoredChunk> search(String tenantId, float[] query, int topK, double minScore);
 
     int count(String tenantId);
+
+    /** The tenant's documents, most recently ingested first. */
+    List<DocumentSummary> documents(String tenantId);
 }

@@ -1,6 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The application only: the API and the alert worker (Kafka consumer group ops-agents).
+# The application only: the API, the alert worker (Kafka consumer group ops-agents) and the
+# Incident Command web UI (agentops-ui: nginx serving the React build, proxying /api/ to
+# agentops-api).
 # PostgreSQL (pgvector), Redis and Kafka are external (managed services in the cloud overlays);
 # overlays/local adds single replica instances of them for kind.
 #
@@ -22,6 +24,7 @@ resources:
   - worker-deployment.yaml
   - worker-pdb.yaml
   - networkpolicy.yaml
+  - ui-deployment.yaml
 configMapGenerator:
   - name: agentops-config
     literals:
@@ -54,4 +57,7 @@ configMapGenerator:
 images:
   - name: incident-response-agents
     newName: incident-response-agents
+    newTag: latest
+  - name: incident-response-agents-ui
+    newName: incident-response-agents-ui
     newTag: latest

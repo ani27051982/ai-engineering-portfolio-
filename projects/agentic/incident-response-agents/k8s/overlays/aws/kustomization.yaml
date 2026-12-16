@@ -18,6 +18,9 @@ images:
   - name: incident-response-agents
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/incident-response-agents
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: incident-response-agents-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/incident-response-agents-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: agentops-config
     behavior: merge
@@ -30,6 +33,16 @@ configMapGenerator:
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
 patches:
+  # The ALB's health check for Incident Command: nginx answers /healthz itself (the
+  # Ingress-wide healthcheck-path /readyz belongs to the API).
+  - target:
+      kind: Service
+      name: agentops-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /healthz
   - target:
       kind: ServiceAccount
       name: incident-response-agents

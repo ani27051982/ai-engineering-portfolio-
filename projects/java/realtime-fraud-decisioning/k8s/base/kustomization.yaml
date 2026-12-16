@@ -1,7 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The application only: the API (scoring, reviews, cases, outbox relay) and the worker (Kafka consumer groups
-# fraud-review-notifier and fraud-review-resolutions). Postgres, Redis and Kafka are external here (managed
+# The application only: the API (scoring, reviews, cases, outbox relay), the worker (Kafka consumer groups
+# fraud-review-notifier and fraud-review-resolutions) and the Fraud Operations web UI (fraud-ui, nginx proxying
+# /api/ to fraud-api). Postgres, Redis and Kafka are external here (managed
 # services in production); overlays/local adds single replica StatefulSets of them for kind.
 #
 # Both Deployments read the Secret fraud-decisioning-secrets (DATABASE_URL). It is named here and never given
@@ -19,3 +20,5 @@ resources:
   - api-pdb.yaml
   - worker-deployment.yaml
   - worker-pdb.yaml
+  - ui-deployment.yaml
+  - ui-service.yaml

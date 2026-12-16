@@ -1,0 +1,81 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Everything on a kind cluster: the application plus single replica Postgres, Redis and
+# Kafka (KRaft) and a Job that creates the topics. Without provider keys every policy
+# falls through to the labelled stand-in upstream.
+#
+#   docker build -t llm-guardrail-proxy:local .
+#   docker build -t llm-guardrail-proxy-ui:local frontend
+#   kind load docker-image llm-guardrail-proxy:local llm-guardrail-proxy-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n llm-guardrail-proxy port-forward svc/guard-api 8085:80
+#   kubectl -n llm-guardrail-proxy port-forward svc/guard-ui 3005:80   # Guard Console
+namespace: llm-guardrail-proxy
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: llm-guardrail-proxy
+    newName: llm-guardrail-proxy
+    newTag: local
+  - name: llm-guardrail-proxy-ui
+    newName: llm-guardrail-proxy-ui
+    newTag: local
+configMapGenerator:
+  - name: guard-config
+    behavior: merge
+    literals:
+      - KAFKA_BROKERS=kafka:9092
+      - "REDIS_KEY_PREFIX=guard:"
+secretGenerator:
+  # Development placeholders only; real deployments sync this Secret from a secret manager.
+  - name: guard-secrets
+    literals:
+      - DATABASE_URL=postgresql://guard:guard-local@postgres:5432/guardproxy?sslmode=disable
+      - REDIS_URL=redis://redis:6379/13
+      - GUARD_ADMIN_KEY=local-admin-key-change-me
+  - name: postgres-credentials
+    literals:
+      - POSTGRES_USER=guard
+      - POSTGRES_PASSWORD=guard-local
+      - POSTGRES_DB=guardproxy
+patches:
+  - path: pull-policy.yaml
+    target:
+      kind: Deployment
+      name: guard-api
+  - target:
+      kind: Deployment
+      name: guard-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: guard-analytics
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Deployment
+      name: guard-ui
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: guard-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1

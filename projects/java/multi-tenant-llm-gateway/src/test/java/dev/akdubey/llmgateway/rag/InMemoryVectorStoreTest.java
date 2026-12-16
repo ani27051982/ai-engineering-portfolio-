@@ -49,4 +49,21 @@ class InMemoryVectorStoreTest {
         store.upsert("a", "doc", List.of(chunk("a", "doc", "three")));
         assertThat(store.count("a")).isEqualTo(1);
     }
+
+    @Test
+    void listsEachTenantsDocumentsWithChunkCounts() {
+        store.upsert("a", "d1", List.of(chunk("a", "d1", "first"),
+                new DocumentChunk("a", "d1", 1, "second", embedder.embed("second"))));
+        store.upsert("a", "d2", List.of(chunk("a", "d2", "other")));
+        store.upsert("b", "d3", List.of(chunk("b", "d3", "beta")));
+        store.upsert("a", "d1", List.of(chunk("a", "d1", "replaced")));
+
+        assertThat(store.documents("a")).extracting(DocumentSummary::documentId).containsExactlyInAnyOrder("d1", "d2");
+        assertThat(store.documents("a")).filteredOn(d -> d.documentId().equals("d1")).singleElement()
+                .satisfies(d -> {
+                    assertThat(d.chunks()).isEqualTo(1);
+                    assertThat(d.updatedAt()).isNotNull();
+                });
+        assertThat(store.documents("c")).isEmpty();
+    }
 }

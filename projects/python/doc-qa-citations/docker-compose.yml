@@ -1,7 +1,8 @@
 # The full stack: PostgreSQL with pgvector (system of record), Redis (answer and
 # embedding cache, upload rate limit), Kafka in KRaft mode (ingestion events and
 # analytics), a one-shot topic setup, a one-shot migration and sample seed, the API,
-# the ingestion worker and, with the analytics profile, the analytics consumer.
+# the ingestion worker, the Document Q&A web UI (http://localhost:8080; nginx proxies
+# /api/ to the API) and, with the analytics profile, the analytics consumer.
 #
 #   docker compose up --build
 #   docker compose --profile analytics up --build    # also the analytics consumer
@@ -115,6 +116,19 @@ services:
       kafka-init:
         condition: service_completed_successfully
       redis:
+        condition: service_healthy
+
+  # The React web UI (frontend/), a separate image. It reaches the API only over HTTP,
+  # through its own nginx at /api/, so the browser needs no CORS.
+  ui:
+    build: ./frontend
+    image: doc-qa-citations-ui:local
+    ports:
+      - "8080:8080"
+    environment:
+      API_UPSTREAM: api:8000
+    depends_on:
+      api:
         condition: service_healthy
 
   worker:

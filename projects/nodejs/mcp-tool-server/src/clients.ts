@@ -101,6 +101,8 @@ export interface Authenticator {
   authenticate(presentedKey: string): Principal | undefined | Promise<Principal | undefined>;
   /** Registered clients, disabled or revoked ones included (as /health has always reported). */
   count(): number | Promise<number>;
+  /** Every registered client, disabled or revoked ones included (read-only admin listing). */
+  list(): ClientConfig[] | Promise<ClientConfig[]>;
 }
 
 export class ClientRegistry implements Authenticator {
@@ -117,6 +119,10 @@ export class ClientRegistry implements Authenticator {
 
   count(): number {
     return this.entries.length;
+  }
+
+  list(): ClientConfig[] {
+    return this.entries.map((e) => e.config);
   }
 
   /**

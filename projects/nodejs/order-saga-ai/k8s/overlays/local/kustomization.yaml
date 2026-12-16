@@ -15,6 +15,10 @@ images:
   - name: order-saga-ai
     newName: order-saga-ai
     newTag: local
+  # docker build -t order-saga-ui:local frontend && kind load docker-image order-saga-ui:local
+  - name: order-saga-ui
+    newName: order-saga-ui
+    newTag: local
 secretGenerator:
   - name: order-saga-secrets
     literals:
@@ -49,6 +53,16 @@ patches:
       kind: Deployment
       name: order-saga-worker
     patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: order-saga-ui
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
       - op: replace
         path: /spec/replicas
         value: 1

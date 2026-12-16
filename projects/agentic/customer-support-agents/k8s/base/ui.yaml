@@ -1,0 +1,124 @@
+# Kestrel Support web UI: the React build served by unprivileged nginx. nginx proxies /api/ to the
+# support-api Service, so the browser only talks to this origin and the API needs no CORS.
+# Stateless; no Kubernetes API access and no cloud identity.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: support-ui
+  labels:
+    app.kubernetes.io/name: support-ui
+    app.kubernetes.io/component: ui
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: support-ui
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: support-ui
+        app.kubernetes.io/component: ui
+    spec:
+      serviceAccountName: support-ui
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101 # the nginx user of nginx-unprivileged
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: customer-support-agents-ui
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: API_UPSTREAM
+              value: support-api:3000
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # nginx renders its config from the template at start and keeps its pid and temp
+            # files in /tmp; the rest of the filesystem stays read-only.
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: conf
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: support-ui
+  labels:
+    app.kubernetes.io/name: support-ui
+spec:
+  selector:
+    app.kubernetes.io/name: support-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: support-ui
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: support-ui
+---
+# Its own identity with no annotations: the UI needs no cloud permissions.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: support-ui
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: support-ui-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: support-ui
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP

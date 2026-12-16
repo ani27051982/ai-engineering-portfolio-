@@ -102,6 +102,7 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
     @app.get("/health")
     def health() -> dict:
         body = qa.health()
+        body["modes"] = list(qa.retriever.modes())  # what /search and /ask accept here
         body["cache"] = None if qa.cache is None else {
             "redis": qa.cache.ping(), **qa.cache.stats(),
             "upload_rate_limit": f"{settings.upload_rate_limit}/{settings.upload_rate_window_s}s"}

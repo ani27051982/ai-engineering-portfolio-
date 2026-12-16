@@ -25,6 +25,9 @@ images:
   - name: streaming-rag-service
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/streaming-rag-service
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: streaming-rag-service-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/streaming-rag-service-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: rag-config
     behavior: merge
@@ -33,6 +36,15 @@ configMapGenerator:
       - KAFKA_CREATE_TOPICS=true          # MSK has auto creation off; the API creates its topics
       - "REDIS_KEY_PREFIX=rag:"
 patches:
+  # The ALB health-checks each target group; the UI answers on /healthz.
+  - target:
+      kind: Service
+      name: rag-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /healthz
   - target:
       kind: ServiceAccount
       name: streaming-rag-service
@@ -44,7 +56,7 @@ patches:
   # MSK over TLS only (port 9094) instead of SCRAM: uncomment to override the runtime secret.
   # - target:
   #     kind: Deployment
-  #     labelSelector: app.kubernetes.io/part-of=streaming-rag-service
+  #     labelSelector: app.kubernetes.io/part-of=streaming-rag-service,app.kubernetes.io/component!=ui
   #   patch: |-
   #     - op: add
   #       path: /spec/template/spec/containers/0/env

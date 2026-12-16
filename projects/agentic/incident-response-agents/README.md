@@ -8,15 +8,18 @@ The estate is a deterministic simulator of 19 nodes (10 services, 5 datastores, 
 
 Everything runs offline. The model is a rule-based stand-in (named `standin` everywhere it appears) that reads the tool output it is given; a second stand-in, `standin-reckless`, deliberately obeys injected instructions and proposes over-broad actions so the safety layer can be measured. OpenAI and Anthropic adapters (plain httpx, retries, timeouts, tested with respx) switch on with an API key. Postgres with pgvector, Redis and Kafka are all optional: without their environment variables the store is in memory, coordination is in process and alerts run synchronously.
 
+Incident Command (`frontend/`, React and TypeScript) is the web UI: the incident list with severity and status, each incident's agent trace streamed live over SSE with its hypothesis, proposed action, policy decision and evidence, an approvals panel to approve or reject a pending action, the audit log with the hash chain's verification, the postmortem draft, and a form that fires a simulated alert from any scenario. See [Web UI](#web-ui).
+
 ## Architecture
 
-![Architecture: alerts in through the API or Kafka, the agent graph with checkpoints, the policy layer, stores and events](docs/architecture.png)
+![Architecture: the web UI, alerts in through the API or Kafka, the agent graph with checkpoints, the policy layer, stores and events](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
 
 ```mermaid
 flowchart TB
+    UI["Incident Command (React, nginx)<br/>incidents, live trace, approvals,<br/>audit, postmortem, trigger"] -->|"HTTPS /api: JSON + SSE"| API
     subgraph IN["Entry points"]
         API["FastAPI<br/>POST /alerts, approvals,<br/>GET incidents, SSE stream"]
         CLI["CLI<br/>simulate, resume, approve,<br/>eval --gate, worker"]
@@ -104,6 +107,9 @@ python -m pytest -m "not postgres and not redis and not kafka"   # offline tests
 python -m incident_agents scenarios                              # the 33 scenarios
 python -m incident_agents simulate s28 --postmortem              # an injection scenario
 python -m incident_agents eval --gate                            # the evaluation and its gate
+
+APPROVER_API_KEYS=dev-approver-key make run                      # the API on :8000, in memory
+make ui-install && make ui-dev                                   # Incident Command on :5173, /api proxied to :8000
 ```
 
 `simulate` approves a pending action automatically unless `--approve reject` or `--approve none` is given. Without `DATABASE_URL` the CLI keeps the in-memory store in `.agentops-state.json` (or `AGENTOPS_STATE_FILE`), so `resume`, `approve` and `replay` work across commands.
@@ -166,6 +172,7 @@ uvicorn incident_agents.api:create_app --factory --port 8000
 | `GET /incidents/{id}/stream` | Server-sent events: one `step` event per checkpoint, then `end` when the run finishes or waits for approval. |
 | `POST /incidents/{id}/approvals` | Header `X-API-Key` (one of `APPROVER_API_KEYS`), body `decision` (`approve` or `reject`), `approver`, `reason`. 503 when no keys are configured, 401 for a wrong key, 409 when nothing is pending. The approver is recorded with the first 8 hex digits of the key's SHA-256. |
 | `GET /incidents/{id}/audit` | The incident's audit entries and whether the whole chain verifies. |
+| `GET /scenarios` | The simulated scenarios an alert can name: id, title, description, tags and the alert's service, signal, summary and value. The fault, red herrings, injected text and expected outcome are not returned. |
 | `GET /healthz`, `GET /readyz` | Liveness; readiness checks the store and Redis. |
 | `GET /metrics` | Prometheus text: alerts, approvals, finished runs by status, incidents by status, events published. |
 
@@ -181,6 +188,25 @@ GET  /incidents/inc-4d5601f8714e  -> mitigated, steps triage .. await_approval, 
                                      execute, check_mitigation, communicate
 GET  .../audit                    -> 16 entries, chain_ok true
 ```
+
+## Web UI
+
+Incident Command (`frontend/`) is a separate deployable that uses only the HTTP API above. It is Vite, React 19 and TypeScript (strict), React Router, TanStack Query for server state and Tailwind CSS v4, with no component kit.
+
+| Screen | What it does |
+|---|---|
+| Incidents | `/readyz` (store and coordination checks, store and model backends), counts of open, waiting, mitigated and escalated incidents, and the incident list with severity, status, the current hypothesis and its confidence; a status filter; refreshes every 5 seconds. A banner says when the agents run on the `standin` model rather than a language model. |
+| Incident | The live trace: `GET /incidents/{id}/stream` is read as it arrives, one entry per checkpointed node with the agent, status, simulated clock, duration, the timeline line, hypothesis, proposal and policy verdict, and tool calls and tokens so far; it closes on `end`. Beside it the hypothesis with its cited evidence ids, the proposed action with the policy verdict, risk, reasons and blast radius, the executed actions and the status update, the budget, and the simulated timeline. Tabs show the evidence (with the injection flag), the audit log, the postmortem draft and the alerts. |
+| Approval panel | On an incident that waits: the action, target, parameters, rationale, runbook, risk and the policy's reasons; approve or reject with the approver's name and a reason. The decision goes to `POST /incidents/{id}/approvals`; the trace then restarts and follows the resumed run to its end. |
+| Audit log | The incident's entries (seq, time, actor, kind, name, outcome, reason, hash with the previous hash on hover) and the server's verification of the SHA-256 chain over the whole log. |
+| Postmortem | The communicator's Markdown draft, rendered by a small component that builds React elements and never injects HTML, so text that came from tool output stays text. |
+| Approvals | Every incident waiting for a decision with its pending action and risk. |
+| Trigger alert | Picks one of the scenarios from `GET /scenarios`, fills in its alert (service, signal, summary, value; editable and checked against the API's patterns) and posts it to `/alerts`. In sync mode it opens the incident; in Kafka mode it says which topic the alert went to; a deduplicated alert links to the incident it joined. |
+| Settings | The approver key, kept in `sessionStorage` for the tab and sent as `X-API-Key` with approvals; never stored in the build. Reading incidents needs no key. |
+
+UI paths avoid the API's own: an incident is `/incident/{id}` (singular), so a cloud ingress can send `/alerts`, `/incidents` and `/scenarios` to the API and everything else to the UI. The stream is read with `fetch` and a small incremental SSE parser (`src/api/sse.ts`, unit tested with frames split mid-line and multi-byte characters split across chunks) rather than `EventSource`, so it stops on `end` instead of reconnecting and replaying. Every screen has loading, empty and error states; when the API is down or refuses a request, the UI shows the API's own message.
+
+In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy from `/api/` to `API_UPSTREAM` with response buffering off so trace events are not held back. `docker compose up --build` serves it on http://localhost:3002. No screenshots are included: there was no browser on the machine this was built on.
 
 ## CLI
 
@@ -290,7 +316,7 @@ Redis (`REDIS_URL`, DB 11 here, every key under `REDIS_KEY_PREFIX`, default `age
 docker build -t incident-response-agents:local .
 docker run --rm -p 8000:8000 incident-response-agents:local      # in-memory, sync mode
 
-docker compose up --build       # Postgres + pgvector, Redis, Kafka, topics, migrations, API, worker
+docker compose up --build       # Postgres + pgvector, Redis, Kafka, topics, migrations, API, worker, UI on :3002
 curl -s localhost:8000/alerts -H 'content-type: application/json' -d @examples/alert-s01.json
 ```
 
@@ -298,17 +324,21 @@ The image is multi-stage, runs as UID 10001 and has a `HEALTHCHECK` on `/healthz
 
 Kubernetes manifests use kustomize:
 
-- `k8s/base`: the API Deployment (migrate init container, startup, readiness on `/readyz`, liveness on `/healthz`, HPA, PDB), the worker Deployment (heartbeat file probe, PDB), the service account `incident-response-agents`, NetworkPolicies and the `agentops-config` ConfigMap. Secrets come from `agentops-secrets`, which the base names but does not contain.
+- `k8s/base`: the API Deployment (migrate init container, startup, readiness on `/readyz`, liveness on `/healthz`, HPA, PDB), the worker Deployment (heartbeat file probe, PDB), the service account `incident-response-agents`, NetworkPolicies and the `agentops-config` ConfigMap. Secrets come from `agentops-secrets`, which the base names but does not contain. Incident Command is `agentops-ui`: a Deployment (2 replicas, nginx as uid 101, read-only root, `API_UPSTREAM=agentops-api:8000`), Service, PDB, NetworkPolicy and its own service account with no cloud identity; overlay patches that add workload identity or Kafka settings select `app.kubernetes.io/component!=ui`.
 - `k8s/overlays/local` for kind: single replica Postgres (pgvector), Redis and Kafka, a topic Job and a seed Job (migrate plus `index-runbooks`).
 
   ```bash
-  kind load docker-image incident-response-agents:local
+  docker build -t incident-response-agents-ui:local frontend
+  kind load docker-image incident-response-agents:local incident-response-agents-ui:local
   kubectl apply -k k8s/overlays/local
+  kubectl -n agentops port-forward svc/agentops-ui 3000:80     # Incident Command
   ```
 
 - `k8s/overlays/aws`: EKS with IRSA (`eks.amazonaws.com/role-arn` on the service account), an ALB Ingress, RDS (`sslmode=require`), ElastiCache (`rediss://`), MSK over SASL_SSL with SCRAM on 9096 (comments cover TLS on 9094 and why IAM on 9098 is not supported), an image from ECR, and a Job that runs `create-topics` with replication factor 3.
 - `k8s/overlays/azure`: AKS with workload identity (`azure.workload.identity/client-id` on the service account, `azure.workload.identity/use: "true"` on the pods), the application routing Ingress class, Postgres Flexible Server (`sslmode=require`), Azure Cache for Redis on 6380 (`rediss://`), Event Hubs on `<namespace>.servicebus.windows.net:9093` with SASL_SSL PLAIN, and ACR.
 - `k8s/overlays/gcp`: GKE Workload Identity (`iam.gke.io/gcp-service-account`), a `gce` Ingress with a managed certificate, Cloud SQL by private IP (an optional Cloud SQL Auth Proxy sidecar patch is included), Memorystore with its CA in `REDIS_CA_CERT`, Managed Service for Apache Kafka on `bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092` with SASL_SSL PLAIN, Artifact Registry, and the topic Job.
+
+In the cloud overlays the Ingress sends `/alerts`, `/incidents` and `/scenarios` to the API and everything else to `agentops-ui`, whose health check is nginx's own `/healthz` (an ALB Service annotation on AWS, a second BackendConfig on GCP); the UI image sits next to the API image in each overlay's `images:` list. Every overlay renders with `kubectl kustomize` (base 15 objects, local 25, aws 20, azure 19, gcp 24); none was applied to a cluster.
 
 The cloud overlays sync `agentops-secrets` from the cloud's secret service with External Secrets Operator. Placeholders are `REPLACE_WITH_...` or `<...>`; the values come from `terraform output -json workloads` in [`../../../infra/terraform/`](../../../infra/terraform/), which already lists `incident-response-agents` as a project (namespace and service account of the same name).
 
@@ -325,7 +355,15 @@ KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
 python -m pytest -m "postgres or redis or kafka"
 ```
 
-Measured here from a clean copy of the project with fresh virtual environments: **146 offline tests passed** on Python 3.12 (5.9 s) and on Python 3.13 (6.1 s), and **28 integration tests passed** against local PostgreSQL 16 with pgvector 0.6.0, Redis 7.0 and Kafka 3.9 (31 s).
+Measured here from a clean copy of the project with fresh virtual environments: **146 offline tests passed** on Python 3.12 (5.9 s) and on Python 3.13 (6.1 s), and **28 integration tests passed** against local PostgreSQL 16 with pgvector 0.6.0, Redis 7.0 and Kafka 3.9 (31 s). After `GET /scenarios` and its test were added for the web UI: **147 offline tests passed** on Python 3.13 (5.8 s); the integration tests were not rerun (the change touches no store, Redis or Kafka code).
+
+```bash
+# web UI (Node 22)
+cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
+# 31 Vitest tests passed in 9 files; production build 397 kB of JavaScript (122 kB gzipped), 21 kB of CSS
+```
+
+The web UI's tests render the whole app in jsdom with the API mocked by MSW, using response bodies recorded from the API in memory mode (scenario s11 before and after its approval, s28 with its flagged evidence): the incident list, status filter and a failing readiness check; the trace replayed from an SSE body split mid-line; approving with the key from Settings (the request body and header are asserted) and following the resumed run to its ten steps; a refused key; the audit log with a verified and a broken chain; the postmortem; injection flags; a missing incident; firing an alert from a scenario in sync and Kafka mode and showing the API's validation errors; the approvals list; and the Markdown renderer's refusal to inject HTML.
 
 What the tests cover, among other things:
 
@@ -372,11 +410,12 @@ How to read this:
 - Approvals are API keys. A real deployment would use the organisation's identity provider and record the authenticated user.
 - One worker runs one incident at a time and the poll loop is blocked while it runs; a long run with a slow model holds a partition. Running the graph on a thread pool with pause and resume of the partition would fix that.
 - MSK IAM and Google OAUTHBEARER need token providers that this client does not ship; the overlays use SCRAM and PLAIN.
-- Not done: a UI, multi-tenant isolation, a learned severity model, and evaluation with a real model.
+- Reads are not authenticated: anyone who reaches the API (or the UI) can list incidents and read traces; only approvals need a key. Behind an identity-aware proxy or the organisation's single sign-on that would be acceptable; on its own it is not.
+- Not done: multi-tenant isolation, a learned severity model, and evaluation with a real model.
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command output and number in this README was produced by running the code in this repository locally: the offline tests on Python 3.12 and 3.13, the evaluation, the CLI and API walkthroughs, and the integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7.0 and an Apache Kafka 3.9 broker. Not run here: the Docker image build and the compose stack (no Docker daemon in that environment; `docker compose config` was checked), any Kubernetes cluster (the manifests were rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
+This project was developed with Claude Code as an AI coding assistant. Every command output and number in this README was produced by running the code in this repository locally: the offline tests on Python 3.12 and 3.13, the evaluation, the CLI and API walkthroughs, and the integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7.0 and an Apache Kafka 3.9 broker. The web UI's lint, typecheck, tests and production build were run here too, and its Vite dev proxy was checked against the API in memory mode (readiness and the SSE trace through `/api`). Not run here: the Docker image builds (API and web UI, so the UI's nginx configuration is unverified) and the compose stack (no Docker daemon in that environment; `docker compose config` was checked), any Kubernetes cluster (the manifests were rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
 
 ## License
 

@@ -1,6 +1,6 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate.
 # The BackendConfig points the health check at /readyz and keeps streamed answers (SSE)
-# open for up to 120 seconds.
+# open for up to 120 seconds. / is the web UI (its own BackendConfig), /v1 the API.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -13,11 +13,20 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          # The API for programmatic clients (the UI reaches it through its own /api/ proxy).
+          - path: /v1
             pathType: Prefix
             backend:
               service:
                 name: rag-api
+                port:
+                  name: http
+          # Everything else is the Knowledge Chat web UI.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rag-ui
                 port:
                   name: http
 ---
@@ -37,4 +46,17 @@ spec:
   healthCheck:
     type: HTTP
     requestPath: /readyz
+    port: 8080
+---
+# The web UI's backend: nginx answers /healthz; the same timeout keeps streamed answers
+# open through the UI's /api/ proxy.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: rag-ui
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
     port: 8080

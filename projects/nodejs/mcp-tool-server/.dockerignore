@@ -20,3 +20,5 @@ docker-compose.yml
 .env
 .env.*
 *.jsonl
+# The web UI has its own image (frontend/Dockerfile).
+frontend

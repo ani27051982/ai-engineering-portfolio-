@@ -1,6 +1,7 @@
 # The full stack: PostgreSQL with pgvector (the graph store), Redis (LLM cache, answer
 # cache, rate limit), Kafka in KRaft mode, one-shot topic and database setup, the API,
-# the extraction worker and the debounced community worker.
+# the extraction worker, the debounced community worker and the Knowledge Graph Explorer
+# web UI (frontend/, on http://localhost:8501).
 #
 #   docker compose up --build
 #   curl -s localhost:8000/query -H 'content-type: application/json' \
@@ -149,6 +150,21 @@ services:
       disable: true
     restart: unless-stopped
     stop_grace_period: 30s
+
+  # Knowledge Graph Explorer: Streamlit, calling the API server side at API_BASE_URL.
+  ui:
+    build: ./frontend
+    image: graphrag-knowledge-assistant-ui:local
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
 
 volumes:
   postgres-data:

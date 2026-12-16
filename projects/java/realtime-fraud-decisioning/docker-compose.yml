@@ -1,7 +1,8 @@
 # The full stack: Postgres (decisions, review queue, outbox, the case projection), Redis (feature state and the
-# idempotency fast path), Kafka in KRaft mode, a one-shot topic setup, the API and the worker.
+# idempotency fast path), Kafka in KRaft mode, a one-shot topic setup, the API, the worker and the Fraud
+# Operations web UI.
 #
-#   docker compose up --build
+#   docker compose up --build      # then open http://localhost:4200
 #
 # Same image, two roles. The API scores transactions, serves reviews and cases, and runs the outbox relay. The
 # worker runs the Kafka consumer groups fraud-review-notifier and fraud-review-resolutions.
@@ -125,6 +126,19 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 30s   # SIGTERM: finish the current records, commit, leave the groups
+
+  # Fraud Operations (Angular, served by unprivileged nginx). nginx proxies /api/* to the api service, so the
+  # browser talks to one origin and the API needs no CORS.
+  ui:
+    build: ./frontend
+    image: realtime-fraud-decisioning-ui:local
+    ports:
+      - "4200:8080"
+    environment:
+      API_UPSTREAM: http://api:8080
+    depends_on:
+      api:
+        condition: service_started
 
 volumes:
   postgres-data:

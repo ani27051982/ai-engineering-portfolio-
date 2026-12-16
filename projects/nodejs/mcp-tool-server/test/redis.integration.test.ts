@@ -59,6 +59,31 @@ describe.skipIf(!REDIS_URL)('Redis integration', { timeout: 30_000 }, () => {
     expect(ttl).toBeLessThanOrEqual(301_000); // capacity / refill = 300 s, plus 1 s
   });
 
+  it('reads bucket levels for the admin API without taking a token, as both replicas see them', async () => {
+    const services = makeServices({
+      clients: testClients({
+        ops: { id: 'ops-levels', rateLimit: { capacity: 4, refillPerSecond: 0.001 }, toolRateLimits: { summarize_incident: { capacity: 2, refillPerSecond: 0.001 } } },
+      }),
+    });
+    const ops = principalFor(services, 'ops');
+    const a = limiterOn(r.redis);
+    const b = limiterOn(second);
+    const full = await a.levels(ops);
+    expect(full).toEqual([
+      { scope: 'client', capacity: 4, refillPerSecond: 0.001, tokens: 4 },
+      { scope: 'tool', tool: 'summarize_incident', capacity: 2, refillPerSecond: 0.001, tokens: 2 },
+    ]);
+    expect(await a.levels(ops)).toEqual(full); // reading took nothing
+
+    await a.check(ops, 'summarize_incident');
+    await b.check(ops, 'get_service_status');
+    const levels = await b.levels(ops);
+    expect(levels[0]!.tokens).toBeGreaterThanOrEqual(2);
+    expect(levels[0]!.tokens).toBeLessThan(2.1);
+    expect(levels[1]!.tokens).toBeGreaterThanOrEqual(1);
+    expect(levels[1]!.tokens).toBeLessThan(1.1);
+  });
+
   it('is atomic: 50 concurrent checks against a bucket of 10 let exactly 10 through', async () => {
     const services = makeServices({ clients: testClients({ ops: { rateLimit: { capacity: 10, refillPerSecond: 0.001 } } }) });
     const ops = principalFor(services, 'ops');

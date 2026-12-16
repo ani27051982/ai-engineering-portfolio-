@@ -1,0 +1,82 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS) and
+# Managed Service for Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder
+# with the values from
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
+# sslmode=require. To use the Cloud SQL Auth Proxy instead, enable the two
+# cloud-sql-proxy-*.yaml patches below and point DATABASE_URL at 127.0.0.1:5432 with
+# sslmode=disable (the proxy encrypts the connection).
+#
+# Read-only role: generated SQL runs under SET LOCAL ROLE texttosql_reader. The managed
+# server's application login usually may not create roles, so an admin runs once:
+#   CREATE ROLE texttosql_reader NOLOGIN; GRANT texttosql_reader TO <application login>;
+# before the sql-warehouse-load Job (base) loads the warehouse and grants SELECT on it.
+namespace: text-to-sql-analytics
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: text-to-sql-analytics
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/text-to-sql-analytics
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: text-to-sql-analytics-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/text-to-sql-analytics-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: sql-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - KAFKA_REPLICATION_FACTOR=3
+      - KAFKA_CREATE_TOPICS=true
+patches:
+  - target:
+      kind: ServiceAccount
+      name: text-to-sql-analytics
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+  # Managed Kafka with SASL/PLAIN: the user is the service account email and the password
+  # the base64 encoded service account key. These env entries take precedence over the
+  # runtime secret, whose OAUTHBEARER setting needs a token provider this client does not ship.
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=text-to-sql-analytics,app.kubernetes.io/component!=ui
+  - target:
+      kind: Service
+      name: sql-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "sql-api"}'
+  - target:
+      kind: Service
+      name: sql-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "sql-ui"}'
+  # - path: cloud-sql-proxy-api.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: sql-api
+  # - path: cloud-sql-proxy-workers.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: sql-(audit|feedback)-worker

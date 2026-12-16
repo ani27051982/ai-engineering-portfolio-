@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/realtime-embedding-pipeline/suggestion.v1.json",
+  "title": "suggestion v1",
+  "description": "The JSON object a language model must return when it suggests knowledge articles for a ticket. Citations are 1-based source numbers.",
+  "type": "object",
+  "required": ["answer", "citations"],
+  "additionalProperties": false,
+  "properties": {
+    "answer": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "citations": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 20}, "minItems": 1, "maxItems": 10, "uniqueItems": true}
+  }
+}

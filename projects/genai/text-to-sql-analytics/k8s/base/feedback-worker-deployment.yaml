@@ -1,0 +1,57 @@
+# Consumer group sql-feedback on sql.feedback.submitted (3 partitions): records feedback and runs
+# proposed SQL through the guard; what passes waits as a candidate example for human review.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sql-feedback-worker
+  labels:
+    app.kubernetes.io/name: sql-feedback-worker
+    app.kubernetes.io/component: feedback-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sql-feedback-worker
+  strategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sql-feedback-worker
+        app.kubernetes.io/component: feedback-worker
+    spec:
+      serviceAccountName: text-to-sql-analytics
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # SIGTERM: finish the current record, commit its offset, leave the group
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: text-to-sql-analytics
+          command: ["python", "-m", "sqlagent", "worker", "--role", "feedback"]
+          envFrom:
+            - configMapRef:
+                name: sql-config
+            - secretRef:
+                name: sql-secrets
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {cpu: 500m, memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

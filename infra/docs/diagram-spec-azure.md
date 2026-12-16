@@ -22,7 +22,7 @@ A large box "AKS (Azure CNI Overlay + Cilium, Entra ID + Azure RBAC, Workload ID
 
 | Id | Box | Sub-label |
 |---|---|---|
-| K1 | Namespace per project | 11 namespaces, as in the project overlays |
+| K1 | Namespace per project | 15 namespaces, as in the project overlays |
 | K2 | App pods | API and worker Deployments; service account = project slug; label azure.workload.identity/use |
 | K3 | External Secrets Operator | SecretStore per namespace (azurekv, WorkloadIdentity) |
 | K4 | Kubernetes Secret | <project>-secrets: DATABASE_URL, REDIS_URL, KAFKA_* |

@@ -3,7 +3,8 @@ SUITE ?= suites/support_agent.yaml
 BASELINE ?= baselines/support_agent.json
 
 .PHONY: install test test-kafka test-integration test-all validate eval eval-regressed eval-distributed trend-demo \
-        migrate eval-db trend-db judge-cache-stats baseline docker-build clean
+        migrate eval-db trend-db judge-cache-stats baseline docker-build clean \
+        serve serve-db ui-install ui ui-test ui-lint docker-build-ui
 
 install:
 	@echo "Dependencies are not installed by this target. To install them run:"
@@ -66,6 +67,35 @@ baseline:
 
 docker-build:
 	docker build -t llm-eval-harness:local .
+
+# ---- read API and Eval Dashboard ----
+API_PORT ?= 8000
+UI_PORT ?= 8501
+API_BASE_URL ?= http://localhost:$(API_PORT)
+
+# Read-only API over the report files in reports/ (run `make eval` and `make eval-regressed` first).
+serve:
+	EVALH_API_SOURCE=reports $(PYTHON) -m evalh serve --port $(API_PORT)
+
+# The same API over the Postgres results store (run `make eval-db` a few times first).
+serve-db:
+	DATABASE_URL=$(DATABASE_URL) EVALH_API_SOURCE=postgres $(PYTHON) -m evalh serve --port $(API_PORT)
+
+ui-install:
+	$(PYTHON) -m pip install -r frontend/requirements-dev.txt
+
+# Start the API first (make serve or make serve-db); then open http://localhost:8501
+ui:
+	cd frontend && API_BASE_URL=$(API_BASE_URL) $(PYTHON) -m streamlit run app.py --server.port $(UI_PORT)
+
+ui-test:
+	cd frontend && $(PYTHON) -m pytest
+
+ui-lint:
+	cd frontend && $(PYTHON) -m ruff check . && $(PYTHON) -m ruff format --check .
+
+docker-build-ui:
+	docker build -t llm-eval-harness-ui:local frontend
 
 clean:
 	rm -rf reports .pytest_cache

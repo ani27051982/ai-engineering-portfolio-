@@ -1,0 +1,7 @@
+# Runtime dependencies of the Knowledge Graph Explorer (pinned; the image installs exactly these).
+# The neighbourhood graphs are DOT strings drawn by st.graphviz_chart in the browser, so no Graphviz
+# binary or Python binding is needed.
+streamlit==1.68.0
+httpx==0.29.0
+pandas==3.1.2
+altair==6.4.0

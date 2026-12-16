@@ -1,7 +1,8 @@
-# Base for the model serving gateway: two Deployments (the gateway API and the Kafka log
-# consumer), a seed Job, a Service, an HPA and PodDisruptionBudgets. Postgres, Redis and
-# Kafka are not part of the base: production would use managed services, and the local
-# overlay adds single-replica StatefulSets for kind.
+# Base for the model serving gateway: three Deployments (the gateway API, the Kafka log
+# consumer and the Release Control UI), a seed Job, Services, an HPA, PodDisruptionBudgets
+# and an Ingress that publishes the UI. Postgres, Redis and Kafka are not part of the base:
+# production would use managed services, and the local overlay adds single-replica
+# StatefulSets for kind.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -18,6 +19,8 @@ resources:
   - log-consumer-deployment.yaml
   - log-consumer-pdb.yaml
   - seed-job.yaml
+  - ui-deployment.yaml
+  - ingress.yaml
 
 configMapGenerator:
   - name: model-serving-config

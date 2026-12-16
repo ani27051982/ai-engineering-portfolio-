@@ -1,11 +1,12 @@
 # The full stack on one machine: Postgres (system of record), Redis (idempotency keys, order view
 # and decision caches), a single-node KRaft Kafka broker, a one-shot topic step, a one-shot
-# migration step, the order API and two workers (outbox relay plus consumer groups).
+# migration step, the order API, two workers (outbox relay plus consumer groups) and the
+# Order Operations web UI.
 #   docker compose up --build
 #   docker compose up --build --scale worker=3       # more relay and consumer replicas
 # The demo against the same broker and Redis (in-memory SQLite, its own topic and key prefix):
 #   docker compose --profile demo run --rm demo
-# From the host: API on localhost:3000, Postgres on 5432, Redis on 6379, Kafka on 9094.
+# From the host: web UI on localhost:8080, API on localhost:3000, Postgres on 5432, Redis on 6379, Kafka on 9094.
 # The passwords below are local development values, not secrets.
 x-topics: &topics >-
   inventory.commands payments.commands shipping.commands agent.commands saga.replies
@@ -150,6 +151,18 @@ services:
       timeout: 3s
       retries: 6
       start_period: 15s
+
+  # Order Operations web UI on http://localhost:8080; nginx proxies /api/ to api:3000.
+  ui:
+    build: ./frontend
+    image: order-saga-ui:local
+    ports:
+      - "8080:8080"
+    environment:
+      API_UPSTREAM: api:3000
+    depends_on:
+      api:
+        condition: service_healthy
 
   demo:
     <<: *app-build

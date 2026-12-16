@@ -22,6 +22,7 @@ infra/
     db-bootstrap/       Job that creates each project's role and database and enables pgvector
     external-secrets/   worked example: SecretStore and ExternalSecret for one project, per cloud
   docs/
+    aws.png, azure.png, gcp.png   drawn by docs/diagrams/cloud_diagram.py
     diagram-spec-aws.md, diagram-spec-azure.md, diagram-spec-gcp.md
 ```
 
@@ -31,6 +32,16 @@ resources by concern (`network.tf`, `kubernetes.tf`, `postgres.tf`, `redis.tf`, 
 `registry.tf`, `identity.tf`, `secrets.tf`, `llm.tf`) and has a `README.md`, a `terraform.tfvars.example`,
 a `backend.tf.example` and plan-only tests under `tests/` that run against mocked providers.
 
+## Diagrams
+
+![AWS deployment](docs/aws.png)
+
+![Azure deployment](docs/azure.png)
+
+![Google Cloud deployment](docs/gcp.png)
+
+Redraw them with `python docs/diagrams/cloud_diagram.py aws|azure|gcp infra/docs/<cloud>.png` from the repository root.
+
 ## Managed services per cloud
 
 | Platform piece | AWS | Azure | Google Cloud |
@@ -39,7 +50,7 @@ a `backend.tf.example` and plan-only tests under `tests/` that run against mocke
 | PostgreSQL 16 with pgvector | Amazon RDS for PostgreSQL 16 (option: Aurora PostgreSQL) | Azure Database for PostgreSQL Flexible Server 16 with `VECTOR` allow-listed in `azure.extensions` | Cloud SQL for PostgreSQL 16 (option: AlloyDB) |
 | Redis | ElastiCache for Redis OSS or Valkey, TLS and AUTH token | Azure Cache for Redis, TLS only, private endpoint | Memorystore for Redis 7.2, TLS and AUTH |
 | Kafka | Amazon MSK, SASL/SCRAM (default) or IAM auth, TLS | Azure Event Hubs Kafka endpoint (Standard or Premium), one namespace per project | Google Cloud Managed Service for Apache Kafka, SASL over TLS with the workload's Google identity |
-| Container registry | Amazon ECR, one repository per project | Azure Container Registry, one repository path per project | Artifact Registry, one Docker repository per project |
+| Container registry | Amazon ECR, two repositories per project (API and web UI) | Azure Container Registry, two repository paths per project (API and web UI) | Artifact Registry, one Docker repository per project holding the API and web UI images |
 | Secrets | AWS Secrets Manager | Azure Key Vault (RBAC mode) | Secret Manager |
 | Workload identity | IAM roles for service accounts (IRSA); EKS Pod Identity is a drop-in alternative | Microsoft Entra Workload ID (user-assigned identity and federated credential) | GKE Workload Identity (Google service account and `roles/iam.workloadIdentityUser`) |
 | LLM endpoint (optional) | Amazon Bedrock (`enable_bedrock`, `bedrock_model_ids`), private VPC endpoint | Azure OpenAI (`enable_azure_openai`, `azure_openai_deployments`), Entra ID only, private endpoint | Vertex AI (`enable_vertex_ai`, `vertex_ai_models`), Private Google Access |
@@ -52,7 +63,7 @@ instance for a `google_alloydb_cluster` and instance, is a change to `postgres.t
 
 ## What each project gets
 
-`projects` lists the project slugs (all eleven by default). For each slug every module creates:
+`projects` lists the project slugs (all fifteen by default). For each slug every module creates:
 
 | Per project | AWS | Azure | Google Cloud |
 |---|---|---|---|
@@ -60,7 +71,7 @@ instance for a `google_alloydb_cluster` and instance, is a change to `postgres.t
 | Login role | created by the db-bootstrap Job | created by the db-bootstrap Job | `google_sql_user` |
 | Redis | database index = position in `projects` | same | same |
 | Kafka | SCRAM user in Secrets Manager associated with the cluster | its own Event Hubs namespace and SAS rule | access through its Google service account |
-| Image repository | ECR `<prefix>/<slug>` | `<acr>.azurecr.io/<slug>` | `<region>-docker.pkg.dev/<project>/<slug>` |
+| Image repositories | ECR `<prefix>/<slug>` and `<prefix>/<slug>-ui` | `<acr>.azurecr.io/<slug>` and `<slug>-ui` | `<region>-docker.pkg.dev/<project>/<slug>`, images `<slug>` and `<slug>-ui` |
 | Identity | IAM role trusted for `system:serviceaccount:<namespace>:<slug>` | user-assigned identity with a federated credential for the same subject | Google service account with a Workload Identity binding for the same subject |
 | Secret | `<prefix>-<env>/<slug>/runtime` | `<slug>-runtime` in Key Vault | `<prefix>-<env>-<slug>-runtime` |
 
@@ -191,6 +202,11 @@ gcloud auth configure-docker "$(terraform output -raw artifact_registry_host)"
 IMAGE=$(terraform output -json workloads | jq -r '."doc-qa-citations".image')
 docker build -t "$IMAGE:$(git rev-parse --short HEAD)" ../../../projects/python/doc-qa-citations
 docker push "$IMAGE:$(git rev-parse --short HEAD)"
+
+# The web UI image of the same project
+UI_IMAGE=$(terraform output -json workloads | jq -r '."doc-qa-citations".ui_image')
+docker build -t "$UI_IMAGE:$(git rev-parse --short HEAD)" ../../../projects/python/doc-qa-citations/frontend
+docker push "$UI_IMAGE:$(git rev-parse --short HEAD)"
 ```
 
 ECR and Artifact Registry repositories use immutable tags, so tag with the commit rather than `latest`.
@@ -253,13 +269,13 @@ real numbers.
 | Driver | AWS | Azure | Google Cloud |
 |---|---|---|---|
 | Kubernetes control plane | EKS about $73 | AKS Free tier $0 (Standard tier about $73 with HA) | Autopilot about $73, offset by the monthly GKE free tier credit for one cluster |
-| Nodes or pods | 2 x t3.large about $120 | 2 x D2s_v5 about $140 | Autopilot pod requests, about $150 to $250 for eleven small projects |
+| Nodes or pods | 2 to 3 x t3.large about $120 to $180 | 2 to 3 x D2s_v5 about $140 to $210 | Autopilot pod requests, about $200 to $330 for fifteen small projects and their web UIs |
 | PostgreSQL | db.t4g.small with 20 GB about $30 | B_Standard_B2s with 32 GB about $55 | db-custom-1-3840 with 20 GB about $55 |
 | Redis | cache.t4g.small about $25 | Basic C1 about $40 | Basic 1 GB about $35 |
-| Kafka | 3 x kafka.t3.small with storage about $115 | 11 Standard namespaces x 1 TU about $240 | 3 vCPU and 3 GiB about $250 |
-| Networking | 1 NAT gateway and public IPv4 about $40 plus data processing | load balancer and public IP about $25, 12 private endpoints about $90 | Cloud NAT about $35 |
+| Kafka | 3 x kafka.t3.small with storage about $115 | 15 Standard namespaces x 1 TU about $330 | 3 vCPU and 3 GiB about $250 |
+| Networking | 1 NAT gateway and public IPv4 about $40 plus data processing | load balancer and public IP about $25, 16 private endpoints about $120 | Cloud NAT about $35 |
 | Registry, secrets, keys | about $15 | ACR Standard about $20 | a few dollars |
-| Approximate total | about $420 | about $610 | about $600 to $700 |
+| Approximate total | about $420 to $480 | about $730 to $800 | about $650 to $780 |
 
 The largest levers are the Kafka choice (on Azure, one Event Hubs namespace per project; deploying a subset
 of `projects` cuts it proportionally), node count, and `high_availability = true`, which roughly doubles the

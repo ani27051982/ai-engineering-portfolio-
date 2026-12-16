@@ -12,10 +12,33 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          # The API's routes for alert sources and clients; everything else is Incident
+          # Command, whose own pages avoid these paths (an incident is /incident/{id}).
+          - path: /alerts
             pathType: Prefix
             backend:
               service:
                 name: agentops-api
+                port:
+                  name: http
+          - path: /incidents
+            pathType: Prefix
+            backend:
+              service:
+                name: agentops-api
+                port:
+                  name: http
+          - path: /scenarios
+            pathType: Prefix
+            backend:
+              service:
+                name: agentops-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: agentops-ui
                 port:
                   name: http

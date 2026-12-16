@@ -13,11 +13,19 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /
+          # The API's routes for clients and the console's proxy; everything else is the UI.
+          - path: /v1
             pathType: Prefix
             backend:
               service:
                 name: vse-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vse-ui
                 port:
                   name: http
 ---
@@ -37,4 +45,16 @@ spec:
   healthCheck:
     type: HTTP
     requestPath: /readyz
+    port: 8080
+---
+# The Vector Console's health check: nginx answers /healthz itself.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: vse-ui
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
     port: 8080

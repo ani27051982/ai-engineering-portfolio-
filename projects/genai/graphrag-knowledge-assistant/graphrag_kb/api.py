@@ -5,8 +5,11 @@ POST /documents   store a markdown document; with Kafka, publish kg.document.ing
                   incrementally in the request and answer 201 (200 when unchanged)
 POST /index       {"mode": "full" | "incremental"}: index the stored documents
 POST /query       {"question", "mode": auto|naive|local|global}: cited answer, entity path
+GET  /entities        search entities by name or alias (?q=, ?type=, ?limit=), most connected first
 GET  /entities/{id}   an entity with its relations, claims and communities
 GET  /communities     communities with their report titles (optionally ?level=N)
+GET  /communities/{id}  one community: its full report, members and child communities
+GET  /evaluation      the last evaluation report written by `graphrag_kb eval` (KG_EVAL_REPORT), 404 if none
 GET  /documents       stored documents and whether each is indexed at its current hash
 GET  /healthz /readyz /metrics
 """
@@ -20,7 +23,7 @@ import time
 from dataclasses import asdict
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -192,6 +195,35 @@ def create_app(
         reg.observe("kg_query_duration_seconds", time.perf_counter() - started, {"mode": result.mode})
         return data
 
+    @app.get("/entities")
+    def search_entities(
+        q: str = Query(default="", max_length=200),
+        entity_type: str | None = Query(default=None, alias="type", max_length=50),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        needle = q.strip().casefold()
+        hits = []
+        for ent in rt.store.entities():
+            if entity_type and ent.type.casefold() != entity_type.casefold():
+                continue
+            names = [ent.name, *ent.aliases]
+            if needle and not any(needle in n.casefold() for n in names):
+                continue
+            exact = bool(needle) and any(needle == n.casefold() for n in names)
+            hits.append((not exact, -ent.degree, ent.name.casefold(), ent))
+        hits.sort(key=lambda h: h[:3])
+        return [
+            {
+                "id": ent.entity_id,
+                "name": ent.name,
+                "type": ent.type,
+                "aliases": ent.aliases,
+                "degree": ent.degree,
+                "description": ent.description,
+            }
+            for *_, ent in hits[:limit]
+        ]
+
     @app.get("/entities/{entity_id}")
     def get_entity(entity_id: str) -> dict[str, Any]:
         found = rt.store.get_entities([entity_id])
@@ -256,6 +288,52 @@ def create_app(
                 }
             )
         return out
+
+    @app.get("/communities/{community_id}")
+    def get_community(community_id: str) -> dict[str, Any]:
+        everything = rt.store.communities()
+        community = next((c for c in everything if c.community_id == community_id), None)
+        if community is None:
+            raise HTTPException(404, "unknown community")
+        report = next((r for r in rt.store.reports(community.level) if r.community_id == community_id), None)
+        members = rt.store.get_entities(community.entity_ids)
+        return {
+            "id": community.community_id,
+            "level": community.level,
+            "parent_id": community.parent_id,
+            "size": len(community.entity_ids),
+            "children": [
+                {"id": c.community_id, "level": c.level, "size": len(c.entity_ids)}
+                for c in everything
+                if c.parent_id == community_id
+            ],
+            "members": sorted(
+                ({"id": e.entity_id, "name": e.name, "type": e.type, "degree": e.degree} for e in members.values()),
+                key=lambda m: (-m["degree"], m["name"].casefold()),
+            ),
+            "report": (
+                {
+                    "title": report.title,
+                    "summary": report.summary,
+                    "rating": report.rating,
+                    "generator": report.generator,
+                    "findings": [asdict(f) for f in report.findings],
+                }
+                if report
+                else None
+            ),
+        }
+
+    @app.get("/evaluation")
+    def get_evaluation() -> JSONResponse:
+        path = rt.settings.eval_report_path
+        if path is None or not path.is_file():
+            raise HTTPException(404, "no evaluation report: run `python -m graphrag_kb eval --out <KG_EVAL_REPORT>`")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(500, "the evaluation report could not be read") from exc
+        return JSONResponse(data)
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception) -> JSONResponse:  # pragma: no cover - safety net

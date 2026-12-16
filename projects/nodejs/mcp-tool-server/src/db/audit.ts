@@ -94,6 +94,19 @@ export class PgAuditStore implements AuditStore {
     return result;
   }
 
+  async recent(limit: number): Promise<AuditEntry[]> {
+    const { rows } = await this.pool.query<AuditRow>(
+      `SELECT seq, ts, client_id, transport, tool, args, outcome, reason, latency_ms, prev_hash, hash, client_seq, client_prev_hash
+       FROM audit_log ORDER BY seq DESC LIMIT $1`,
+      [limit],
+    );
+    return rows.map(rowToEntry);
+  }
+
+  verify(): Promise<VerifyResult> {
+    return verifyAuditTable(this.pool);
+  }
+
   async status(): Promise<{ entries: number; head_hash: string }> {
     const { rows } = await this.pool.query<{ seq: number; hash: string }>('SELECT seq, hash FROM audit_chain_head WHERE id');
     const seq = rows[0]?.seq ?? 0;

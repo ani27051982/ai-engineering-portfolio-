@@ -1,0 +1,110 @@
+# The proxy is stateless: policies come from the mounted file, limits and budgets from
+# Redis (shared by all replicas), and every decision goes to Kafka, so any replica can
+# serve any request.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guard-api
+  labels:
+    app.kubernetes.io/name: guard-api
+    app.kubernetes.io/component: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: guard-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: guard-api
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: llm-guardrail-proxy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # SIGTERM: stop accepting, finish open streams, flush pending decisions to Kafka.
+      terminationGracePeriodSeconds: 40
+      initContainers:
+        # Numbered SQL migrations; an advisory lock makes concurrent runs safe.
+        - name: migrate
+          image: llm-guardrail-proxy
+          args: ["migrate"]
+          envFrom:
+            - configMapRef:
+                name: guard-config
+            - secretRef:
+                name: guard-secrets
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: api
+          image: llm-guardrail-proxy
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: guard-config
+            - secretRef:
+                name: guard-secrets
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          # ready when the policy set is loaded and Postgres (if configured) answers; a
+          # Redis outage is reported but does not gate it (limits fall back in-process)
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 4
+          resources:
+            requests: {cpu: 200m, memory: 96Mi}
+            limits: {cpu: "2", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: policies
+              mountPath: /etc/guard/policy
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Mounted as a directory (not subPath) so ConfigMap updates reach the pod.
+        - name: policies
+          configMap:
+            name: guard-policies
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

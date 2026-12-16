@@ -117,3 +117,43 @@ def test_metrics(make_client):
     text = client.get("/metrics").text
     assert "kg_queries_total" in text and "kg_query_duration_seconds_bucket" in text
     assert 'kg_graph_objects{kind="entities"}' in text or "kg_graph_objects" in text
+
+
+def test_entity_search_matches_names_and_aliases(make_client):
+    client = make_client()
+    everything = client.get("/entities?limit=500").json()
+    assert everything and [e["degree"] for e in everything] == sorted((e["degree"] for e in everything), reverse=True)
+    payments = client.get("/entities", params={"q": "payments"}).json()
+    assert payments and all("payments" in " ".join([e["name"], *e["aliases"]]).lower() for e in payments)
+    person = next(e for e in everything if e["type"] == "PERSON")
+    found = client.get("/entities", params={"q": person["name"].upper(), "type": "person"}).json()
+    assert found[0]["id"] == person["id"] and all(e["type"] == "PERSON" for e in found)
+    assert client.get("/entities", params={"q": "no such thing anywhere"}).json() == []
+    assert len(client.get("/entities?limit=3").json()) == 3
+    assert client.get("/entities?limit=0").status_code == 422
+
+
+def test_community_detail_has_report_members_and_children(make_client):
+    client = make_client()
+    everything = client.get("/communities").json()
+    parent = next(c for c in everything if c["level"] == 1)
+    detail = client.get(f"/communities/{parent['id']}").json()
+    assert detail["level"] == 1 and detail["size"] == len(detail["members"]) == parent["size"]
+    assert detail["report"]["title"] == parent["title"]
+    assert len(detail["report"]["findings"]) == parent["findings"]
+    assert all({"summary", "explanation", "chunk_ids"} <= set(f) for f in detail["report"]["findings"])
+    children = {c["id"] for c in everything if c["parent_id"] == parent["id"]}
+    assert children and {c["id"] for c in detail["children"]} == children
+    assert all(c["level"] == 0 for c in detail["children"])
+    degrees = [m["degree"] for m in detail["members"]]
+    assert degrees == sorted(degrees, reverse=True)
+    assert client.get("/communities/c_missing").status_code == 404
+
+
+def test_evaluation_report_is_served_when_present(make_client, tmp_path):
+    missing = make_client(index=False, eval_report_path=tmp_path / "none.json")
+    assert missing.get("/evaluation").status_code == 404
+    report = tmp_path / "eval_report.json"
+    report.write_text('{"overall": {"auto": {"questions": 2, "fact_recall": 1.0}}}', encoding="utf-8")
+    client = make_client(index=False, eval_report_path=report)
+    assert client.get("/evaluation").json()["overall"]["auto"]["fact_recall"] == 1.0

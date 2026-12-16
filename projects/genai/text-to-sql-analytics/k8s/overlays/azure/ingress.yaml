@@ -1,0 +1,50 @@
+# AKS application routing add-on (managed NGINX). Two Ingresses on one host: /api goes to
+# the API; everything else goes to the web UI, with cookie affinity and long
+# timeouts for its WebSocket sessions (NGINX annotations apply per Ingress).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sql-api
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: sql-api-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          # the API is served under /api (API_PATH_PREFIX); health checks hit /readyz on the pod
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: sql-api
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sql-ui
+  annotations:
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/session-cookie-name: sql-ui
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: sql-api-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sql-ui
+                port:
+                  name: http

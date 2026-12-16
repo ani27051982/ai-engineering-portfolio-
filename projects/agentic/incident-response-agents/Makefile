@@ -6,7 +6,8 @@ REDIS ?= redis://localhost:6379/11
 KAFKA ?= localhost:9092
 
 .PHONY: install lint fmt test smoke eval eval-report run simulate run-all scenarios \
-        migrate index test-integration worker produce-alert docker compose-config k8s clean
+        migrate index test-integration worker produce-alert docker compose-config k8s clean \
+        ui-install ui-dev ui-check ui-docker
 
 install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
@@ -69,6 +70,19 @@ produce-alert:
 docker:
 	docker build -t incident-response-agents:local .
 
+# Incident Command web UI (frontend/, Node 22). ui-dev proxies /api to `make run` on :$(PORT).
+ui-install:
+	cd frontend && npm ci --no-audit --no-fund
+
+ui-dev:
+	cd frontend && API_PROXY_TARGET=http://127.0.0.1:$(PORT) npm run dev
+
+ui-check:
+	cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
+
+ui-docker:
+	docker build -t incident-response-agents-ui:local frontend
+
 compose-config:
 	docker compose config --quiet
 
@@ -77,4 +91,4 @@ k8s:
 		kubectl kustomize k8s/$$o > /dev/null && echo "k8s/$$o renders"; done
 
 clean:
-	rm -rf var .agentops-state.json .pytest_cache .ruff_cache
+	rm -rf var .agentops-state.json .pytest_cache .ruff_cache frontend/dist

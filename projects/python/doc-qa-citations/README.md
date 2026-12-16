@@ -6,6 +6,8 @@ With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record: docum
 
 Ingestion can also run event driven through Kafka. In Kafka mode `POST /documents` stores the file under its SHA-256, publishes a `document.uploaded` event and answers 202; a separate worker process (`python -m docqa worker`, consumer group `docqa-ingest`) parses, chunks, embeds and stores it, commits the offset only after the store write, retries failures with backoff and sends what cannot be ingested to a dead-letter topic with the error in its headers. With Postgres the API and the worker share the database (including the uploaded bytes) instead of a SQLite file and a folder. Every `/ask` publishes a `question.answered` analytics event through a non-blocking producer, and `python -m docqa analytics` aggregates them (and stores them in Postgres). Kafka, Postgres and Redis are all off by default: without their environment variables ingestion is synchronous, the store is a SQLite file and nothing needs a server. A multi-stage Dockerfile, a docker compose file for the whole stack and kustomize manifests for Kubernetes (`k8s/base`, `k8s/overlays/local` for kind) are included.
 
+A React web UI, **Document Q&A** (`frontend/`, a separate image), uploads documents and follows queued uploads in Kafka mode, asks questions and shows the answer with clickable numbered citations (title, page, snippet) or the refusal and its reason, lets you pick the retrieval mode, searches passages with each retriever's scores and lists the stored documents. It talks to the API over HTTP only; see [Web UI](#web-ui-document-qa).
+
 ## Architecture
 
 ![Architecture: ingestion, hybrid retrieval in process or in Postgres, cited answers, Redis cache, Kafka and evaluation](docs/architecture.png)
@@ -59,6 +61,14 @@ flowchart LR
     EVQ["queries.jsonl<br/>labelled pages"] --> EV["eval: recall@k, MRR, nDCG<br/>per mode, citations, refusals"]
     EV -.-> TOP
     EV -.-> ANS
+
+    subgraph WEB["Web UI: frontend/, separate image"]
+        USER["Browser"] --> UI["Document Q&A<br/>React, nginx"]
+    end
+    UI -->|"/api/ proxied: /health, /documents,<br/>/search, /ask"| API["FastAPI<br/>docqa.api"]
+    API --> Q
+    API --> UP
+    API --> UP202
 ```
 
 </details>
@@ -95,6 +105,8 @@ make install          # pip install -r requirements-dev.txt
 make ingest-sample    # parse, chunk, embed and store the sample corpus in var/docqa.db
 make ask              # asks the default question below
 ```
+
+For the web UI, start the API with `make run` and then `make ui-install && make ui` (Node 22), and open http://localhost:5173; details in [Web UI](#web-ui-document-qa).
 
 Output of `make ingest-sample`, local run:
 
@@ -175,7 +187,7 @@ export DOCQA_API_KEY=dev-api-key
 
 curl -s localhost:8000/health
 # {"status":"ok","documents":5,"chunks":38,"store":"sqlite","ask_mode":"hybrid","embedder":"hashing-stand-in-1024",
-#  "generator":"extractive-stand-in","cache":null,"ingest_mode":"sync","events":{"kafka":false,"uploads":null,"analytics":null}}
+#  "generator":"extractive-stand-in","modes":["bm25","vector","hybrid"],"cache":null,"ingest_mode":"sync","events":{"kafka":false,"uploads":null,"analytics":null}}
 
 # uploads need the key
 curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8000/documents \
@@ -471,6 +483,34 @@ python -m docqa analytics-report
 
 The cache hit is in the daily numbers because every answer, cached or not, publishes `question.answered` with `cache_hit` and `mode`.
 
+## Web UI: Document Q&A
+
+`frontend/` is a single page app (Vite, React 19, TypeScript in strict mode, React Router, TanStack Query, Tailwind CSS v4) served in production by unprivileged nginx, which also proxies `/api/` to the FastAPI service, so the browser talks to one origin and the API needs no CORS. It only calls the HTTP API; it has no data of its own and shows an error panel ("The API is offline") when the API cannot be reached.
+
+| Page | What it does |
+|------|--------------|
+| Ask (`/`) | question box, retrieval mode (the modes `/health` reports, so the pg modes appear only with Postgres, plus "Server default", which is `ASK_MODE`) and k; the answer with each `[n]` as a button that highlights its citation, the citation list (title, page, snippet), support score, mode and generator badges, dropped sentences, and the retrieved passages with their scores; a refusal is shown as "Not found in the documents." with the reason; the request id and `X-Cache` value |
+| Documents (`/documents`) | the stored documents (pages, chunks, status, attempts, error); upload of a .pdf, .md or .txt file with the API key; a synchronous upload reports pages and chunks, a duplicate says it is already in the store, a Kafka mode upload shows the event's topic, partition and offset and is polled every 1.5 seconds until it is ingested or failed |
+| Search (`/search`) | passages for a query in any mode, with the fused score and each retriever's rank and raw score |
+| System (`/system`) | `/health`: store, embedder, generator, accepted modes, ingest mode, ingest job counts, cache and event counters |
+
+Offline stand-ins are labelled: when the embedder or generator is a stand-in, every page carries a notice and the System page marks them. The API key for uploads is typed into the Documents page and kept in `sessionStorage` for that tab only ("Forget key" clears it); nothing is hard coded. There is no evaluation page, because the API has no evaluation endpoint (the evaluation is the `eval` command), and the System page says so.
+
+```bash
+make run                       # the API on :8000 (or run-pg, run-kafka)
+make ui-install                # npm ci in frontend/ (Node 22)
+make ui                        # Vite dev server on http://localhost:5173, /api proxied to :8000
+make ui-check                  # lint, format check, type check, unit tests
+make ui-build                  # production build in frontend/dist
+make docker-build-ui           # image doc-qa-citations-ui:local (nginx on 8080, uid 101)
+```
+
+`API_PROXY_TARGET` points the dev server (and `npm run preview`) at another API; in the image, `API_UPSTREAM` (host:port, default `api:8000`) is substituted into `nginx/default.conf.template` at start. nginx serves the build with security headers (CSP, `X-Frame-Options: DENY`, `nosniff`, referrer and permissions policies), gzip, long caching for hashed assets, the SPA fallback to `index.html`, `/healthz` for probes, and allows request bodies up to 21 MB on `/api/` so the API's own 20 MB limit answers with its 413.
+
+Tests: 34 Vitest tests (Testing Library, jsdom, the API mocked with MSW) run with `npm test` in `frontend/`. The mocked responses in `src/test/fixtures.ts` were recorded from the running API, including a Kafka mode upload (queued, then ingested). They cover the API client (error details, offline detection, the 201 and 202 upload shapes), the Ask page (answer, citation highlighting, refusal, mode list from `/health`, offline API), the Documents page (upload with and without a valid key, wrong file type, duplicate, Kafka upload polled from queued to ingested, a failed job), Search and System.
+
+Verified here, local run: the production build (`npm run build`, 153 modules, 378 kB of JavaScript, 117 kB gzipped) was served with `npm run preview` and its `/api` proxy pointed at `make run`-style API on SQLite with the sample corpus. Through the UI's origin: `/` and the deep link `/documents` returned 200; `/api/health` reported 5 documents, 38 chunks and modes `bm25, vector, hybrid`; asking "How many days of annual leave do full-time employees get?" answered "Full-time employees receive 27 days of paid annual leave per calendar year, in addition to public holidays [1]." with support 1.0 in hybrid mode, five sources and citation 1 on Employee Handbook, page 3, plus an `X-Request-ID` header; "What is the capital of Mars?" was refused with "support 0.000 is below MIN_SUPPORT 0.45"; a bm25 search for "warranty claim" with k 3 returned 3 passages led by Product Warranty Guide; an upload without the key got 401, with the key a one page Markdown file was stored (`created` true, 1 page, 1 chunk) and the same file again returned `created` false; a bm25 question about it was answered with a citation to that document, page 1. Not verified here: the UI in a real browser (no browser in this environment, so no screenshots), the nginx image (no Docker daemon) and the UI on Kubernetes.
+
 ## Data stores
 
 ### PostgreSQL (with pgvector): the system of record
@@ -559,21 +599,26 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 
 ## Run on Docker and Kubernetes
 
-None of this was run here: the environment this was built in has no Docker daemon and no Kubernetes cluster, so the image was not built and the manifests were not applied. The YAML files were parsed (every compose and Kubernetes file loads with PyYAML) and the commands below are the intended use.
+None of this was run here: the environment this was built in has no Docker daemon and no Kubernetes cluster, so the images were not built and the manifests were not applied. The YAML files were parsed (every compose and Kubernetes file loads with PyYAML), `docker compose config --quiet` accepts the compose file, `kubectl kustomize` renders `k8s/base` and `k8s/overlays/local`, and the commands below are the intended use.
 
 ### Docker
 
 ```bash
 docker build -t doc-qa-citations:local .
 docker run -p 8000:8000 -e DOCQA_API_KEY=change-me doc-qa-citations:local     # SQLite, sample corpus baked in
+
+docker build -t doc-qa-citations-ui:local frontend                             # the web UI
 ```
+
+The web UI is its own image (`frontend/Dockerfile`): a `node:22-alpine` stage runs `npm ci` and `npm run build`, and the runtime stage is `nginxinc/nginx-unprivileged:1.27-alpine` on port 8080 as uid 101 with a `HEALTHCHECK` on `/healthz`.
 
 The Dockerfile has two stages: the build stage installs `requirements.txt` (no test tools) into a virtual environment and ingests the sample corpus into a SQLite file; the runtime stage (`python:3.13.1-slim-bookworm`) copies only the venv and the application, runs as the non-root user 10001 and has a `HEALTHCHECK` on `/health`. The same image runs the API, the worker, the migrations and the analytics consumer. `.dockerignore` keeps tests, docs, `var/` and local databases out of the build context.
 
 ### docker compose: the whole stack
 
 ```bash
-docker compose up --build                     # postgres, redis, kafka, kafka-init, db-init, api, worker
+docker compose up --build                     # postgres, redis, kafka, kafka-init, db-init, api, ui, worker
+                                              # web UI on http://localhost:8080
 docker compose --profile analytics up --build # also the analytics consumer
 
 export DOCQA_API_KEY=dev-api-key
@@ -588,7 +633,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 docker compose exec postgres psql -U docqa -d docqa -c 'SELECT * FROM question_daily'
 ```
 
-`postgres` is `pgvector/pgvector:pg16` with a named volume, `redis` is `redis:7-alpine` run as a cache (256 MB, `allkeys-lru`, no persistence), `kafka` is `apache/kafka:3.9.0` in KRaft mode. Each has a healthcheck. `kafka-init` creates the four topics (partitions and retention as in the table under [Kafka design](#kafka-design)) because broker side auto-creation is off; `db-init` builds the image, runs `python -m docqa migrate` and ingests the sample corpus into Postgres (a no-op on later starts). The API and the worker wait for both one-shot services to complete (`service_completed_successfully`) and share only Postgres, Redis and Kafka; there is no shared volume. To run the API and worker from a checkout against those containers instead: `docker compose up -d postgres redis kafka kafka-init`, then `make migrate`, `make run-pg` with `INGEST_MODE=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092`, and `make worker` with `DATABASE_URL` and `REDIS_URL` set.
+`postgres` is `pgvector/pgvector:pg16` with a named volume, `redis` is `redis:7-alpine` run as a cache (256 MB, `allkeys-lru`, no persistence), `kafka` is `apache/kafka:3.9.0` in KRaft mode. Each has a healthcheck. `kafka-init` creates the four topics (partitions and retention as in the table under [Kafka design](#kafka-design)) because broker side auto-creation is off; `db-init` builds the image, runs `python -m docqa migrate` and ingests the sample corpus into Postgres (a no-op on later starts). The API and the worker wait for both one-shot services to complete (`service_completed_successfully`) and share only Postgres, Redis and Kafka; there is no shared volume. `ui` builds `frontend/`, waits for the API's healthcheck and proxies `/api/` to `api:8000`. To run the API and worker from a checkout against those containers instead: `docker compose up -d postgres redis kafka kafka-init`, then `make migrate`, `make run-pg` with `INGEST_MODE=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092`, and `make worker` with `DATABASE_URL` and `REDIS_URL` set.
 
 ### Kubernetes (kustomize)
 
@@ -603,8 +648,12 @@ k8s/
     api-pdb.yaml         minAvailable 1
     worker-deployment.yaml  2 replicas (3 partitions; more would idle), migrate init container, heartbeat probes
     worker-pdb.yaml      maxUnavailable 1
+    ui-deployment.yaml   web UI: Deployment (2 replicas, probes on /healthz, uid 101, read-only root with
+                         emptyDirs for the rendered nginx config and /tmp), Service on 80, PDB
+    ingress.yaml         / to docqa-ui (its nginx forwards /api/ to docqa-api); 21m body size
   overlays/local/        for kind
-    kustomization.yaml   namespace docqa, image doc-qa-citations:local, 1 replica each, secretGenerator
+    kustomization.yaml   namespace docqa, images doc-qa-citations:local and doc-qa-citations-ui:local,
+                         1 replica each, secretGenerator, ingressClassName nginx
     pull-policy.yaml     imagePullPolicy IfNotPresent (the image is loaded into kind, never pulled)
     postgres.yaml        StatefulSet pgvector/pgvector:pg16 with a 1 Gi volume claim, headless Service
     redis.yaml           StatefulSet redis:7-alpine as a cache, Service
@@ -616,11 +665,13 @@ k8s/
 ```bash
 docker build -t doc-qa-citations:local .
 kind create cluster --name docqa
-kind load docker-image doc-qa-citations:local --name docqa
+docker build -t doc-qa-citations-ui:local frontend
+kind load docker-image doc-qa-citations:local doc-qa-citations-ui:local --name docqa
 kubectl apply -k k8s/overlays/local
 kubectl -n docqa wait --for=condition=complete job/docqa-seed --timeout=300s
 kubectl -n docqa port-forward svc/docqa-api 8000:8000
 curl -s localhost:8000/health
+kubectl -n docqa port-forward svc/docqa-ui 8080:80     # the web UI, or through ingress-nginx
 ```
 
 Both Deployments read `docqa-config` and the Secret `docqa-secrets` (`DATABASE_URL`, `DOCQA_API_KEY`) through `envFrom`. The base names that Secret but does not contain it; the local overlay generates it with local-only values. Pods run as user 10001 with `runAsNonRoot`, a read-only root filesystem (an `emptyDir` on `/tmp` is the only writable path; with Postgres the app writes no files), all capabilities dropped, `RuntimeDefault` seccomp and no service account token. `enableServiceLinks: false` keeps Kubernetes from injecting `KAFKA_PORT`-style variables, which the Kafka image would read as broker settings. The worker has no HTTP port, so it touches `WORKER_HEARTBEAT_FILE` on every pass of its poll loop (at most every 5 seconds) and its probes check that the file is less than a minute old. The liveness probe of the API is `/livez`, which does not touch Postgres, so a database outage takes pods out of the Service (readiness) without restarting them.
@@ -631,7 +682,7 @@ The local overlay's Postgres, Redis and Kafka are single replica StatefulSets fo
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/health` | none | readiness: status, document and chunk counts (so it needs the store), `store` (sqlite or postgres), `ask_mode`, active embedder and generator, `cache` (Redis reachable, hit, miss and error counters, upload limit) or null, `ingest_mode`, `ingest_jobs` (Kafka mode) and producer counters under `events` |
+| GET | `/health` | none | readiness: status, document and chunk counts (so it needs the store), `store` (sqlite or postgres), `ask_mode`, active embedder and generator, `cache` (Redis reachable, hit, miss and error counters, upload limit) or null, `modes` (what `/search` and `/ask` accept with this store), `ingest_mode`, `ingest_jobs` (Kafka mode) and producer counters under `events` |
 | GET | `/livez` | none | liveness: the process answers; touches no store |
 | POST | `/documents` | `X-API-Key` | multipart `file` (.pdf, .md, .txt); 201 with the document, `created` false for a duplicate, `replaced` set when a same name file was replaced; 401 bad key, 503 uploads disabled, 413 too large, 415 unsupported type, 422 unreadable or no text; with Redis, 429 with `Retry-After` past `UPLOAD_RATE_LIMIT` per window and key, and `X-RateLimit-Limit` and `X-RateLimit-Remaining` on every upload. In Kafka mode: 202 with `status` queued, the event's topic, partition and offset and a `Location` header; 200 with `created` false if the same bytes are already ingested; 503 if Kafka does not acknowledge in time; unreadable files end as `failed` instead of 422. Optional `X-Request-ID` becomes the correlation id |
 | GET | `/documents` | none | stored documents with page and chunk counts and `status` ingested; in Kafka mode also queued and failed uploads with `attempts` and `error` |
@@ -653,7 +704,7 @@ The local overlay's Postgres, Redis and Kafka are single replica StatefulSets fo
 | `python -m docqa analytics [--interval S] [--max-messages N] [--idle-timeout S]` | read `question.answered` and `document.ingested` and print refusal rate, mean support, latency and counts; with `DATABASE_URL` also store each question event in `question_events` |
 | `python -m docqa analytics-report [--days 30]` | daily aggregates from the `question_daily` view |
 
-`--db FILE` before the command overrides `DOCQA_DB` (ignored when `DATABASE_URL` is set). Make targets: `install`, `sample`, `ingest-sample`, `run`, `ask`, `search` (both take `Q="..."`), `eval`, `test`, `clean`; for Kafka: `run-kafka`, `worker`, `analytics` (broker at `KAFKA`, default `localhost:9092`), `kafka-demo` and `test-kafka`; for Postgres and Redis (at `PG` and `REDIS`): `migrate`, `ingest-pg`, `run-pg`, `eval-pg`, `test-pg` and `test-platform`.
+`--db FILE` before the command overrides `DOCQA_DB` (ignored when `DATABASE_URL` is set). Make targets: `install`, `sample`, `ingest-sample`, `run`, `ask`, `search` (both take `Q="..."`), `eval`, `test`, `clean`; for Kafka: `run-kafka`, `worker`, `analytics` (broker at `KAFKA`, default `localhost:9092`), `kafka-demo` and `test-kafka`; for Postgres and Redis (at `PG` and `REDIS`): `migrate`, `ingest-pg`, `run-pg`, `eval-pg`, `test-pg` and `test-platform`; for the web UI: `ui-install`, `ui`, `ui-check`, `ui-build` and `docker-build-ui`.
 
 ## Configuration
 
@@ -727,7 +778,11 @@ Integration tests, run here against the local services (PostgreSQL 16 with pgvec
 | `kafka` | 3 | `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka` (3 passed, 1 skipped, about 35 seconds) |
 | all three | 1 | with all three variables: `python -m pytest -m "postgres and redis and kafka"` (1 passed, about 14 seconds) |
 
-`make test-pg` runs the Postgres and Redis tests (22 passed, 1 skipped) and `make test-platform` runs all 26 (26 passed in about 51 seconds). With all three variables exported, plain `python -m pytest` runs everything: 137 passed. The offline tests unset `DATABASE_URL` and `REDIS_URL` for themselves, so exported variables never point them at a real service.
+`make test-pg` runs the Postgres and Redis tests (22 passed, 1 skipped) and `make test-platform` runs all 26 (26 passed in about 51 seconds). With all three variables exported, plain `python -m pytest` runs everything: 137 passed (rerun after the web UI was added: 111 passed and 26 skipped offline, 137 passed with all three services).
+
+The web UI has its own 34 Vitest tests: `cd frontend && npm test` (34 passed), see [Web UI](#web-ui-document-qa).
+
+The offline tests unset `DATABASE_URL` and `REDIS_URL` for themselves, so exported variables never point them at a real service.
 
 * Postgres: migrations apply once, record checksums and reject an edited file; the HNSW, full-text GIN and terms GIN indexes and the generated `tsvector` exist; the sample corpus stores the same 5 documents and 38 chunks as SQLite, re-ingestion changes nothing and chunk offsets survive the round trip; a changed file with the same name replaces the old one; the three pg modes find the right page and `pg` fuses with RRF; `pg-vector` returns the same chunks and scores as numpy; with sequential scans disabled the plan uses `chunks_embedding_hnsw_idx`; the idf counted in SQL equals the BM25 idf for every question term; `ask` in pg mode cites and refuses; re-embedding with a 256 dimensional embedder changes the column type and a vector of the old size is then refused; two services ingesting the same file at the same moment store it once; upload blobs (duplicate, missing, corrupt) and ingest jobs; question events stored once per event id and the daily view; the API in sync mode on Postgres.
 * Redis: a repeated question is a cache hit with the same body, a different k or mode is a miss, keys carry the TTL; a new document bumps the revision and makes the next answer a miss, a duplicate upload does not; query embeddings are cached; the upload limit returns 429 with `Retry-After` per API key while a second key keeps its own budget, and the raw key never appears in Redis; fixed windows expire; the sample ingest bumps the revision once per new document.
@@ -773,15 +828,17 @@ data/eval/         queries.jsonl
 examples/          a Markdown file to upload and an /ask request body
 tests/             pytest suite; test_platform.py (offline), test_postgres.py, test_redis.py,
                    test_kafka_events.py (fakes), test_kafka_integration.py, test_platform_integration.py
-k8s/base/          API and worker Deployments, Service, HPA, PDBs, ConfigMap
+frontend/          Document Q&A web UI: src/api (typed client), src/pages, src/components,
+                   src/test (MSW handlers, recorded fixtures), nginx/ template, Dockerfile
+k8s/base/          API, worker and UI Deployments, Services, HPA, PDBs, ConfigMap, Ingress
 k8s/overlays/local/  kind: Postgres, Redis and Kafka StatefulSets, topic and seed Jobs, local Secret
 Dockerfile         multi-stage build, non-root runtime, health check
-docker-compose.yml postgres (pgvector), redis, kafka (KRaft), kafka-init, db-init, api, worker, analytics
+docker-compose.yml postgres (pgvector), redis, kafka (KRaft), kafka-init, db-init, api, ui, worker, analytics
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data: the offline tests, the evaluation on SQLite and on PostgreSQL, the walkthroughs, and the Postgres, Redis and Kafka integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 broker. Not run here: Docker image builds, docker compose and Kubernetes (no Docker daemon or cluster in that environment), and any real OpenAI or Anthropic API call.
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data: the offline tests, the evaluation on SQLite and on PostgreSQL, the walkthroughs, and the Postgres, Redis and Kafka integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 broker. The web UI's build, unit tests and its proxy to the running API were run the same way. Not run here: Docker image builds (API and UI), docker compose and Kubernetes (no Docker daemon or cluster in that environment), and any real OpenAI or Anthropic API call.
 
 ## License
 

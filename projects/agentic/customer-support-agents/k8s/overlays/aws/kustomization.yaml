@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# EKS with RDS for PostgreSQL (pgvector, sslmode=require), ElastiCache for Redis (TLS, rediss://)
+# and MSK. Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads
+# (role_arn, secret_name, image) once customer-support-agents is in that stack's projects list.
+namespace: customer-support-agents
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: customer-support-agents
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/customer-support-agents
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: customer-support-agents-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/customer-support-agents-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: support-config
+    behavior: merge
+    literals:
+      # MSK with SASL/SCRAM over TLS (port 9096; kafka_auth_mode = "scram" in infra/terraform/aws).
+      # The secret's KAFKA_* values take precedence over these. Other MSK listeners:
+      #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL and no SASL settings
+      #   IAM, port 9098: needs the MSK IAM OAUTHBEARER signer, which kafkajs does not ship
+      - KAFKA_BOOTSTRAP_SERVERS=b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
+      - KAFKA_REPLICATION_FACTOR=3
+patches:
+  - target:
+      kind: ServiceAccount
+      name: customer-support-agents
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/REPLACE_WITH_WORKLOAD_ROLE_NAME

@@ -26,6 +26,9 @@ images:
   - name: vector-search-engine
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/vector-search-engine
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: vector-search-engine-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/vector-search-engine-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: vse-config
     behavior: merge
@@ -34,6 +37,16 @@ configMapGenerator:
       - KAFKA_CREATE_TOPICS=true          # MSK has auto-creation off; the service creates its topics
       - "REDIS_KEY_PREFIX=vse:"
 patches:
+  # The ALB's health check for the Vector Console: nginx answers /healthz itself (the
+  # Ingress-wide healthcheck-path /readyz belongs to the API).
+  - target:
+      kind: Service
+      name: vse-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /healthz
   - target:
       kind: ServiceAccount
       name: vector-search-engine

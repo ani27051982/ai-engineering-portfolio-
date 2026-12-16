@@ -1,0 +1,249 @@
+<app-page-header
+  heading="Playground"
+  subtitle="Requests go through the full gateway pipeline as the connected tenant: auth, policy, cache, RAG, token budget, routing with fallback and the tool loop."
+>
+  <button mat-stroked-button type="button" (click)="clear()" [disabled]="sending()">
+    Clear conversation
+  </button>
+</app-page-header>
+
+@if (tenantProblem(); as p) {
+  <app-problem
+    [problem]="p"
+    title="Could not load the tenant policy"
+    [retryable]="true"
+    (retry)="tenant.reload()"
+  />
+}
+
+<div class="layout">
+  <section class="panel compose" aria-labelledby="compose-heading">
+    <h2 id="compose-heading">Request</h2>
+    <div class="options">
+      <mat-form-field appearance="outline">
+        <mat-label>Logical model</mat-label>
+        <mat-select [value]="model()" (valueChange)="model.set($event)" data-testid="model-select">
+          @for (m of tenant.value()?.allowedModels ?? []; track m) {
+            <mat-option [value]="m">{{ m }}</mat-option>
+          }
+        </mat-select>
+      </mat-form-field>
+      <mat-slide-toggle [checked]="useRag()" (change)="useRag.set($event.checked)">
+        Ground in my documents (RAG)
+      </mat-slide-toggle>
+      <div class="tools" role="group" aria-label="Tools offered to the model">
+        <span class="muted">Tools:</span>
+        @for (tool of tenant.value()?.allowedTools ?? []; track tool) {
+          <mat-checkbox
+            [checked]="tools().includes(tool)"
+            (change)="toggleTool(tool, $event.checked)"
+          >
+            {{ tool }}
+          </mat-checkbox>
+        } @empty {
+          <span class="muted">none allowed for this tenant</span>
+        }
+      </div>
+    </div>
+
+    <mat-form-field appearance="outline" class="full-width">
+      <mat-label>System prompt (optional)</mat-label>
+      <textarea
+        matInput
+        rows="2"
+        [ngModel]="systemPrompt()"
+        (ngModelChange)="systemPrompt.set($event)"
+      ></textarea>
+    </mat-form-field>
+
+    <div class="conversation" aria-live="polite">
+      @for (m of history(); track $index) {
+        <div class="message" [class.assistant]="m.role === 'assistant'">
+          <span class="role">{{ m.role }}</span>
+          <div class="text">{{ m.content }}</div>
+        </div>
+      } @empty {
+        <p class="muted hint">
+          Without provider keys the gateway answers with its offline <strong>echo</strong> stand-in,
+          which repeats the prompt. Start a message with
+          <code>/tool calculator (19.99*3)-5</code> and tick the calculator to see a tool call, or
+          pick <code>resilient</code> to see a fallback.
+        </p>
+      }
+    </div>
+
+    <mat-form-field appearance="outline" class="full-width">
+      <mat-label>Message</mat-label>
+      <textarea
+        matInput
+        rows="3"
+        [ngModel]="draft()"
+        (ngModelChange)="draft.set($event)"
+        (keydown)="onKeydown($event)"
+        data-testid="message-input"
+      ></textarea>
+      <mat-hint>Ctrl+Enter to send</mat-hint>
+    </mat-form-field>
+    <div class="send-row">
+      <button
+        mat-flat-button
+        type="button"
+        (click)="send()"
+        [disabled]="!canSend()"
+        data-testid="send"
+      >
+        <app-icon name="send" [size]="18" /> Send
+      </button>
+    </div>
+    @if (sending()) {
+      <mat-progress-bar mode="indeterminate" aria-label="Waiting for the gateway" />
+    }
+    @if (problem(); as p) {
+      <app-problem [problem]="p" title="The gateway rejected the request" />
+    }
+  </section>
+
+  <section class="panel result" aria-labelledby="result-heading">
+    <h2 id="result-heading">How it was served</h2>
+    @if (response(); as r) {
+      <div class="badges" data-testid="result-badges">
+        <span class="pill">{{ r.provider }} / {{ r.providerModel }}</span>
+        @if (fmt.isStandIn(r.provider)) {
+          <span class="pill neutral" title="Deterministic offline provider, not a real model"
+            >offline stand-in</span
+          >
+        }
+        @if (r.cached) {
+          <span class="pill ok">cached</span>
+        } @else {
+          <span class="pill neutral">not cached</span>
+        }
+        @if (fallback()) {
+          <span class="pill warn">fallback used</span>
+        }
+      </div>
+
+      <dl class="facts">
+        <dt>Request id</dt>
+        <dd>
+          <code>{{ r.id }}</code>
+        </dd>
+        <dt>Tokens</dt>
+        <dd>
+          {{ fmt.formatInt(r.usage.promptTokens) }} prompt +
+          {{ fmt.formatInt(r.usage.completionTokens) }} completion =
+          {{ fmt.formatInt(r.usage.totalTokens) }}
+        </dd>
+        <dt>Cost</dt>
+        <dd data-testid="cost">
+          @switch (cost().state) {
+            @case ('found') {
+              {{ fmt.formatUsd(costUsd()) }}
+            }
+            @case ('looking') {
+              <span class="muted">looking up the usage ledger…</span>
+            }
+            @case ('pending') {
+              <span class="muted">not in the ledger yet (written asynchronously)</span>
+            }
+            @default {
+              <span class="muted">unavailable</span>
+            }
+          }
+        </dd>
+      </dl>
+
+      @if (r.attempts?.length) {
+        <h3>Routing attempts</h3>
+        <table class="data">
+          <thead>
+            <tr>
+              <th scope="col">#</th>
+              <th scope="col">Provider</th>
+              <th scope="col">Outcome</th>
+              <th scope="col" class="num">Latency</th>
+              <th scope="col">Error</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (a of r.attempts; track $index) {
+              <tr>
+                <td>{{ $index + 1 }}</td>
+                <td>{{ a.provider }}</td>
+                <td>
+                  <span
+                    class="pill"
+                    [class.ok]="a.outcome === 'OK'"
+                    [class.bad]="a.outcome === 'FAILED' || a.outcome === 'TIMEOUT'"
+                    [class.neutral]="a.outcome === 'SKIPPED'"
+                    >{{ a.outcome }}</span
+                  >
+                </td>
+                <td class="num">{{ a.latencyMs }} ms</td>
+                <td class="muted">{{ a.error ?? '' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      } @else if (r.cached) {
+        <p class="muted">
+          Served from the response cache: no provider was called and no tokens were spent.
+        </p>
+      }
+
+      @if (r.ragSources?.length) {
+        <h3>Retrieved sources</h3>
+        <table class="data">
+          <thead>
+            <tr>
+              <th scope="col">Document</th>
+              <th scope="col" class="num">Chunk</th>
+              <th scope="col" class="num">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (s of r.ragSources; track s.documentId + s.chunkIndex) {
+              <tr>
+                <td>
+                  <code>{{ s.documentId }}</code>
+                </td>
+                <td class="num">{{ s.chunkIndex }}</td>
+                <td class="num">{{ s.score.toFixed(3) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+
+      @if (r.toolCalls?.length) {
+        <h3>Tool calls</h3>
+        <table class="data">
+          <thead>
+            <tr>
+              <th scope="col">Tool</th>
+              <th scope="col">Arguments</th>
+              <th scope="col">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (c of r.toolCalls; track $index) {
+              <tr>
+                <td>{{ c.name }}</td>
+                <td>
+                  <code>{{ c.arguments }}</code>
+                </td>
+                <td>
+                  <code>{{ c.result }}</code>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    } @else {
+      <div class="empty">
+        Send a request to see the provider, fallback attempts, cache, tokens and cost.
+      </div>
+    }
+  </section>
+</div>

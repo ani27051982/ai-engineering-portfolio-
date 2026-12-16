@@ -121,12 +121,39 @@ jobs:
           python -m incident_agents simulate s05
           python -m incident_agents verify-audit
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/agentic/incident-response-agents/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: projects/agentic/incident-response-agents/frontend/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Lint (ESLint, typescript-eslint strict type-checked, react-hooks)
+        run: npm run lint
+      - name: Format check (Prettier)
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
+        run: npm test
+      - name: Production build
+        run: npm run build
+
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the container image
         run: docker build -t incident-response-agents:ci .
+      - name: Build the web UI image
+        run: docker build -t incident-response-agents-ui:ci frontend
       - name: Run the image's smoke scenario
         run: docker run --rm incident-response-agents:ci python -m incident_agents run-all --only s01,s28
       - name: Check the compose file

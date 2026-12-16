@@ -1,0 +1,40 @@
+# Streams the synthetic Fieldnote change events (seed 7, 400 tickets) into
+# emb.cdc.events at 20 events per second, so the dashboard shows live throughput
+# and lag right after `kubectl apply -k`. Re-running it produces the same events
+# again; the pipeline drops them as duplicates or stale versions.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: emb-generator
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: generator
+          image: realtime-embedding-pipeline
+          imagePullPolicy: IfNotPresent
+          args: ["generate", "--kafka", "--seed", "7", "--tickets", "400", "--rate", "20"]
+          envFrom:
+            - configMapRef:
+                name: emb-config
+            - secretRef:
+                name: emb-secrets
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

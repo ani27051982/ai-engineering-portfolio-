@@ -52,12 +52,12 @@ run "dev_defaults" {
   command = plan
 
   assert {
-    condition     = length(aws_ecr_repository.project) == 11
-    error_message = "Expected one ECR repository per default project."
+    condition     = length(aws_ecr_repository.project) == 30
+    error_message = "Expected an API and a UI ECR repository per default project."
   }
 
   assert {
-    condition     = length(aws_iam_role.workload) == 12
+    condition     = length(aws_iam_role.workload) == 16
     error_message = "Expected an IRSA role per project plus the bootstrap Job."
   }
 
@@ -72,7 +72,7 @@ run "dev_defaults" {
   }
 
   assert {
-    condition     = length(aws_msk_single_scram_secret_association.project) == 11
+    condition     = length(aws_msk_single_scram_secret_association.project) == 15
     error_message = "SCRAM mode associates one secret per project."
   }
 

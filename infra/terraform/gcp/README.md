@@ -66,7 +66,7 @@ terraform init -backend=false && terraform validate && terraform test
 |---|---|---|
 | `project_id` | required | target project |
 | `region` | `us-central1` | region |
-| `projects` | all eleven slugs | what to provision; list position is the Redis index |
+| `projects` | all fifteen slugs | what to provision; list position is the Redis index |
 | `high_availability` | `false` | regional Cloud SQL with PITR, Memorystore Standard HA |
 | `deletion_protection` | `true` | GKE, Cloud SQL, Memorystore and secrets refuse deletion |
 | `master_authorized_cidrs`, `private_endpoint` | `[]`, `false` | control plane access |

@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+var
+frontend
+k8s
+docs
+examples
+tests
+*.log
+.env
+.env.*

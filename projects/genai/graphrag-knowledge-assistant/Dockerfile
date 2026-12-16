@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Build stage: runtime dependencies in a virtual environment, plus a pre-built index of
-# the synthetic corpus for the offline default (in-memory store with a JSON snapshot).
+# the synthetic corpus for the offline default (in-memory store with a JSON snapshot) and
+# the evaluation report of that index, which GET /evaluation serves to the web UI.
 FROM python:3.12.8-slim-bookworm AS build
 
 ENV PIP_NO_CACHE_DIR=1 \
@@ -19,7 +20,10 @@ COPY prompts ./prompts
 COPY schemas ./schemas
 COPY data ./data
 RUN python -m compileall -q graphrag_kb \
- && python -m graphrag_kb --snapshot var/graph.json index --corpus data/corpus > /dev/null
+ && python -m graphrag_kb --snapshot var/graph.json index --corpus data/corpus > /dev/null \
+ && python -m graphrag_kb --snapshot /tmp/eval-graph.json eval --index-corpus data/corpus \
+      --out var/eval_report.json > /dev/null \
+ && rm /tmp/eval-graph.json
 
 # Runtime stage: the venv and the application, no build caches.
 FROM python:3.12.8-slim-bookworm AS runtime
@@ -27,7 +31,8 @@ FROM python:3.12.8-slim-bookworm AS runtime
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    KG_SNAPSHOT=/app/var/graph.json
+    KG_SNAPSHOT=/app/var/graph.json \
+    KG_EVAL_REPORT=/app/var/eval_report.json
 
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home app
 

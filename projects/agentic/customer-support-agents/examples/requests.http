@@ -1,0 +1,80 @@
+# Requests against the API (VS Code REST Client or JetBrains HTTP client format).
+# Start the API with: CONSOLE_API_KEYS=local-console-key npm run dev
+# All customers, orders and addresses are synthetic.
+
+@base = http://localhost:3000
+@consoleKey = local-console-key
+
+### Running configuration: model (with its stand-in label), store, ingest mode, refund caps
+GET {{base}}/meta
+
+### Start a conversation (copy the returned id into @conv)
+POST {{base}}/conversations
+Content-Type: application/json
+
+{}
+
+###
+@conv = conv_REPLACE_WITH_ID
+
+### A refund for a received return: resolved within the cap (JSON reply)
+POST {{base}}/conversations/{{conv}}/messages
+Content-Type: application/json
+Idempotency-Key: m-001
+
+{"text": "I am ethan.davis@example.com, postcode 33101. I sent back the speaker from order KE-1014 and you received it. Where is my refund?"}
+
+### The same message streamed as server-sent events (agent, route, tool.call, tool.result, policy, token, reply, done)
+POST {{base}}/conversations/{{conv}}/messages
+Content-Type: application/json
+Accept: text/event-stream
+
+{"text": "Where is my order KE-1002? I am maya.chen@example.com, postcode 94107.", "client_message_id": "m-002"}
+
+### Live events for a conversation (for example the outcome of an approval)
+GET {{base}}/conversations/{{conv}}/events
+Accept: text/event-stream
+
+### A 1299.00 USD refund, above the vip cap of 500.00 USD: waits for approval (start a new conversation first)
+POST {{base}}/conversations/{{conv}}/messages
+Content-Type: application/json
+
+{"text": "I am sofia.rossi@example.org, postcode 10003. My TV return for order KE-1005 arrived at your warehouse last week. Please refund me."}
+
+### Console: the approval queue
+GET {{base}}/approvals?status=pending
+X-Console-Key: {{consoleKey}}
+
+### Console: approve one (copy the approval id)
+POST {{base}}/approvals/apr_REPLACE_WITH_ID
+Content-Type: application/json
+X-Console-Key: {{consoleKey}}
+
+{"decision": "approve", "reviewer": "console-reviewer", "note": "Checked the payment record."}
+
+### Console: a conversation with its transcript, trace, actions, approvals and checkpoints
+GET {{base}}/conversations/{{conv}}
+X-Console-Key: {{consoleKey}}
+
+### Console: conversations handed off to a human
+GET {{base}}/conversations?status=handed_off
+X-Console-Key: {{consoleKey}}
+
+### Console: verify the audit log's hash chain
+GET {{base}}/audit/verify
+X-Console-Key: {{consoleKey}}
+
+### Console: counts
+GET {{base}}/stats
+X-Console-Key: {{consoleKey}}
+
+### Console: run the evaluation in process, then read it
+POST {{base}}/eval/runs
+Content-Type: application/json
+X-Console-Key: {{consoleKey}}
+
+{}
+
+###
+GET {{base}}/eval/runs/latest
+X-Console-Key: {{consoleKey}}

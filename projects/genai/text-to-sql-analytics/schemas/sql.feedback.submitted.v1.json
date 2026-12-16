@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sql.feedback.submitted.v1",
+  "title": "A user rated an answer, optionally with a corrected query",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "event_type", "occurred_at", "query_id", "user_id", "rating", "question"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 8, "maxLength": 64},
+    "event_type": {"const": "sql.feedback.submitted"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "query_id": {"type": "string", "minLength": 8, "maxLength": 64},
+    "user_id": {"type": "string", "minLength": 1, "maxLength": 200},
+    "tenant": {"type": ["string", "null"], "maxLength": 50},
+    "rating": {"enum": ["up", "down"]},
+    "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "sql": {"type": ["string", "null"], "maxLength": 20000},
+    "corrected_sql": {"type": ["string", "null"], "maxLength": 20000},
+    "comment": {"type": ["string", "null"], "maxLength": 2000}
+  }
+}

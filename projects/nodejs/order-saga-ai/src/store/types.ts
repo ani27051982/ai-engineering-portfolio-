@@ -28,6 +28,17 @@ export interface OrderRecord {
   updatedAt: number;
 }
 
+/** One row of the operations list: no payment token or address. */
+export interface OrderSummaryRecord {
+  id: string;
+  customerId: string;
+  status: string;
+  sagaState: string | null;
+  totalCents: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface IdempotencyRecord {
   key: string;
   requestHash: string;
@@ -42,6 +53,8 @@ export interface OrdersRepository {
   replaceLines(orderId: string, lines: Line[]): Promise<void>;
   updateStatus(orderId: string, status: string, totalCents: number, now: number): Promise<void>;
   count(): Promise<number>;
+  /** Newest first, optionally one status only (read-only listing for operators). */
+  list(options: { status?: string; limit: number }): Promise<OrderSummaryRecord[]>;
   findIdempotencyKey(key: string): Promise<IdempotencyRecord | null>;
   /** False when the key already exists; the caller then reads the existing record. */
   insertIdempotencyKey(record: IdempotencyRecord, now: number): Promise<boolean>;
@@ -126,6 +139,8 @@ export interface AgentRepository {
   decision<T>(issueId: string): Promise<T | null>;
   insertDecision(issueId: string, orderId: string, decision: unknown, now: number): Promise<void>;
   countDecisions(): Promise<number>;
+  /** Newest first, optionally one outcome only (accepted or escalated). */
+  decisions<T>(options: { outcome?: string; limit: number }): Promise<{ issueId: string; orderId: string; decision: T; createdAt: number }[]>;
   call(issueId: string): Promise<ModelCallRecord | null>;
   insertCall(issueId: string, provider: string, call: ModelCallRecord, latencyMs: number, now: number): Promise<void>;
   insertReview(review: Omit<ReviewRecord, "status" | "resolutionAction" | "reviewer" | "note" | "resolvedAt">): Promise<void>;

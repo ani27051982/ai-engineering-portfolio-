@@ -5,9 +5,11 @@ kind: Kustomization
 # bundled corpus into the collection "larkspur" (SEED_COLLECTION).
 #
 #   docker build -t vector-search-engine:local .
-#   kind load docker-image vector-search-engine:local
+#   docker build -t vector-search-engine-ui:local frontend
+#   kind load docker-image vector-search-engine:local vector-search-engine-ui:local
 #   kubectl apply -k k8s/overlays/local
 #   kubectl -n vector-search-engine port-forward svc/vse-api 8080:80
+#   kubectl -n vector-search-engine port-forward svc/vse-ui 3000:80   # Vector Console
 namespace: vector-search-engine
 resources:
   - namespace.yaml
@@ -19,6 +21,9 @@ resources:
 images:
   - name: vector-search-engine
     newName: vector-search-engine
+    newTag: local
+  - name: vector-search-engine-ui
+    newName: vector-search-engine-ui
     newTag: local
 configMapGenerator:
   - name: vse-config
@@ -52,6 +57,16 @@ patches:
       - op: replace
         path: /spec/replicas
         value: 1
+  - target:
+      kind: Deployment
+      name: vse-ui
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
   - target:
       kind: HorizontalPodAutoscaler
       name: vse-api

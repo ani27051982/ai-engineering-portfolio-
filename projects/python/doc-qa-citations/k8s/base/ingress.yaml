@@ -1,0 +1,20 @@
+# One entry point: / goes to the web UI, whose nginx forwards /api/ to docqa-api. The
+# ingress class (and TLS) is set per environment; overlays/local uses ingress-nginx.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: docqa
+  annotations:
+    # uploads up to the API's 20 MB limit pass through the ingress as well
+    nginx.ingress.kubernetes.io/proxy-body-size: 21m
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: docqa-ui
+                port:
+                  name: http

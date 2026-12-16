@@ -22,6 +22,9 @@ images:
   - name: vector-search-engine
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/vector-search-engine
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: vector-search-engine-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/vector-search-engine-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: vse-config
     behavior: merge

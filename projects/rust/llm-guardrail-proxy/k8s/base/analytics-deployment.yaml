@@ -1,0 +1,74 @@
+# The analytics consumer: reads guard.decisions, writes decisions and daily aggregates to
+# Postgres, sends records it cannot store to guard.decisions.dlt (with error headers) and
+# commits offsets only after the write. Scale up to the topic's partition count.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guard-analytics
+  labels:
+    app.kubernetes.io/name: guard-analytics
+    app.kubernetes.io/component: analytics
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: guard-analytics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: guard-analytics
+        app.kubernetes.io/component: analytics
+    spec:
+      serviceAccountName: llm-guardrail-proxy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: analytics
+          image: llm-guardrail-proxy
+          args: ["consume"]
+          ports:
+            - name: http          # /healthz, /readyz and /metrics only
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: guard-config
+            - secretRef:
+                name: guard-secrets
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: MIGRATE_ON_START
+              value: "true"
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 4
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

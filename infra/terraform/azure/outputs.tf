@@ -58,6 +58,7 @@ output "workloads" {
       secret_name     = azurerm_key_vault_secret.runtime[slug].name
       kafka_bootstrap = "${azurerm_eventhub_namespace.project[slug].name}.servicebus.windows.net:9093"
       image           = "${azurerm_container_registry.main.login_server}/${slug}"
+      ui_image        = "${azurerm_container_registry.main.login_server}/${slug}-ui"
       redis_db        = p.redis_db
     }
   }

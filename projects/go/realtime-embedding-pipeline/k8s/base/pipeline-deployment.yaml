@@ -1,0 +1,97 @@
+# Streaming pipeline: consumer group emb-indexer on emb.cdc.events. Decode and
+# validate, dedup, LLM enrichment, chunking, batched embeddings, pgvector upsert,
+# then emb.index.updated; failures go to emb.cdc.events.dlt with error headers.
+# An offset is committed only after every earlier record of its partition is done.
+# Replicas beyond the partition count (6) would sit idle; it scales by adding
+# partitions, so there is no HPA.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: emb-pipeline
+  labels:
+    app.kubernetes.io/name: emb-pipeline
+    app.kubernetes.io/component: pipeline
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: emb-pipeline
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: emb-pipeline
+        app.kubernetes.io/component: pipeline
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: realtime-embedding-pipeline
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # SIGTERM stops fetching, drains in-flight records for up to DRAIN_TIMEOUT (30s)
+      # and commits what finished; anything left is redelivered to the next member.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: realtime-embedding-pipeline
+          args: ["migrate"]
+          envFrom:
+            - configMapRef:
+                name: emb-config
+            - secretRef:
+                name: emb-secrets
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: pipeline
+          image: realtime-embedding-pipeline
+          args: ["pipeline"]
+          ports:
+            - name: metrics
+              containerPort: 9090
+          envFrom:
+            - configMapRef:
+                name: emb-config
+            - secretRef:
+                name: emb-secrets
+          startupProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 250m, memory: 192Mi}
+            limits: {cpu: "2", memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

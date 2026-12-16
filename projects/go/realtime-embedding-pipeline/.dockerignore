@@ -1,0 +1,16 @@
+.git
+bin/
+dist/
+reports/
+*.snapshot.json
+*.test
+*.out
+coverage.*
+k8s/
+docs/
+examples/
+frontend/
+Dockerfile
+docker-compose.yml
+Makefile
+README.md

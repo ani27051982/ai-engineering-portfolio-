@@ -1,0 +1,2746 @@
+{
+ "readyz": {
+  "ready": true,
+  "checks": {
+   "store": true,
+   "cache": true
+  },
+  "store": "memory",
+  "cache": "memory",
+  "embedder": "hashing-stand-in-384",
+  "extractor": "pattern-stand-in",
+  "prompt_version": "pattern-stand-in.v1",
+  "reporter": "extractive-stand-in",
+  "generator": "extractive-stand-in",
+  "graph_revision": 1
+ },
+ "documents": [
+  {
+   "doc_id": "adr-007",
+   "title": "ADR-007: Use PostgreSQL as the default datastore",
+   "type": "decision",
+   "content_hash": "0d39a49e0d25c849fe363b5b9c7f25566c844ad173c0c2d35968491a82958f11",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-009",
+   "title": "ADR-009: Send notifications through a single SMS vendor",
+   "type": "decision",
+   "content_hash": "18991b02fdde454c70fe9c6217d1792c43f9899b95106fe3b2b659dba80c647d",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-011",
+   "title": "ADR-011: Run batch jobs on Kubernetes",
+   "type": "decision",
+   "content_hash": "2aa74b9e8766d471479a0f79f7999975b8e07f451832abc3f5eccb9f9b60d034",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-012",
+   "title": "ADR-012: Adopt OpenSearch for Atlas Search",
+   "type": "decision",
+   "content_hash": "d07daf6691c48bbbaefd00cdf0dfedc6a524d6ea9b34868af913e607d36c60e7",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-014",
+   "title": "ADR-014: Store curated data as Iceberg tables",
+   "type": "decision",
+   "content_hash": "038c2d03e8d55ba962f1e2a9851c1dffbd63f6e127357d41f9f6427a5b4fe938",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-016",
+   "title": "ADR-016: Add a second SMS provider",
+   "type": "decision",
+   "content_hash": "d6c7fdc3a5ac4082fd2cb9f9651475c3bb0f490b7dfc335f3d72229a1186e0b3",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-019",
+   "title": "ADR-019: Require automated certificate renewal",
+   "type": "decision",
+   "content_hash": "bb32c7babc9214db44ce200c3757a4f9be68477880aa2888d3a63b1dc808acf0",
+   "indexed": true
+  },
+  {
+   "doc_id": "adr-021",
+   "title": "ADR-021: Cap database connection pools per pod",
+   "type": "decision",
+   "content_hash": "83829eaf0c7b43fd324d6db7c28c5d530fbea381570b1ca33e1ee7150f9421d9",
+   "indexed": true
+  }
+ ],
+ "entities": [
+  {
+   "id": "e_b7df76e745bf",
+   "name": "Ledger API",
+   "type": "SERVICE",
+   "aliases": [
+    "Ledger"
+   ],
+   "degree": 9,
+   "description": "The Ledger API (also called Ledger) records every money movement as double-entry postings."
+  },
+  {
+   "id": "e_2a226c1f6f0e",
+   "name": "Beacon Notifications",
+   "type": "SERVICE",
+   "aliases": [
+    "Beacon"
+   ],
+   "degree": 8,
+   "description": "The Beacon Notifications (also called Beacon) sends email, push and SMS notifications to customers."
+  },
+  {
+   "id": "e_1355201e0cd3",
+   "name": "Quarry Data Lake",
+   "type": "SERVICE",
+   "aliases": [
+    "Quarry"
+   ],
+   "degree": 8,
+   "description": "The Quarry Data Lake (also called Quarry) stores raw and curated datasets for analytics."
+  },
+  {
+   "id": "e_e87a5e3c7bc1",
+   "name": "Orbit Scheduler",
+   "type": "SERVICE",
+   "aliases": [
+    "Orbit"
+   ],
+   "degree": 7,
+   "description": "The Orbit Scheduler (also called Orbit) runs scheduled and batch jobs for every team."
+  },
+  {
+   "id": "e_3543bc3cb929",
+   "name": "Sentinel Auth",
+   "type": "SERVICE",
+   "aliases": [
+    "Sentinel"
+   ],
+   "degree": 7,
+   "description": "The Sentinel Auth (also called Sentinel) issues and validates access tokens for staff and customers."
+  },
+  {
+   "id": "e_fbdcd5ca8813",
+   "name": "Atlas Search",
+   "type": "SERVICE",
+   "aliases": [
+    "Atlas"
+   ],
+   "degree": 6,
+   "description": "The Atlas Search (also called Atlas) indexes shipments and customer records for full-text search."
+  },
+  {
+   "id": "e_f6ca0670faf7",
+   "name": "Data Platform",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 6,
+   "description": "The Data Platform team collects, curates and serves the data behind reporting and forecasting."
+  },
+  {
+   "id": "e_ac95a3d2713b",
+   "name": "Harbor Gateway",
+   "type": "SERVICE",
+   "aliases": [
+    "Harbor"
+   ],
+   "degree": 6,
+   "description": "The Harbor Gateway (also called Harbor) terminates TLS and routes all public API traffic."
+  },
+  {
+   "id": "e_f552a5953027",
+   "name": "Payments",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 6,
+   "description": "The Payments team builds and runs the systems that move money for Corvane customers."
+  },
+  {
+   "id": "e_df37f39da23f",
+   "name": "Platform Infrastructure",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 6,
+   "description": "The Platform Infrastructure team provides the compute, networking and deployment tooling that every other team builds on."
+  },
+  {
+   "id": "e_73463420c23d",
+   "name": "ADR-016",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 5,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_880b58bf4fca",
+   "name": "Messaging",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 5,
+   "description": "The Messaging team delivers every email, push and text message that Corvane sends."
+  },
+  {
+   "id": "e_7c4f555b18a1",
+   "name": "Project Foundry",
+   "type": "PROJECT",
+   "aliases": [],
+   "degree": 5,
+   "description": "Marcus Feld sponsors Project Foundry."
+  },
+  {
+   "id": "e_057c25caae2f",
+   "name": "Project Lantern",
+   "type": "PROJECT",
+   "aliases": [],
+   "degree": 5,
+   "description": "Aiko Brandt sponsors Project Lantern."
+  },
+  {
+   "id": "e_4833961fab81",
+   "name": "Project Tidepool",
+   "type": "PROJECT",
+   "aliases": [],
+   "degree": 5,
+   "description": "Jonah Pike sponsors Project Tidepool."
+  },
+  {
+   "id": "e_b7ad13071d01",
+   "name": "Dana Whitlock",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 4,
+   "description": "Dana Whitlock leads the Payments team."
+  },
+  {
+   "id": "e_7064ac71333c",
+   "name": "Hugo Tran",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 4,
+   "description": "Hugo Tran was the incident commander for INC-2063."
+  },
+  {
+   "id": "e_b45814416130",
+   "name": "INC-2063",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 4,
+   "description": "Hugo Tran was the incident commander for INC-2063."
+  },
+  {
+   "id": "e_3a0728f8ac4c",
+   "name": "Mira Castell",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 4,
+   "description": "Mira Castell was the incident commander for INC-2085."
+  },
+  {
+   "id": "e_c0196c8f0b4d",
+   "name": "PostgreSQL",
+   "type": "TECHNOLOGY",
+   "aliases": [],
+   "degree": 4,
+   "description": "The Ledger API runs on PostgreSQL."
+  },
+  {
+   "id": "e_d41e2e52558d",
+   "name": "Project Keel",
+   "type": "PROJECT",
+   "aliases": [],
+   "degree": 4,
+   "description": "Dana Whitlock sponsors Project Keel."
+  },
+  {
+   "id": "e_17450398fb33",
+   "name": "Project Meridian",
+   "type": "PROJECT",
+   "aliases": [],
+   "degree": 4,
+   "description": "Hugo Tran sponsors Project Meridian."
+  },
+  {
+   "id": "e_43362c7a203c",
+   "name": "Relay Queue",
+   "type": "SERVICE",
+   "aliases": [
+    "Relay"
+   ],
+   "degree": 4,
+   "description": "The Relay Queue (also called Relay) carries internal events between services."
+  },
+  {
+   "id": "e_7b18f5268905",
+   "name": "Search and Discovery",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 4,
+   "description": "The Search and Discovery team makes shipments, customers and documents findable in under a second."
+  },
+  {
+   "id": "e_44e5b0c627d5",
+   "name": "Security Engineering",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 4,
+   "description": "The Security Engineering team protects staff and customer accounts and runs the vulnerability programme."
+  },
+  {
+   "id": "e_f829e5681bd1",
+   "name": "Tally Billing",
+   "type": "SERVICE",
+   "aliases": [
+    "Tally"
+   ],
+   "degree": 4,
+   "description": "The Tally Billing (also called Tally) generates customer invoices and applies usage-based pricing."
+  },
+  {
+   "id": "e_744e9e1e493f",
+   "name": "ADR-007",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_1b3b49ac4a6b",
+   "name": "ADR-009",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: superseded."
+  },
+  {
+   "id": "e_b183b5140f4c",
+   "name": "ADR-011",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_8924b7df88e4",
+   "name": "ADR-012",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_20cb62bb23a3",
+   "name": "ADR-014",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_5cf76fadd69c",
+   "name": "ADR-019",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_f0422947e617",
+   "name": "ADR-021",
+   "type": "DECISION",
+   "aliases": [],
+   "degree": 3,
+   "description": "Status: accepted."
+  },
+  {
+   "id": "e_bc591dbcdd6a",
+   "name": "Aiko Brandt",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Aiko Brandt sponsors Project Lantern."
+  },
+  {
+   "id": "e_bdff1f7b5ed2",
+   "name": "Fernhill Storage",
+   "type": "VENDOR",
+   "aliases": [
+    "Fernhill"
+   ],
+   "degree": 3,
+   "description": "Fernhill Storage (also called Fernhill) provides object storage for the data lake."
+  },
+  {
+   "id": "e_5c391ae08508",
+   "name": "Granite Identity",
+   "type": "VENDOR",
+   "aliases": [
+    "Granite"
+   ],
+   "degree": 3,
+   "description": "Granite Identity (also called Granite) provides staff single sign-on and multi-factor authentication."
+  },
+  {
+   "id": "e_5325db1a8a67",
+   "name": "INC-2041",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 3,
+   "description": "ADR-021 was prompted by INC-2041."
+  },
+  {
+   "id": "e_89d6cb70deb2",
+   "name": "INC-2058",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 3,
+   "description": "ADR-019 was prompted by INC-2058."
+  },
+  {
+   "id": "e_a0aa9e5b3af1",
+   "name": "INC-2085",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 3,
+   "description": "Mira Castell was the incident commander for INC-2085."
+  },
+  {
+   "id": "e_4a7d5e0171b5",
+   "name": "INC-2102",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 3,
+   "description": "INC-2102 affected Quarry Data Lake for 180 minutes on 2026-09-03."
+  },
+  {
+   "id": "e_4a967ad9723d",
+   "name": "Kestrel SMS",
+   "type": "VENDOR",
+   "aliases": [
+    "Kestrel"
+   ],
+   "degree": 3,
+   "description": "Kestrel SMS (also called Kestrel) provides SMS delivery in 40 countries."
+  },
+  {
+   "id": "e_48de1fcbc18e",
+   "name": "Kubernetes",
+   "type": "TECHNOLOGY",
+   "aliases": [],
+   "degree": 3,
+   "description": "The Orbit Scheduler runs on Kubernetes."
+  },
+  {
+   "id": "e_588fa487ddff",
+   "name": "Lena Kovac",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Lena Kovac is a member of the Platform Infrastructure team."
+  },
+  {
+   "id": "e_07df4ab61886",
+   "name": "Marcus Feld",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Marcus Feld approved ADR-011."
+  },
+  {
+   "id": "e_3dc207218f78",
+   "name": "Prism Analytics",
+   "type": "SERVICE",
+   "aliases": [
+    "Prism"
+   ],
+   "degree": 3,
+   "description": "The Prism Analytics (also called Prism) serves dashboards and scheduled reports."
+  },
+  {
+   "id": "e_c5346b3beb37",
+   "name": "Priya Natarajan",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Priya Natarajan is a member of the Payments team."
+  },
+  {
+   "id": "e_dcbba3757629",
+   "name": "Project Bastion",
+   "type": "PROJECT",
+   "aliases": [],
+   "degree": 3,
+   "description": "Mira Castell sponsors Project Bastion."
+  },
+  {
+   "id": "e_f45bab444028",
+   "name": "Rosa Lindqvist",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Rosa Lindqvist approved ADR-009."
+  },
+  {
+   "id": "e_52358fbbdb37",
+   "name": "Sam Okafor",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Sam Okafor is the contract owner for Fernhill Storage."
+  },
+  {
+   "id": "e_6431d1be626d",
+   "name": "Tomasz Wren",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 3,
+   "description": "Tomasz Wren was the incident commander for INC-2090."
+  },
+  {
+   "id": "e_035d01388fe2",
+   "name": "Brightline Payments",
+   "type": "VENDOR",
+   "aliases": [
+    "Brightline",
+    "Brightline Payment"
+   ],
+   "degree": 2,
+   "description": "Brightline Payments (also called Brightline) provides card acquiring and settlement."
+  },
+  {
+   "id": "e_c109564c759b",
+   "name": "Cobalt Monitoring",
+   "type": "VENDOR",
+   "aliases": [
+    "Cobalt"
+   ],
+   "degree": 2,
+   "description": "Cobalt Monitoring (also called Cobalt) provides metrics, logs and job monitoring."
+  },
+  {
+   "id": "e_c770f64690f5",
+   "name": "Elliot Grange",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 2,
+   "description": "Elliot Grange approved ADR-019."
+  },
+  {
+   "id": "e_0b9a1305173f",
+   "name": "Felix Osei",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 2,
+   "description": "Felix Osei was the incident commander for INC-2077."
+  },
+  {
+   "id": "e_165cd9ac92a7",
+   "name": "Iceberg",
+   "type": "TECHNOLOGY",
+   "aliases": [],
+   "degree": 2,
+   "description": "Project Tidepool migrates to Iceberg."
+  },
+  {
+   "id": "e_ba8d9d22366a",
+   "name": "INC-2077",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 2,
+   "description": "INC-2077 affected Atlas Search for 120 minutes on 2026-05-19."
+  },
+  {
+   "id": "e_43e8556c908b",
+   "name": "INC-2090",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 2,
+   "description": "Tomasz Wren was the incident commander for INC-2090."
+  },
+  {
+   "id": "e_6ad37a174530",
+   "name": "INC-2117",
+   "type": "INCIDENT",
+   "aliases": [],
+   "degree": 2,
+   "description": "INC-2117 affected Tally Billing for 75 minutes on 2026-10-31."
+  },
+  {
+   "id": "e_af25522ea981",
+   "name": "Jonah Pike",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 2,
+   "description": "Jonah Pike sponsors Project Tidepool."
+  },
+  {
+   "id": "e_08de7c09f3ee",
+   "name": "Nadia Petrov",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 2,
+   "description": "Nadia Petrov approved ADR-014."
+  },
+  {
+   "id": "e_e5dcbcc9d439",
+   "name": "Northgate Cloud",
+   "type": "VENDOR",
+   "aliases": [
+    "Northgate"
+   ],
+   "degree": 2,
+   "description": "Northgate Cloud (also called Northgate) provides compute, load balancers and managed networking."
+  },
+  {
+   "id": "e_789fea19f739",
+   "name": "Omar Reyes",
+   "type": "PERSON",
+   "aliases": [],
+   "degree": 2,
+   "description": "Omar Reyes is a member of the Payments team."
+  },
+  {
+   "id": "e_180e0f088523",
+   "name": "OpenSearch",
+   "type": "TECHNOLOGY",
+   "aliases": [],
+   "degree": 2,
+   "description": "Project Lantern migrates to OpenSearch."
+  },
+  {
+   "id": "e_14e0ebc8293a",
+   "name": "Kafka",
+   "type": "TECHNOLOGY",
+   "aliases": [],
+   "degree": 1,
+   "description": "The Relay Queue runs on Kafka."
+  },
+  {
+   "id": "e_fd53319bc7d3",
+   "name": "Redis",
+   "type": "TECHNOLOGY",
+   "aliases": [],
+   "degree": 1,
+   "description": "The Beacon Notifications runs on Redis."
+  }
+ ],
+ "entities_payments": [
+  {
+   "id": "e_f552a5953027",
+   "name": "Payments",
+   "type": "TEAM",
+   "aliases": [],
+   "degree": 6,
+   "description": "The Payments team builds and runs the systems that move money for Corvane customers."
+  },
+  {
+   "id": "e_035d01388fe2",
+   "name": "Brightline Payments",
+   "type": "VENDOR",
+   "aliases": [
+    "Brightline",
+    "Brightline Payment"
+   ],
+   "degree": 2,
+   "description": "Brightline Payments (also called Brightline) provides card acquiring and settlement."
+  }
+ ],
+ "entity_payments": {
+  "id": "e_f552a5953027",
+  "name": "Payments",
+  "type": "TEAM",
+  "description": "The Payments team builds and runs the systems that move money for Corvane customers.",
+  "aliases": [],
+  "degree": 6,
+  "neighbours": [
+   {
+    "relation_id": "r_395bb0fe5a10",
+    "type": "LEADS",
+    "direction": "in",
+    "entity": {
+     "id": "e_b7ad13071d01",
+     "name": "Dana Whitlock",
+     "type": "PERSON"
+    },
+    "weight": 8.0,
+    "description": "Dana Whitlock leads the Payments team.",
+    "chunk_ids": [
+     "team-payments#1"
+    ]
+   },
+   {
+    "relation_id": "r_5d69f7042782",
+    "type": "WORKS_ON",
+    "direction": "out",
+    "entity": {
+     "id": "e_d41e2e52558d",
+     "name": "Project Keel",
+     "type": "PROJECT"
+    },
+    "weight": 8.0,
+    "description": "The Payments team works on Project Keel.",
+    "chunk_ids": [
+     "proj-keel#0"
+    ]
+   },
+   {
+    "relation_id": "r_6a6f698f4bbc",
+    "type": "OWNS",
+    "direction": "out",
+    "entity": {
+     "id": "e_f829e5681bd1",
+     "name": "Tally Billing",
+     "type": "SERVICE"
+    },
+    "weight": 8.0,
+    "description": "The Tally Billing is owned by the Payments team.",
+    "chunk_ids": [
+     "svc-tally-billing#1"
+    ]
+   },
+   {
+    "relation_id": "r_6c0ad297f2d0",
+    "type": "MEMBER_OF",
+    "direction": "in",
+    "entity": {
+     "id": "e_789fea19f739",
+     "name": "Omar Reyes",
+     "type": "PERSON"
+    },
+    "weight": 8.0,
+    "description": "Omar Reyes is a member of the Payments team.",
+    "chunk_ids": [
+     "team-payments#1"
+    ]
+   },
+   {
+    "relation_id": "r_7551a902cf9b",
+    "type": "OWNS",
+    "direction": "out",
+    "entity": {
+     "id": "e_b7df76e745bf",
+     "name": "Ledger API",
+     "type": "SERVICE"
+    },
+    "weight": 8.0,
+    "description": "The Ledger API is owned by the Payments team.",
+    "chunk_ids": [
+     "svc-ledger-api#1"
+    ]
+   },
+   {
+    "relation_id": "r_921265922e48",
+    "type": "MEMBER_OF",
+    "direction": "in",
+    "entity": {
+     "id": "e_c5346b3beb37",
+     "name": "Priya Natarajan",
+     "type": "PERSON"
+    },
+    "weight": 8.0,
+    "description": "Priya Natarajan is a member of the Payments team.",
+    "chunk_ids": [
+     "team-payments#1"
+    ]
+   }
+  ],
+  "claims": [],
+  "communities": [
+   {
+    "id": "L0-C0",
+    "level": 0
+   },
+   {
+    "id": "L1-C0",
+    "level": 1
+   },
+   {
+    "id": "L2-C1",
+    "level": 2
+   }
+  ]
+ },
+ "entity_dana": {
+  "id": "e_b7ad13071d01",
+  "name": "Dana Whitlock",
+  "type": "PERSON",
+  "description": "Dana Whitlock leads the Payments team.",
+  "aliases": [],
+  "degree": 4,
+  "neighbours": [
+   {
+    "relation_id": "r_395bb0fe5a10",
+    "type": "LEADS",
+    "direction": "out",
+    "entity": {
+     "id": "e_f552a5953027",
+     "name": "Payments",
+     "type": "TEAM"
+    },
+    "weight": 8.0,
+    "description": "Dana Whitlock leads the Payments team.",
+    "chunk_ids": [
+     "team-payments#1"
+    ]
+   },
+   {
+    "relation_id": "r_4a132b57798f",
+    "type": "APPROVED",
+    "direction": "out",
+    "entity": {
+     "id": "e_f0422947e617",
+     "name": "ADR-021",
+     "type": "DECISION"
+    },
+    "weight": 8.0,
+    "description": "Dana Whitlock approved ADR-021.",
+    "chunk_ids": [
+     "adr-021#0"
+    ]
+   },
+   {
+    "relation_id": "r_7d094d8024a5",
+    "type": "APPROVED",
+    "direction": "out",
+    "entity": {
+     "id": "e_744e9e1e493f",
+     "name": "ADR-007",
+     "type": "DECISION"
+    },
+    "weight": 8.0,
+    "description": "Dana Whitlock approved ADR-007.",
+    "chunk_ids": [
+     "adr-007#0"
+    ]
+   },
+   {
+    "relation_id": "r_9e09dd003390",
+    "type": "SPONSORS",
+    "direction": "out",
+    "entity": {
+     "id": "e_d41e2e52558d",
+     "name": "Project Keel",
+     "type": "PROJECT"
+    },
+    "weight": 8.0,
+    "description": "Dana Whitlock sponsors Project Keel.",
+    "chunk_ids": [
+     "proj-keel#0"
+    ]
+   }
+  ],
+  "claims": [],
+  "communities": [
+   {
+    "id": "L0-C0",
+    "level": 0
+   },
+   {
+    "id": "L1-C0",
+    "level": 1
+   },
+   {
+    "id": "L2-C1",
+    "level": 2
+   }
+  ]
+ },
+ "communities": [
+  {
+   "id": "L0-C0",
+   "level": 0,
+   "parent_id": "L1-C0",
+   "size": 10,
+   "title": "Ledger API, Payments and Dana Whitlock",
+   "rating": 10.0,
+   "summary": "The Ledger API (also called Ledger) records every money movement as double-entry postings. The Payments team builds and runs the systems that move money for Corvane customers. Dana Whitlock leads the Payments team.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C1",
+   "level": 0,
+   "parent_id": "L1-C1",
+   "size": 9,
+   "title": "Beacon Notifications, ADR-016 and Messaging",
+   "rating": 10.0,
+   "summary": "The Beacon Notifications (also called Beacon) sends email, push and SMS notifications to customers. Status: accepted. The Messaging team delivers every email, push and text message that Corvane sends.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C2",
+   "level": 0,
+   "parent_id": "L1-C2",
+   "size": 8,
+   "title": "Data Platform, Project Tidepool and Quarry Data Lake",
+   "rating": 10.0,
+   "summary": "The Data Platform team collects, curates and serves the data behind reporting and forecasting. Jonah Pike sponsors Project Tidepool. The Quarry Data Lake (also called Quarry) stores raw and curated datasets for analytics.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C3",
+   "level": 0,
+   "parent_id": "L1-C4",
+   "size": 6,
+   "title": "Project Lantern, Atlas Search and ADR-012",
+   "rating": 10.0,
+   "summary": "Aiko Brandt sponsors Project Lantern. The Atlas Search (also called Atlas) indexes shipments and customer records for full-text search. Status: accepted.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C4",
+   "level": 0,
+   "parent_id": "L1-C3",
+   "size": 6,
+   "title": "Project Foundry, Orbit Scheduler and ADR-011",
+   "rating": 10.0,
+   "summary": "Marcus Feld sponsors Project Foundry. The Orbit Scheduler (also called Orbit) runs scheduled and batch jobs for every team. Status: accepted.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C5",
+   "level": 0,
+   "parent_id": "L1-C5",
+   "size": 4,
+   "title": "Security Engineering, Mira Castell and Project Bastion",
+   "rating": 4.5,
+   "summary": "The Security Engineering team protects staff and customer accounts and runs the vulnerability programme. Mira Castell was the incident commander for INC-2085. Mira Castell sponsors Project Bastion.",
+   "findings": 7
+  },
+  {
+   "id": "L0-C6",
+   "level": 0,
+   "parent_id": "L1-C0",
+   "size": 3,
+   "title": "Priya Natarajan, Brightline Payments and INC-2117",
+   "rating": 6.0,
+   "summary": "Priya Natarajan is a member of the Payments team. Brightline Payments (also called Brightline) provides card acquiring and settlement. INC-2117 affected Tally Billing for 75 minutes on 2026-10-31.",
+   "findings": 10
+  },
+  {
+   "id": "L0-C7",
+   "level": 0,
+   "parent_id": "L1-C5",
+   "size": 3,
+   "title": "Granite Identity, INC-2085 and Sentinel Auth",
+   "rating": 8.0,
+   "summary": "Granite Identity (also called Granite) provides staff single sign-on and multi-factor authentication. Mira Castell was the incident commander for INC-2085. The Sentinel Auth (also called Sentinel) issues and validates access tokens for staff and customers.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C8",
+   "level": 0,
+   "parent_id": "L1-C3",
+   "size": 3,
+   "title": "Tomasz Wren, Cobalt Monitoring and INC-2090",
+   "rating": 6.0,
+   "summary": "Tomasz Wren was the incident commander for INC-2090. Cobalt Monitoring (also called Cobalt) provides metrics, logs and job monitoring. Tomasz Wren was the incident commander for INC-2090.",
+   "findings": 10
+  },
+  {
+   "id": "L0-C9",
+   "level": 0,
+   "parent_id": "L1-C2",
+   "size": 3,
+   "title": "Fernhill Storage, INC-2102 and Sam Okafor",
+   "rating": 7.0,
+   "summary": "Fernhill Storage (also called Fernhill) provides object storage for the data lake. INC-2102 affected Quarry Data Lake for 180 minutes on 2026-09-03. Sam Okafor is the contract owner for Fernhill Storage.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C10",
+   "level": 0,
+   "parent_id": "L1-C1",
+   "size": 3,
+   "title": "Hugo Tran, INC-2063 and Kestrel SMS",
+   "rating": 7.0,
+   "summary": "Hugo Tran was the incident commander for INC-2063. Hugo Tran was the incident commander for INC-2063. Kestrel SMS (also called Kestrel) provides SMS delivery in 40 countries.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C11",
+   "level": 0,
+   "parent_id": "L1-C6",
+   "size": 3,
+   "title": "ADR-019, Harbor Gateway and INC-2058",
+   "rating": 7.0,
+   "summary": "Status: accepted. The Harbor Gateway (also called Harbor) terminates TLS and routes all public API traffic. ADR-019 was prompted by INC-2058.",
+   "findings": 12
+  },
+  {
+   "id": "L0-C12",
+   "level": 0,
+   "parent_id": "L1-C4",
+   "size": 2,
+   "title": "Felix Osei and INC-2077",
+   "rating": 3.0,
+   "summary": "Felix Osei was the incident commander for INC-2077. INC-2077 affected Atlas Search for 120 minutes on 2026-05-19.",
+   "findings": 4
+  },
+  {
+   "id": "L0-C13",
+   "level": 0,
+   "parent_id": "L1-C6",
+   "size": 2,
+   "title": "Lena Kovac and Northgate Cloud",
+   "rating": 4.0,
+   "summary": "Lena Kovac is a member of the Platform Infrastructure team. Northgate Cloud (also called Northgate) provides compute, load balancers and managed networking.",
+   "findings": 6
+  },
+  {
+   "id": "L1-C0",
+   "level": 1,
+   "parent_id": "L2-C1",
+   "size": 13,
+   "title": "Ledger API, Payments and Dana Whitlock",
+   "rating": 10.0,
+   "summary": "The Ledger API (also called Ledger) records every money movement as double-entry postings. The Payments team builds and runs the systems that move money for Corvane customers. Dana Whitlock leads the Payments team.",
+   "findings": 12
+  },
+  {
+   "id": "L1-C1",
+   "level": 1,
+   "parent_id": "L2-C2",
+   "size": 12,
+   "title": "Beacon Notifications, ADR-016 and Messaging",
+   "rating": 10.0,
+   "summary": "The Beacon Notifications (also called Beacon) sends email, push and SMS notifications to customers. Status: accepted. The Messaging team delivers every email, push and text message that Corvane sends.",
+   "findings": 12
+  },
+  {
+   "id": "L1-C2",
+   "level": 1,
+   "parent_id": "L2-C3",
+   "size": 11,
+   "title": "Quarry Data Lake, Data Platform and Project Tidepool",
+   "rating": 10.0,
+   "summary": "The Quarry Data Lake (also called Quarry) stores raw and curated datasets for analytics. The Data Platform team collects, curates and serves the data behind reporting and forecasting. Jonah Pike sponsors Project Tidepool.",
+   "findings": 12
+  },
+  {
+   "id": "L1-C3",
+   "level": 1,
+   "parent_id": "L2-C0",
+   "size": 9,
+   "title": "Orbit Scheduler, Project Foundry and Platform Infrastructure",
+   "rating": 10.0,
+   "summary": "The Orbit Scheduler (also called Orbit) runs scheduled and batch jobs for every team. Marcus Feld sponsors Project Foundry. The Platform Infrastructure team provides the compute, networking and deployment tooling that every other team builds on.",
+   "findings": 12
+  },
+  {
+   "id": "L1-C4",
+   "level": 1,
+   "parent_id": "L2-C4",
+   "size": 8,
+   "title": "Atlas Search, Project Lantern and Search and Discovery",
+   "rating": 10.0,
+   "summary": "The Atlas Search (also called Atlas) indexes shipments and customer records for full-text search. Aiko Brandt sponsors Project Lantern. The Search and Discovery team makes shipments, customers and documents findable in under a second.",
+   "findings": 12
+  },
+  {
+   "id": "L1-C5",
+   "level": 1,
+   "parent_id": "L2-C5",
+   "size": 7,
+   "title": "Mira Castell, Security Engineering and Sentinel Auth",
+   "rating": 10.0,
+   "summary": "Mira Castell was the incident commander for INC-2085. The Security Engineering team protects staff and customer accounts and runs the vulnerability programme. The Sentinel Auth (also called Sentinel) issues and validates access tokens for staff and customers.",
+   "findings": 12
+  },
+  {
+   "id": "L1-C6",
+   "level": 1,
+   "parent_id": "L2-C0",
+   "size": 5,
+   "title": "Harbor Gateway, INC-2058 and ADR-019",
+   "rating": 10.0,
+   "summary": "The Harbor Gateway (also called Harbor) terminates TLS and routes all public API traffic. ADR-019 was prompted by INC-2058. Status: accepted.",
+   "findings": 12
+  },
+  {
+   "id": "L2-C0",
+   "level": 2,
+   "parent_id": null,
+   "size": 14,
+   "title": "Orbit Scheduler, Platform Infrastructure and Harbor Gateway",
+   "rating": 10.0,
+   "summary": "The Orbit Scheduler (also called Orbit) runs scheduled and batch jobs for every team. The Platform Infrastructure team provides the compute, networking and deployment tooling that every other team builds on. The Harbor Gateway (also called Harbor) terminates TLS and routes all public API traffic.",
+   "findings": 12
+  },
+  {
+   "id": "L2-C1",
+   "level": 2,
+   "parent_id": null,
+   "size": 13,
+   "title": "Ledger API, Payments and Dana Whitlock",
+   "rating": 10.0,
+   "summary": "The Ledger API (also called Ledger) records every money movement as double-entry postings. The Payments team builds and runs the systems that move money for Corvane customers. Dana Whitlock leads the Payments team.",
+   "findings": 12
+  },
+  {
+   "id": "L2-C2",
+   "level": 2,
+   "parent_id": null,
+   "size": 12,
+   "title": "Beacon Notifications, ADR-016 and Messaging",
+   "rating": 10.0,
+   "summary": "The Beacon Notifications (also called Beacon) sends email, push and SMS notifications to customers. Status: accepted. The Messaging team delivers every email, push and text message that Corvane sends.",
+   "findings": 12
+  },
+  {
+   "id": "L2-C3",
+   "level": 2,
+   "parent_id": null,
+   "size": 11,
+   "title": "Quarry Data Lake, Data Platform and Project Tidepool",
+   "rating": 10.0,
+   "summary": "The Quarry Data Lake (also called Quarry) stores raw and curated datasets for analytics. The Data Platform team collects, curates and serves the data behind reporting and forecasting. Jonah Pike sponsors Project Tidepool.",
+   "findings": 12
+  },
+  {
+   "id": "L2-C4",
+   "level": 2,
+   "parent_id": null,
+   "size": 8,
+   "title": "Atlas Search, Project Lantern and Search and Discovery",
+   "rating": 10.0,
+   "summary": "The Atlas Search (also called Atlas) indexes shipments and customer records for full-text search. Aiko Brandt sponsors Project Lantern. The Search and Discovery team makes shipments, customers and documents findable in under a second.",
+   "findings": 12
+  },
+  {
+   "id": "L2-C5",
+   "level": 2,
+   "parent_id": null,
+   "size": 7,
+   "title": "Mira Castell, Security Engineering and Sentinel Auth",
+   "rating": 10.0,
+   "summary": "Mira Castell was the incident commander for INC-2085. The Security Engineering team protects staff and customer accounts and runs the vulnerability programme. The Sentinel Auth (also called Sentinel) issues and validates access tokens for staff and customers.",
+   "findings": 12
+  }
+ ],
+ "community_L1_C0": {
+  "id": "L1-C0",
+  "level": 1,
+  "parent_id": "L2-C1",
+  "size": 13,
+  "children": [
+   {
+    "id": "L0-C0",
+    "level": 0,
+    "size": 10
+   },
+   {
+    "id": "L0-C6",
+    "level": 0,
+    "size": 3
+   }
+  ],
+  "members": [
+   {
+    "id": "e_b7df76e745bf",
+    "name": "Ledger API",
+    "type": "SERVICE",
+    "degree": 9
+   },
+   {
+    "id": "e_f552a5953027",
+    "name": "Payments",
+    "type": "TEAM",
+    "degree": 6
+   },
+   {
+    "id": "e_b7ad13071d01",
+    "name": "Dana Whitlock",
+    "type": "PERSON",
+    "degree": 4
+   },
+   {
+    "id": "e_c0196c8f0b4d",
+    "name": "PostgreSQL",
+    "type": "TECHNOLOGY",
+    "degree": 4
+   },
+   {
+    "id": "e_d41e2e52558d",
+    "name": "Project Keel",
+    "type": "PROJECT",
+    "degree": 4
+   },
+   {
+    "id": "e_f829e5681bd1",
+    "name": "Tally Billing",
+    "type": "SERVICE",
+    "degree": 4
+   },
+   {
+    "id": "e_744e9e1e493f",
+    "name": "ADR-007",
+    "type": "DECISION",
+    "degree": 3
+   },
+   {
+    "id": "e_f0422947e617",
+    "name": "ADR-021",
+    "type": "DECISION",
+    "degree": 3
+   },
+   {
+    "id": "e_5325db1a8a67",
+    "name": "INC-2041",
+    "type": "INCIDENT",
+    "degree": 3
+   },
+   {
+    "id": "e_c5346b3beb37",
+    "name": "Priya Natarajan",
+    "type": "PERSON",
+    "degree": 3
+   },
+   {
+    "id": "e_035d01388fe2",
+    "name": "Brightline Payments",
+    "type": "VENDOR",
+    "degree": 2
+   },
+   {
+    "id": "e_6ad37a174530",
+    "name": "INC-2117",
+    "type": "INCIDENT",
+    "degree": 2
+   },
+   {
+    "id": "e_789fea19f739",
+    "name": "Omar Reyes",
+    "type": "PERSON",
+    "degree": 2
+   }
+  ],
+  "report": {
+   "title": "Ledger API, Payments and Dana Whitlock",
+   "summary": "The Ledger API (also called Ledger) records every money movement as double-entry postings. The Payments team builds and runs the systems that move money for Corvane customers. Dana Whitlock leads the Payments team.",
+   "rating": 10.0,
+   "generator": "extractive-stand-in",
+   "findings": [
+    {
+     "summary": "Brightline Payments (vendor) risk",
+     "explanation": "The contract auto-renews for three years unless notice is given 120 days before renewal.",
+     "chunk_ids": [
+      "vendor-brightline-payments#3"
+     ]
+    },
+    {
+     "summary": "Brightline Payments (vendor) risk",
+     "explanation": "The liability cap is one month of fees, far below the value of a settlement failure.",
+     "chunk_ids": [
+      "vendor-brightline-payments#3"
+     ]
+    },
+    {
+     "summary": "INC-2041 (incident) root cause",
+     "explanation": "The root cause of INC-2041 was connection pool exhaustion after a deploy doubled the number of workers.",
+     "chunk_ids": [
+      "inc-2041#1"
+     ]
+    },
+    {
+     "summary": "INC-2117 (incident) root cause",
+     "explanation": "The root cause of INC-2117 was connection pool exhaustion in Tally Billing during month-end invoicing.",
+     "chunk_ids": [
+      "inc-2117#1"
+     ]
+    },
+    {
+     "summary": "INC-2041 (incident) follow-up action",
+     "explanation": "Alert when pool saturation passes 80 percent.",
+     "chunk_ids": [
+      "inc-2041#2"
+     ]
+    },
+    {
+     "summary": "INC-2041 (incident) follow-up action",
+     "explanation": "Cap the database connection pool per pod.",
+     "chunk_ids": [
+      "inc-2041#2"
+     ]
+    },
+    {
+     "summary": "INC-2117 (incident) follow-up action",
+     "explanation": "Load test month-end invoicing.",
+     "chunk_ids": [
+      "inc-2117#2"
+     ]
+    },
+    {
+     "summary": "INC-2117 (incident) follow-up action",
+     "explanation": "Cap the database connection pool per pod.",
+     "chunk_ids": [
+      "inc-2117#2"
+     ]
+    },
+    {
+     "summary": "ADR-007 (decision) decision",
+     "explanation": "We decided that new services store their data in PostgreSQL unless a review approves another store.",
+     "chunk_ids": [
+      "adr-007#2"
+     ]
+    },
+    {
+     "summary": "ADR-021 (decision) decision",
+     "explanation": "We decided to cap the connection pool of every pod and to scale workers on queue depth.",
+     "chunk_ids": [
+      "adr-021#2"
+     ]
+    },
+    {
+     "summary": "Project Keel (project) goal",
+     "explanation": "The project adds an acquirer-neutral settlement interface to the ledger.",
+     "chunk_ids": [
+      "proj-keel#1"
+     ]
+    },
+    {
+     "summary": "Project Keel (project) goal",
+     "explanation": "Add a second card acquirer so settlement survives a vendor failure.",
+     "chunk_ids": [
+      "proj-keel#1"
+     ]
+    }
+   ]
+  }
+ },
+ "community_L0_C0": {
+  "id": "L0-C0",
+  "level": 0,
+  "parent_id": "L1-C0",
+  "size": 10,
+  "children": [],
+  "members": [
+   {
+    "id": "e_b7df76e745bf",
+    "name": "Ledger API",
+    "type": "SERVICE",
+    "degree": 9
+   },
+   {
+    "id": "e_f552a5953027",
+    "name": "Payments",
+    "type": "TEAM",
+    "degree": 6
+   },
+   {
+    "id": "e_b7ad13071d01",
+    "name": "Dana Whitlock",
+    "type": "PERSON",
+    "degree": 4
+   },
+   {
+    "id": "e_c0196c8f0b4d",
+    "name": "PostgreSQL",
+    "type": "TECHNOLOGY",
+    "degree": 4
+   },
+   {
+    "id": "e_d41e2e52558d",
+    "name": "Project Keel",
+    "type": "PROJECT",
+    "degree": 4
+   },
+   {
+    "id": "e_f829e5681bd1",
+    "name": "Tally Billing",
+    "type": "SERVICE",
+    "degree": 4
+   },
+   {
+    "id": "e_744e9e1e493f",
+    "name": "ADR-007",
+    "type": "DECISION",
+    "degree": 3
+   },
+   {
+    "id": "e_f0422947e617",
+    "name": "ADR-021",
+    "type": "DECISION",
+    "degree": 3
+   },
+   {
+    "id": "e_5325db1a8a67",
+    "name": "INC-2041",
+    "type": "INCIDENT",
+    "degree": 3
+   },
+   {
+    "id": "e_789fea19f739",
+    "name": "Omar Reyes",
+    "type": "PERSON",
+    "degree": 2
+   }
+  ],
+  "report": {
+   "title": "Ledger API, Payments and Dana Whitlock",
+   "summary": "The Ledger API (also called Ledger) records every money movement as double-entry postings. The Payments team builds and runs the systems that move money for Corvane customers. Dana Whitlock leads the Payments team.",
+   "rating": 10.0,
+   "generator": "extractive-stand-in",
+   "findings": [
+    {
+     "summary": "INC-2041 (incident) root cause",
+     "explanation": "The root cause of INC-2041 was connection pool exhaustion after a deploy doubled the number of workers.",
+     "chunk_ids": [
+      "inc-2041#1"
+     ]
+    },
+    {
+     "summary": "INC-2041 (incident) follow-up action",
+     "explanation": "Alert when pool saturation passes 80 percent.",
+     "chunk_ids": [
+      "inc-2041#2"
+     ]
+    },
+    {
+     "summary": "INC-2041 (incident) follow-up action",
+     "explanation": "Cap the database connection pool per pod.",
+     "chunk_ids": [
+      "inc-2041#2"
+     ]
+    },
+    {
+     "summary": "ADR-007 (decision) decision",
+     "explanation": "We decided that new services store their data in PostgreSQL unless a review approves another store.",
+     "chunk_ids": [
+      "adr-007#2"
+     ]
+    },
+    {
+     "summary": "ADR-021 (decision) decision",
+     "explanation": "We decided to cap the connection pool of every pod and to scale workers on queue depth.",
+     "chunk_ids": [
+      "adr-021#2"
+     ]
+    },
+    {
+     "summary": "Project Keel (project) goal",
+     "explanation": "The project adds an acquirer-neutral settlement interface to the ledger.",
+     "chunk_ids": [
+      "proj-keel#1"
+     ]
+    },
+    {
+     "summary": "Project Keel (project) goal",
+     "explanation": "Add a second card acquirer so settlement survives a vendor failure.",
+     "chunk_ids": [
+      "proj-keel#1"
+     ]
+    },
+    {
+     "summary": "Project Keel (project) status",
+     "explanation": "At risk because of the 120-day notice period in the current acquiring contract.",
+     "chunk_ids": [
+      "proj-keel#2"
+     ]
+    },
+    {
+     "summary": "ADR-007 (decision) status",
+     "explanation": "Accepted.",
+     "chunk_ids": [
+      "adr-007#0"
+     ]
+    },
+    {
+     "summary": "ADR-021 (decision) status",
+     "explanation": "Accepted.",
+     "chunk_ids": [
+      "adr-021#0"
+     ]
+    },
+    {
+     "summary": "Ledger API (service) service level target",
+     "explanation": "The Ledger API has an availability target of 99.95 percent.",
+     "chunk_ids": [
+      "svc-ledger-api#3"
+     ]
+    },
+    {
+     "summary": "Ledger API (service) service level target",
+     "explanation": "Its p99 latency objective is 180 milliseconds.",
+     "chunk_ids": [
+      "svc-ledger-api#3"
+     ]
+    }
+   ]
+  }
+ },
+ "evaluation": {
+  "generator": "extractive-stand-in",
+  "store": "memory",
+  "graph": {
+   "documents": 46,
+   "chunks": 169,
+   "entities": 65,
+   "relations": 119,
+   "claims": 127,
+   "communities": 27,
+   "reports": 27,
+   "revision": 2,
+   "graph_revision": 1,
+   "community_revision": 1
+  },
+  "overall": {
+   "naive": {
+    "questions": 48,
+    "fact_recall": 0.361,
+    "evidence_recall": 0.492,
+    "citation_validity": 1.0,
+    "refusal_correctness": 0.708,
+    "mean_prompt_tokens": 251.7,
+    "mean_latency_ms": 0.54,
+    "p95_latency_ms": 0.65
+   },
+   "local": {
+    "questions": 48,
+    "fact_recall": 0.81,
+    "evidence_recall": 0.81,
+    "citation_validity": 1.0,
+    "refusal_correctness": 0.833,
+    "mean_prompt_tokens": 937.5,
+    "mean_latency_ms": 1.94,
+    "p95_latency_ms": 2.73
+   },
+   "global": {
+    "questions": 48,
+    "fact_recall": 0.381,
+    "evidence_recall": 0.474,
+    "citation_validity": 1.0,
+    "refusal_correctness": 0.625,
+    "mean_prompt_tokens": 6617.2,
+    "mean_latency_ms": 2.55,
+    "p95_latency_ms": 3.01
+   },
+   "auto": {
+    "questions": 48,
+    "fact_recall": 1.0,
+    "evidence_recall": 0.998,
+    "citation_validity": 1.0,
+    "refusal_correctness": 1.0,
+    "mean_prompt_tokens": 2005.9,
+    "mean_latency_ms": 2.15,
+    "p95_latency_ms": 3.05
+   }
+  },
+  "by_type": {
+   "naive": {
+    "single_hop": {
+     "questions": 16,
+     "fact_recall": 0.938,
+     "evidence_recall": 0.938,
+     "citation_validity": 1.0,
+     "refusal_correctness": 0.938,
+     "mean_prompt_tokens": 249.0,
+     "mean_latency_ms": 0.64,
+     "p95_latency_ms": 0.62
+    },
+    "multi_hop": {
+     "questions": 18,
+     "fact_recall": 0.0,
+     "evidence_recall": 0.306,
+     "citation_validity": 1.0,
+     "refusal_correctness": 0.667,
+     "mean_prompt_tokens": 251.1,
+     "mean_latency_ms": 0.52,
+     "p95_latency_ms": 0.65
+    },
+    "global": {
+     "questions": 8,
+     "fact_recall": 0.021,
+     "evidence_recall": 0.021,
+     "citation_validity": 1.0,
+     "refusal_correctness": 0.125,
+     "mean_prompt_tokens": 249.9,
+     "mean_latency_ms": 0.43,
+     "p95_latency_ms": 0.5
+    },
+    "unanswerable": {
+     "questions": 6,
+     "fact_recall": null,
+     "evidence_recall": null,
+     "citation_validity": null,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 263.3,
+     "mean_latency_ms": 0.49,
+     "p95_latency_ms": 0.59
+    }
+   },
+   "local": {
+    "single_hop": {
+     "questions": 16,
+     "fact_recall": 1.0,
+     "evidence_recall": 1.0,
+     "citation_validity": 1.0,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 1009.4,
+     "mean_latency_ms": 2.13,
+     "p95_latency_ms": 2.23
+    },
+    "multi_hop": {
+     "questions": 18,
+     "fact_recall": 1.0,
+     "evidence_recall": 1.0,
+     "citation_validity": 1.0,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 1156.4,
+     "mean_latency_ms": 2.21,
+     "p95_latency_ms": 2.71
+    },
+    "global": {
+     "questions": 8,
+     "fact_recall": 0.0,
+     "evidence_recall": 0.0,
+     "citation_validity": null,
+     "refusal_correctness": 0.0,
+     "mean_prompt_tokens": 672.8,
+     "mean_latency_ms": 1.67,
+     "p95_latency_ms": 4.58
+    },
+    "unanswerable": {
+     "questions": 6,
+     "fact_recall": null,
+     "evidence_recall": null,
+     "citation_validity": null,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 441.8,
+     "mean_latency_ms": 0.95,
+     "p95_latency_ms": 2.47
+    }
+   },
+   "global": {
+    "single_hop": {
+     "questions": 16,
+     "fact_recall": 0.5,
+     "evidence_recall": 0.688,
+     "citation_validity": 1.0,
+     "refusal_correctness": 0.875,
+     "mean_prompt_tokens": 6658.5,
+     "mean_latency_ms": 2.6,
+     "p95_latency_ms": 2.92
+    },
+    "multi_hop": {
+     "questions": 18,
+     "fact_recall": 0.0,
+     "evidence_recall": 0.056,
+     "citation_validity": 1.0,
+     "refusal_correctness": 0.111,
+     "mean_prompt_tokens": 6459.2,
+     "mean_latency_ms": 2.42,
+     "p95_latency_ms": 2.62
+    },
+    "global": {
+     "questions": 8,
+     "fact_recall": 1.0,
+     "evidence_recall": 0.988,
+     "citation_validity": 1.0,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 6993.1,
+     "mean_latency_ms": 2.96,
+     "p95_latency_ms": 3.33
+    },
+    "unanswerable": {
+     "questions": 6,
+     "fact_recall": null,
+     "evidence_recall": null,
+     "citation_validity": null,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 6479.5,
+     "mean_latency_ms": 2.27,
+     "p95_latency_ms": 2.5
+    }
+   },
+   "auto": {
+    "single_hop": {
+     "questions": 16,
+     "fact_recall": 1.0,
+     "evidence_recall": 1.0,
+     "citation_validity": 1.0,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 1009.4,
+     "mean_latency_ms": 1.97,
+     "p95_latency_ms": 2.19
+    },
+    "multi_hop": {
+     "questions": 18,
+     "fact_recall": 1.0,
+     "evidence_recall": 1.0,
+     "citation_validity": 1.0,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 1156.4,
+     "mean_latency_ms": 2.26,
+     "p95_latency_ms": 2.79
+    },
+    "global": {
+     "questions": 8,
+     "fact_recall": 1.0,
+     "evidence_recall": 0.988,
+     "citation_validity": 1.0,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 6993.1,
+     "mean_latency_ms": 2.96,
+     "p95_latency_ms": 3.16
+    },
+    "unanswerable": {
+     "questions": 6,
+     "fact_recall": null,
+     "evidence_recall": null,
+     "citation_validity": null,
+     "refusal_correctness": 1.0,
+     "mean_prompt_tokens": 562.2,
+     "mean_latency_ms": 1.2,
+     "p95_latency_ms": 2.62
+    }
+   }
+  },
+  "routing": {
+   "single_hop": {
+    "local": 16
+   },
+   "multi_hop": {
+    "local": 18
+   },
+   "global": {
+    "global": 8
+   },
+   "unanswerable": {
+    "naive": 4,
+    "local": 2
+   }
+  },
+  "questions": [
+   {
+    "id": "s01",
+    "type": "single_hop",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 212,
+    "latency_ms": 2.37,
+    "answer": "Dana Whitlock leads the Payments team. [1]",
+    "reason": null
+   },
+   {
+    "id": "s02",
+    "type": "single_hop",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 225,
+    "latency_ms": 0.56,
+    "answer": "The Atlas Search is owned by the Search and Discovery team. [1]",
+    "reason": null
+   },
+   {
+    "id": "m01",
+    "type": "multi_hop",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.3333333333333333,
+    "citations": 2,
+    "grounded_citations": 2,
+    "prompt_tokens": 259,
+    "latency_ms": 0.51,
+    "answer": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. [1] Rosa Lindqvist leads the Messaging team. [2]",
+    "reason": null
+   },
+   {
+    "id": "m02",
+    "type": "multi_hop",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 220,
+    "latency_ms": 0.44,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.343 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "g01",
+    "type": "global",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 242,
+    "latency_ms": 0.41,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.430 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "g02",
+    "type": "global",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 266,
+    "latency_ms": 0.37,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.315 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "u01",
+    "type": "unanswerable",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 250,
+    "latency_ms": 0.44,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.446 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "u02",
+    "type": "unanswerable",
+    "mode": "naive",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 303,
+    "latency_ms": 0.49,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.414 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "s01",
+    "type": "single_hop",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 864,
+    "latency_ms": 5.09,
+    "answer": "Dana Whitlock leads the Payments team. [1] Omar Reyes is a member of the Payments team. [1] Priya Natarajan is a member of the Payments team. [1]",
+    "reason": null
+   },
+   {
+    "id": "s02",
+    "type": "single_hop",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 856,
+    "latency_ms": 1.81,
+    "answer": "The Atlas Search is owned by the Search and Discovery team. [1]",
+    "reason": null
+   },
+   {
+    "id": "m01",
+    "type": "multi_hop",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 3,
+    "grounded_citations": 3,
+    "prompt_tokens": 1045,
+    "latency_ms": 2.16,
+    "answer": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. [1] The Ledger API is owned by the Payments team. [2] Dana Whitlock leads the Payments team. [3] Omar Reyes is a member of the Payments team. [3] Priya Natarajan is a member of the Payments team. [3]",
+    "reason": null
+   },
+   {
+    "id": "m02",
+    "type": "multi_hop",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 2,
+    "grounded_citations": 2,
+    "prompt_tokens": 1050,
+    "latency_ms": 1.96,
+    "answer": "INC-2063 was caused by an outage at Kestrel SMS. [1] Hugo Tran is the contract owner for Kestrel SMS. [2]",
+    "reason": null
+   },
+   {
+    "id": "g01",
+    "type": "global",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 101,
+    "latency_ms": 1.03,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "g02",
+    "type": "global",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 1036,
+    "latency_ms": 2.07,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.434 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "u01",
+    "type": "unanswerable",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 97,
+    "latency_ms": 0.33,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "u02",
+    "type": "unanswerable",
+    "mode": "local",
+    "routed_to": "local",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 102,
+    "latency_ms": 0.35,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "s01",
+    "type": "single_hop",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 6369,
+    "latency_ms": 2.55,
+    "answer": "Elliot Grange leads Security Engineering: Elliot Grange leads the Security Engineering team. [1]",
+    "reason": null
+   },
+   {
+    "id": "s02",
+    "type": "single_hop",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 0.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 6417,
+    "latency_ms": 2.53,
+    "answer": "Atlas Search (service) service level target: Its p99 latency objective is 250 milliseconds. [1] Atlas Search (service) service level target: The Atlas Search has an availability target of 99.9 percent. [1]",
+    "reason": null
+   },
+   {
+    "id": "m01",
+    "type": "multi_hop",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 6447,
+    "latency_ms": 2.24,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "m02",
+    "type": "multi_hop",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": true,
+    "refusal_correct": false,
+    "fact_recall": 0.0,
+    "evidence_recall": 0.0,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 6447,
+    "latency_ms": 2.39,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "g01",
+    "type": "global",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 6,
+    "grounded_citations": 6,
+    "prompt_tokens": 6941,
+    "latency_ms": 3.33,
+    "answer": "Brightline Payments (vendor) risk: The contract auto-renews for three years unless notice is given 120 days before renewal. [1] Granite Identity (vendor) risk: An outage of single sign-on earns no service credits. [2] Kestrel SMS (vendor) risk: There is no delivery-rate SLA for international messages. [3] Fernhill Storage (vendor) risk: Data residency is limited to a single country, which blocks the planned expansion. [4] Cobalt Monitoring (vendor) risk: The vendor can change its ingestion API with only 30 days notice. [5] Northgate Cloud (vendor) risk: Egress fees are not capped and grew 30 percent last year. [6] Granite Identity (vendor) risk: The subprocessor list can change without our consent. [2] Kestrel SMS (vendor) risk: A price increase of 18 percent applies at renewal. [3] Fernhill Storage (vendor) risk: Deletion of our data within 30 days of termination is not guaranteed. [4] Brightline Payments (vendor) risk: The liability cap is one month of fees, far below the value of a settlement failure. [1] Cobalt Monitoring (vendor) risk: Per-host pricing grows with autoscaling and is hard to forecast. [5] Northgate Cloud (vendor) risk: Hosting is single-region with no contractual failover to a second region. [6]",
+    "reason": null
+   },
+   {
+    "id": "g02",
+    "type": "global",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 9,
+    "grounded_citations": 9,
+    "prompt_tokens": 7099,
+    "latency_ms": 3.1,
+    "answer": "INC-2041 (incident) root cause: The root cause of INC-2041 was connection pool exhaustion after a deploy doubled the number of workers. [1] INC-2058 (incident) root cause: The root cause of INC-2058 was an expired TLS certificate on the public load balancer. [2] INC-2077 (incident) root cause: The root cause of INC-2077 was an index mapping change deployed without a canary. [3] INC-2085 (incident) root cause: INC-2085 was caused by an outage at Granite Identity. [4] INC-2063 (incident) root cause: INC-2063 was caused by an outage at Kestrel SMS. [5] INC-2102 (incident) root cause: INC-2102 was caused by an outage at Fernhill Storage. [6] INC-2117 (incident) root cause: The root cause of INC-2117 was connection pool exhaustion in Tally Billing during month-end invoicing. [7] INC-2090 (incident) root cause: The root cause of INC-2090 was an expired client certificate between Orbit Scheduler and Relay Queue. [8] INC-2085 (incident) root cause: The root cause of INC-2085 was an outage at Granite Identity that blocked staff single sign-on. [4] INC-2063 (incident) root cause: The root cause of INC-2063 was a regional outage at Kestrel SMS that dropped outbound text messages. [5] INC-2102 (incident) root cause: The root cause of INC-2102 was request throttling at Fernhill Storage during a bulk export. [6] ADR-019 (decision) context: Two incidents this year were caused by certificates that expired unnoticed. [9]",
+    "reason": null
+   },
+   {
+    "id": "u01",
+    "type": "unanswerable",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 6327,
+    "latency_ms": 2.3,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "u02",
+    "type": "unanswerable",
+    "mode": "global",
+    "routed_to": "global",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 6402,
+    "latency_ms": 2.23,
+    "answer": "Not found in the documents.",
+    "reason": "no context was retrieved"
+   },
+   {
+    "id": "s01",
+    "type": "single_hop",
+    "mode": "auto",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 864,
+    "latency_ms": 1.99,
+    "answer": "Dana Whitlock leads the Payments team. [1] Omar Reyes is a member of the Payments team. [1] Priya Natarajan is a member of the Payments team. [1]",
+    "reason": null
+   },
+   {
+    "id": "s02",
+    "type": "single_hop",
+    "mode": "auto",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 1,
+    "grounded_citations": 1,
+    "prompt_tokens": 856,
+    "latency_ms": 1.79,
+    "answer": "The Atlas Search is owned by the Search and Discovery team. [1]",
+    "reason": null
+   },
+   {
+    "id": "m01",
+    "type": "multi_hop",
+    "mode": "auto",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 3,
+    "grounded_citations": 3,
+    "prompt_tokens": 1045,
+    "latency_ms": 2.03,
+    "answer": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. [1] The Ledger API is owned by the Payments team. [2] Dana Whitlock leads the Payments team. [3] Omar Reyes is a member of the Payments team. [3] Priya Natarajan is a member of the Payments team. [3]",
+    "reason": null
+   },
+   {
+    "id": "m02",
+    "type": "multi_hop",
+    "mode": "auto",
+    "routed_to": "local",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 2,
+    "grounded_citations": 2,
+    "prompt_tokens": 1050,
+    "latency_ms": 2.08,
+    "answer": "INC-2063 was caused by an outage at Kestrel SMS. [1] Hugo Tran is the contract owner for Kestrel SMS. [2]",
+    "reason": null
+   },
+   {
+    "id": "g01",
+    "type": "global",
+    "mode": "auto",
+    "routed_to": "global",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 6,
+    "grounded_citations": 6,
+    "prompt_tokens": 6941,
+    "latency_ms": 3.08,
+    "answer": "Brightline Payments (vendor) risk: The contract auto-renews for three years unless notice is given 120 days before renewal. [1] Granite Identity (vendor) risk: An outage of single sign-on earns no service credits. [2] Kestrel SMS (vendor) risk: There is no delivery-rate SLA for international messages. [3] Fernhill Storage (vendor) risk: Data residency is limited to a single country, which blocks the planned expansion. [4] Cobalt Monitoring (vendor) risk: The vendor can change its ingestion API with only 30 days notice. [5] Northgate Cloud (vendor) risk: Egress fees are not capped and grew 30 percent last year. [6] Granite Identity (vendor) risk: The subprocessor list can change without our consent. [2] Kestrel SMS (vendor) risk: A price increase of 18 percent applies at renewal. [3] Fernhill Storage (vendor) risk: Deletion of our data within 30 days of termination is not guaranteed. [4] Brightline Payments (vendor) risk: The liability cap is one month of fees, far below the value of a settlement failure. [1] Cobalt Monitoring (vendor) risk: Per-host pricing grows with autoscaling and is hard to forecast. [5] Northgate Cloud (vendor) risk: Hosting is single-region with no contractual failover to a second region. [6]",
+    "reason": null
+   },
+   {
+    "id": "g02",
+    "type": "global",
+    "mode": "auto",
+    "routed_to": "global",
+    "refused": false,
+    "refusal_correct": true,
+    "fact_recall": 1.0,
+    "evidence_recall": 1.0,
+    "citations": 9,
+    "grounded_citations": 9,
+    "prompt_tokens": 7099,
+    "latency_ms": 3.16,
+    "answer": "INC-2041 (incident) root cause: The root cause of INC-2041 was connection pool exhaustion after a deploy doubled the number of workers. [1] INC-2058 (incident) root cause: The root cause of INC-2058 was an expired TLS certificate on the public load balancer. [2] INC-2077 (incident) root cause: The root cause of INC-2077 was an index mapping change deployed without a canary. [3] INC-2085 (incident) root cause: INC-2085 was caused by an outage at Granite Identity. [4] INC-2063 (incident) root cause: INC-2063 was caused by an outage at Kestrel SMS. [5] INC-2102 (incident) root cause: INC-2102 was caused by an outage at Fernhill Storage. [6] INC-2117 (incident) root cause: The root cause of INC-2117 was connection pool exhaustion in Tally Billing during month-end invoicing. [7] INC-2090 (incident) root cause: The root cause of INC-2090 was an expired client certificate between Orbit Scheduler and Relay Queue. [8] INC-2085 (incident) root cause: The root cause of INC-2085 was an outage at Granite Identity that blocked staff single sign-on. [4] INC-2063 (incident) root cause: The root cause of INC-2063 was a regional outage at Kestrel SMS that dropped outbound text messages. [5] INC-2102 (incident) root cause: The root cause of INC-2102 was request throttling at Fernhill Storage during a bulk export. [6] ADR-019 (decision) context: Two incidents this year were caused by certificates that expired unnoticed. [9]",
+    "reason": null
+   },
+   {
+    "id": "u01",
+    "type": "unanswerable",
+    "mode": "auto",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 250,
+    "latency_ms": 0.77,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.446 is below MIN_SUPPORT 0.5"
+   },
+   {
+    "id": "u02",
+    "type": "unanswerable",
+    "mode": "auto",
+    "routed_to": "naive",
+    "refused": true,
+    "refusal_correct": true,
+    "fact_recall": null,
+    "evidence_recall": null,
+    "citations": 0,
+    "grounded_citations": 0,
+    "prompt_tokens": 303,
+    "latency_ms": 0.68,
+    "answer": "Not found in the documents.",
+    "reason": "support 0.414 is below MIN_SUPPORT 0.5"
+   }
+  ]
+ },
+ "query": {
+  "auto": {
+   "question": "Who leads the team that owns the service affected by INC-2041?",
+   "mode": "local",
+   "routed_by": "heuristic",
+   "route_reason": "names inc-2041",
+   "answer": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. [1] The Ledger API is owned by the Payments team. [2] Dana Whitlock leads the Payments team. [3] Omar Reyes is a member of the Payments team. [3] Priya Natarajan is a member of the Payments team. [3]",
+   "refused": false,
+   "reason": null,
+   "support": 1.0,
+   "citations": [
+    {
+     "n": 1,
+     "chunk_id": "inc-2041#0",
+     "doc_id": "inc-2041",
+     "title": "INC-2041: Ledger posting delays",
+     "section": "Summary",
+     "snippet": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. It was rated SEV-2. Omar Reyes was the incident commander for INC-2041.",
+     "grounded": true
+    },
+    {
+     "n": 2,
+     "chunk_id": "svc-ledger-api#1",
+     "doc_id": "svc-ledger-api",
+     "title": "Ledger API",
+     "section": "Ownership",
+     "snippet": "The Ledger API is owned by the Payments team.",
+     "grounded": true
+    },
+    {
+     "n": 3,
+     "chunk_id": "team-payments#1",
+     "doc_id": "team-payments",
+     "title": "Payments team",
+     "section": "People",
+     "snippet": "Dana Whitlock leads the Payments team. Omar Reyes is a member of the Payments team. Priya Natarajan is a member of the Payments team.",
+     "grounded": true
+    }
+   ],
+   "entity_path": [
+    {
+     "id": "e_5325db1a8a67",
+     "name": "INC-2041",
+     "type": "INCIDENT"
+    },
+    {
+     "id": "e_b7df76e745bf",
+     "name": "Ledger API",
+     "type": "SERVICE"
+    },
+    {
+     "id": "e_f552a5953027",
+     "name": "Payments",
+     "type": "TEAM"
+    },
+    {
+     "id": "e_b7ad13071d01",
+     "name": "Dana Whitlock",
+     "type": "PERSON"
+    }
+   ],
+   "path_relations": [
+    {
+     "source": "INC-2041",
+     "type": "AFFECTED",
+     "target": "Ledger API"
+    },
+    {
+     "source": "Payments",
+     "type": "OWNS",
+     "target": "Ledger API"
+    },
+    {
+     "source": "Dana Whitlock",
+     "type": "LEADS",
+     "target": "Payments"
+    },
+    {
+     "source": "Omar Reyes",
+     "type": "MEMBER_OF",
+     "target": "Payments"
+    },
+    {
+     "source": "Priya Natarajan",
+     "type": "MEMBER_OF",
+     "target": "Payments"
+    }
+   ],
+   "seeds": [
+    "INC-2041"
+   ],
+   "communities": [],
+   "dropped_sentences": [],
+   "context_chunks": 22,
+   "prompt_tokens_estimate": 1045,
+   "answer_tokens": 69,
+   "llm_usage": {
+    "llm_calls": 0,
+    "cached_calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cost_usd": 0.0
+   },
+   "latency_ms": 6.13,
+   "graph_revision": 2,
+   "generator": "extractive-stand-in",
+   "_x_cache": "miss"
+  },
+  "naive": {
+   "question": "Who leads the team that owns the service affected by INC-2041?",
+   "mode": "naive",
+   "routed_by": "explicit",
+   "route_reason": "mode given by the caller",
+   "answer": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. [1] Rosa Lindqvist leads the Messaging team. [2]",
+   "refused": false,
+   "reason": null,
+   "support": 0.8398,
+   "citations": [
+    {
+     "n": 1,
+     "chunk_id": "inc-2041#0",
+     "doc_id": "inc-2041",
+     "title": "INC-2041: Ledger posting delays",
+     "section": "Summary",
+     "snippet": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. It was rated SEV-2. Omar Reyes was the incident commander for INC-2041.",
+     "grounded": true
+    },
+    {
+     "n": 2,
+     "chunk_id": "team-messaging#1",
+     "doc_id": "team-messaging",
+     "title": "Messaging team",
+     "section": "People",
+     "snippet": "Rosa Lindqvist leads the Messaging team. Hugo Tran is a member of the Messaging team.",
+     "grounded": true
+    }
+   ],
+   "entity_path": [],
+   "path_relations": [],
+   "seeds": [],
+   "communities": [],
+   "dropped_sentences": [],
+   "context_chunks": 5,
+   "prompt_tokens_estimate": 259,
+   "answer_tokens": 30,
+   "llm_usage": {
+    "llm_calls": 0,
+    "cached_calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cost_usd": 0.0
+   },
+   "latency_ms": 2.78,
+   "graph_revision": 2,
+   "generator": "extractive-stand-in",
+   "_x_cache": "miss"
+  },
+  "local": {
+   "question": "Who leads the team that owns the service affected by INC-2041?",
+   "mode": "local",
+   "routed_by": "explicit",
+   "route_reason": "mode given by the caller",
+   "answer": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. [1] The Ledger API is owned by the Payments team. [2] Dana Whitlock leads the Payments team. [3] Omar Reyes is a member of the Payments team. [3] Priya Natarajan is a member of the Payments team. [3]",
+   "refused": false,
+   "reason": null,
+   "support": 1.0,
+   "citations": [
+    {
+     "n": 1,
+     "chunk_id": "inc-2041#0",
+     "doc_id": "inc-2041",
+     "title": "INC-2041: Ledger posting delays",
+     "section": "Summary",
+     "snippet": "INC-2041 affected the Ledger service for 47 minutes on 2026-03-14. It was rated SEV-2. Omar Reyes was the incident commander for INC-2041.",
+     "grounded": true
+    },
+    {
+     "n": 2,
+     "chunk_id": "svc-ledger-api#1",
+     "doc_id": "svc-ledger-api",
+     "title": "Ledger API",
+     "section": "Ownership",
+     "snippet": "The Ledger API is owned by the Payments team.",
+     "grounded": true
+    },
+    {
+     "n": 3,
+     "chunk_id": "team-payments#1",
+     "doc_id": "team-payments",
+     "title": "Payments team",
+     "section": "People",
+     "snippet": "Dana Whitlock leads the Payments team. Omar Reyes is a member of the Payments team. Priya Natarajan is a member of the Payments team.",
+     "grounded": true
+    }
+   ],
+   "entity_path": [
+    {
+     "id": "e_5325db1a8a67",
+     "name": "INC-2041",
+     "type": "INCIDENT"
+    },
+    {
+     "id": "e_b7df76e745bf",
+     "name": "Ledger API",
+     "type": "SERVICE"
+    },
+    {
+     "id": "e_f552a5953027",
+     "name": "Payments",
+     "type": "TEAM"
+    },
+    {
+     "id": "e_b7ad13071d01",
+     "name": "Dana Whitlock",
+     "type": "PERSON"
+    }
+   ],
+   "path_relations": [
+    {
+     "source": "INC-2041",
+     "type": "AFFECTED",
+     "target": "Ledger API"
+    },
+    {
+     "source": "Payments",
+     "type": "OWNS",
+     "target": "Ledger API"
+    },
+    {
+     "source": "Dana Whitlock",
+     "type": "LEADS",
+     "target": "Payments"
+    },
+    {
+     "source": "Omar Reyes",
+     "type": "MEMBER_OF",
+     "target": "Payments"
+    },
+    {
+     "source": "Priya Natarajan",
+     "type": "MEMBER_OF",
+     "target": "Payments"
+    }
+   ],
+   "seeds": [
+    "INC-2041"
+   ],
+   "communities": [],
+   "dropped_sentences": [],
+   "context_chunks": 22,
+   "prompt_tokens_estimate": 1045,
+   "answer_tokens": 69,
+   "llm_usage": {
+    "llm_calls": 0,
+    "cached_calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cost_usd": 0.0
+   },
+   "latency_ms": 2.32,
+   "graph_revision": 2,
+   "generator": "extractive-stand-in",
+   "_x_cache": "miss"
+  },
+  "global": {
+   "question": "Who leads the team that owns the service affected by INC-2041?",
+   "mode": "global",
+   "routed_by": "explicit",
+   "route_reason": "mode given by the caller",
+   "answer": "Not found in the documents.",
+   "refused": true,
+   "reason": "no context was retrieved",
+   "support": 0.0,
+   "citations": [],
+   "entity_path": [],
+   "path_relations": [],
+   "seeds": [],
+   "communities": [],
+   "dropped_sentences": [],
+   "context_chunks": 0,
+   "prompt_tokens_estimate": 6447,
+   "answer_tokens": 0,
+   "llm_usage": {
+    "llm_calls": 0,
+    "cached_calls": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cost_usd": 0.0
+   },
+   "latency_ms": 2.62,
+   "graph_revision": 2,
+   "generator": "extractive-stand-in",
+   "_x_cache": "miss"
+  }
+ },
+ "query_refused": {
+  "question": "What is the office wifi password?",
+  "mode": "naive",
+  "routed_by": "heuristic",
+  "route_reason": "no thematic cue and no known entity",
+  "answer": "Not found in the documents.",
+  "refused": true,
+  "reason": "support 0.289 is below MIN_SUPPORT 0.5",
+  "support": 0.2886,
+  "citations": [],
+  "entity_path": [],
+  "path_relations": [],
+  "seeds": [],
+  "communities": [],
+  "dropped_sentences": [],
+  "context_chunks": 5,
+  "prompt_tokens_estimate": 327,
+  "answer_tokens": 0,
+  "llm_usage": {
+   "llm_calls": 0,
+   "cached_calls": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "cost_usd": 0.0
+  },
+  "latency_ms": 0.83,
+  "graph_revision": 2,
+  "generator": "extractive-stand-in"
+ },
+ "query_global": {
+  "question": "What are the recurring root causes across incidents?",
+  "mode": "global",
+  "routed_by": "heuristic",
+  "route_reason": "thematic cue 'recurring'",
+  "answer": "INC-2041 (incident) root cause: The root cause of INC-2041 was connection pool exhaustion after a deploy doubled the number of workers. [1] INC-2058 (incident) root cause: The root cause of INC-2058 was an expired TLS certificate on the public load balancer. [2] INC-2077 (incident) root cause: The root cause of INC-2077 was an index mapping change deployed without a canary. [3] INC-2085 (incident) root cause: INC-2085 was caused by an outage at Granite Identity. [4] INC-2063 (incident) root cause: INC-2063 was caused by an outage at Kestrel SMS. [5] INC-2102 (incident) root cause: INC-2102 was caused by an outage at Fernhill Storage. [6] INC-2117 (incident) root cause: The root cause of INC-2117 was connection pool exhaustion in Tally Billing during month-end invoicing. [7] INC-2090 (incident) root cause: The root cause of INC-2090 was an expired client certificate between Orbit Scheduler and Relay Queue. [8] INC-2085 (incident) root cause: The root cause of INC-2085 was an outage at Granite Identity that blocked staff single sign-on. [4] INC-2063 (incident) root cause: The root cause of INC-2063 was a regional outage at Kestrel SMS that dropped outbound text messages. [5] INC-2102 (incident) root cause: The root cause of INC-2102 was request throttling at Fernhill Storage during a bulk export. [6] ADR-019 (decision) context: Two incidents this year were caused by certificates that expired unnoticed. [9]",
+  "refused": false,
+  "reason": null,
+  "support": 1.0,
+  "citations": [
+   {
+    "n": 1,
+    "chunk_id": "inc-2041#1",
+    "doc_id": "inc-2041",
+    "title": "INC-2041: Ledger posting delays",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2041 was connection pool exhaustion after a deploy doubled the number of workers.",
+    "grounded": true
+   },
+   {
+    "n": 2,
+    "chunk_id": "inc-2058#1",
+    "doc_id": "inc-2058",
+    "title": "INC-2058: Public API certificate expiry",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2058 was an expired TLS certificate on the public load balancer.",
+    "grounded": true
+   },
+   {
+    "n": 3,
+    "chunk_id": "inc-2077#1",
+    "doc_id": "inc-2077",
+    "title": "INC-2077: Search results missing",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2077 was an index mapping change deployed without a canary.",
+    "grounded": true
+   },
+   {
+    "n": 4,
+    "chunk_id": "inc-2085#1",
+    "doc_id": "inc-2085",
+    "title": "INC-2085: Staff locked out of internal tools",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2085 was an outage at Granite Identity that blocked staff single sign-on. INC-2085 was caused by an outage at Granite Identity.",
+    "grounded": true
+   },
+   {
+    "n": 5,
+    "chunk_id": "inc-2063#1",
+    "doc_id": "inc-2063",
+    "title": "INC-2063: Text messages not delivered",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2063 was a regional outage at Kestrel SMS that dropped outbound text messages. INC-2063 was caused by an outage at Kestrel SMS.",
+    "grounded": true
+   },
+   {
+    "n": 6,
+    "chunk_id": "inc-2102#1",
+    "doc_id": "inc-2102",
+    "title": "INC-2102: Data lake exports throttled",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2102 was request throttling at Fernhill Storage during a bulk export. INC-2102 was caused by an outage at Fernhill Storage.",
+    "grounded": true
+   },
+   {
+    "n": 7,
+    "chunk_id": "inc-2117#1",
+    "doc_id": "inc-2117",
+    "title": "INC-2117: Month-end invoices delayed",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2117 was connection pool exhaustion in Tally Billing during month-end invoicing.",
+    "grounded": true
+   },
+   {
+    "n": 8,
+    "chunk_id": "inc-2090#1",
+    "doc_id": "inc-2090",
+    "title": "INC-2090: Batch jobs stalled",
+    "section": "Root cause",
+    "snippet": "The root cause of INC-2090 was an expired client certificate between Orbit Scheduler and Relay Queue.",
+    "grounded": true
+   },
+   {
+    "n": 9,
+    "chunk_id": "adr-019#1",
+    "doc_id": "adr-019",
+    "title": "ADR-019: Require automated certificate renewal",
+    "section": "Context",
+    "snippet": "Two incidents this year were caused by certificates that expired unnoticed.",
+    "grounded": true
+   }
+  ],
+  "entity_path": [],
+  "path_relations": [],
+  "seeds": [],
+  "communities": [
+   "L0-C0",
+   "L0-C10",
+   "L0-C11",
+   "L0-C12",
+   "L0-C6",
+   "L0-C7",
+   "L0-C8",
+   "L0-C9"
+  ],
+  "dropped_sentences": [],
+  "context_chunks": 9,
+  "prompt_tokens_estimate": 7084,
+  "answer_tokens": 344,
+  "llm_usage": {
+   "llm_calls": 0,
+   "cached_calls": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "cost_usd": 0.0
+  },
+  "latency_ms": 3.21,
+  "graph_revision": 2,
+  "generator": "extractive-stand-in"
+ },
+ "post_document_401": {
+  "status": 401,
+  "body": {
+   "detail": "missing or invalid X-API-Key"
+  }
+ },
+ "post_document": {
+  "status": 201,
+  "body": {
+   "doc_id": "team-ops",
+   "title": "Operations Excellence team",
+   "content_hash": "5788bcb362ee9c21d7e3f18bb05681dfdcd467039d5d85c3a88cbfd3601edc90",
+   "result": "created",
+   "status": "indexed",
+   "graph_revision": 3,
+   "chunks_extracted": 1
+  }
+ },
+ "post_index": {
+  "run": {
+   "run_id": "1988bf854b8f4c2eb8a9ee076b3691f1",
+   "mode": "incremental",
+   "extractor": "pattern-stand-in",
+   "prompt_version": "pattern-stand-in.v1",
+   "docs_seen": 47,
+   "docs_extracted": 0,
+   "chunks_extracted": 0,
+   "chunks_skipped": 0,
+   "llm_calls": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "cost_usd": 0.0,
+   "reports_generated": 0,
+   "reports_reused": 0,
+   "started_at": "2026-12-16T10:33:52.279+00:00",
+   "finished_at": "2026-12-16T10:33:52.279+00:00",
+   "status": "succeeded",
+   "graph_revision": 3
+  },
+  "stats": {
+   "documents": 47,
+   "chunks": 170,
+   "entities": 67,
+   "relations": 120,
+   "claims": 127,
+   "communities": 23,
+   "reports": 23,
+   "revision": 4,
+   "graph_revision": 3,
+   "community_revision": 3
+  }
+ },
+ "query_422": {
+  "status": 422,
+  "body": {
+   "detail": [
+    {
+     "type": "string_too_short",
+     "loc": [
+      "body",
+      "question"
+     ],
+     "msg": "String should have at least 3 characters",
+     "input": "hi",
+     "ctx": {
+      "min_length": 3
+     }
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/realtime-embedding-pipeline/index.updated.v1.json",
+  "title": "index.updated v1",
+  "description": "Published after an entity version is searchable (or removed from the index). Key: <tenant_id>/<entity_id>.",
+  "type": "object",
+  "required": ["event_id", "source_event_id", "tenant_id", "kind", "entity_id", "version", "action", "chunks", "embedder", "enrichment", "lag_ms", "indexed_at"],
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {"type": "string", "minLength": 8},
+    "source_event_id": {"type": "string", "minLength": 8},
+    "tenant_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "kind": {"enum": ["ticket", "article"]},
+    "entity_id": {"type": "string", "minLength": 1},
+    "version": {"type": "integer", "minimum": 1},
+    "action": {"enum": ["upserted", "deleted"]},
+    "chunks": {"type": "integer", "minimum": 0},
+    "embedder": {"type": "string"},
+    "enrichment": {"enum": ["llm", "standin", "fallback", "none"]},
+    "category": {"type": "string"},
+    "sentiment": {"type": "string"},
+    "lag_ms": {"type": "integer"},
+    "indexed_at": {"type": "string", "format": "date-time"}
+  }
+}

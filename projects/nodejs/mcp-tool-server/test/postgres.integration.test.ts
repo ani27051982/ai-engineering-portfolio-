@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GENESIS_HASH } from '../src/audit.js';
+import { hashKey } from '../src/clients.js';
 import { DbAuthenticator, PgClientStore } from '../src/db/clients.js';
 import { PgAuditStore, verifyAuditTable } from '../src/db/audit.js';
 import { migrate } from '../src/db/migrate.js';
@@ -140,6 +141,35 @@ describe.skipIf(!DATABASE_URL)('Postgres integration', { timeout: 60_000 }, () =
 
       const health = await fetch(`${http.url}/health`).then((r) => r.json());
       expect(health).toMatchObject({ clients: 3, audit: { entries: 4, head_hash: verified.headHash } });
+    } finally {
+      await http.close();
+    }
+  });
+
+  it('the admin API lists clients from the table and reads and verifies the audit chain in Postgres', async () => {
+    const services = await pgServices(db);
+    services.settings.adminKeySha256 = hashKey('test-admin-key-0009');
+    const http = await startHttp(services);
+    const get = (path: string) => fetch(`${http.url}${path}`, { headers: { authorization: 'Bearer test-admin-key-0009' } }).then((r) => r.json() as Promise<any>);
+    try {
+      await services.gateway.call((await services.auth.authenticate(READER_KEY))!, 'test', 'get_service_status', { service: 'tracking-web' });
+      const status = await services.audit.status();
+
+      const clients = await get('/admin/clients');
+      expect(clients.backend).toBe('postgres');
+      expect(clients.clients.map((c: { id: string; disabled: boolean }) => [c.id, c.disabled])).toEqual([
+        ['ops', false],
+        ['reader', false],
+        ['retired', true],
+      ]);
+
+      const page = await get('/admin/audit?limit=2');
+      expect(page).toMatchObject({ backend: 'postgres', chain_length: status.entries, head_hash: status.head_hash });
+      expect(page.entries[0]).toMatchObject({ seq: status.entries, client_id: 'reader', tool: 'get_service_status', outcome: 'ok', hash: status.head_hash });
+      expect(page.entries[1].seq).toBe(status.entries - 1);
+      expect(page.entries[0].prev_hash).toBe(page.entries[1].hash);
+
+      expect(await get('/admin/audit/verify')).toMatchObject({ backend: 'postgres', ok: true, entries: status.entries, head_hash: status.head_hash });
     } finally {
       await http.close();
     }

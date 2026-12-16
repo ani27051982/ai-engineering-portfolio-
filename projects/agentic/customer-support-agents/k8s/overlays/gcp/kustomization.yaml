@@ -1,0 +1,54 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP, sslmode=require), Memorystore for Redis (TLS; the
+# server CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka. Replace every
+# REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository, once
+# customer-support-agents is in that stack's projects list.
+namespace: customer-support-agents
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: customer-support-agents
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/customer-support-agents
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: customer-support-agents-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/customer-support-agents-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: support-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_REPLICATION_FACTOR=3
+patches:
+  - target:
+      kind: ServiceAccount
+      name: customer-support-agents
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=customer-support-agents,app.kubernetes.io/component!=ui
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Job
+  - target:
+      kind: Service
+      name: support-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "support-ui"}'

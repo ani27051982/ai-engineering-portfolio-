@@ -1,0 +1,191 @@
+# The full stack: PostgreSQL with pgvector (the index), Redis (embedding cache,
+# dedup window, per-tenant rate limit, live pipeline stats), Kafka in KRaft mode
+# (emb.cdc.events, emb.index.updated, emb.cdc.events.dlt), one-shot topic creation
+# and migrations, a generator that streams the synthetic Fieldnote change events
+# into Kafka, the pipeline, the query API and the web UI (http://localhost:3000,
+# nginx proxying /api/ to the API).
+#
+#   docker compose up --build
+#   curl -s localhost:8080/v1/search -H 'X-API-Key: dev-key-0001' -H 'Content-Type: application/json' \
+#        -d '{"query":"charged twice for the same invoice","k":5}'
+#
+# Without Docker, `make run` serves the same API with an in-process pipeline.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: emb
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-emb-local}
+      POSTGRES_DB: embedpipe
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U emb -d embedpipe"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # cache, dedup keys, rate limit buckets and stats snapshots: bounded, no persistence
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru",
+              "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9092:9092"   # for clients on the host (integration tests, console consumers)
+    environment:
+      CLUSTER_ID: "dGVzdC1lbWJlZHBpcGUtMDE"   # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  # Topics with partitions and retention: events and index.updated 7 days, DLT 28 days.
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for spec in emb.cdc.events:6:604800000 emb.index.updated:6:604800000 \
+                    emb.cdc.events.dlt:1:2419200000; do
+          name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
+            --config retention.ms="$$retention"
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+    restart: "no"
+
+  # Applies the embedded migrations (advisory-locked, checksummed).
+  db-init:
+    build: .
+    image: realtime-embedding-pipeline:local
+    command: ["migrate"]
+    environment: &emb-env
+      DATABASE_URL: postgresql://emb:${POSTGRES_PASSWORD:-emb-local}@postgres:5432/embedpipe?sslmode=disable
+      DB_AUTO_MIGRATE: "false"        # db-init owns the schema
+      REDIS_URL: redis://redis:6379/0
+      REDIS_KEY_PREFIX: "emb:"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_TOPIC_PREFIX: emb.
+      KAFKA_PARTITIONS: "6"
+      EMB_API_KEYS: ${EMB_API_KEYS:-dev-key-0001=demo,dev-key-0002=other}
+      EMB_OPERATOR_TENANTS: demo      # may browse the dead letters
+      ENRICH_PROVIDER: ${ENRICH_PROVIDER:-standin}
+      LLM_PROVIDER: ${LLM_PROVIDER:-standin}
+      EMBEDDINGS_PROVIDER: ${EMBEDDINGS_PROVIDER:-hashing}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LOG_FORMAT: text
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # Streams the synthetic Fieldnote change events (seed 7, 400 tickets) into
+  # emb.cdc.events at 20 events per second, then exits.
+  generator:
+    image: realtime-embedding-pipeline:local
+    command: ["generate", "--kafka", "--seed", "7", "--tickets", "400", "--rate", "20"]
+    environment: *emb-env
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      pipeline:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    read_only: true
+    restart: "no"
+
+  pipeline:
+    image: realtime-embedding-pipeline:local
+    command: ["pipeline"]
+    environment:
+      <<: *emb-env
+      EMB_PIPELINE_ADDR: ":9090"
+    ports:
+      - "9090:9090"   # /healthz, /readyz and /metrics
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/embedpipe", "healthcheck", "--url", "http://127.0.0.1:9090/healthz"]
+      interval: 10s
+      timeout: 4s
+      start_period: 20s
+      retries: 3
+    read_only: true
+    restart: unless-stopped
+
+  api:
+    image: realtime-embedding-pipeline:local
+    command: ["serve"]
+    environment: *emb-env
+    ports:
+      - "8080:8080"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    read_only: true
+    restart: unless-stopped
+
+  # Web UI: static React build on unprivileged nginx, which proxies /api/ to the
+  # API, so the browser needs no CORS. Enter dev-key-0001 under Settings.
+  ui:
+    build: ./frontend
+    image: realtime-embedding-pipeline-ui:local
+    environment:
+      API_UPSTREAM: api:8080
+    ports:
+      - "3000:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

@@ -1,0 +1,11 @@
+dist/
+node_modules/
+coverage/
+var/
+frontend/
+package-lock.json
+schemas/
+k8s/
+*.md
+*.yml
+*.yaml

@@ -1,0 +1,156 @@
+<app-page-header
+  heading="Admin"
+  subtitle="Operator views of the gateway: which stores are active, usage pipeline counters and consumer lag, the audit trail of every API request, and API key issue."
+>
+  @if (credentials.hasAdminKey()) {
+    <button mat-stroked-button type="button" (click)="pipeline.reload(); audit.reload()">
+      <app-icon name="refresh" [size]="18" /> Refresh
+    </button>
+  }
+</app-page-header>
+
+@if (!credentials.hasAdminKey()) {
+  <section class="panel">
+    <div class="empty">
+      These views need the admin key (<code>X-Admin-Key</code>). Set it on the
+      <a routerLink="/connect">API keys</a> page.
+    </div>
+  </section>
+} @else {
+  <div class="layout">
+    <section class="panel" aria-labelledby="pipeline-heading">
+      <h2 id="pipeline-heading">Usage pipeline</h2>
+      @if (pipeline.isLoading()) {
+        <mat-progress-bar mode="indeterminate" aria-label="Loading pipeline status" />
+      }
+      @if (pipelineProblem(); as p) {
+        <app-problem [problem]="p" title="Could not load the pipeline status" />
+      }
+      @if (pipeline.value()) {
+        <p>
+          Active stores:
+          @for (p of profiles(); track p) {
+            <span class="pill">{{ p }}</span>
+          } @empty {
+            <span class="pill neutral">none: everything in memory</span>
+          }
+        </p>
+        <table class="data" data-testid="pipeline-table">
+          <tbody>
+            @for (c of counters(); track c.section + c.name) {
+              <tr>
+                <th scope="row" class="section">{{ c.section }}</th>
+                <td>
+                  <code>{{ c.name }}</code>
+                </td>
+                <td class="num">{{ c.value }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </section>
+
+    <section class="panel" aria-labelledby="issue-heading">
+      <h2 id="issue-heading">Issue an API key</h2>
+      <p class="muted">The key is shown once. The gateway stores only its SHA-256 hash.</p>
+      <form [formGroup]="issueForm" (ngSubmit)="issue()">
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Tenant id</mat-label>
+          <input matInput formControlName="tenantId" data-testid="issue-tenant" />
+        </mat-form-field>
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Label</mat-label>
+          <input matInput formControlName="label" />
+        </mat-form-field>
+        <button mat-flat-button type="submit" [disabled]="issuing()" data-testid="issue">
+          <app-icon name="key" [size]="18" /> Issue key
+        </button>
+      </form>
+      @if (issued(); as k) {
+        <div class="issued" role="status">
+          <div>
+            New key for <code>{{ k.tenantId }}</code> ({{ k.keyId }}):
+          </div>
+          <code class="key" data-testid="issued-key">{{ k.apiKey }}</code>
+          <button mat-stroked-button type="button" (click)="copyKey()">
+            <app-icon name="copy" [size]="18" /> {{ copied() ? 'Copied' : 'Copy' }}
+          </button>
+        </div>
+      }
+      @if (issueProblem(); as p) {
+        <app-problem [problem]="p" title="The key was not issued" />
+      }
+    </section>
+  </div>
+
+  <section class="panel" aria-labelledby="audit-heading">
+    <h2 id="audit-heading">Audit trail</h2>
+    <div class="filters">
+      <mat-form-field appearance="outline">
+        <mat-label>Tenant filter</mat-label>
+        <input
+          #tenantFilter
+          matInput
+          [value]="auditTenant()"
+          (change)="setAuditTenant(tenantFilter.value)"
+          placeholder="all tenants"
+          data-testid="audit-tenant"
+        />
+      </mat-form-field>
+    </div>
+    @if (audit.isLoading()) {
+      <mat-progress-bar mode="indeterminate" aria-label="Loading the audit trail" />
+    }
+    @if (auditProblem(); as p) {
+      <app-problem [problem]="p" title="Could not load the audit trail" />
+    }
+    @if (audit.value(); as entries) {
+      <div class="scroll">
+        <table class="data" data-testid="audit-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              <th scope="col">Request</th>
+              <th scope="col">Tenant</th>
+              <th scope="col">Call</th>
+              <th scope="col">Status</th>
+              <th scope="col">Model / provider</th>
+              <th scope="col" class="num">Tokens</th>
+              <th scope="col" class="num">Latency</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (e of entries; track e.requestId) {
+              <tr>
+                <td class="nowrap">{{ formatTime(e.timestamp) }}</td>
+                <td>
+                  <code>{{ e.requestId }}</code>
+                </td>
+                <td>{{ e.tenantId }}</td>
+                <td>
+                  <code>{{ e.method }} {{ e.path }}</code>
+                </td>
+                <td>
+                  <span class="pill" [class.ok]="e.status < 400" [class.bad]="e.status >= 400">{{
+                    e.status
+                  }}</span>
+                  @if (e.cacheHit) {
+                    <span class="pill ok">cache</span>
+                  }
+                </td>
+                <td>{{ e.model ?? '–' }} / {{ e.provider ?? '–' }}</td>
+                <td class="num">{{ e.tokenEstimate }}</td>
+                <td class="num">{{ e.latencyMs }} ms</td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="8" class="empty">No audit entries.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    }
+  </section>
+}

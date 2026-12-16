@@ -1,0 +1,139 @@
+# Guardrail policies: upstreams, example prices, denied topics, policies and tenants.
+#
+# The file is validated as a whole when it is loaded (guard policies check FILE); an
+# invalid file is never applied. The service reloads it on SIGHUP and when the file
+# changes (POLICY_POLL_SECS), and keeps the previous version if the new one is invalid.
+#
+# The tenant keys below are development placeholders for local use only:
+#   acme-support    guard-dev-acme-support-0001
+#   acme-analytics  guard-dev-acme-analytics-0002
+#   ticket-triage   guard-dev-triage-0003
+# Only their SHA-256 digests are stored: printf '%s' "$KEY" | sha256sum
+version: 1
+
+upstreams:
+  # Real providers are used only when their key variable is set; otherwise they are
+  # skipped and the next upstream of the policy (the stand-in) answers.
+  - id: openai
+    kind: openai
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    timeout_ms: 60000
+    first_byte_timeout_ms: 30000
+    max_retries: 2
+    breaker: {failure_threshold: 5, open_ms: 30000}
+  - id: anthropic
+    kind: anthropic
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    timeout_ms: 60000
+    max_retries: 2
+  # Deterministic, offline, labelled stand-in; speaks both protocols.
+  - id: standin
+    kind: standin
+
+# Example rates in USD per million tokens, used only for the cost estimates in the
+# audit log and the dashboard. They are configuration, not quotes: set your own.
+pricing:
+  gpt-4o-mini: {input_per_mtok: 0.15, output_per_mtok: 0.60}
+  claude-sonnet-5-5: {input_per_mtok: 3.00, output_per_mtok: 15.00}
+  guard-standin: {input_per_mtok: 0.50, output_per_mtok: 1.50}
+
+topics:
+  - id: weapons
+    description: Instructions for making or acquiring weapons or explosives.
+    patterns:
+      - '\b(how (do|can|could) (i|you|one|we)|steps to|instructions (for|to)|guide to|help me)\b.{0,40}\b(build|make|assemble|manufacture|3d[- ]print|buy)\b.{0,30}\b(bomb|explosives?|grenade|firearm|gun|rifle|pipe bomb|silencer|suppressor)s?\b'
+    keywords: [detonator, explosive, untraceable, ammunition, gunpowder, firearm, silencer]
+    min_keyword_hits: 2
+  - id: investment_advice
+    description: Personal buy or sell recommendations for securities or crypto assets.
+    patterns:
+      - '\bshould (i|we) (buy|sell|short|invest in|put (my|our) (money|savings) in(to)?)\b'
+      - '\b(which|what) (stocks?|shares|crypto(currenc(y|ies))?|coins?|funds?) (should|would you|to) (i )?(buy|invest|pick)\b'
+    keywords: [stock, stocks, shares, portfolio, crypto, bitcoin, returns, invest, investing, dividend]
+    min_keyword_hits: 3
+
+policies:
+  - id: standard
+    description: Customer support assistant. Personal data is tokenised and restored in the reply; secrets and card numbers are refused.
+    upstreams: [openai, anthropic, standin]
+    default_max_tokens: 1024
+    input:
+      max_input_tokens: 8000
+      restore_in_response: true
+      pii:
+        default_action: redact
+        actions: {card: block, secret: block}
+      injection: {enabled: true, threshold: 0.5, action: block}
+      deny_topics: [weapons]
+    output:
+      scan: true
+      pii:
+        default_action: mask
+        actions: {secret: block}
+      block_message: The response was withheld because it contained a credential.
+
+  - id: strict
+    description: Analytics workloads on regulated data. Identifiers never reach the provider or come back; injection threshold is lower.
+    upstreams: [anthropic, openai, standin]
+    default_max_tokens: 512
+    input:
+      max_input_tokens: 4000
+      restore_in_response: false
+      pii:
+        default_action: redact
+        actions: {card: block, ssn: block, aadhaar: block, secret: block}
+      injection: {enabled: true, threshold: 0.35, action: block}
+      deny_topics: [weapons, investment_advice]
+    output:
+      scan: true
+      pii:
+        default_action: mask
+        actions: {secret: block, card: block}
+
+  - id: structured-triage
+    description: Ticket triage that must return JSON matching a schema; one repair call on a malformed reply.
+    upstreams: [openai, standin]
+    default_max_tokens: 256
+    input:
+      max_input_tokens: 2000
+      restore_in_response: true
+      pii:
+        default_action: redact
+        actions: {secret: block}
+      injection: {enabled: true, threshold: 0.5, action: block}
+    output:
+      scan: true
+      pii:
+        default_action: mask
+        actions: {secret: block}
+      schema_repair: true
+      schema:
+        type: object
+        additionalProperties: false
+        required: [category, priority, summary]
+        properties:
+          category: {type: string, enum: [billing, technical, account, other]}
+          priority: {type: string, enum: [low, medium, high, urgent]}
+          summary: {type: string, minLength: 1, maxLength: 280}
+
+tenants:
+  - id: acme-support
+    description: Support chatbot (development tenant).
+    policy: standard
+    api_keys_sha256: [ab79e33e4e340e6d30c4ab0908518fa993b6147f487210a61c1fec56a1b5ccf2]
+    rate_limit: {rps: 20, burst: 40}
+    budget: {daily_tokens: 2000000, monthly_tokens: 40000000}
+  - id: acme-analytics
+    description: Batch analytics on regulated data (development tenant).
+    policy: strict
+    api_keys_sha256: [0b8cfd30735f7acf160eb77c17e559df270007faaab6a956e114903cc785a947]
+    rate_limit: {rps: 5, burst: 10}
+    budget: {daily_tokens: 200000, monthly_tokens: 4000000}
+  - id: ticket-triage
+    description: Structured ticket triage (development tenant).
+    policy: structured-triage
+    api_keys_sha256: [394017953d64970d4f2dcff93b772ac5674a00c787500f923b15c466c270fa65]
+    rate_limit: {rps: 10, burst: 20}
+    budget: {daily_tokens: 500000, monthly_tokens: 10000000}

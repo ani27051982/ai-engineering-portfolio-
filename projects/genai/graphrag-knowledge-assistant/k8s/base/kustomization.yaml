@@ -1,6 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The application only: the API, the extraction worker and the community worker.
+# The application only: the API, the extraction worker, the community worker and the
+# Knowledge Graph Explorer web UI (frontend/, ui-deployment.yaml).
 # PostgreSQL (pgvector), Redis and Kafka are external (managed services in the cloud
 # overlays); overlays/local adds single replica instances of them for kind.
 #
@@ -21,6 +22,7 @@ resources:
   - extract-worker-deployment.yaml
   - community-worker-deployment.yaml
   - networkpolicy.yaml
+  - ui-deployment.yaml
 configMapGenerator:
   - name: graphrag-config
     literals:
@@ -48,4 +50,7 @@ configMapGenerator:
 images:
   - name: graphrag-knowledge-assistant
     newName: graphrag-knowledge-assistant
+    newTag: latest
+  - name: graphrag-knowledge-assistant-ui
+    newName: graphrag-knowledge-assistant-ui
     newTag: latest

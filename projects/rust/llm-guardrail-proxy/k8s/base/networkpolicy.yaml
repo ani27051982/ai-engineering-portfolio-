@@ -1,0 +1,30 @@
+# The proxy and the consumer accept traffic on their HTTP port only. Egress (Postgres,
+# Redis, Kafka and the model providers) is left to the cluster's default policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guard-api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: guard-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+---
+# The consumer serves only health and metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guard-analytics-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: guard-analytics
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP

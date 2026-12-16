@@ -1,7 +1,8 @@
 # The full stack: PostgreSQL with pgvector (system of record), Redis (result cache and
 # shared rate limit), Kafka in KRaft mode (ingestion topic, dead-letter topic and change
-# events), a one-shot topic setup, a one-shot migration, and two replicas of the
-# service that keep their in-memory indexes in step through vse.collection.changed.
+# events), a one-shot topic setup, a one-shot migration, two replicas of the service
+# that keep their in-memory indexes in step through vse.collection.changed, and the
+# Vector Console web UI on http://localhost:3001 (nginx proxying /api/ to the first API).
 #
 #   docker compose up --build
 #   docker compose --profile demo run --rm ingest-kafka   # write the corpus through Kafka
@@ -137,6 +138,23 @@ services:
       api:
         condition: service_healthy
     stop_grace_period: 30s
+
+  # Vector Console: the React build served by unprivileged nginx, which proxies /api/ to
+  # the API so the browser needs no CORS. Paste a key from VSE_API_KEYS in Settings.
+  ui:
+    build: ./frontend
+    image: vector-search-engine-ui:local
+    environment:
+      API_UPSTREAM: api:8080
+    ports:
+      - "3001:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d
 
   # One-shot: writes the bundled corpus through vse.vectors.upsert.
   ingest-kafka:

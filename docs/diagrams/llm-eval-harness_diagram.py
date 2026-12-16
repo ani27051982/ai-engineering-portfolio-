@@ -1,8 +1,9 @@
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f
-g=D(1800,2110,"LLM Eval Harness: agents, judges and a CI regression gate","Python • pydantic • httpx • confluent-kafka • psycopg 3 (Postgres) • redis-py • thread pool, or coordinator and workers over Kafka")
+g=D(1800,2330,"LLM Eval Harness: agents, judges and a CI regression gate","Python • pydantic • httpx • confluent-kafka • psycopg 3 (Postgres) • redis-py • thread pool, or coordinator and workers over Kafka")
 g.band("Run a suite",140,320,0); g.band("Agent under test (target)",340,560,1); g.band("Score each trial",580,780,0); g.band("Report and gate",800,1005,1)
 g.band("Distributed mode: --transport kafka (memory: same code, in-memory bus)",1025,1445,0)
 g.band("Data stores",1465,1755,1)
+g.band("Web UI: Eval Dashboard (frontend/, separate image) over the read-only API",1775,1975,0)
 Y0,Y1=170,305
 g.box(40,Y0,370,Y1,"Suite YAML",["cases: input, tags,","critical flag, checks,","judge rubric + reference"],'gray',step=1)
 g.box(430,Y0,840,Y1,"Validate (pydantic)",["discriminated check types,","regex and JSON schema compiled,","errors name the case id"],'blue',step=2)
@@ -56,12 +57,19 @@ g.box(1320,Y0,1760,Y1,"Postgres (DATABASE_URL)",["runs, case_results, trials","(
 g.arrow([(1200,1255),(1200,1272),(1290,1272),(1290,1440),(1180,1440),(1180,1498)],"judge cache",(1040,1450))
 g.arrow([(1530,1425),(1530,1498)],"transaction per batch",(1545,1442))
 g.arrow([(1540,1690),(1540,1722),(300,1722),(300,1692)],"read back",(900,1726))
-g.d.rounded_rectangle((20,1775,1780,1870),radius=12,fill=(243,244,246))
-g.d.text((34,1783),"Deployment (files only, not run here)",font=f(18,True),fill=(75,85,99))
-g.d.text((40,1810),"Docker: multi-stage image, non-root user, HEALTHCHECK on a heartbeat file  •  compose: kafka, postgres (pgvector), redis, migrate, topics, 2 workers, results-sink, coordinator",font=f(18),fill=(31,41,55))
-g.d.text((40,1838),"Kubernetes (kustomize): base = worker and results-sink Deployments, worker HPA, PDBs, coordinator Job; overlays/local = kind with Postgres, Redis, Kafka StatefulSets",font=f(18),fill=(31,41,55))
-g.foot(1890,"1 suite  •  2 validate  •  3 run trials  •  4 agent and tools  •  5 rule checks  •  6 judge  •  7 aggregate  •  8 gate against the baseline",
-       "Commands: evalh run | compare | baseline | validate | worker | results-sink | trend | topics | migrate | judge-cache | healthcheck",
+Y0,Y1=1810,1960
+g.box(40,Y0,380,Y1,"Engineer",["browser over HTTPS;","optional API token kept","in the session only"],'gray')
+g.box(440,Y0,1000,Y1,"Eval Dashboard (Streamlit)",["gate status per agent, runs and cases","(rule checks, judge, trace), pass-rate","trends, regression diff; 10 s cache"],'purp',w=4)
+g.box(1060,Y0,1760,Y1,"evalh serve (read-only FastAPI)",["HTTP GET /suites, /runs, /runs/{id}/cases/{case},","/trends, /trends/cases, /diff, /health;","Postgres store, or results.json files"],'blue',w=4)
+g.arrow([(380,1885),(438,1885)])
+g.arrow([(1000,1885),(1058,1885)])
+g.arrow([(1700,1692),(1700,1808)],"SELECT",(1712,1745))
+g.d.rounded_rectangle((20,1995,1780,2090),radius=12,fill=(243,244,246))
+g.d.text((34,2003),"Deployment (files only, not run here)",font=f(18,True),fill=(75,85,99))
+g.d.text((40,2030),"Docker: multi-stage images, non-root  •  compose: kafka, postgres (pgvector), redis, migrate, topics, 2 workers, results-sink, coordinator, api, eval-ui",font=f(18),fill=(31,41,55))
+g.d.text((40,2058),"Kubernetes (kustomize): base = workers (HPA), results sink, coordinator Job, evalh-api, evalh-ui, Ingress (/ to the UI); overlays/local = kind + Postgres, Redis, Kafka",font=f(18),fill=(31,41,55))
+g.foot(2110,"1 suite  •  2 validate  •  3 run trials  •  4 agent and tools  •  5 rule checks  •  6 judge  •  7 aggregate  •  8 gate against the baseline",
+       "Commands: evalh run | compare | baseline | validate | worker | results-sink | trend | topics | migrate | judge-cache | healthcheck | serve",
        "Local run: demo passes the gate (54 of 54 trials), demo-regressed fails it (18 of 54); a repeat run took all 18 judge verdicts from Redis",
-       "Synthetic data, stand-in agent and judge (not models). 112 automated tests: 94 offline, 18 against local Postgres, Redis and Kafka (run here).")
+       "Synthetic data, stand-in agent and judge (not models). 133 tests: 111 offline, 22 on local Postgres, Redis and Kafka; dashboard: 37 (run here).")
 g.save(sys.argv[1])
