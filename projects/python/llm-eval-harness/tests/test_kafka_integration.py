@@ -85,12 +85,34 @@ def workers(kafka):
         t = threading.Thread(target=w.run, daemon=True)
         t.start()
         pool.append((w, t))
+    wait_for_assignments(settings, factory)
     yield pool
     for w, _ in pool:
         w.stop_event.set()
     for _, t in pool:
         t.join(30)
 
+
+def wait_for_assignments(settings, factory, members=2, timeout_s=60.0):
+    """Block until the worker group is stable with every worker holding partitions.
+
+    Without this a fast run can finish on the first worker before the second one joins the group.
+    The broker is asked through the admin client, so the worker threads are not touched.
+    """
+    from confluent_kafka import ConsumerGroupState
+
+    admin = factory.admin(settings.admin_config())
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            desc = admin.describe_consumer_groups([settings.worker_group])[settings.worker_group].result(timeout=10)
+            if (desc.state == ConsumerGroupState.STABLE and len(desc.members) == members
+                    and all(m.assignment.topic_partitions for m in desc.members)):
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    raise AssertionError(f"worker group {settings.worker_group} did not settle within {timeout_s} s")
 
 @pytest.mark.parametrize("target", ["demo", "demo-regressed"])
 def test_coordinator_and_two_workers_match_in_process_run(kafka, workers, demo_suite, target):

@@ -61,13 +61,14 @@ def stack(pg_env, redis_env):
     finally:
         probe.close()
 
-    threads, stoppers, logs = [], [], []
+    threads, stoppers, logs, pool = [], [], [], []
     for i in (1, 2):
         w = Worker(settings, factory, lambda name: build_target(name, env), build_judge(env),
                    worker_id=f"pit-worker-{i}", log=logs.append,
                    options=WorkerOptions(poll_timeout_s=0.5, stats_interval_s=3600))
         threads.append(threading.Thread(target=w.run, daemon=True))
         stoppers.append(w.stop_event)
+        pool.append(w)
     sink = ResultsSink(settings, factory, store, group_id=f"evalh-pit-sink-{suffix}", log=logs.append,
                        poll_timeout_s=0.5)
     threads.append(threading.Thread(target=sink.run, daemon=True))
@@ -75,6 +76,7 @@ def stack(pg_env, redis_env):
     for t in threads:
         t.start()
     try:
+        wait_for_assignments(settings, factory)
         yield env, store, sink
     finally:
         for s in stoppers:
@@ -88,6 +90,27 @@ def stack(pg_env, redis_env):
             except Exception:
                 pass
 
+
+def wait_for_assignments(settings, factory, members=2, timeout_s=60.0):
+    """Block until the worker group is stable with every worker holding partitions.
+
+    Without this a fast run can finish on the first worker before the second one joins the group.
+    The broker is asked through the admin client, so the worker threads are not touched.
+    """
+    from confluent_kafka import ConsumerGroupState
+
+    admin = factory.admin(settings.admin_config())
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            desc = admin.describe_consumer_groups([settings.worker_group])[settings.worker_group].result(timeout=10)
+            if (desc.state == ConsumerGroupState.STABLE and len(desc.members) == members
+                    and all(m.assignment.topic_partitions for m in desc.members)):
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    raise AssertionError(f"worker group {settings.worker_group} did not settle within {timeout_s} s")
 
 def wait_until_stored(store, run_id, *, trials=54, timeout_s=60.0):
     deadline = time.monotonic() + timeout_s
