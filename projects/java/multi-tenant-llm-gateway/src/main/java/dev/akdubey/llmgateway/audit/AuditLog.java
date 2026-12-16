@@ -13,9 +13,11 @@ import org.springframework.stereotype.Component;
 /**
  * Keeps the most recent audit entries in a bounded ring buffer and writes each
  * one as a JSON line to the {@code AUDIT} logger, ready for a log shipper.
+ * This is the read side by default; with Postgres the admin API reads the
+ * {@code audit_records} table instead (filled by the usage pipeline).
  */
 @Component
-public class AuditLog {
+public class AuditLog implements AuditReader {
 
     private static final Logger auditLogger = LoggerFactory.getLogger("AUDIT");
     private static final int CAPACITY = 1_000;
@@ -42,6 +44,7 @@ public class AuditLog {
     }
 
     /** Most recent first, optionally filtered by tenant. */
+    @Override
     public List<AuditEntry> recent(String tenantId, int limit) {
         List<AuditEntry> result = new ArrayList<>();
         synchronized (entries) {

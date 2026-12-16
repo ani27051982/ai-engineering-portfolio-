@@ -1,47 +1,17 @@
 package dev.akdubey.llmgateway.tenant;
 
-import dev.akdubey.llmgateway.config.GatewayProperties;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Optional;
-import org.springframework.stereotype.Component;
 
 /**
- * Resolves API keys to tenants. Keys are compared in constant time to avoid
- * leaking key prefixes through response timing.
+ * Resolves API keys to tenants. {@link ConfigTenantRegistry} serves the tenants in
+ * application.yml from memory; {@link JdbcTenantRegistry} reads them from Postgres.
  */
-@Component
-public class TenantRegistry {
+public interface TenantRegistry {
 
-    private final Map<String, Tenant> byId = new HashMap<>();
-    private final Map<String, Tenant> byApiKey = new HashMap<>();
+    Optional<Tenant> findByApiKey(String apiKey);
 
-    public TenantRegistry(GatewayProperties properties) {
-        for (GatewayProperties.TenantProperties p : properties.tenants()) {
-            Tenant tenant = new Tenant(p.id(), p.allowedModels(), p.requestsPerMinute(),
-                    p.monthlyTokenBudget(), p.allowedTools());
-            byId.put(p.id(), tenant);
-            byApiKey.put(p.apiKey(), tenant);
-        }
-    }
+    Optional<Tenant> findById(String id);
 
-    public Optional<Tenant> findByApiKey(String apiKey) {
-        if (apiKey == null || apiKey.isBlank()) {
-            return Optional.empty();
-        }
-        byte[] candidate = apiKey.getBytes(StandardCharsets.UTF_8);
-        Tenant match = null;
-        for (Map.Entry<String, Tenant> e : byApiKey.entrySet()) {
-            if (MessageDigest.isEqual(candidate, e.getKey().getBytes(StandardCharsets.UTF_8))) {
-                match = e.getValue();
-            }
-        }
-        return Optional.ofNullable(match);
-    }
-
-    public Optional<Tenant> findById(String id) {
-        return Optional.ofNullable(byId.get(id));
-    }
+    /** Creates a new key for the tenant and returns the plaintext once. */
+    IssuedKey issueKey(String tenantId, String label);
 }

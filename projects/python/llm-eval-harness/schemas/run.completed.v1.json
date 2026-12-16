@@ -4,49 +4,251 @@
   "title": "run.completed",
   "description": "Summary and gate verdict of one finished run. Topic evalh.runs, key '<suite>', so each suite's history is ordered on one partition.",
   "type": "object",
-  "required": ["schema_version", "type", "run_id", "suite", "target", "transport", "agent_llm", "judge", "trials",
-               "seed", "git_sha", "summary", "gate", "completed_at"],
+  "required": [
+    "schema_version",
+    "type",
+    "run_id",
+    "suite",
+    "target",
+    "transport",
+    "agent_llm",
+    "judge",
+    "trials",
+    "seed",
+    "git_sha",
+    "summary",
+    "gate",
+    "completed_at"
+  ],
   "properties": {
-    "schema_version": {"const": 1},
-    "type": {"const": "run.completed"},
-    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
-    "suite": {"type": "string", "minLength": 1},
-    "target": {"type": "string", "minLength": 1},
-    "transport": {"enum": ["local", "memory", "kafka"]},
-    "agent_llm": {"type": "string"},
-    "judge": {"type": "string"},
-    "trials": {"type": "integer", "minimum": 1},
-    "seed": {"type": "integer"},
-    "git_sha": {"type": ["string", "null"]},
+    "schema_version": {
+      "const": 1
+    },
+    "type": {
+      "const": "run.completed"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
+    "suite": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1
+    },
+    "transport": {
+      "enum": [
+        "local",
+        "memory",
+        "kafka"
+      ]
+    },
+    "agent_llm": {
+      "type": "string"
+    },
+    "judge": {
+      "type": "string"
+    },
+    "trials": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "git_sha": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "summary": {
       "type": "object",
-      "required": ["cases", "trials", "trials_passed", "pass_rate", "cases_passed", "cases_flaky", "cases_failed",
-                   "critical_not_passing", "mean_judge_score", "judge_errors", "trial_errors"],
+      "required": [
+        "cases",
+        "trials",
+        "trials_passed",
+        "pass_rate",
+        "cases_passed",
+        "cases_flaky",
+        "cases_failed",
+        "critical_not_passing",
+        "mean_judge_score",
+        "judge_errors",
+        "trial_errors"
+      ],
       "properties": {
-        "cases": {"type": "integer", "minimum": 0},
-        "trials": {"type": "integer", "minimum": 0},
-        "trials_passed": {"type": "integer", "minimum": 0},
-        "pass_rate": {"type": "number", "minimum": 0, "maximum": 1},
-        "cases_passed": {"type": "integer", "minimum": 0},
-        "cases_flaky": {"type": "integer", "minimum": 0},
-        "cases_failed": {"type": "integer", "minimum": 0},
-        "critical_not_passing": {"type": "array", "items": {"type": "string"}},
-        "mean_judge_score": {"type": ["number", "null"], "minimum": 1, "maximum": 5},
-        "judge_errors": {"type": "integer", "minimum": 0},
-        "trial_errors": {"type": "integer", "minimum": 0,
-                         "description": "trials that were dead-lettered or never came back"}
+        "cases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trials": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trials_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pass_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cases_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cases_flaky": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cases_failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "critical_not_passing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mean_judge_score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 5
+        },
+        "judge_errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trial_errors": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "trials that were dead-lettered or never came back"
+        }
       }
     },
     "gate": {
       "type": "object",
-      "required": ["evaluated", "passed", "baseline", "failures"],
+      "required": [
+        "evaluated",
+        "passed",
+        "baseline",
+        "failures"
+      ],
       "properties": {
-        "evaluated": {"type": "boolean"},
-        "passed": {"type": ["boolean", "null"]},
-        "baseline": {"type": ["string", "null"]},
-        "failures": {"type": "array", "items": {"type": "string"}}
+        "evaluated": {
+          "type": "boolean"
+        },
+        "passed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "baseline": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
-    "completed_at": {"type": "string", "format": "date-time"}
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "branch": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "optional (added in v1): git branch, used for the Postgres baseline (latest passing run on main)"
+    },
+    "cases": {
+      "type": "array",
+      "description": "optional (added in v1): per-case results, written to case_results by the results sink",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "critical",
+          "trials",
+          "passed",
+          "pass_rate",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "critical": {
+            "type": "boolean"
+          },
+          "trials": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "passed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pass_rate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "flaky",
+              "fail"
+            ]
+          },
+          "mean_judge_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 5
+          },
+          "judge_errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "distributed": {
+      "type": "object",
+      "description": "optional (added in v1): the coordinator's distributed block (run id, per-worker counts, duplicates, dead letters, timeouts)"
+    }
   }
 }

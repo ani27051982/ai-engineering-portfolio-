@@ -4,12 +4,15 @@ DOCQA_DB ?= var/docqa.db
 DOCQA_API_KEY ?= dev-api-key
 DOCQA_BLOB_DIR ?= var/blobs
 KAFKA ?= localhost:9092
+PG ?= postgresql://portfolio:portfolio@localhost:5432/docqa
+REDIS ?= redis://localhost:6379/5
 Q ?= How many days of annual leave do full-time employees get?
 
 export DOCQA_DB DOCQA_API_KEY DOCQA_BLOB_DIR
 
 .PHONY: install sample ingest-sample run ask search eval test clean \
-        run-kafka worker analytics kafka-demo test-kafka
+        run-kafka worker analytics kafka-demo test-kafka \
+        migrate ingest-pg run-pg eval-pg test-pg test-platform
 
 install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
@@ -55,6 +58,30 @@ kafka-demo:
 # integration tests against a real broker (skipped by `make test`)
 test-kafka:
 	KAFKA_BOOTSTRAP_SERVERS=$(KAFKA) $(PYTHON) -m pytest -m kafka
+
+# PostgreSQL (pgvector) as the store and Redis as the cache, e.g. `docker compose up -d postgres redis`
+migrate:
+	DATABASE_URL=$(PG) $(PYTHON) -m docqa migrate
+
+# REDIS_URL too: every writer bumps the corpus revision that cached answers are keyed by
+ingest-pg:
+	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) $(PYTHON) -m docqa ingest data/sample
+
+run-pg:
+	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) $(PYTHON) -m uvicorn docqa.api:get_app --factory --host 0.0.0.0 --port $(PORT)
+
+# own schema, so documents uploaded through the API do not change the numbers
+eval-pg:
+	DATABASE_URL=$(PG) DB_SCHEMA=eval $(PYTHON) -m docqa ingest data/sample > /dev/null
+	DATABASE_URL=$(PG) DB_SCHEMA=eval $(PYTHON) -m docqa eval --out var/eval_report_pg.json
+
+# integration tests against a real Postgres and Redis (skipped by `make test`)
+test-pg:
+	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) $(PYTHON) -m pytest -m "postgres or redis"
+
+# every integration test: Postgres, Redis and Kafka
+test-platform:
+	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) KAFKA_BOOTSTRAP_SERVERS=$(KAFKA) $(PYTHON) -m pytest -m "postgres or redis or kafka"
 
 clean:
 	rm -rf var

@@ -1,0 +1,22 @@
+# Only package files, sources, migrations and config are needed to build the image.
+node_modules
+dist
+data
+coverage
+*.tsbuildinfo
+npm-debug.log*
+.git
+.gitignore
+.idea
+.vscode
+.DS_Store
+test
+docs
+k8s
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+.env
+.env.*
+*.jsonl

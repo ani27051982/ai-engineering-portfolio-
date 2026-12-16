@@ -20,6 +20,11 @@
     <properties>
         <java.version>21</java.version>
         <argLine/>
+        <pgvector.version>0.1.6</pgvector.version>
+        <json-schema-validator.version>1.5.6</json-schema-validator.version>
+        <!-- Integration tests (JUnit tag "integration") are skipped by default; see the integration profile. -->
+        <surefire.groups/>
+        <surefire.excludedGroups>integration</surefire.excludedGroups>
     </properties>
 
     <dependencies>
@@ -39,6 +44,44 @@
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
         </dependency>
+
+        <!-- Stores. On the classpath always; switched on by the postgres, redis and kafka profiles
+             (StoreProfiles excludes the auto-configuration of every store that is off). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.pgvector</groupId>
+            <artifactId>pgvector</artifactId>
+            <version>${pgvector.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>${json-schema-validator.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-configuration-processor</artifactId>
@@ -52,6 +95,16 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- The JSON Schemas in schemas/ are the single source of truth and are packaged for validation. -->
+            <resource>
+                <directory>schemas</directory>
+                <targetPath>schemas</targetPath>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
@@ -74,8 +127,34 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar} -Xshare:off</argLine>
+                    <groups>${surefire.groups}</groups>
+                    <excludedGroups>${surefire.excludedGroups}</excludedGroups>
+                    <systemPropertyVariables>
+                        <!-- Tests pick their stores explicitly; DATABASE_URL etc. in the shell must not switch
+                             the offline tests to Postgres, Redis or Kafka. -->
+                        <gateway.stores.auto-activate>false</gateway.stores.auto-activate>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- Runs only the tests tagged "integration" (Postgres, Redis, Kafka). Each test class is also
+             gated on its env vars (DATABASE_URL, REDIS_URL, KAFKA_BOOTSTRAP_SERVERS).
+             mvn -B verify -Pintegration   or   mvn -B verify -Dgroups=integration -->
+        <profile>
+            <id>integration</id>
+            <activation>
+                <property>
+                    <name>groups</name>
+                    <value>integration</value>
+                </property>
+            </activation>
+            <properties>
+                <surefire.groups>integration</surefire.groups>
+                <surefire.excludedGroups/>
+            </properties>
+        </profile>
+    </profiles>
 </project>

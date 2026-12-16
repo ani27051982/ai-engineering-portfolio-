@@ -1,4 +1,8 @@
-"""In-memory prediction log and the production vs candidate comparison report."""
+"""In-memory prediction log and the production vs candidate comparison report.
+
+``build_report`` is the reference implementation; ``app.pg_log`` computes the same
+report in SQL over the Postgres prediction log shared by every replica.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +26,11 @@ class PredictionRecord:
     latency_ms: float
     error: str | None = None
     ts: float = field(default_factory=time.time)
+    # Comparison window the record belongs to (see RouterState.window_id), the model
+    # name and the replica that scored it. Empty in the original single process setup.
+    window_id: str = ""
+    model_name: str = ""
+    replica: str = ""
 
 
 class PredictionLog:

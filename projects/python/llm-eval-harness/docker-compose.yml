@@ -1,26 +1,34 @@
-# Distributed evaluation over Kafka: one broker (KRaft, single node), a one-shot topic creation step,
-# two workers in the consumer group evalh-workers, and a one-shot coordinator run of the demo suite
-# against the committed baseline.
+# The distributed harness with its data stores:
+#   kafka        apache/kafka:3.9.0, single node in KRaft mode
+#   postgres     pgvector/pgvector:pg16, the results store (runs, case results, trials, judge scores, gate verdicts)
+#   redis        redis:7-alpine, judge-result cache and run lock
+#   migrate      one-shot: applies the SQL migrations
+#   topics       one-shot: creates the four Kafka topics
+#   worker-1/2   consumer group evalh-workers: run the agent, judge through the Redis cache, publish results
+#   results-sink consumer group evalh-results-sink: writes trial.completed and run.completed to Postgres
+#   coordinator  one-shot run of the demo suite over Kafka, gated against the committed baseline
 #
 #   docker compose build
-#   docker compose run --rm coordinator      # starts kafka, topics and both workers first;
-#                                            # the exit code is the gate result
+#   docker compose run --rm coordinator      # starts everything it depends on first; exit code = gate result
 #   docker compose run --rm coordinator run suites/support_agent.yaml --target demo-regressed \
-#       --transport kafka --baseline baselines/support_agent.json --out reports/kafka-regressed
-#   docker compose run --rm coordinator trend support-agent
-#   docker compose down
+#       --transport kafka --baseline-from-db --out reports/kafka-regressed
+#   docker compose run --rm coordinator trend support-agent --by-case
+#   docker compose run --rm coordinator judge-cache stats
+#   docker compose down            # add -v to drop the Postgres volume
 #
-# `docker compose up --build` also works: the coordinator runs once and the broker and workers stay up.
 # The agent and judge default to the offline stand-ins; set LLM_PROVIDER and pass a key to use a model.
-# From the host the broker is at localhost:9094 (for example for `pytest -m kafka`).
+# From the host: Kafka on localhost:9094, Postgres on localhost:5433, Redis on localhost:6380.
 x-evalh: &evalh
   build: .
   image: llm-eval-harness:local
-  environment:
+  environment: &evalh-env
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    DATABASE_URL: postgresql://evalh:evalh-local@postgres:5432/eval_harness
+    REDIS_URL: redis://redis:6379/0
     LLM_PROVIDER: ${LLM_PROVIDER:-stub}
     JUDGE_PROVIDER: ${JUDGE_PROVIDER:-stub}
     GIT_SHA: ${GIT_SHA:-}
+    GIT_BRANCH: ${GIT_BRANCH:-main}
 
 services:
   kafka:
@@ -47,6 +55,42 @@ services:
       timeout: 10s
       retries: 24
 
+  postgres:
+    image: pgvector/pgvector:pg16
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: evalh
+      POSTGRES_PASSWORD: evalh-local
+      POSTGRES_DB: eval_harness
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evalh -d eval_harness"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # Cache and lock only: nothing in Redis has to survive a restart, so no RDB or AOF.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb",
+              "--maxmemory-policy", "volatile-lru"]
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *evalh
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # Creates evalh.trials (6 partitions), evalh.results (3), evalh.runs (3, kept forever) and
   # evalh.trials.dlq (1); topics that already exist are left alone.
   topics:
@@ -56,20 +100,46 @@ services:
       kafka:
         condition: service_healthy
 
-  worker-1:
+  worker-1: &worker
     <<: *evalh
     command: ["worker", "--worker-id", "worker-1"]
+    environment:
+      <<: *evalh-env
+      EVALH_HEARTBEAT_FILE: /tmp/evalh/heartbeat
+    healthcheck:
+      test: ["CMD", "python", "-m", "evalh", "healthcheck", "--max-age", "660"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     restart: on-failure
     depends_on:
       topics:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
 
   worker-2:
-    <<: *evalh
+    <<: *worker
     command: ["worker", "--worker-id", "worker-2"]
+
+  results-sink:
+    <<: *evalh
+    command: ["results-sink"]
+    environment:
+      <<: *evalh-env
+      EVALH_HEARTBEAT_FILE: /tmp/evalh/heartbeat
+    healthcheck:
+      test: ["CMD", "python", "-m", "evalh", "healthcheck", "--max-age", "120"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     restart: on-failure
     depends_on:
       topics:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
 
   coordinator:
@@ -77,9 +147,18 @@ services:
     command: ["run", "suites/support_agent.yaml", "--target", "demo", "--transport", "kafka",
               "--baseline", "baselines/support_agent.json", "--out", "reports/kafka", "--timeout", "300"]
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       topics:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       worker-1:
         condition: service_started
       worker-2:
         condition: service_started
+      results-sink:
+        condition: service_started
+
+volumes:
+  pgdata:

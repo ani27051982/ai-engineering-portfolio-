@@ -10,7 +10,7 @@ import threading
 from collections.abc import Mapping
 from typing import Any
 
-from ..judge import LLMJudge, StandInJudge
+from ..judge import Judge
 from ..suite import Suite
 from .coordinator import Coordinator
 from .kafka_client import KafkaSettings, ensure_topics
@@ -25,7 +25,7 @@ def memory_settings(env: Mapping[str, str] | None = None) -> KafkaSettings:
 
 
 def start_workers(bus: MemoryBus, settings: KafkaSettings, n: int, target_factory: TargetFactory,
-                  judge: LLMJudge | StandInJudge, options: WorkerOptions | None = None,
+                  judge: Judge, options: WorkerOptions | None = None,
                   quiet: bool = True) -> list[tuple[Worker, threading.Thread]]:
     out = []
     for i in range(1, n + 1):
@@ -46,7 +46,7 @@ def stop_workers(workers: list[tuple[Worker, threading.Thread]], timeout_s: floa
 
 
 def run_on_memory_bus(suite: Suite, target_name: str, target_factory: TargetFactory,
-                      judge: LLMJudge | StandInJudge, *, workers: int = 2, trials: int | None = None,
+                      judge: Judge, *, workers: int = 2, trials: int | None = None,
                       seed: int = 7, timeout_s: float = 600.0,
                       bus: MemoryBus | None = None) -> tuple[dict[str, Any], MemoryBus, KafkaSettings]:
     bus = bus or MemoryBus()

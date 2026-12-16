@@ -30,7 +30,8 @@ def main(argv: list[str] | None = None) -> int:
         trained = train_step(work_dir)
         print("[1/3] train     :", json.dumps(trained["metrics"], sort_keys=True))
         registered = register_step(
-            trained, args.registry_dir, args.model_name, os.getenv("MLFLOW_TRACKING_URI")
+            trained, args.registry_dir, args.model_name, os.getenv("MLFLOW_TRACKING_URI"),
+            database_url=os.getenv("DATABASE_URL"),
         )
         print("[2/3] register  :", json.dumps(registered, sort_keys=True))
     shadow = start_shadow_step(

@@ -1,0 +1,29 @@
+package dev.akdubey.llmgateway.tenant;
+
+import dev.akdubey.llmgateway.config.GatewayProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+
+/** In-memory defaults. The postgres and redis profiles register their own implementations. */
+@Configuration
+public class TenantConfiguration {
+
+    @Bean
+    @Profile("!postgres")
+    TenantRegistry configTenantRegistry(GatewayProperties properties) {
+        return new ConfigTenantRegistry(properties);
+    }
+
+    @Bean
+    @Profile("!redis")
+    RateLimiter localRateLimiter() {
+        return new LocalRateLimiter();
+    }
+
+    @Bean
+    @Profile("!redis")
+    TokenBudget localTokenBudget(UsageTracker usageTracker) {
+        return new LocalTokenBudget(usageTracker);
+    }
+}

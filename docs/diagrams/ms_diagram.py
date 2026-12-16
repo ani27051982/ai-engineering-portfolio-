@@ -1,36 +1,76 @@
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
-g=D(1800,1300,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • MLflow optional • one POST /predict call, then the release steps")
-g.band("Request path",140,320,0); g.band("Second version (shadow or canary)",340,560,1); g.band("Compare and release",580,780,0); g.band("Training pipeline",800,1005,1)
-Y0,Y1=170,305
-g.box(40,Y0,310,Y1,"Client",["POST /predict","features + request id"],'gray')
-g.box(370,Y0,740,Y1,"Gateway router",["mode: off, shadow or canary;","canary share by SHA-256","of the routing key"],'blue',w=4,step=1)
-g.box(800,Y0,1170,Y1,"Production model",["serves the caller","(off, shadow, and the","rest of canary traffic)"],'blue',step=2)
+_f=__import__('dlib').f
+g=D(1800,1790,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
+g.band("Request path: stateless gateway replicas",140,330,0)
+g.band("Candidate and Kafka log",350,650,1)
+g.band("Shared state",670,900,0)
+g.band("Compare and release",920,1180,1)
+g.band("Training pipeline",1200,1400,0)
+g.band("Deployment (not run here: no Docker daemon or cluster)",1420,1525,1)
+
+# request path
+Y0,Y1=172,315
+g.box(40,Y0,300,Y1,"Client",["POST /predict","features + request id"],'gray')
+g.box(360,Y0,760,Y1,"Gateway replicas",["gw-a, gw-b, ... (HPA 2 to 6);","SHA-256 of the request id;","router state cached 2 s"],'blue',w=4,step=1)
+g.box(820,Y0,1170,Y1,"Production model",["serves the caller","(off, shadow, and the","rest of canary traffic)"],'blue',step=2)
 g.box(1230,Y0,1760,Y1,"Response",["prediction, probability,","model version, route:","production, shadow or canary"],'green',w=4)
-g.arrow([(310,237),(368,237)]); g.arrow([(740,237),(798,237)]); g.arrow([(1170,237),(1228,237)])
-Y0,Y1=380,535
-g.box(370,Y0,740,Y1,"Candidate model",["shadow: scores a copy after","the response, logged only;","canary: serves its share"],'purp',w=4,step=3)
-g.box(800,Y0,1170,Y1,"Prediction log",["both versions, paired","by request id; in memory,","10,000 entries"],'amber',step=4)
-g.box(1230,Y0,1760,Y1,"Metrics",["GET /metrics (Prometheus)","and GET /health"],'gray')
-g.arrow([(555,305),(555,378)],"shadow copy or canary share",(567,322),dash=True)
-g.arrow([(740,457),(798,457)]); g.arrow([(985,305),(985,378)],"logged",(997,322))
-g.arrow([(1170,457),(1228,457)])
-Y0,Y1=615,765
-g.box(40,Y0,450,Y1,"Compare",["GET /admin/compare: agreement,","probability delta, latency","p50 and p95, error rate"],'teal',step=5)
-g.box(510,Y0,980,Y1,"Promotion gates",["100+ samples, 90%+ agreement,","errors 1% or less, mean delta","0.15 or less, AUC drop 0.01 max"],'red',step=6)
-g.box(1040,Y0,1390,Y1,"Promote",["POST /admin/promote:","candidate becomes","production; 409 if gates fail"],'green',step=7)
-g.box(1450,Y0,1760,Y1,"Roll back",["POST /admin/rollback:","restores the previous","production in one call"],'amber',step=8)
-g.arrow([(985,535),(985,568),(300,568),(300,613)],"paired results",(640,540))
-g.arrow([(450,690),(508,690)]); g.arrow([(980,690),(1038,690)],"pass",(990,658))
-Y0,Y1=835,990
-g.box(40,Y0,450,Y1,"Run it",["make pipeline, or the","Airflow DAG","(retrain_dag.py)"],'gray')
+g.arrow([(300,243),(358,243)]); g.arrow([(760,243),(818,243)]); g.arrow([(1170,243),(1228,243)])
+
+# second version and the log
+Y0,Y1=380,520
+g.box(360,Y0,760,Y1,"Candidate model",["shadow: scores a copy after","the response, logged only;","canary: serves its share"],'purp',w=4,step=3)
+g.box(820,Y0,1250,Y1,"model-serving.predictions",["prediction.logged, 6 partitions,","key = request id; acks=all,","idempotent, never blocks"],'teal',w=4,step=4)
+g.box(1310,Y0,1760,Y1,"Log consumer group",["python -m app.log_consumer;","batch insert, then commit;","retries with backoff"],'blue',w=4,step=5)
+g.box(820,545,1250,635,"predictions.dlq",["poison or rejected rows + error headers"],'red')
+g.arrow([(560,315),(560,378)],"shadow copy or canary share",(572,330),dash=True)
+g.arrow([(760,450),(818,450)])
+g.arrow([(995,315),(995,378)],"served and mirror records",(1007,330))
+g.arrow([(1250,450),(1308,450)],"poll",(1258,418))
+g.arrow([(1330,520),(1330,590),(1252,590)])
+g.d.text((40,392),"Without Kafka:",font=_f(17,True),fill=(75,85,99))
+g.d.text((40,416),"a background writer",font=_f(17),fill=(75,85,99))
+g.d.text((40,440),"in each gateway inserts",font=_f(17),fill=(75,85,99))
+g.d.text((40,464),"into Postgres directly",font=_f(17),fill=(75,85,99))
+
+# shared state
+Y0,Y1=700,885
+g.box(40,Y0,560,Y1,"Redis 7 (DB 3, prefix msg:)",["msg:router:<model>: candidate, mode,","canary %, comparison window id","pub/sub: change reaches every replica","msg:lock:release:<model>: SET NX PX","down: route on the last state seen"],'red')
+g.box(620,Y0,1760,Y1,"PostgreSQL 16: system of record (DATABASE_URL)",["registered_models: production pointer and rollback stack","model_versions: metrics and params as JSONB, artifact bytea or file path + SHA-256","model_release_audit: every register, promote and rollback with its evidence","prediction_log: unique (model, window, request id, version); report in SQL","numbered SQL migrations under an advisory lock; psycopg connection pool"],'blue',w=4)
+g.arrow([(362,290),(330,290),(330,698)],None,None,both=True)
+g.d.text((205,560),"router state,",font=_f(17),fill=(75,85,99))
+g.d.text((205,584),"pub/sub, lock",font=_f(17),fill=(75,85,99))
+g.arrow([(1535,520),(1535,698)],"ON CONFLICT DO NOTHING",(1268,618))
+
+# compare and release
+Y0,Y1=950,1085
+g.box(40,Y0,450,Y1,"Compare",["GET /admin/compare on any","replica: agreement, delta,","p50, p95, errors in SQL"],'teal',step=6)
+g.box(510,Y0,980,Y1,"Promotion gates",["100+ samples, 90%+ agreement,","errors 1% or less, mean delta","0.15 or less, AUC drop 0.01 max"],'red',step=7)
+g.box(1040,Y0,1390,Y1,"Promote",["under the Redis lock:","pointer, audit row,","Redis state, pub/sub"],'green',step=8)
+g.box(1450,Y0,1760,Y1,"Roll back",["POST /admin/rollback:","previous production","in one call"],'amber',step=9)
+g.arrow([(700,885),(700,908),(330,908),(330,948)],"SQL report",(712,912))
+g.arrow([(450,1017),(508,1017)]); g.arrow([(980,1017),(1038,1017)],"pass",(990,985))
+g.arrow([(1250,950),(1250,887)],"set production",(1262,905))
+g.arrow([(1640,950),(1640,887)],"restore",(1652,905))
+g.d.rounded_rectangle((1040,1100,1760,1165),radius=12,outline=(13,148,136),fill=(240,253,250),width=3)
+g.d.text((1058,1108),"model-serving.releases (1 partition, key = model name)",font=_f(19,True),fill=(31,41,55))
+g.d.text((1058,1136),"model.promoted with the gate evidence, model.rolled_back",font=_f(18),fill=(31,41,55))
+g.arrow([(1215,1085),(1215,1098)]); g.arrow([(1605,1085),(1605,1098)])
+
+# training pipeline
+Y0,Y1=1230,1385
+g.box(40,Y0,450,Y1,"Run it",["make pipeline, the Airflow","DAG, or the seed job","(train.py --if-empty)"],'gray')
 g.box(510,Y0,980,Y1,"Train",["logistic regression or","random forest (scikit-learn),","held-out ROC AUC saved"],'purp')
-g.box(1040,Y0,1390,Y1,"Model registry",["local files by default,","MLflow when configured;","keeps production history"],'purp',w=4)
-g.box(1450,Y0,1760,Y1,"Start shadow",["POST /admin/router","puts the new version","in shadow mode"],'gray')
-g.arrow([(450,912),(508,912)]); g.arrow([(980,912),(1038,912)],"register",(984,852)); g.arrow([(1390,912),(1448,912)])
-g.arrow([(1150,765),(1150,833)],"set production",(1162,790))
-g.arrow([(1605,765),(1605,800),(1330,800),(1330,833)],"restore previous",(1400,770))
-g.foot(1030,"1 route  •  2 production serves  •  3 candidate scores (shadow or canary)  •  4 log both  •  5 compare  •  6 gates  •  7 promote  •  8 roll back",
-       "Admin endpoints need the X-Admin-Token header  •  router state can persist to a file  •  Kubernetes and KServe manifests in k8s/",
+g.box(1040,Y0,1390,Y1,"Model registry",["Postgres with DATABASE_URL,","else local files;","MLflow when configured"],'purp',w=4)
+g.box(1450,Y0,1760,Y1,"Start shadow",["POST /admin/router on","any replica; all of","them switch at once"],'gray')
+g.arrow([(450,1307),(508,1307)]); g.arrow([(980,1307),(1038,1307)],"register",(972,1206)); g.arrow([(1390,1307),(1448,1307)])
+
+# deployment
+g.d.text((40,1452),"Docker: multi-stage image, non-root, HEALTHCHECK. Compose: Postgres (pgvector image), Redis, Kafka (KRaft) + topic init,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1478),"seed job, gateway-a, gateway-b, log-consumer. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB, log-consumer,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1500),"seed Job; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind; KServe example under k8s/examples/",font=_f(18),fill=(31,41,55))
+
+g.foot(1545,"1 route  •  2 production serves  •  3 candidate scores  •  4 publish  •  5 write the log  •  6 compare  •  7 gates  •  8 promote  •  9 roll back",
+       "Admin endpoints need X-Admin-Token  •  with no DATABASE_URL, REDIS_URL or Kafka it runs as one process with local files and memory",
        "Releases are gated: a candidate is promoted only when every gate passes, and rollback is one call",
-       "Demo model trained on scikit-learn's public breast cancer dataset. Runs locally with Docker Compose. 59 automated tests.")
+       "Demo model on scikit-learn's breast cancer dataset. 134 tests: 111 offline, 23 against local Postgres, Redis and Kafka.")
 g.save(sys.argv[1])

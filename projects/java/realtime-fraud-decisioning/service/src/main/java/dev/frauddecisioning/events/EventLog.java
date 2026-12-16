@@ -8,8 +8,9 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Append only, in-memory event log. It is the source of truth that feature state can be rebuilt
- * from; external sinks (Kafka) receive a copy of each event but are not read back here.
+ * Append only, in-memory event log: the default store when no database is configured. Feature state can be
+ * rebuilt from it, and with the {@code kafka} profile (and no Postgres) it doubles as the outbox that the
+ * relay publishes from. Sinks receive a copy of each event synchronously and must not throw or block.
  */
 public class EventLog {
 
@@ -25,12 +26,12 @@ public class EventLog {
     public DecisionEvent appendDecision(Transaction tx, Decision decision, Double score, List<String> reasons,
                                         boolean fallbackUsed, String modelVersion) {
         return append(seq -> new DecisionEvent(seq, DecisionEvent.Type.DECISION, clock.instant(),
-                tx.transactionId(), tx, decision, score, reasons, fallbackUsed, modelVersion));
+                tx.transactionId(), tx.accountId(), tx, decision, score, reasons, fallbackUsed, modelVersion));
     }
 
-    public DecisionEvent appendReviewResolved(String transactionId, Decision outcome) {
+    public DecisionEvent appendReviewResolved(String transactionId, String accountId, Decision outcome) {
         return append(seq -> new DecisionEvent(seq, DecisionEvent.Type.REVIEW_RESOLVED, clock.instant(),
-                transactionId, null, outcome, null, List.of(), false, null));
+                transactionId, accountId, null, outcome, null, List.of(), false, null));
     }
 
     private DecisionEvent append(java.util.function.LongFunction<DecisionEvent> factory) {
@@ -56,6 +57,15 @@ public class EventLog {
         synchronized (events) {
             int from = Math.max(0, events.size() - limit);
             return List.copyOf(events.subList(from, events.size()));
+        }
+    }
+
+    /** Up to {@code limit} events starting at zero based index {@code from}, as a copy. */
+    public List<DecisionEvent> slice(int from, int limit) {
+        synchronized (events) {
+            int start = Math.min(Math.max(0, from), events.size());
+            int end = Math.min(events.size(), start + Math.max(0, limit));
+            return List.copyOf(events.subList(start, end));
         }
     }
 

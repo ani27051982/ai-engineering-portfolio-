@@ -19,7 +19,7 @@ function jsonRpcError(res: Response, status: number, code: number, message: stri
 }
 
 export function createHttpApp(services: Services, opts: { allowedHosts?: string[] } = {}): express.Express {
-  const { registry, metrics, audit, gateway, llm, settings } = services;
+  const { auth, metrics, audit, gateway, llm, settings } = services;
   const app = express();
   app.disable('x-powered-by');
 
@@ -28,24 +28,47 @@ export function createHttpApp(services: Services, opts: { allowedHosts?: string[
   if (opts.allowedHosts && opts.allowedHosts.length > 0) app.use('/mcp', hostHeaderValidation(opts.allowedHosts));
   else if (['127.0.0.1', 'localhost', '::1'].includes(settings.host)) app.use('/mcp', localhostHostValidation());
 
-  app.get('/health', (_req, res) => {
-    res.json({
-      status: 'ok',
-      server: SERVER_INFO,
-      llm: { provider: llm.provider, model: llm.model },
-      clients: registry.size,
-      audit: { entries: audit.entries, head_hash: audit.headHash },
-      ...(services.kafka ? { kafka: services.kafka.health() } : {}),
-    });
+  // Liveness: the process answers. It reads no store, so a database outage does not restart pods.
+  app.get('/livez', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  // Readiness and status: reads the audit head and the client count from their stores.
+  app.get('/health', async (_req, res) => {
+    try {
+      const auditStatus = await audit.status();
+      res.json({
+        status: 'ok',
+        server: SERVER_INFO,
+        llm: { provider: llm.provider, model: llm.model },
+        clients: await auth.count(),
+        audit: auditStatus,
+        ...(services.storeHealth
+          ? { stores: { clients: auth.backend, audit: audit.backend, rate_limit: services.limiter.backend, ...(await services.storeHealth()) } }
+          : {}),
+        ...(services.kafka ? { kafka: services.kafka.health() } : {}),
+      });
+    } catch (err) {
+      // Postgres unreachable: the audit chain and the clients cannot be read, so the server is not ready.
+      res.status(503).json({ status: 'unavailable', error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get('/metrics', (_req, res) => {
     res.type('text/plain; version=0.0.4').send(metrics.render());
   });
 
-  const authenticate = (req: Request, res: AuthedResponse, next: NextFunction): void => {
+  const authenticate = async (req: Request, res: AuthedResponse, next: NextFunction): Promise<void> => {
     const token = bearerToken(req.header('authorization'));
-    const principal = token ? registry.authenticate(token) : undefined;
+    let principal: Principal | undefined;
+    try {
+      principal = token ? await auth.authenticate(token) : undefined;
+    } catch (err) {
+      console.error('client lookup failed:', err);
+      metrics.inc('mcp_auth_failures_total', 'Requests to /mcp rejected for a missing or invalid API key', { reason: 'store_unavailable' });
+      res.status(503).json({ error: 'unavailable', message: 'Client registry unavailable; retry later' });
+      return;
+    }
     if (!principal) {
       metrics.inc('mcp_auth_failures_total', 'Requests to /mcp rejected for a missing or invalid API key', {
         reason: token ? 'invalid_key' : 'missing_or_malformed',

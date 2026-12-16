@@ -1,5 +1,7 @@
 /** Settings read from environment variables, with defaults that work offline. */
+import { loadDatabaseSettings, type DatabaseSettings } from './db/config.js';
 import { loadKafkaSettings, type KafkaSettings } from './kafka/config.js';
+import { loadRedisSettings, type RedisSettings } from './redis/config.js';
 
 export interface Settings {
   host: string;
@@ -12,6 +14,10 @@ export interface Settings {
   maxRequestBytes: string;
   /** Kafka is off unless KAFKA_ENABLED=true. */
   kafka: KafkaSettings;
+  /** Set when DATABASE_URL is: Postgres becomes the system of record for clients, audit and tickets. */
+  database?: DatabaseSettings;
+  /** Set when REDIS_URL is: shared rate limits, the client cache and the ticket dedupe keys. */
+  redis?: RedisSettings;
 }
 
 function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -22,6 +28,10 @@ function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number 
     throw new Error(`${name} must be a positive number, got "${raw}"`);
   }
   return value;
+}
+
+function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+  return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 }
 
 export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
@@ -35,5 +45,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     maxOutputBytes: intEnv(env, 'MAX_OUTPUT_BYTES', 32_768),
     maxRequestBytes: env.MAX_REQUEST_BYTES ?? '64kb',
     kafka: loadKafkaSettings(env),
+    ...optional('database', loadDatabaseSettings(env)),
+    ...optional('redis', loadRedisSettings(env)),
   };
 }

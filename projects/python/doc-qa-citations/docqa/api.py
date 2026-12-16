@@ -17,24 +17,31 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .blobs import BlobStore
+from .cache import key_id
 from .config import Settings
 from .events.clients import EventClients
 from .ingest import SUPPORTED, IngestError, content_hash
+from .retrieval import MODES
 from .service import DocQA
+from .store import open_blob_store
 
 logger = logging.getLogger(__name__)
 
 
+ModeName = Literal["bm25", "vector", "hybrid", "pg", "pg-fts", "pg-vector"]
+assert set(ModeName.__args__) == set(MODES)  # type: ignore[attr-defined]
+
+
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
-    mode: Literal["bm25", "vector", "hybrid"] = "hybrid"
+    mode: ModeName = "hybrid"
     k: int = Field(default=5, ge=1, le=50)
 
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     k: int | None = Field(default=None, ge=1, le=20, description="passages given to the generator")
+    mode: ModeName | None = Field(default=None, description="retrieval mode; default ASK_MODE")
 
 
 RequestId = Annotated[str | None, Header(alias="X-Request-ID", max_length=128)]
@@ -45,7 +52,7 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
     settings = settings or (qa.settings if qa else Settings.from_env())
     qa = qa or DocQA(settings)
     events = events or EventClients.from_settings(settings)
-    blobs = BlobStore(settings.blob_dir)
+    blobs = open_blob_store(settings, qa.store)  # Postgres rows or a shared folder
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -58,15 +65,46 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
     app.state.events = events
     max_bytes = int(settings.max_upload_mb * 1024 * 1024)
 
-    def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> None:
-        if not settings.api_key:
+    api_keys = [k.encode() for k in settings.api_keys()]
+
+    def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> str:
+        """Returns a short id of the matching key (for the per key rate limit)."""
+        if not api_keys:
             raise HTTPException(503, "uploads disabled: set DOCQA_API_KEY to enable them")
-        if not x_api_key or not hmac.compare_digest(x_api_key.encode(), settings.api_key.encode()):
+        given = (x_api_key or "").encode()
+        # Compare with every key, in constant time, so timing says nothing about which.
+        matches = [hmac.compare_digest(given, k) for k in api_keys]
+        if not x_api_key or not any(matches):
             raise HTTPException(401, "missing or invalid X-API-Key")
+        return key_id(x_api_key)
+
+    # A default value, not Annotated: the annotation is a string here and cannot name
+    # the local function.
+    def upload_rate_limit(response: Response, key: str = Depends(require_api_key)) -> None:
+        """UPLOAD_RATE_LIMIT uploads per UPLOAD_RATE_WINDOW_S per API key, counted in
+        Redis so every API replica shares the budget. No Redis: no limit."""
+        if qa.cache is None or settings.upload_rate_limit <= 0:
+            return
+        decision = qa.cache.hit_rate_limit("upload", key, settings.upload_rate_limit,
+                                           settings.upload_rate_window_s)
+        headers = {"X-RateLimit-Limit": str(decision.limit),
+                   "X-RateLimit-Remaining": str(decision.remaining)}
+        if not decision.allowed:
+            raise HTTPException(429, "upload rate limit exceeded for this API key",
+                                headers={**headers, "Retry-After": str(decision.retry_after_s)})
+        response.headers.update(headers)
+
+    @app.get("/livez")
+    def livez() -> dict:
+        """Liveness: the process answers. Readiness (/health) also needs the store."""
+        return {"status": "ok"}
 
     @app.get("/health")
     def health() -> dict:
         body = qa.health()
+        body["cache"] = None if qa.cache is None else {
+            "redis": qa.cache.ping(), **qa.cache.stats(),
+            "upload_rate_limit": f"{settings.upload_rate_limit}/{settings.upload_rate_window_s}s"}
         body["ingest_mode"] = "kafka" if events.kafka_ingest else "sync"
         if events.kafka_ingest:
             body["ingest_jobs"] = qa.store.job_counts()
@@ -109,9 +147,9 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
                          "offset": delivery.offset}
         return JSONResponse(body, status_code=202, headers={"Location": f"/documents/{doc_id}"})
 
-    @app.post("/documents", dependencies=[Depends(require_api_key)], status_code=201,
+    @app.post("/documents", dependencies=[Depends(upload_rate_limit)], status_code=201,
               response_model=None)
-    async def upload(file: Annotated[UploadFile, File()],
+    async def upload(file: Annotated[UploadFile, File()], response: Response,
                      x_request_id: RequestId = None) -> dict | JSONResponse:
         data = await file.read(max_bytes + 1)
         if len(data) > max_bytes:
@@ -119,7 +157,11 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
         filename = file.filename or "upload"
         if events.kafka_ingest:
             correlation_id = x_request_id or uuid.uuid4().hex
-            return await run_in_threadpool(enqueue, data, filename, correlation_id)
+            reply = await run_in_threadpool(enqueue, data, filename, correlation_id)
+            for name in ("X-RateLimit-Limit", "X-RateLimit-Remaining"):
+                if name in response.headers:
+                    reply.headers[name] = response.headers[name]
+            return reply
         try:
             result = await run_in_threadpool(qa.ingest_bytes, data, filename)
         except IngestError as exc:
@@ -147,20 +189,31 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
             return job.to_dict()
         raise HTTPException(404, f"no document or upload with id {doc_id}")
 
+    def check_mode(mode: str | None) -> None:
+        if mode is not None and mode not in qa.retriever.modes():
+            raise HTTPException(400, f"mode {mode} needs PostgreSQL (DATABASE_URL); "
+                                     f"available: {', '.join(qa.retriever.modes())}")
+
     @app.post("/search")
     def search(body: SearchRequest) -> dict:
+        check_mode(body.mode)
         hits = qa.search(body.query, body.mode, body.k)
         return {"query": body.query, "mode": body.mode, "results": [h.to_dict() for h in hits]}
 
     @app.post("/ask")
     def ask(body: AskRequest, response: Response, x_request_id: RequestId = None) -> dict:
+        check_mode(body.mode)
         started = time.perf_counter()
-        result = qa.ask(body.question, body.k)
+        answer, cache_hit = qa.ask_cached(body.question, body.k, body.mode)
         latency_ms = (time.perf_counter() - started) * 1000
         correlation_id = x_request_id or uuid.uuid4().hex
         response.headers["X-Request-ID"] = correlation_id
-        events.publish_question(result, latency_ms, correlation_id)  # never raises or blocks
-        return result.to_dict()
+        if qa.cache is not None:
+            response.headers["X-Cache"] = "hit" if cache_hit else "miss"
+        # never raises or blocks
+        events.publish_question(answer, latency_ms, correlation_id,
+                                cache_hit if qa.cache is not None else None)
+        return answer
 
     return app
 

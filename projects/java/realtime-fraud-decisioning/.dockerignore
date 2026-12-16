@@ -1,5 +1,15 @@
+# Only service/, model/ and schemas/ go into the image.
 **/target
 **/__pycache__
 **/.pytest_cache
 .git
 .github
+.gitignore
+*.md
+docs/
+k8s/
+scripts/
+training/
+docker-compose.yml
+Dockerfile
+.dockerignore

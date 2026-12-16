@@ -28,35 +28,41 @@ def question_hash(question: str) -> str:
     return hashlib.sha256(" ".join(question.lower().split()).encode("utf-8")).hexdigest()
 
 
-def _rank_score(value: Any) -> dict | None:
-    return None if value is None else {"rank": value.rank, "score": round(value.score, 4)}
-
-
-def question_event(result: AnswerResult, latency_ms: float,
-                   include_question: bool = False) -> dict[str, Any]:
-    top = result.sources[0] if result.sources else None
+def question_event(result: AnswerResult | dict[str, Any], latency_ms: float,
+                   include_question: bool = False, cache_hit: bool | None = None
+                   ) -> dict[str, Any]:
+    """The question.answered payload, from an AnswerResult or its /ask JSON body (a
+    cached answer exists only as the body)."""
+    body = result.to_dict() if isinstance(result, AnswerResult) else result
+    top = body["sources"][0] if body["sources"] else None
     payload: dict[str, Any] = {
         "event_id": new_event_id(),
         "occurred_at": utc_now(),
-        "question_sha256": question_hash(result.question),
-        "refused": result.refused,
-        "reason": result.reason,
-        "support": round(min(max(result.support, 0.0), 1.0), 4),
-        "citation_count": len(result.citations),
-        "source_count": len(result.sources),
+        "question_sha256": question_hash(body["question"]),
+        "refused": body["refused"],
+        "reason": body["reason"],
+        "support": round(min(max(body["support"], 0.0), 1.0), 4),
+        "citation_count": len(body["citations"]),
+        "source_count": len(body["sources"]),
         "latency_ms": round(max(latency_ms, 0.0), 2),
-        "generator": result.generator,
+        "generator": body["generator"],
         "top_source": None if top is None else {
-            "doc_id": top.chunk.doc_id,
-            "page": top.chunk.page,
-            "chunk_id": top.chunk.id,
-            "fused_score": round(top.score, 6),
-            "bm25": _rank_score(top.bm25),
-            "vector": _rank_score(top.vector),
+            "doc_id": top["doc_id"],
+            "page": top["page"],
+            "chunk_id": top["chunk_id"],
+            "fused_score": round(top["score"], 6),
+            "bm25": top["bm25"],
+            "vector": top["vector"],
+            **({"fts": top["fts"]} if top.get("fts") else {}),
         },
     }
+    # Optional fields (schema v1 allows unknown properties; readers ignore them).
+    if body.get("mode"):
+        payload["mode"] = body["mode"]
+    if cache_hit is not None:
+        payload["cache_hit"] = cache_hit
     if include_question:
-        payload["question"] = result.question
+        payload["question"] = body["question"]
     return payload
 
 
@@ -130,8 +136,12 @@ class AnalyticsConsumer:
     """
 
     def __init__(self, consumer: Any, questions_topic: str, ingested_topic: str | None = None,
-                 out: Any = None, interval_s: float = 30.0) -> None:
+                 out: Any = None, interval_s: float = 30.0, sink: Any = None) -> None:
         self.consumer = consumer
+        # With DATABASE_URL: a PgStore; every question event is also written to the
+        # question_events table (idempotent on event_id), read through question_daily.
+        self.sink = sink
+        self.stored = 0
         self.topics = [questions_topic] + ([ingested_topic] if ingested_topic else [])
         self.questions_topic = questions_topic
         self.aggregator = AnalyticsAggregator()
@@ -146,7 +156,10 @@ class AnalyticsConsumer:
         event_type = headers_to_dict(msg.headers()).get("event-type")
         try:
             if msg.topic() == self.questions_topic:
-                self.aggregator.add_question(decode(msg, QUESTION_ANSWERED).payload)
+                payload = decode(msg, QUESTION_ANSWERED).payload
+                self.aggregator.add_question(payload)
+                if self.sink is not None and self.sink.record_question(payload):
+                    self.stored += 1
             elif event_type == INGESTED:
                 self.aggregator.add_ingested(decode(msg, INGESTED).payload)
         except PoisonMessage as exc:
@@ -154,9 +167,15 @@ class AnalyticsConsumer:
             logger.warning("skipping invalid analytics record %s[%s]@%s: %s",
                            msg.topic(), msg.partition(), msg.offset(), exc)
 
+    def summary(self) -> dict[str, Any]:
+        summary = self.aggregator.summary()
+        if self.sink is not None:
+            summary["stored_in_postgres"] = self.stored
+        return summary
+
     def _emit(self) -> None:
         if self.out is not None:
-            print(json.dumps(self.aggregator.summary()), file=self.out, flush=True)
+            print(json.dumps(self.summary()), file=self.out, flush=True)
 
     def run(self, max_messages: int | None = None, idle_timeout_s: float | None = None) -> dict:
         self.consumer.subscribe(self.topics)
@@ -185,4 +204,4 @@ class AnalyticsConsumer:
         finally:
             self.consumer.close()
         self._emit()
-        return self.aggregator.summary()
+        return self.summary()

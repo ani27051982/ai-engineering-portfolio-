@@ -12,6 +12,8 @@ pythonpath = ["."]
 addopts = "-q"
 markers = [
   "kafka: needs a Kafka broker at KAFKA_BOOTSTRAP_SERVERS (skipped when it is not set)",
+  "postgres: needs PostgreSQL with pgvector at DATABASE_URL (skipped when it is not set)",
+  "redis: needs Redis at REDIS_URL (skipped when it is not set)",
 ]
 filterwarnings = [
   "ignore::DeprecationWarning",

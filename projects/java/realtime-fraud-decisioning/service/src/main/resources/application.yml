@@ -6,19 +6,38 @@ spring:
       enabled: true
   jackson:
     default-property-inclusion: always
+  # Offline default: no database. The postgres profile (switched on by DATABASE_URL) replaces this list,
+  # which turns the DataSource, transaction manager and Flyway auto-configuration back on.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration
+      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
+  lifecycle:
+    # SIGTERM: stop taking requests, let in-flight ones finish, stop consumers, drain the outbox relay.
+    timeout-per-shutdown-phase: 20s
 
 server:
   port: ${PORT:8080}
+  shutdown: graceful
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
   endpoint:
     health:
       show-components: always
       show-details: never
+      # /actuator/health/liveness and /actuator/health/readiness for container probes.
+      probes:
+        enabled: true
+      group:
+        readiness:
+          # Members that are not present in a profile are skipped (see validate-group-membership).
+          include: readinessState,db,redis
+      validate-group-membership: false
   health:
     # Redis is optional; its health check is switched on by the redis profile.
     redis:
@@ -38,3 +57,8 @@ fraud:
     fallback-velocity-1h-limit: 5
   admin:
     fault-injection-enabled: false
+  redis:
+    key-prefix: "fraud:"
+  idempotency:
+    ttl: 24h
+    in-flight-wait: 2s

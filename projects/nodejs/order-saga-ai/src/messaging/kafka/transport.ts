@@ -1,6 +1,7 @@
 import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
 import type { BrokerSettings, KafkaSettings } from "../../config.js";
-import { json, transaction, type Clock, type Db } from "../../db.js";
+import type { Clock } from "../../db.js";
+import type { Store } from "../../store/types.js";
 import { SpanKind, extractTraceparent, injectTraceparent, startSpan } from "../../tracing.js";
 import { backoffDelay, type Delivery, type FaultInjection, type MessageHeaders } from "../broker.js";
 import type { Consumer } from "../consumer.js";
@@ -13,12 +14,12 @@ import { H, decodeRecord, encodeMessage, originHeaders, truncate } from "./codec
 export type DeadLetterFollowUp = (letter: Pick<Delivery, "topic" | "type" | "headers">, error: string) => OutgoingMessage | null;
 
 export interface KafkaTransportDeps {
-  db: Db;
+  store: Store;
   clock: Clock;
   tracer: Tracer;
   client: KafkaPort;
   kafka: KafkaSettings;
-  /** Attempts and backoff, shared with the SQLite queue. */
+  /** Attempts and backoff, shared with the database queue. */
   retry: BrokerSettings;
   consumers: Consumer[];
   followUp: DeadLetterFollowUp;
@@ -61,13 +62,14 @@ const nextOffset = (offset: string) => (BigInt(offset) + 1n).toString();
 /**
  * Kafka as the saga's transport.
  *
- * Relay: polls the SQLite outbox, validates each payload against its schema, sends the rows with
- * an idempotent producer (acks=all), keyed by order id, and marks them published only after the
+ * Relay: polls the outbox (on Postgres claiming rows with FOR UPDATE SKIP LOCKED, so several
+ * relay replicas can run), validates each payload against its schema, sends the rows with an
+ * idempotent producer (acks=all), keyed by order id, and marks them published only after the
  * broker acknowledged them. Delivery is at least once: a crash between ack and mark sends the same
  * message id again.
  *
  * Consumers: one consumer group per service, auto-commit off. A record's offset is committed only
- * after the service's SQLite transaction (state change, processed_messages row, new outbox rows)
+ * after the service's database transaction (state change, processed_messages row, new outbox rows)
  * has committed, or after the record was handed on to the retry or dead-letter topic. A failed
  * record goes to <consumer>.retry with an attempt count and a not-before time; a separate retry
  * group waits for that time and runs the same handler. After the last attempt, or at once for a
@@ -252,80 +254,67 @@ export class KafkaTransport {
   }
 
   private async publishBatch(options: { limit?: number; crashAfterSend?: boolean }): Promise<number> {
-    const { db, clock, tracer } = this.deps;
-    const rows = db
-      .prepare(`SELECT * FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT ?`)
-      .all(options.limit ?? 100);
-    if (rows.length === 0) return 0;
-
-    const batches = new Map<string, OutgoingRecord[]>();
-    const add = (topic: string, record: OutgoingRecord) => {
-      if (!batches.has(topic)) batches.set(topic, []);
-      batches.get(topic)!.push(record);
-    };
-    const spans = [];
-    for (const row of rows) {
-      const type = String(row.type);
-      const logicalTopic = String(row.topic);
-      const headers = json<MessageHeaders>(row.headers);
-      const payload = json<unknown>(row.payload);
-      const { span, ctx } = startSpan(tracer, `publish ${type}`, extractTraceparent(headers.traceparent), SpanKind.PRODUCER, {
-        "messaging.system": "kafka",
-        "messaging.destination.name": this.topic(logicalTopic),
-        "messaging.message.id": String(row.message_id),
-      });
-      spans.push(span);
-      const record = encodeMessage({
-        messageId: String(row.message_id),
-        topic: logicalTopic,
-        type,
-        payload,
-        headers: { ...headers, traceparent: injectTraceparent(ctx) },
-      });
-      span.setAttribute("messaging.kafka.message.key", record.key);
-      const valid = validatePayload(type, schemaVersion(type), payload);
-      if (!valid.ok) {
-        // A bug in a producer: do not publish it as if it were valid, park it where people look.
-        span.setStatus({ code: SpanStatusCode.ERROR, message: valid.error });
-        this.relayStats.rejectedOnProduce++;
-        add(this.deadLetterTopic, {
-          ...record,
-          headers: {
-            ...record.headers,
-            [H.error]: truncate(`rejected on produce: ${valid.error}`),
-            [H.attempts]: "0",
-            [H.originalTopic]: this.topic(logicalTopic),
-            [H.consumerGroup]: "outbox-relay",
-            [H.deadLetteredAt]: String(clock.now()),
-            [H.poison]: "true",
-          },
-        });
-        continue;
+    const { store, clock, tracer } = this.deps;
+    const published = await store.relayOutbox(options.limit ?? 100, clock, async (rows) => {
+      const batches = new Map<string, OutgoingRecord[]>();
+      const add = (topic: string, record: OutgoingRecord) => {
+        if (!batches.has(topic)) batches.set(topic, []);
+        batches.get(topic)!.push(record);
+      };
+      const spans = [];
+      try {
+        for (const row of rows) {
+          const { span, ctx } = startSpan(tracer, `publish ${row.type}`, extractTraceparent(row.headers.traceparent), SpanKind.PRODUCER, {
+            "messaging.system": "kafka",
+            "messaging.destination.name": this.topic(row.topic),
+            "messaging.message.id": row.messageId,
+          });
+          spans.push(span);
+          const record = encodeMessage({
+            messageId: row.messageId,
+            topic: row.topic,
+            type: row.type,
+            payload: row.payload,
+            headers: { ...row.headers, traceparent: injectTraceparent(ctx) },
+          });
+          span.setAttribute("messaging.kafka.message.key", record.key);
+          const valid = validatePayload(row.type, schemaVersion(row.type), row.payload);
+          if (!valid.ok) {
+            // A bug in a producer: do not publish it as if it were valid, park it where people look.
+            span.setStatus({ code: SpanStatusCode.ERROR, message: valid.error });
+            this.relayStats.rejectedOnProduce++;
+            add(this.deadLetterTopic, {
+              ...record,
+              headers: {
+                ...record.headers,
+                [H.error]: truncate(`rejected on produce: ${valid.error}`),
+                [H.attempts]: "0",
+                [H.originalTopic]: this.topic(row.topic),
+                [H.consumerGroup]: "outbox-relay",
+                [H.deadLetteredAt]: String(clock.now()),
+                [H.poison]: "true",
+              },
+            });
+            continue;
+          }
+          add(this.topic(row.topic), record);
+          if (this.random() < (this.deps.faults?.duplicateRate ?? 0)) add(this.topic(row.topic), record);
+        }
+        await this.send([...batches.entries()].map(([topic, messages]) => ({ topic, messages })));
+        if (options.crashAfterSend) throw new SimulatedCrash("relay sent but did not mark the outbox rows");
+      } catch (err) {
+        for (const span of spans) span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+        throw err;
+      } finally {
+        for (const span of spans) span.end();
       }
-      add(this.topic(logicalTopic), record);
-      if (this.random() < (this.deps.faults?.duplicateRate ?? 0)) add(this.topic(logicalTopic), record);
-    }
-
-    try {
-      await this.send([...batches.entries()].map(([topic, messages]) => ({ topic, messages })));
-      if (options.crashAfterSend) throw new SimulatedCrash("relay sent but did not mark the outbox rows");
-      transaction(db, () => {
-        const mark = db.prepare(`UPDATE outbox SET published_at = ? WHERE id = ?`);
-        for (const row of rows) mark.run(clock.now(), Number(row.id));
-      });
-      this.relayStats.published += rows.length;
-      return rows.length;
-    } catch (err) {
-      for (const span of spans) span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
-      throw err;
-    } finally {
-      for (const span of spans) span.end();
-    }
+    });
+    this.relayStats.published += published;
+    return published;
   }
 
-  pending(): number {
-    const row = this.deps.db.prepare(`SELECT COUNT(*) AS n FROM outbox WHERE published_at IS NULL`).get();
-    return Number(row?.n ?? 0);
+  pending(): Promise<number> {
+    return this.deps.store.outbox.pending();
   }
 
   // ---------------------------------------------------------------- retry and dead letters
@@ -356,8 +345,8 @@ export class KafkaTransport {
   }
 
   /** Stores one dead-letter record and, for a command, queues StepDeadLettered for the saga, in one transaction. */
-  recordDeadLetter(record: IncomingRecord): void {
-    const { db, clock, tracer } = this.deps;
+  async recordDeadLetter(record: IncomingRecord): Promise<void> {
+    const { store, clock, tracer } = this.deps;
     const identity = `${record.topic}:${record.partition}:${record.offset}`;
     const h = record.headers;
     const { span, ctx } = startSpan(tracer, "record dead letter", extractTraceparent(h[H.traceparent]), SpanKind.CONSUMER, {
@@ -366,12 +355,8 @@ export class KafkaTransport {
       ...(h[H.messageId] ? { "messaging.message.id": h[H.messageId] } : {}),
     });
     try {
-      transaction(db, () => {
-        const seen = db.prepare(`SELECT 1 FROM processed_messages WHERE consumer = ? AND message_id = ?`).get(RECORDER, identity);
-        if (seen) {
-          this.recorderStats.duplicates++;
-          return;
-        }
+      const recorded = await store.transaction(async (tx) => {
+        if (await tx.processed.has(RECORDER, identity)) return false;
         const originalTopic = this.logical(h[H.originalTopic] ?? record.topic);
         const type = h[H.type] ?? "unknown";
         const error = h[H.error] ?? "unknown error";
@@ -390,46 +375,52 @@ export class KafkaTransport {
           originalOffset: h[H.originalOffset],
           poison: h[H.poison],
         };
-        db.prepare(
-          `INSERT INTO dead_letters (message_id, topic, type, payload, headers, attempts, last_error, dead_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          h[H.messageId] ?? `unknown:${identity}`,
-          originalTopic,
+        await tx.deadLetters.insert({
+          messageId: h[H.messageId] ?? `unknown:${identity}`,
+          topic: originalTopic,
           type,
-          JSON.stringify(payload),
-          JSON.stringify(headers),
-          Number(h[H.attempts] ?? 0),
-          error,
-          Number(h[H.deadLetteredAt] ?? clock.now()),
-        );
+          payload,
+          headers,
+          attempts: Number(h[H.attempts] ?? 0),
+          lastError: error,
+          deadAt: Number(h[H.deadLetteredAt] ?? clock.now()),
+        });
         const follow = this.deps.followUp({ topic: originalTopic, type, headers }, error);
         if (follow) {
-          writeOutbox(db, clock, { ...follow, headers: { ...follow.headers, traceparent: injectTraceparent(ctx) } });
+          await writeOutbox(tx, clock, { ...follow, headers: { ...follow.headers, traceparent: injectTraceparent(ctx) } });
         }
-        db.prepare(`INSERT INTO processed_messages (consumer, message_id, processed_at) VALUES (?, ?, ?)`).run(RECORDER, identity, clock.now());
-        this.recorderStats.recorded++;
+        await tx.processed.mark(RECORDER, identity, clock.now());
+        return true;
       });
+      // Counted after the commit: a rolled-back attempt is redelivered and counted then.
+      if (recorded) this.recorderStats.recorded++;
+      else this.recorderStats.duplicates++;
     } finally {
       span.end();
     }
   }
 
-  /** Puts a dead letter back on its original topic once; consumers validate it again. */
-  async replay(id: number): Promise<boolean> {
-    const row = this.deps.db.prepare(`SELECT * FROM dead_letters WHERE id = ?`).get(id);
-    if (!row || row.replayed_at != null) return false;
-    const headers = json<MessageHeaders>(row.headers);
-    const record = encodeMessage({
-      messageId: String(row.message_id),
-      topic: String(row.topic),
-      type: String(row.type),
-      payload: json(row.payload),
-      headers: { orderId: headers.orderId, traceparent: headers.traceparent, causationId: headers.causationId },
+  /**
+   * Puts a dead letter back on its original topic once; consumers validate it again. The letter is
+   * marked replayed in the same transaction as the send, so two concurrent replays send it once.
+   */
+  replay(id: number): Promise<boolean> {
+    const { store, clock } = this.deps;
+    return store.transaction(async (tx) => {
+      const letter = await tx.deadLetters.get(id);
+      if (!letter || letter.replayedAt !== null) return false;
+      if (!(await tx.deadLetters.markReplayed(id, clock.now()))) return false;
+      const headers = letter.headers;
+      const record = encodeMessage({
+        messageId: letter.messageId,
+        topic: letter.topic,
+        type: letter.type,
+        payload: letter.payload,
+        headers: { orderId: headers.orderId, traceparent: headers.traceparent, causationId: headers.causationId },
+      });
+      await this.send([{ topic: this.topic(letter.topic), messages: [record] }]);
+      return true;
     });
-    await this.send([{ topic: this.topic(String(row.topic)), messages: [record] }]);
-    this.deps.db.prepare(`UPDATE dead_letters SET replayed_at = ? WHERE id = ?`).run(this.deps.clock.now(), id);
-    return true;
   }
 
   // ---------------------------------------------------------------- observability
@@ -468,10 +459,10 @@ export class KafkaTransport {
     const deadline = Date.now() + timeoutMs;
     let quiet = 0;
     while (Date.now() < deadline) {
-      if (this.pending() === 0 && this.inFlight() === 0) {
+      if ((await this.pending()) === 0 && this.inFlight() === 0) {
         // An unreachable broker is not idle: keep waiting until the deadline.
         const lag = await this.lag().then((groups) => groups.reduce((s, g) => s + g.lag, 0), () => -1);
-        quiet = lag === 0 && this.pending() === 0 && this.inFlight() === 0 ? quiet + 1 : 0;
+        quiet = lag === 0 && (await this.pending()) === 0 && this.inFlight() === 0 ? quiet + 1 : 0;
         if (quiet >= 2) return;
       } else {
         quiet = 0;
@@ -565,7 +556,7 @@ class Runner {
     this.inFlight++;
     try {
       if (this.role === "dead-letters") {
-        this.t.recordDeadLetter(record);
+        await this.t.recordDeadLetter(record);
         await this.commit(record);
         return;
       }

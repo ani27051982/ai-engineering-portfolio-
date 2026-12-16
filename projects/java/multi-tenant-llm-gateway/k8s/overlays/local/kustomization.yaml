@@ -1,0 +1,56 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector image), Redis and
+# Kafka (KRaft), and a Job that creates the two topics. Production would use managed Postgres, Redis and Kafka
+# and a secret manager instead.
+#
+#   docker build -t multi-tenant-llm-gateway:local .
+#   kind load docker-image multi-tenant-llm-gateway:local
+#   kubectl apply -k k8s/overlays/local
+namespace: llm-gateway
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: multi-tenant-llm-gateway
+    newName: multi-tenant-llm-gateway
+    newTag: local
+# Local-only values; never real credentials. Provider keys stay empty, so the echo provider answers.
+secretGenerator:
+  - name: llm-gateway-secrets
+    literals:
+      - DATABASE_URL=postgresql://gateway:gateway-local@postgres:5432/llm_gateway
+      - POSTGRES_PASSWORD=gateway-local
+      - GATEWAY_ADMIN_KEY=admin-local-key
+      - ALPHA_API_KEY=alpha-local-key
+      - BETA_API_KEY=beta-local-key
+      - OPENAI_API_KEY=
+      - ANTHROPIC_API_KEY=
+replicas:
+  - name: llm-gateway
+    count: 1
+  - name: llm-gateway-billing
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: ConfigMap
+      name: llm-gateway-config
+    patch: |-
+      - op: replace
+        path: /data/GATEWAY_KAFKA_REPLICATIONFACTOR
+        value: "1"
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: llm-gateway
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

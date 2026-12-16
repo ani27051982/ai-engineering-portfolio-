@@ -27,10 +27,47 @@ import {
   type ToolCalledEvent,
 } from './schemas.js';
 
-interface ClientState {
+export interface ClientState {
   client_seq: number;
   hash: string;
   entry_seq: number;
+}
+
+/** What one verified event changes: the client's chain head and one usage count. */
+export interface StateChange {
+  client: string;
+  state: ClientState;
+  outcome: Outcome;
+}
+
+/**
+ * Durable verifier state: a JSON file (VERIFIER_STATE_FILE) or Postgres (DATABASE_URL). `record` is
+ * called before the change is applied in memory and before the offset is committed; if it throws,
+ * the event is handled again and nothing was counted twice.
+ */
+export interface VerifierStateStore {
+  load(): Promise<VerifierSnapshot | undefined>;
+  record(change: StateChange, current: VerifierSnapshot): Promise<void>;
+}
+
+/** The snapshot after a change, without touching the verifier (used by the file store). */
+export function withChange(s: VerifierSnapshot, change: StateChange): VerifierSnapshot {
+  const usage = { ...(s.usage[change.client] ?? {}) };
+  usage[change.outcome] = (usage[change.outcome] ?? 0) + 1;
+  return { clients: { ...s.clients, [change.client]: change.state }, usage: { ...s.usage, [change.client]: usage } };
+}
+
+export class FileVerifierState implements VerifierStateStore {
+  constructor(readonly path: string) {}
+
+  async load(): Promise<VerifierSnapshot | undefined> {
+    return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, 'utf8')) as VerifierSnapshot) : undefined;
+  }
+
+  async record(change: StateChange, current: VerifierSnapshot): Promise<void> {
+    writeFileSync(`${this.path}.tmp`, JSON.stringify(withChange(current, change)));
+    renameSync(`${this.path}.tmp`, this.path);
+  }
 }
 
 export interface VerifierSnapshot {
@@ -43,6 +80,8 @@ export type VerdictResult = 'verified' | 'anchored' | 'duplicate' | 'alerted';
 export interface Verdict {
   result: VerdictResult;
   alerts: AuditAlertEvent[];
+  /** The state change apply() makes; absent for duplicates. */
+  change?: StateChange;
   /** Applies the verdict to the verifier state. Call it only after the alerts were published. */
   apply(): void;
 }
@@ -134,6 +173,7 @@ export class AuditChainVerifier {
     return {
       result: alerts.length > 0 ? 'alerted' : anchored ? 'anchored' : 'verified',
       alerts,
+      change: { client, state: { client_seq: cs, hash, entry_seq: entry.seq }, outcome: entry.outcome },
       apply: () => {
         this.clients.set(client, { client_seq: cs, hash, entry_seq: entry.seq });
         const u = this.usage.get(client) ?? new Map<Outcome, number>();
@@ -173,24 +213,36 @@ export interface VerifierServiceDeps {
   verifier: AuditChainVerifier;
   /** Optional JSON file; written after each event and before the offset is committed. */
   stateFile?: string;
+  /** Durable state in another store (Postgres); takes precedence over stateFile. */
+  stateStore?: VerifierStateStore;
   clock?: () => Date;
   retry?: { attempts: number; baseMs: number; sleep?: (ms: number) => Promise<void> };
 }
 
 export class AuditVerifierService {
   private readonly clock: () => Date;
+  private readonly store: VerifierStateStore | undefined;
+  private loaded = false;
 
   constructor(private readonly deps: VerifierServiceDeps) {
     this.clock = deps.clock ?? (() => new Date());
-    if (deps.stateFile && existsSync(deps.stateFile)) {
+    this.store = deps.stateStore ?? (deps.stateFile ? new FileVerifierState(deps.stateFile) : undefined);
+    // The file is read here, synchronously, as before; other stores are loaded in start().
+    if (!deps.stateStore && deps.stateFile && existsSync(deps.stateFile)) {
       deps.verifier.restore(JSON.parse(readFileSync(deps.stateFile, 'utf8')) as VerifierSnapshot);
+      this.loaded = true;
     }
     for (const result of ['verified', 'anchored', 'duplicate', 'alerted', 'dead_lettered']) {
       deps.metrics.inc('mcp_verifier_events_total', 'tool.called events by verification result', { result }, 0);
     }
   }
 
-  start(): Promise<void> {
+  async start(): Promise<void> {
+    if (!this.loaded && this.store) {
+      const snapshot = await this.store.load();
+      if (snapshot) this.deps.verifier.restore(snapshot);
+      this.loaded = true;
+    }
     return startConsumer({
       consumer: this.deps.consumer,
       group: this.deps.group,
@@ -227,6 +279,7 @@ export class AuditVerifierService {
       if (!sent.ok) throw new Error(`could not publish ${messages.length} alert(s): ${sent.error.message}`);
       for (const a of verdict.alerts) metrics.inc('mcp_verifier_alerts_total', 'audit.alert events raised, by kind', { kind: a.kind });
     }
+    if (verdict.change && this.store) await this.store.record(verdict.change, verifier.snapshot());
     verdict.apply();
     if (verdict.result !== 'duplicate') {
       metrics.inc('mcp_verifier_client_calls_total', 'Verified tool calls per client and outcome', {
@@ -235,13 +288,5 @@ export class AuditVerifierService {
       });
     }
     metrics.inc('mcp_verifier_events_total', 'tool.called events by verification result', { result: verdict.result });
-    this.saveState();
-  }
-
-  private saveState(): void {
-    const file = this.deps.stateFile;
-    if (!file) return;
-    writeFileSync(`${file}.tmp`, JSON.stringify(this.deps.verifier.snapshot()));
-    renameSync(`${file}.tmp`, file);
   }
 }

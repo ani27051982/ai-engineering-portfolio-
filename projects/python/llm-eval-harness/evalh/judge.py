@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from .llm import LLM, LLMError
 from .suite import JudgeSpec
@@ -25,9 +26,21 @@ class JudgeResult:
     reason: str
     error: str | None = None
     attempts: int = 1
+    cache: str | None = None  # "hit", "miss" or "unavailable" when a judge cache is in use
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        if d["cache"] is None:
+            del d["cache"]
+        return d
+
+
+class Judge(Protocol):
+    """What the runner and the workers need from a judge: LLMJudge, StandInJudge or CachedJudge."""
+
+    label: str
+
+    def grade(self, spec: JudgeSpec, user_message: str, answer: str) -> JudgeResult: ...
 
 
 def parse_verdict(raw: str) -> tuple[int, str]:
@@ -47,7 +60,13 @@ def parse_verdict(raw: str) -> tuple[int, str]:
     return score, reason.strip()
 
 
+# Part of the judge-cache key: editing the judge prompts invalidates every cached verdict.
+PROMPT_VERSION = hashlib.sha256((JUDGE_SYSTEM + RETRY_PROMPT).encode("utf-8")).hexdigest()[:12]
+
+
 class LLMJudge:
+    cache_version = PROMPT_VERSION
+
     def __init__(self, llm: LLM):
         self.llm = llm
         self.label = f"llm judge ({llm.label})"
@@ -91,6 +110,7 @@ class StandInJudge:
     """
 
     label = "stand-in judge (reference overlap + rubric keywords, not a model)"
+    cache_version = "standin-1"
 
     def grade(self, spec: JudgeSpec, user_message: str, answer: str) -> JudgeResult:
         got = answer.lower()

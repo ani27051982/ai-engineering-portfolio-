@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .checks import run_check
-from .judge import LLMJudge, StandInJudge
+from .judge import Judge
 from .report import aggregate
 from .suite import Case, Suite
 from .targets import Target
@@ -28,7 +28,7 @@ def execute_target(case: Case, seed: int, target: Target) -> Trace:
 
 
 def score_trial(case: Case, trial: int, seed: int, trace: Trace,
-                judge: LLMJudge | StandInJudge) -> dict[str, Any]:
+                judge: Judge) -> dict[str, Any]:
     """Rule checks and judge for one trace. Shared by the in-process runner and the Kafka workers."""
     failures: list[str] = []
     checks: list[dict[str, Any]] = []
@@ -57,7 +57,7 @@ def score_trial(case: Case, trial: int, seed: int, trace: Trace,
 
 
 def run_trial(case: Case, trial: int, seed: int, target: Target,
-              judge: LLMJudge | StandInJudge) -> dict[str, Any]:
+              judge: Judge) -> dict[str, Any]:
     return score_trial(case, trial, seed, execute_target(case, seed, target), judge)
 
 
@@ -81,7 +81,7 @@ def run_meta(suite: Suite, target_name: str, agent_llm: str, judge_label: str, t
     }
 
 
-def run_suite(suite: Suite, target: Target, judge: LLMJudge | StandInJudge, *, trials: int | None = None,
+def run_suite(suite: Suite, target: Target, judge: Judge, *, trials: int | None = None,
               concurrency: int = 4, seed: int = 7, agent_llm: str = "") -> dict[str, Any]:
     jobs = plan_jobs(suite, trials, seed)
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:

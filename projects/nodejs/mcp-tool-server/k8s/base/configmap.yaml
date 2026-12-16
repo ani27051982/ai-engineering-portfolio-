@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-tool-server-config
+data:
+  HOST: "0.0.0.0"
+  PORT: "3000"
+  # Host names MCP clients use to reach the server (Host header check on /mcp).
+  ALLOWED_HOSTS: "localhost,127.0.0.1,mcp-server"
+  DATABASE_SCHEMA: "public"
+  DATABASE_POOL_MAX: "10"
+  # The server's init container runs the migrations; the processes do not.
+  DB_MIGRATE_ON_START: "false"
+  REDIS_KEY_PREFIX: "mcp:"
+  RATE_LIMIT_REDIS_FAILURE: "local"
+  CLIENT_CACHE_TTL_SECONDS: "60"
+  KAFKA_ENABLED: "true"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  VERIFIER_PORT: "3001"
+  TICKET_WORKER_PORT: "3002"

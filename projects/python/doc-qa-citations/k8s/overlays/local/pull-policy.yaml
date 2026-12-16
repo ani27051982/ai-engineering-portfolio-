@@ -1,0 +1,28 @@
+# kind loads the image into the node (kind load docker-image); never pull it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docqa-api
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: api
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docqa-worker
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: worker
+          imagePullPolicy: IfNotPresent

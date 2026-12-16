@@ -1,0 +1,54 @@
+# One-shot setup for the local cluster: the six topics, and the demo clients from the image's
+# config/clients.json (migrations run in the server's init container; seeding waits for them).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: create-topics
+          image: apache/kafka:3.9.0
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              for t in mcp.tool-calls mcp.alerts mcp.tool-calls.dlq mcp.incident-commands mcp.incident-events mcp.incident-commands.dlq; do
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$t" --partitions 3 --replication-factor 1
+              done
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mcp-db-seed
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: seed-clients
+          image: mcp-tool-server
+          # Retries (OnFailure) until the server's init container has created the tables.
+          command: ["node", "dist/src/db/cli.js", "seed-clients"]
+          envFrom:
+            - configMapRef:
+                name: mcp-tool-server-config
+            - secretRef:
+                name: mcp-tool-server-secrets
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }

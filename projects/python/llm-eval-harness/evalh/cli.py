@@ -1,4 +1,5 @@
-"""Command line: python -m evalh run | compare | baseline | validate | worker | trend | topics."""
+"""Command line: python -m evalh run | compare | baseline | validate | worker | trend | topics | migrate |
+results-sink | judge-cache | healthcheck."""
 
 from __future__ import annotations
 
@@ -8,19 +9,27 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from . import gate, report
+import psycopg
+
+from . import gate, health, report
 from .distributed.kafka_client import DeliveryError, KafkaSettings, KafkaUnavailable
 from .distributed.messages import MessageError
 from .llm import LLMError
+from .redis_support import RedisSettings, make_client
+from .run_lock import RunLock, RunLockHeld, lock_key
 from .runner import run_suite
+from .store.db import DbSettings, StoreError
+from .store.migrate import MigrationError
+from .store.results_store import ResultsStore
 from .suite import SuiteError, load_suite
 from .wiring import build_judge, build_target
 
-EXIT_OK, EXIT_GATE_FAILED, EXIT_USAGE, EXIT_KAFKA = 0, 1, 2, 3
+EXIT_OK, EXIT_GATE_FAILED, EXIT_USAGE, EXIT_KAFKA, EXIT_LOCKED, EXIT_STORE = 0, 1, 2, 3, 4, 5
 TRANSPORTS = ("local", "memory", "kafka")
 
 
@@ -35,6 +44,13 @@ def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--workers", type=int, default=2, help="workers started by the memory transport (default 2)")
     p.add_argument("--timeout", type=float, default=600.0,
                    help="kafka/memory: seconds to wait for all results before marking the rest as errors")
+
+
+def _add_db_baseline_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--baseline-from-db", action="store_true",
+                   help="gate against the latest passing run of the suite on --baseline-branch in Postgres "
+                        "(needs DATABASE_URL), instead of a baseline file")
+    p.add_argument("--baseline-branch", default="main", help="branch for --baseline-from-db (default main)")
 
 
 def _add_gate_options(p: argparse.ArgumentParser) -> None:
@@ -54,11 +70,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_run_options(run)
     run.add_argument("--out", default="reports", help="directory for results.json, summary.md, junit.xml")
     run.add_argument("--baseline", help="baseline JSON to gate against; exit 1 on regression")
+    _add_db_baseline_options(run)
+    run.add_argument("--store", choices=("auto", "direct", "none"), default="auto",
+                     help="with DATABASE_URL: auto writes the run to Postgres from this process for the local and "
+                          "memory transports and leaves kafka runs to `evalh results-sink`; direct always writes "
+                          "from this process; none never writes")
     _add_gate_options(run)
 
     cmp_ = sub.add_parser("compare", help="gate an existing results.json against a baseline")
     cmp_.add_argument("results")
-    cmp_.add_argument("baseline")
+    cmp_.add_argument("baseline", nargs="?", help="baseline JSON (or use --baseline-from-db)")
+    _add_db_baseline_options(cmp_)
     _add_gate_options(cmp_)
 
     base = sub.add_parser("baseline", help="write a baseline from a fresh run or from results.json")
@@ -77,11 +99,29 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--exit-when-idle", type=float, help="exit after this many seconds without a request")
     wk.add_argument("--stats-interval", type=float, default=30.0, help="seconds between stats lines (30)")
 
-    tr = sub.add_parser("trend", help="print the pass-rate and judge-score history of a suite from Kafka")
+    tr = sub.add_parser("trend", help="print the pass-rate and judge-score history of a suite")
     tr.add_argument("suite_name", help="suite name as in the suite file (for example support-agent)")
     tr.add_argument("--last", type=int, help="show only the last N runs")
+    tr.add_argument("--source", choices=("auto", "postgres", "kafka"), default="auto",
+                    help="auto: Postgres when DATABASE_URL is set, otherwise the evalh.runs topic")
+    tr.add_argument("--by-case", action="store_true",
+                    help="also print the per-case pass-rate trend (the case_pass_rate_trend view; Postgres only)")
 
     sub.add_parser("topics", help="create the Kafka topics (existing ones are left alone)")
+
+    mg = sub.add_parser("migrate", help="apply the Postgres migrations (needs DATABASE_URL)")
+    mg.add_argument("--status", action="store_true", help="list applied and pending migrations, change nothing")
+
+    sk = sub.add_parser("results-sink", help="persist trial.completed and run.completed from Kafka to Postgres")
+    sk.add_argument("--batch-size", type=int, default=200, help="messages per database transaction (200)")
+    sk.add_argument("--exit-when-idle", type=float, help="exit after this many seconds without a message")
+    sk.add_argument("--stats-interval", type=float, default=30.0, help="seconds between stats lines (30)")
+
+    jc = sub.add_parser("judge-cache", help="show or clear the Redis judge-result cache (needs REDIS_URL)")
+    jc.add_argument("action", choices=("stats", "clear"))
+
+    hc = sub.add_parser("healthcheck", help="exit 0 if the heartbeat file (EVALH_HEARTBEAT_FILE) is fresh")
+    hc.add_argument("--max-age", type=float, default=120.0, help="seconds since the last heartbeat (120)")
     return parser
 
 
@@ -122,9 +162,72 @@ def _execute(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]
     return coordinator.run(suite, target_name, trials=args.trials, seed=args.seed, timeout_s=args.timeout)
 
 
-def _gate(results: dict[str, Any], baseline_path: str, args: argparse.Namespace) -> gate.GateResult:
+def _gate(results: dict[str, Any], baseline: dict[str, Any], args: argparse.Namespace) -> gate.GateResult:
     thr = gate.GateThresholds(args.max_pass_rate_drop, args.max_judge_drop)
-    return gate.compare(results, _load_json(baseline_path), thr)
+    return gate.compare(results, baseline, thr)
+
+
+def git_sha(env: Mapping[str, str]) -> str | None:
+    return env.get("GIT_SHA") or env.get("GITHUB_SHA") or None
+
+
+def git_branch(env: Mapping[str, str]) -> str | None:
+    # GITHUB_HEAD_REF is the source branch of a pull request; GITHUB_REF_NAME the branch of a push.
+    return env.get("GIT_BRANCH") or env.get("GITHUB_HEAD_REF") or env.get("GITHUB_REF_NAME") or None
+
+
+def _open_store(env: Mapping[str, str], what: str) -> ResultsStore:
+    db = DbSettings.from_env(env)
+    if db is None:
+        raise ValueError(f"{what} needs DATABASE_URL (for example postgresql://user:pass@localhost:5432/eval_harness)")
+    return ResultsStore.open(db)
+
+
+def _resolve_baseline(args: argparse.Namespace, suite: str,
+                      store: ResultsStore | None) -> tuple[dict[str, Any] | None, str | None]:
+    """The baseline to gate against and how to name it: a file, the latest passing run in Postgres, or none."""
+    if args.baseline and args.baseline_from_db:
+        raise ValueError("use either a baseline file or --baseline-from-db, not both")
+    if args.baseline:
+        return _load_json(args.baseline), args.baseline
+    if not args.baseline_from_db:
+        return None, None
+    assert store is not None
+    found = store.latest_passing_baseline(suite, args.baseline_branch)
+    if found is None:
+        raise ValueError(f"no passing run of suite {suite!r} on branch {args.baseline_branch!r} in Postgres; "
+                         "gate against a baseline file until one has been recorded")
+    return found
+
+
+@contextmanager
+def _run_lock(env: Mapping[str, str], suite: str) -> Iterator[None]:
+    """SET NX EX lock on (suite, git sha) when REDIS_URL is set. Best effort: Redis down means no lock."""
+    rs, sha = RedisSettings.from_env(env), git_sha(env)
+    if rs is None:
+        yield
+        return
+    if sha is None:
+        print("note: run lock skipped: set GIT_SHA (or GITHUB_SHA) to lock the suite per commit", file=sys.stderr)
+        yield
+        return
+    lock = RunLock(make_client(rs), lock_key(rs.prefix, suite, sha), rs.run_lock_ttl_s)
+    try:
+        lock.__enter__()
+    except RunLockHeld:
+        raise
+    except Exception as exc:  # redis.ConnectionError and friends
+        print(f"warning: run lock not taken, Redis unavailable: {type(exc).__name__}: {exc}", file=sys.stderr)
+        yield
+        return
+    print(f"Run lock {lock.key} taken (ttl {lock.ttl_s} s, renewed while running)", file=sys.stderr)
+    try:
+        yield
+    finally:
+        try:
+            lock.release()
+        except Exception as exc:
+            print(f"warning: run lock not released (expires by itself): {exc}", file=sys.stderr)
 
 
 def _step_summary(env: Mapping[str, str], markdown: str) -> None:
@@ -135,24 +238,68 @@ def _step_summary(env: Mapping[str, str], markdown: str) -> None:
 
 
 def cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    suite_name = load_suite(args.suite).suite
+    db = DbSettings.from_env(env)
+    persist = db is not None and (args.store == "direct" or (args.store == "auto" and args.transport != "kafka"))
+    if args.baseline_from_db and db is None:
+        raise ValueError("--baseline-from-db needs DATABASE_URL")
+    store = ResultsStore.open(db) if db is not None and (persist or args.baseline_from_db) else None
+    try:
+        if persist:
+            assert store is not None
+            store.migrate()  # idempotent; fails fast before any agent call when the database is unreachable
+        baseline, baseline_ref = _resolve_baseline(args, suite_name, store)
+        with _run_lock(env, suite_name):
+            return _run_and_report(args, env, baseline, baseline_ref, store if persist else None,
+                                   sink_note=db is not None and not persist and args.store == "auto")
+    finally:
+        if store is not None:
+            store.close()
+
+
+def _run_and_report(args: argparse.Namespace, env: Mapping[str, str], baseline: dict[str, Any] | None,
+                    baseline_ref: str | None, store: ResultsStore | None, sink_note: bool) -> int:
     results = _execute(args, env)
     print(report.console_summary(results))
-    gate_result = _gate(results, args.baseline, args) if args.baseline else None
-    gate_md = gate.format_markdown(gate_result, args.baseline) if gate_result else None
+    gate_result = _gate(results, baseline, args) if baseline is not None else None
+    gate_md = gate.format_markdown(gate_result, baseline_ref or "baseline") if gate_result else None
     paths = report.write_reports(results, Path(args.out), gate_md)
     print(f"\nReports: {', '.join(str(p) for p in paths)}")
     _step_summary(env, report.markdown_summary(results, gate_md))
     if gate_result is not None:
-        print("\n" + gate.format_text(gate_result, args.baseline))
+        print("\n" + gate.format_text(gate_result, baseline_ref or "baseline"))
+    if store is not None:
+        _save_run(store, args, env, results, gate_result, baseline_ref)
+    elif sink_note:
+        from .store.sink import SINK_GROUP
+
+        print(f"\nPostgres: this kafka run is stored by `evalh results-sink` (consumer group "
+              f"{env.get('EVALH_SINK_GROUP', SINK_GROUP)}) from {args._settings.results_topic} and "
+              f"{args._settings.runs_topic}")
     if args.transport != "local":
-        _publish_run(args, env, results, gate_result)
+        _publish_run(args, env, results, gate_result, baseline_ref)
     if gate_result is None:
         return EXIT_OK
     return EXIT_OK if gate_result.passed else EXIT_GATE_FAILED
 
 
+def _save_run(store: ResultsStore, args: argparse.Namespace, env: Mapping[str, str], results: dict[str, Any],
+              gate_result: gate.GateResult | None, baseline_ref: str | None) -> None:
+    from .distributed.coordinator import new_run_id
+
+    run_id = results.get("distributed", {}).get("run_id") or new_run_id()
+    counts = store.save_run(
+        results, run_id=run_id, transport=args.transport, git_sha=git_sha(env), branch=git_branch(env),
+        gate_passed=None if gate_result is None else gate_result.passed,
+        gate_failures=gate_result.failures if gate_result else None,
+        gate_metrics=gate_result.metrics if gate_result else None, baseline_ref=baseline_ref)
+    verdict = "no gate verdict" if gate_result is None else f"gate verdict {'PASS' if gate_result.passed else 'FAIL'}"
+    print(f"\nStored run {run_id} in Postgres (schema {store.schema}): {counts.case_results} case results, "
+          f"{counts.trials_inserted} trials, {counts.judge_scores} judge scores, {verdict}")
+
+
 def _publish_run(args: argparse.Namespace, env: Mapping[str, str], results: dict[str, Any],
-                 gate_result: gate.GateResult | None) -> None:
+                 gate_result: gate.GateResult | None, baseline_ref: str | None) -> None:
     """run.completed for the trend topic. Best effort: a failure here never changes the gate's exit code."""
     from .distributed.coordinator import publish_run_completed
 
@@ -160,17 +307,27 @@ def _publish_run(args: argparse.Namespace, env: Mapping[str, str], results: dict
         part, offset = publish_run_completed(
             args._settings, args._bus, results, transport=args.transport,
             gate_passed=None if gate_result is None else gate_result.passed,
-            gate_failures=gate_result.failures if gate_result else [], baseline=args.baseline,
-            git_sha=env.get("GIT_SHA") or env.get("GITHUB_SHA") or None)
+            gate_failures=gate_result.failures if gate_result else [], baseline=baseline_ref,
+            git_sha=git_sha(env), branch=git_branch(env))
         print(f"\nPublished run.completed to {args._settings.runs_topic} (partition {part}, offset {offset})")
     except (DeliveryError, KafkaUnavailable, MessageError) as exc:
         print(f"warning: run.completed not published: {exc}", file=sys.stderr)
 
 
 def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    result = _gate(_load_json(args.results), args.baseline, args)
-    print(gate.format_text(result, args.baseline))
-    _step_summary(env, gate.format_markdown(result, args.baseline))
+    results = _load_json(args.results)
+    if not args.baseline and not args.baseline_from_db:
+        raise ValueError("compare needs a baseline file or --baseline-from-db")
+    store = _open_store(env, "--baseline-from-db") if args.baseline_from_db else None
+    try:
+        baseline, ref = _resolve_baseline(args, results["suite"], store)
+    finally:
+        if store is not None:
+            store.close()
+    assert baseline is not None and ref is not None
+    result = _gate(results, baseline, args)
+    print(gate.format_text(result, ref))
+    _step_summary(env, gate.format_markdown(result, ref))
     return EXIT_OK if result.passed else EXIT_GATE_FAILED
 
 
@@ -209,7 +366,7 @@ def cmd_worker(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     opts = WorkerOptions(max_attempts=max(1, args.max_attempts), backoff_s=args.backoff,
                          exit_when_idle_s=args.exit_when_idle, stats_interval_s=args.stats_interval)
     worker = Worker(settings, ConfluentFactory(), target_factory_from_env(env), build_judge(env),
-                    worker_id=args.worker_id, options=opts)
+                    worker_id=args.worker_id, options=opts, heartbeat=health.Heartbeat.from_env(env))
     if threading.current_thread() is threading.main_thread():
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: worker.stop_event.set())
@@ -221,8 +378,20 @@ def cmd_worker(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
 def cmd_trend(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     from .distributed.kafka_client import ConfluentFactory
-    from .distributed.trend import format_trend, read_runs
+    from .distributed.trend import TrendScan, format_case_trend, format_trend, read_runs
 
+    source = args.source
+    if source == "auto":
+        source = "postgres" if env.get("DATABASE_URL") else "kafka"
+    if args.by_case and source != "postgres":
+        raise ValueError("--by-case reads the case_pass_rate_trend view: it needs DATABASE_URL")
+    if source == "postgres":
+        with _open_store(env, "trend --source postgres") as store:
+            runs = store.run_history(args.suite_name)
+            print(format_trend(args.suite_name, TrendScan(runs=runs), f"Postgres (schema {store.schema})", args.last))
+            if args.by_case:
+                print("\n" + format_case_trend(args.suite_name, store.case_trend(args.suite_name, args.last or 5)))
+        return EXIT_OK
     settings = KafkaSettings.from_env(env)
     scan = read_runs(settings, ConfluentFactory(), args.suite_name)
     print(format_trend(args.suite_name, scan, settings.runs_topic, args.last))
@@ -238,8 +407,60 @@ def cmd_topics(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return EXIT_OK
 
 
+def cmd_migrate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    with _open_store(env, "migrate") as store:
+        print(f"Postgres {DbSettings.from_env(env).describe()}")  # type: ignore[union-attr]
+        for line in (store.migration_status() if args.status else store.migrate()):
+            print(line)
+    return EXIT_OK
+
+
+def cmd_results_sink(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    from .distributed.kafka_client import ConfluentFactory
+    from .store.sink import SINK_GROUP, ResultsSink
+
+    settings = KafkaSettings.from_env(env)
+    with _open_store(env, "results-sink") as store:
+        store.migrate()
+        sink = ResultsSink(settings, ConfluentFactory(), store, group_id=env.get("EVALH_SINK_GROUP", SINK_GROUP),
+                           batch_size=args.batch_size, exit_when_idle_s=args.exit_when_idle,
+                           stats_interval_s=args.stats_interval, heartbeat=health.Heartbeat.from_env(env))
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, lambda *_: sink.stop_event.set())
+        print(f"results-sink: consuming {settings.results_topic} and {settings.runs_topic} in group "
+              f"{env.get('EVALH_SINK_GROUP', SINK_GROUP)} into {store.schema}", file=sys.stderr, flush=True)
+        sink.run()
+    return EXIT_OK
+
+
+def cmd_judge_cache(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    from .judge_cache import cache_stats, clear_cache
+
+    rs = RedisSettings.from_env(env)
+    if rs is None:
+        raise ValueError("judge-cache needs REDIS_URL (for example redis://localhost:6379/4)")
+    client = make_client(rs)
+    if args.action == "clear":
+        print(f"Deleted {clear_cache(client, rs.prefix)} key(s) under {rs.prefix}judge:")
+    else:
+        st = cache_stats(client, rs.prefix)
+        total = st["hits"] + st["misses"]
+        rate = f"{st['hits'] / total:.3f}" if total else "n/a"
+        print(f"Judge cache {rs.prefix}judge: {st['entries']} cached verdict(s), {st['hits']} hit(s), "
+              f"{st['misses']} miss(es), hit rate {rate}, ttl {rs.judge_cache_ttl_s} s")
+    return EXIT_OK
+
+
+def cmd_healthcheck(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    ok, line = health.check(env, args.max_age)
+    print(line)
+    return EXIT_OK if ok else EXIT_GATE_FAILED
+
+
 COMMANDS = {"run": cmd_run, "compare": cmd_compare, "baseline": cmd_baseline, "validate": cmd_validate,
-            "worker": cmd_worker, "trend": cmd_trend, "topics": cmd_topics}
+            "worker": cmd_worker, "trend": cmd_trend, "topics": cmd_topics, "migrate": cmd_migrate,
+            "results-sink": cmd_results_sink, "judge-cache": cmd_judge_cache, "healthcheck": cmd_healthcheck}
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
@@ -253,3 +474,18 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     except (KafkaUnavailable, DeliveryError) as exc:
         print(f"error: kafka: {exc}", file=sys.stderr)
         return EXIT_KAFKA
+    except RunLockHeld as exc:
+        print(f"error: run lock: {exc}", file=sys.stderr)
+        return EXIT_LOCKED
+    except (StoreError, MigrationError, psycopg.Error) as exc:
+        print(f"error: postgres: {exc}", file=sys.stderr)
+        return EXIT_STORE
+    except _redis_errors() as exc:
+        print(f"error: redis: {exc}", file=sys.stderr)
+        return EXIT_STORE
+
+
+def _redis_errors() -> tuple[type[BaseException], ...]:
+    import redis
+
+    return (redis.RedisError,)

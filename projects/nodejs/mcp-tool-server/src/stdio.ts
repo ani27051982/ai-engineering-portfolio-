@@ -5,15 +5,16 @@
  * everything else goes to stderr.
  */
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createServices } from './app.js';
 import { loadSettings } from './config.js';
 import { createKafkajsClients } from './kafka/kafkajs.js';
 import { buildMcpServer } from './mcp.js';
+import { createPlatformServices } from './platform.js';
 
 const settings = loadSettings();
 const kafkaClients = settings.kafka.enabled ? await createKafkajsClients(settings.kafka) : undefined;
-const services = createServices(settings, kafkaClients ? { kafkaClients } : {});
-const principal = process.env.MCP_API_KEY ? services.registry.authenticate(process.env.MCP_API_KEY) : undefined;
+// stdout carries the protocol, so platform messages go to stderr.
+const services = await createPlatformServices(settings, { ...(kafkaClients ? { kafkaClients } : {}), log: (m) => console.error(m) });
+const principal = process.env.MCP_API_KEY ? await services.auth.authenticate(process.env.MCP_API_KEY) : undefined;
 if (!principal) {
   console.error('mcp-tool-server (stdio): MCP_API_KEY is missing or not a registered, enabled client key');
   process.exit(1);
@@ -21,11 +22,12 @@ if (!principal) {
 
 services.kafka?.start();
 const server = buildMcpServer(services.gateway, principal, 'stdio');
-const kafka = services.kafka;
-if (kafka) {
-  // Flush buffered tool-call events when the client closes the connection.
+if (services.kafka || services.resources.pool || services.resources.redis) {
+  // Flush buffered tool-call events and close the stores when the client closes the connection.
   server.server.onclose = () => {
-    void kafka.close(5000).finally(() => process.exit(0));
+    void (services.kafka?.close(5000) ?? Promise.resolve())
+      .then(() => services.closeStores())
+      .finally(() => process.exit(0));
   };
 }
 await server.connect(new StdioServerTransport());

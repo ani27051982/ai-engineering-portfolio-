@@ -1,4 +1,7 @@
-/** In-memory ticket store for the synthetic incident tracker (reset on restart). */
+/**
+ * Where create_incident_ticket (default mode, no Kafka) writes a ticket: memory by default (reset on
+ * restart), or the incident_tickets table when DATABASE_URL is set (src/db/tickets.ts).
+ */
 
 export interface Ticket {
   id: string;
@@ -10,7 +13,13 @@ export interface Ticket {
   created_at: string;
 }
 
-export class TicketStore {
+export interface TicketSink {
+  readonly backend: 'memory' | 'postgres';
+  create(input: Omit<Ticket, 'id' | 'created_at'>): Ticket | Promise<Ticket>;
+}
+
+export class TicketStore implements TicketSink {
+  readonly backend = 'memory' as const;
   private next = 3001;
   private readonly tickets = new Map<string, Ticket>();
 

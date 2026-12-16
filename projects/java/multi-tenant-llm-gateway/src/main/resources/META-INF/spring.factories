@@ -1,0 +1,3 @@
+org.springframework.boot.env.EnvironmentPostProcessor=\
+dev.akdubey.llmgateway.config.StoreProfiles$Activation,\
+dev.akdubey.llmgateway.config.StoreProfiles$Exclusions

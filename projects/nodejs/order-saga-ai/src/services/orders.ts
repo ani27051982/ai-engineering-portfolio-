@@ -3,8 +3,10 @@ import { trace, type Context } from "@opentelemetry/api";
 import { z } from "zod";
 import { findProduct } from "../catalog.js";
 import type { Line } from "../contracts.js";
-import { json, transaction, type Clock, type Db } from "../db.js";
+import type { Cache } from "../cache.js";
+import type { Clock } from "../db.js";
 import { writeOutbox } from "../messaging/outbox.js";
+import type { Store } from "../store/types.js";
 import { injectTraceparent } from "../tracing.js";
 import { orderStatus, type SagaOrchestrator, type SagaState } from "./saga.js";
 
@@ -33,7 +35,9 @@ export type CreateOrderInput = z.infer<typeof CreateOrderSchema>;
 
 export type CreateOrderResult =
   | { kind: "created" | "replayed"; orderId: string; status: string; traceId: string | null }
-  | { kind: "conflict"; orderId: string };
+  | { kind: "conflict"; orderId: string }
+  /** Another request with the same key is being processed right now (seen through the Redis reservation). */
+  | { kind: "in_progress" };
 
 export interface TimelineEntry {
   at: string;
@@ -64,16 +68,24 @@ export interface OrderView {
   timeline: TimelineEntry[];
 }
 
-function requestHash(input: CreateOrderInput): string {
+export function requestHash(input: CreateOrderInput): string {
   return createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }
 
-/** Orders service: owns orders, order_lines and idempotency_keys, and hosts the saga orchestrator. */
+/** Two requests with one key raced past each other; the loser's transaction rolls back and it replays. */
+class IdempotencyRace extends Error {}
+
+/**
+ * Orders service: owns orders, order_items and idempotency_keys, and hosts the saga orchestrator.
+ * The database is the system of record for idempotency keys; Redis, when configured, sits in front
+ * of it so concurrent retries on different replicas see a reservation before either commits.
+ */
 export class OrdersService {
   constructor(
-    private readonly db: Db,
+    private readonly store: Store,
     private readonly clock: Clock,
     private readonly saga: SagaOrchestrator,
+    private readonly cache: Cache,
   ) {}
 
   /**
@@ -81,20 +93,42 @@ export class OrdersService {
    * maps to the order it created: the same key with the same body returns that order, the same key
    * with a different body is a conflict.
    */
-  createOrder(input: CreateOrderInput, idempotencyKey: string, parent: Context): CreateOrderResult {
+  async createOrder(input: CreateOrderInput, idempotencyKey: string, parent: Context): Promise<CreateOrderResult> {
     const hash = requestHash(input);
-    return transaction(this.db, () => {
-      const existing = this.db.prepare(`SELECT request_hash, order_id FROM idempotency_keys WHERE key = ?`).get(idempotencyKey);
+    const reservation = await this.cache.reserveIdempotencyKey(idempotencyKey, hash);
+    if (reservation.kind === "done") {
+      if (reservation.requestHash !== hash) return { kind: "conflict", orderId: reservation.orderId };
+      const order = await this.store.orders.get(reservation.orderId);
+      if (order) return { kind: "replayed", orderId: order.id, status: order.status, traceId: reservation.traceId };
+      // The cache knows an order the database does not (restored database): fall through to the database.
+    }
+    if (reservation.kind === "in_progress") return { kind: "in_progress" };
+
+    try {
+      const result = await this.createInDatabase(input, idempotencyKey, hash, parent).catch(async (err) => {
+        if (!(err instanceof IdempotencyRace)) throw err;
+        return this.createInDatabase(input, idempotencyKey, hash, parent);
+      });
+      if (result.kind !== "conflict" && result.kind !== "in_progress") {
+        await this.cache.completeIdempotencyKey(idempotencyKey, { requestHash: hash, orderId: result.orderId, traceId: result.traceId });
+      } else if (reservation.kind === "reserved") {
+        await this.cache.releaseIdempotencyKey(idempotencyKey);
+      }
+      return result;
+    } catch (err) {
+      // Nothing was committed: free the key so the client's retry is not told "in progress".
+      if (reservation.kind === "reserved") await this.cache.releaseIdempotencyKey(idempotencyKey);
+      throw err;
+    }
+  }
+
+  private createInDatabase(input: CreateOrderInput, idempotencyKey: string, hash: string, parent: Context): Promise<CreateOrderResult> {
+    return this.store.transaction(async (tx) => {
+      const existing = await tx.orders.findIdempotencyKey(idempotencyKey);
       if (existing) {
-        const orderId = String(existing.order_id);
-        if (String(existing.request_hash) !== hash) return { kind: "conflict", orderId };
-        const order = this.db.prepare(`SELECT status, trace_id FROM orders WHERE id = ?`).get(orderId);
-        return {
-          kind: "replayed",
-          orderId,
-          status: String(order?.status),
-          traceId: order?.trace_id == null ? null : String(order.trace_id),
-        };
+        if (existing.requestHash !== hash) return { kind: "conflict", orderId: existing.orderId };
+        const order = await tx.orders.get(existing.orderId);
+        return { kind: "replayed", orderId: existing.orderId, status: String(order?.status), traceId: order?.traceId ?? null };
       }
 
       const orderId = `ord-${randomUUID().slice(0, 8)}`;
@@ -104,22 +138,28 @@ export class OrdersService {
       const totalCents = lines.reduce((sum, l) => sum + l.quantity * l.unitPriceCents, 0);
       const note = input.note?.trim() ? input.note.trim() : null;
 
-      this.db
-        .prepare(
-          `INSERT INTO orders (id, customer_id, status, total_cents, payment_token, address, note, trace_id, created_at, updated_at)
-           VALUES (?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(orderId, input.customerId, totalCents, input.paymentToken, JSON.stringify(input.shippingAddress), note, traceId, now, now);
-      const insertLine = this.db.prepare(
-        `INSERT INTO order_lines (order_id, line_no, sku, quantity, unit_price_cents) VALUES (?, ?, ?, ?, ?)`,
+      await tx.orders.insert(
+        {
+          id: orderId,
+          customerId: input.customerId,
+          status: "processing",
+          totalCents,
+          paymentToken: input.paymentToken,
+          address: input.shippingAddress,
+          note,
+          traceId,
+          createdAt: now,
+          updatedAt: now,
+        },
+        lines,
       );
-      lines.forEach((l, i) => insertLine.run(orderId, i + 1, l.sku, l.quantity, l.unitPriceCents));
-      this.db
-        .prepare(`INSERT INTO idempotency_keys (key, request_hash, order_id, created_at) VALUES (?, ?, ?, ?)`)
-        .run(idempotencyKey, hash, orderId, now);
+      // On Postgres a concurrent transaction with the same key makes this insert wait, then do nothing.
+      if (!(await tx.orders.insertIdempotencyKey({ key: idempotencyKey, requestHash: hash, orderId }, now))) {
+        throw new IdempotencyRace(idempotencyKey);
+      }
 
       const traceparent = injectTraceparent(parent);
-      const saga = this.saga.start(
+      const saga = await this.saga.start(
         orderId,
         {
           customerId: input.customerId,
@@ -133,40 +173,36 @@ export class OrdersService {
           paymentRetries: 0,
           issueSeq: 0,
         },
-        (message) =>
-          writeOutbox(this.db, this.clock, { ...message, headers: { ...message.headers, orderId, traceparent } }),
+        {
+          tx,
+          emit: (message) => writeOutbox(tx, this.clock, { ...message, headers: { ...message.headers, orderId, traceparent } }),
+        },
       );
       return { kind: "created", orderId, status: orderStatus(saga.state), traceId };
     });
   }
 
-  getOrder(orderId: string): OrderView | null {
-    const row = this.db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId);
-    const saga = this.saga.load(orderId);
+  /** The order view, through the Redis cache when configured (invalidated by the saga after each change). */
+  getOrder(orderId: string): Promise<OrderView | null> {
+    return this.cache.orderView(orderId, () => this.loadOrder(orderId));
+  }
+
+  async loadOrder(orderId: string): Promise<OrderView | null> {
+    const [row, saga, lines, log] = await Promise.all([
+      this.store.orders.get(orderId),
+      this.saga.load(orderId),
+      this.store.orders.lines(orderId),
+      this.store.saga.timeline(orderId),
+    ]);
     if (!row || !saga) return null;
-    const lines = this.db
-      .prepare(`SELECT sku, quantity, unit_price_cents FROM order_lines WHERE order_id = ? ORDER BY line_no`)
-      .all(orderId)
-      .map((l) => ({ sku: String(l.sku), quantity: Number(l.quantity), unitPriceCents: Number(l.unit_price_cents) }));
-    const timeline = this.db
-      .prepare(`SELECT * FROM saga_log WHERE order_id = ? ORDER BY id`)
-      .all(orderId)
-      .map((e) => ({
-        at: new Date(Number(e.at)).toISOString(),
-        direction: String(e.direction) as TimelineEntry["direction"],
-        type: String(e.type),
-        state: String(e.state) as SagaState,
-        messageId: String(e.message_id),
-        detail: json(e.detail),
-      }));
     return {
       id: orderId,
-      customerId: String(row.customer_id),
-      status: String(row.status),
-      totalCents: Number(row.total_cents),
+      customerId: row.customerId,
+      status: row.status,
+      totalCents: row.totalCents,
       lines,
-      note: row.note == null ? null : String(row.note),
-      traceId: row.trace_id == null ? null : String(row.trace_id),
+      note: row.note,
+      traceId: row.traceId,
       saga: {
         state: saga.state,
         completedSteps: saga.data.completedSteps,
@@ -176,7 +212,14 @@ export class OrdersService {
         trackingNumber: saga.data.trackingNumber ?? null,
         cancelReason: saga.data.cancelReason ?? null,
       },
-      timeline,
+      timeline: log.map((e) => ({
+        at: new Date(e.at).toISOString(),
+        direction: e.direction,
+        type: e.type,
+        state: e.state,
+        messageId: e.messageId,
+        detail: e.detail,
+      })),
     };
   }
 }

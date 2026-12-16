@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fraud.review-resolutions message, schema version 1",
+  "description": "Published by a case-management tool to topic fraud.review-resolutions, keyed by transactionId, and consumed by the decisioning service, which resolves the review case exactly as POST /v1/reviews/{id}/resolve does. A redelivered resolution with the same outcome is a no-op.",
+  "type": "object",
+  "required": ["schemaVersion", "resolutionId", "transactionId", "outcome"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "resolutionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "transactionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "outcome": { "enum": ["APPROVE", "DECLINE"] },
+    "note": { "type": ["string", "null"], "maxLength": 500 },
+    "analyst": { "type": ["string", "null"], "maxLength": 64 }
+  }
+}

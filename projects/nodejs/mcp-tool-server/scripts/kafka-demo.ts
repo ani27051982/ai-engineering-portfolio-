@@ -38,8 +38,8 @@ const { gateway, registry, kafka: runtime } = services;
 if (!runtime) throw new Error('Kafka runtime missing');
 runtime.start();
 const topics = settings.kafka.topics;
-const reader = registry.authenticate(READER_KEY)!;
-const ops = registry.authenticate(OPS_KEY)!;
+const reader = registry!.authenticate(READER_KEY)!;
+const ops = registry!.authenticate(OPS_KEY)!;
 
 const show = (title: string, m: IncomingMessage) => {
   console.log(`\n--- ${title}`);

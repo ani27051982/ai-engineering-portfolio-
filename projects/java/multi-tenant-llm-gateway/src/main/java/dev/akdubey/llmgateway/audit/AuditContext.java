@@ -1,6 +1,7 @@
 package dev.akdubey.llmgateway.audit;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigDecimal;
 
 /**
  * Mutable per-request holder that services fill in as a request progresses.
@@ -14,8 +15,13 @@ public final class AuditContext {
     long startNanos;
     String model;
     String provider;
+    String providerModel;
     boolean cacheHit;
+    boolean billable;
     long tokenEstimate;
+    long promptTokens;
+    long completionTokens;
+    BigDecimal costUsd = BigDecimal.ZERO;
 
     public static AuditContext of(HttpServletRequest request) {
         Object value = request.getAttribute(ATTRIBUTE);
@@ -34,11 +40,23 @@ public final class AuditContext {
         this.provider = provider;
     }
 
+    public void providerModel(String providerModel) {
+        this.providerModel = providerModel;
+    }
+
     public void cacheHit(boolean cacheHit) {
         this.cacheHit = cacheHit;
     }
 
     public void tokenEstimate(long tokenEstimate) {
         this.tokenEstimate = tokenEstimate;
+    }
+
+    /** Marks the request as served and records what it consumed; it then counts toward billing. */
+    public void usage(long promptTokens, long completionTokens, BigDecimal costUsd) {
+        this.billable = true;
+        this.promptTokens = promptTokens;
+        this.completionTokens = completionTokens;
+        this.costUsd = costUsd;
     }
 }

@@ -1,0 +1,44 @@
+# Applies the migrations and ingests the sample corpus into Postgres (a no-op when the
+# same files are already stored), so the API answers right after `kubectl apply -k`.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: docqa-seed
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: doc-qa-citations
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "python -m docqa migrate && python -m docqa ingest data/sample"]
+          envFrom:
+            - configMapRef:
+                name: docqa-config
+            - secretRef:
+                name: docqa-secrets
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

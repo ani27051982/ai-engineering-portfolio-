@@ -1,18 +1,59 @@
-# Publish every decision event to a Kafka topic (in addition to the in-memory event log).
+# Kafka: outbox relay to fraud.decisions, the fraud-review-notifier consumer group, and the review resolutions
+# consumer. Switched on by KAFKA_BOOTSTRAP_SERVERS.
 spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    client-id: fraud-decisioning
     producer:
+      # Idempotent producer: acks from all in-sync replicas, broker-side dedupe of retried batches, and with at
+      # most 5 requests in flight per connection the order within a partition survives retries.
       acks: all
       properties:
         enable.idempotence: true
-        # Bound how long send() may block on metadata so a broker outage cannot stall decisions.
-        max.block.ms: 500
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5
+        # A send is reported failed after 10 s instead of the 2 minute default; the outbox keeps the event.
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+        # Bound how long send() may block on metadata when the broker is down.
+        max.block.ms: 2000
+    consumer:
+      # Offsets are committed by the listener (manual ack) only after processing succeeded.
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 100
+    listener:
+      ack-mode: manual_immediate
+      # One consumer thread per partition of the 3 partition topics.
+      concurrency: 3
     admin:
-      # Start even when the broker is down; topic creation is retried by the broker on first use.
+      # Start even when the broker is down. Topic creation is attempted once at startup (kafka-init or the k8s
+      # Job create them too); with no broker it gives up after operation-timeout plus close-timeout.
       fail-fast: false
-      operation-timeout: 5
+      operation-timeout: 5s
+      close-timeout: 2s
 
 fraud:
   kafka:
-    topic: fraud.decisions
+    topics:
+      decisions: fraud.decisions
+      resolutions: fraud.review-resolutions
+    partitions: 3
+    replication-factor: 1
+    relay:
+      enabled: true
+      batch-size: 200
+      interval: 200ms
+      ack-timeout: 12s
+      retention: 7d
+    notifier:
+      enabled: true
+      group-id: fraud-review-notifier
+    resolutions:
+      enabled: true
+      group-id: fraud-review-resolutions
+    retry:
+      max-retries: 3
+      initial-interval: 200ms
+      multiplier: 2.0
+      max-interval: 2s

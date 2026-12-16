@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/model-serving/model.rolled_back.v1.json",
+  "title": "model.rolled_back v1",
+  "description": "Production was restored to the previous version. Kafka key: model_name. Header schema-version: 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "occurred_at", "model_name", "from_version", "to_version", "replica"],
+  "properties": {
+    "event_id": {"type": "string", "pattern": "^[0-9a-f-]{36}$"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "model_name": {"type": "string", "minLength": 1, "maxLength": 200},
+    "from_version": {"type": ["string", "null"], "pattern": "^v[0-9]+$"},
+    "to_version": {"type": "string", "pattern": "^v[0-9]+$"},
+    "replica": {"type": ["string", "null"], "maxLength": 200}
+  }
+}

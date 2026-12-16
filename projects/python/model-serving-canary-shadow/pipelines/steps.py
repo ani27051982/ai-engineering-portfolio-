@@ -38,9 +38,29 @@ def register_step(
     registry_dir: str,
     model_name: str,
     mlflow_tracking_uri: str | None = None,
+    database_url: str | None = None,
 ) -> dict[str, Any]:
-    """Register the staged model. On an empty registry, register a baseline first as production."""
-    registry = build_registry(registry_dir, model_name, mlflow_tracking_uri)
+    """Register the staged model. On an empty registry, register a baseline first as production.
+
+    With ``database_url`` the model goes into the Postgres registry that every gateway
+    replica reads (migrations are applied first).
+    """
+    pool = None
+    if database_url:
+        from app.db import make_pool, migrate
+
+        pool = make_pool(database_url, max_size=2, application_name="model-serving-pipeline")
+        migrate(pool)
+    try:
+        return _register(trained, build_registry(
+            registry_dir, model_name, mlflow_tracking_uri, pool=pool, actor="pipeline"
+        ))
+    finally:
+        if pool is not None:
+            pool.close()
+
+
+def _register(trained: dict[str, Any], registry: Any) -> dict[str, Any]:
     bootstrapped = None
     if registry.get_production() is None:
         model, metrics, params = fit_and_evaluate("baseline")

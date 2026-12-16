@@ -256,7 +256,7 @@ export const createIncidentTicket = defineTool({
   async run(args, ctx) {
     const draft = draftOf(args, ctx.principal.clientId);
     if (args.dry_run) return { dry_run: true, ticket_id: null, ticket: draft };
-    const ticket = ctx.tickets.create(draft);
+    const ticket = await ctx.tickets.create(draft);
     return { dry_run: false, ticket_id: ticket.id, ticket: draft };
   },
 });

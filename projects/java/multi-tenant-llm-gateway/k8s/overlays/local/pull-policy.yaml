@@ -1,0 +1,22 @@
+# kind loads the image into the node (kind load docker-image); never pull it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway-billing
+spec:
+  template:
+    spec:
+      containers:
+        - name: billing
+          imagePullPolicy: IfNotPresent

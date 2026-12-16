@@ -1,11 +1,132 @@
+# The full stack: Postgres with pgvector (tenants, API key hashes, ledger, audit, RAG chunks), Redis (shared rate
+# limits, token budgets, response cache), Kafka in KRaft mode, a one-shot topic setup, the API and the billing
+# worker.
+#
+#   docker compose up --build
+#
+# Same image, two roles. The API serves /v1/* and publishes one usage event per request to gateway.usage. The
+# billing worker runs the consumer group gateway-billing and writes the ledger and daily totals.
+# Without Docker, `mvn spring-boot:run` keeps everything in process memory and needs none of these services.
 services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gateway-local}
+      POSTGRES_DB: llm_gateway
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d llm_gateway"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # Every key has a TTL except one small cache-generation counter per tenant; no persistence needed, the
+    # budget counters are re-seeded from Postgres when missing.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9092:9092"   # for clients on the host (integration tests, kafka-console-consumer)
+    environment:
+      CLUSTER_ID: "3fTl0c2bRwmAo0x7xWZ8mg"   # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  # gateway.usage and its dead letter topic, 3 partitions each: the recoverer writes a failed record to the
+  # same partition number. 7 days retention for usage events, 28 days for dead letters.
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for spec in gateway.usage:3:604800000 gateway.usage.DLT:3:2419200000; do
+          name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
+            --config retention.ms="$$retention" --config min.insync.replicas=1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+    restart: "no"
+
   gateway:
     build: .
     image: multi-tenant-llm-gateway:local
     ports:
       - "8080:8080"
-    environment:
+    environment: &gateway-env
+      DATABASE_URL: postgresql://gateway:${POSTGRES_PASSWORD:-gateway-local}@postgres:5432/llm_gateway
+      REDIS_URL: redis://redis:6379/1
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      GATEWAY_PUBLISHER_ENABLED: "true"
+      GATEWAY_BILLING_CONSUMER_ENABLED: "false"
       # Leave the provider keys empty to run fully offline with the echo provider.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GATEWAY_ADMIN_KEY: ${GATEWAY_ADMIN_KEY:-admin-local-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    stop_grace_period: 30s   # SIGTERM: finish requests, drain the usage buffer, flush the producer
+
+  billing:
+    image: multi-tenant-llm-gateway:local
+    environment:
+      <<: *gateway-env
+      REDIS_URL: ""   # the worker serves no requests, so it needs no rate limits or cache
+      GATEWAY_PUBLISHER_ENABLED: "false"
+      GATEWAY_BILLING_CONSUMER_ENABLED: "true"
+    depends_on:
+      gateway:
+        condition: service_started   # same image; built by the gateway service
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+
+volumes:
+  postgres-data:
+  kafka-data:

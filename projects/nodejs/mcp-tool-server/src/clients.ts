@@ -25,7 +25,7 @@ const rateLimitSchema = z
   .strict();
 export type RateLimitConfig = z.infer<typeof rateLimitSchema>;
 
-const clientSchema = z
+export const clientSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/, 'lowercase letters, digits and dashes'),
     description: z.string().max(200).default(''),
@@ -95,7 +95,16 @@ export function toPrincipal(c: ClientConfig): Principal {
   };
 }
 
-export class ClientRegistry {
+/** Turns a presented API key into a principal: the clients file (default) or Postgres with a Redis cache. */
+export interface Authenticator {
+  readonly backend: 'file' | 'postgres';
+  authenticate(presentedKey: string): Principal | undefined | Promise<Principal | undefined>;
+  /** Registered clients, disabled or revoked ones included (as /health has always reported). */
+  count(): number | Promise<number>;
+}
+
+export class ClientRegistry implements Authenticator {
+  readonly backend = 'file' as const;
   private readonly entries: { config: ClientConfig; digest: Buffer }[];
 
   constructor(clients: ClientConfig[]) {
@@ -103,6 +112,10 @@ export class ClientRegistry {
   }
 
   get size(): number {
+    return this.entries.length;
+  }
+
+  count(): number {
     return this.entries.length;
   }
 

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:llm-gateway:schemas:gateway.usage:v1",
+  "title": "gateway.usage v1",
+  "description": "One record per gateway API request: audit fields plus token usage and cost. Topic gateway.usage, record key = tenantId, header schema-version = 1.",
+  "$comment": "Compatible changes (new optional fields) keep version 1; consumers ignore unknown fields. A breaking change gets gateway.usage.v2.json and a new schema-version header value.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion", "requestId", "occurredAt", "tenantId", "method", "path", "status", "latencyMs",
+    "model", "provider", "providerModel", "cacheHit", "billable",
+    "promptTokens", "completionTokens", "totalTokens", "costUsd"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "requestId": { "type": "string", "pattern": "^req_[0-9a-f]{16}$" },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "tenantId": { "type": "string", "minLength": 1, "maxLength": 63 },
+    "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
+    "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+    "latencyMs": { "type": "integer", "minimum": 0 },
+    "model": { "type": ["string", "null"], "maxLength": 100 },
+    "provider": { "type": ["string", "null"], "maxLength": 100 },
+    "providerModel": { "type": ["string", "null"], "maxLength": 200 },
+    "cacheHit": { "type": "boolean" },
+    "billable": { "type": "boolean" },
+    "promptTokens": { "type": "integer", "minimum": 0 },
+    "completionTokens": { "type": "integer", "minimum": 0 },
+    "totalTokens": { "type": "integer", "minimum": 0 },
+    "costUsd": { "type": "number", "minimum": 0 }
+  }
+}

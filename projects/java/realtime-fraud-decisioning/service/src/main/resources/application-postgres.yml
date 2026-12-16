@@ -1,0 +1,20 @@
+# Postgres as the system of record: decisions, review queue and the transactional outbox.
+# Switched on by DATABASE_URL (postgresql://user:pass@host:5432/fraud), or by this profile with SPRING_DATASOURCE_*.
+spring:
+  autoconfigure:
+    # Replaces the default list in application.yml, so DataSource, transactions and Flyway are configured.
+    # Schema setup is Flyway's job, so plain SQL initialization stays off.
+    exclude:
+      - org.springframework.boot.autoconfigure.sql.init.SqlInitializationAutoConfiguration
+  datasource:
+    url: jdbc:postgresql://localhost:5432/fraud
+    hikari:
+      pool-name: fraud-pg
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: 2
+      connection-timeout: 2000
+      # Long relay transactions (waiting on broker acks) never get near this.
+      max-lifetime: 1800000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration

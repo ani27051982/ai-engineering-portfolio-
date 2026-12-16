@@ -85,6 +85,12 @@ export interface AdminPort {
   createTopics(topics: TopicSpec[]): Promise<void>;
   topicOffsets(topic: string): Promise<PartitionOffsets[]>;
   groupOffsets(groupId: string, topics: string[]): Promise<CommittedOffset[]>;
+  listTopics(): Promise<string[]>;
+  /** Deletes the named topics that exist. Used by the integration tests to clean up after a run. */
+  deleteTopics(topics: string[]): Promise<void>;
+  listGroups(): Promise<string[]>;
+  /** Deletes the named consumer groups. The groups must have no active members. */
+  deleteGroups(groupIds: string[]): Promise<void>;
   disconnect(): Promise<void>;
 }
 

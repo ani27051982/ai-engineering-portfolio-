@@ -1,0 +1,7 @@
+# The image is loaded into the cluster with `kind load docker-image order-saga-ai:local`, never pulled.
+- op: add
+  path: /spec/template/spec/containers/0/imagePullPolicy
+  value: IfNotPresent
+- op: add
+  path: /spec/template/spec/initContainers/0/imagePullPolicy
+  value: IfNotPresent

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
@@ -79,6 +80,9 @@ def aggregate(meta: dict[str, Any], cases: list[Any], per_case: dict[str, list[d
         "tokens": {"total": sum(tokens), "mean_per_trial": _r(mean(tokens), 1),
                    "estimated": any(t["trace"]["tokens_estimated"] for t in all_trials)},
     }
+    cache = Counter(t["judge"]["cache"] for t in all_trials if t["judge"] and t["judge"].get("cache"))
+    if cache:  # only when a judge cache was in use, so runs without Redis keep their exact shape
+        summary["judge_cache"] = {"hits": cache["hit"], "misses": cache["miss"], "unavailable": cache["unavailable"]}
     return {
         **meta,
         "harness_version": __version__,
@@ -93,7 +97,7 @@ BASELINE_CASE_KEYS = ("id", "tags", "critical", "trials", "passed", "pass_rate",
 
 def to_baseline(results: dict[str, Any]) -> dict[str, Any]:
     """A compact, stable snapshot: no traces, timestamps or latencies, so re-running it gives no diff."""
-    summary = {k: v for k, v in results["summary"].items() if k != "latency_ms"}
+    summary = {k: v for k, v in results["summary"].items() if k not in ("latency_ms", "judge_cache")}
     return {
         "suite": results["suite"],
         "target": results["target"],
@@ -137,9 +141,18 @@ def console_summary(results: dict[str, Any]) -> str:
         f"mean judge score {_fmt_score(s['mean_judge_score'])}  judge errors {s['judge_errors']}",
         "By tag: " + ", ".join(f"{t} {v['passed']}/{v['trials']}" for t, v in s["by_tag"].items()),
     ]
+    if "judge_cache" in s:
+        lines.append(judge_cache_line(s["judge_cache"]))
     if "distributed" in results:
         lines.append(distributed_line(results["distributed"]))
     return "\n".join(lines)
+
+
+def judge_cache_line(c: dict[str, int]) -> str:
+    line = f"Judge cache (Redis): {c['hits']} hit(s), {c['misses']} miss(es)"
+    if c.get("unavailable"):
+        line += f", {c['unavailable']} graded without the cache (Redis unavailable)"
+    return line
 
 
 def distributed_line(d: dict[str, Any]) -> str:
@@ -173,6 +186,8 @@ def markdown_summary(results: dict[str, Any], gate_markdown: str | None = None) 
         f"({s['judge_scored']} scored, {s['judge_errors']} errors) |",
         f"| Latency p50 / p95 | {s['latency_ms']['p50']} ms / {s['latency_ms']['p95']} ms |",
         f"| Tokens | {tokens['total']}{' (estimated)' if tokens['estimated'] else ''} |",
+        *([f"| Judge cache | {s['judge_cache']['hits']} hit(s), {s['judge_cache']['misses']} miss(es) |"]
+          if "judge_cache" in s else []),
         *([f"| Distributed | {distributed_line(results['distributed']).splitlines()[0]} |"]
           if "distributed" in results else []),
         "",

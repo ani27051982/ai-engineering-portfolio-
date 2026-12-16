@@ -1,0 +1,64 @@
+# Local overlay for kind (or any single-node cluster): the image built and loaded locally, one
+# replica of each process, and Postgres, Redis and Kafka as single-replica StatefulSets in the
+# same namespace. Production replaces those three with managed services and keeps the Secret
+# in a secret manager; the values below are local development values, not secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: order-saga
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+images:
+  - name: order-saga-ai
+    newName: order-saga-ai
+    newTag: local
+secretGenerator:
+  - name: order-saga-secrets
+    literals:
+      - DATABASE_URL=postgresql://order_saga:order_saga_local@postgres:5432/order_saga
+      - REDIS_URL=redis://redis:6379/0
+  - name: order-saga-postgres
+    literals:
+      - POSTGRES_USER=order_saga
+      - POSTGRES_PASSWORD=order_saga_local
+      - POSTGRES_DB=order_saga
+patches:
+  - path: local-pull-policy.yaml
+    target:
+      kind: Deployment
+      name: order-saga-(api|worker)
+  # One broker: topics the app creates get one replica.
+  - target:
+      kind: ConfigMap
+      name: order-saga-config
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_REPLICATION_FACTOR
+        value: "1"
+  - target:
+      kind: Deployment
+      name: order-saga-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: order-saga-worker
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: order-saga-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3

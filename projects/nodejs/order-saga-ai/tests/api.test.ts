@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { buildServer } from "../src/server.js";
+import { loadSettings } from "../src/config.js";
+import { buildProbeServer, buildServer } from "../src/server.js";
 import { ADDRESS, makeSystem, orderInput } from "./helpers.js";
 
 let app: FastifyInstance | null = null;
 
-function setup(options: Parameters<typeof makeSystem>[0] = {}) {
-  const made = makeSystem(options);
+async function setup(options: Parameters<typeof makeSystem>[0] = {}) {
+  const made = await makeSystem(options);
   app = buildServer(made.system);
   return { ...made, app };
 }
@@ -21,7 +22,7 @@ const post = (a: FastifyInstance, key: string | null, payload: unknown) =>
 
 describe("HTTP API", () => {
   it("POST /orders creates once per Idempotency-Key and replays the same order", async () => {
-    const { app, system } = setup();
+    const { app, system } = await setup();
     const first = await post(app, "k-1", orderInput());
     expect(first.statusCode).toBe(201);
     expect(first.json()).toMatchObject({ status: "processing" });
@@ -29,12 +30,12 @@ describe("HTTP API", () => {
     expect(again.statusCode).toBe(200);
     expect(again.headers["idempotent-replayed"]).toBe("true");
     expect(again.json().orderId).toBe(first.json().orderId);
-    expect(system.db.prepare(`SELECT COUNT(*) AS n FROM orders`).get()?.n).toBe(1);
-    expect(system.relay.pending()).toBe(1);
+    expect(await system.store.orders.count()).toBe(1);
+    expect(await system.relay.pending()).toBe(1);
   });
 
   it("rejects a reused key with a different body, a missing key and an invalid body", async () => {
-    const { app } = setup();
+    const { app } = await setup();
     await post(app, "k-2", orderInput());
     const conflict = await post(app, "k-2", orderInput({ lines: [{ sku: "BAG-20F", quantity: 1 }] }));
     expect(conflict.statusCode).toBe(409);
@@ -45,7 +46,7 @@ describe("HTTP API", () => {
   });
 
   it("GET /orders/:id returns status, saga state and the timeline with agent decisions", async () => {
-    const { app, system } = setup();
+    const { app, system } = await setup();
     const created = await post(app, "k-4", orderInput({ lines: [{ sku: "STOVE-MINI", quantity: 3 }] }));
     await system.drain();
     const res = await app.inject({ method: "GET", url: `/orders/${created.json().orderId}` });
@@ -59,7 +60,7 @@ describe("HTTP API", () => {
   });
 
   it("GET /reviews lists the queue and POST /reviews/:id/resolve validates and resolves", async () => {
-    const { app, system } = setup();
+    const { app, system } = await setup();
     const created = await post(app, "k-5", orderInput({ paymentToken: "tok_suspected_fraud" }));
     await system.drain();
     const list = await app.inject({ method: "GET", url: "/reviews" });
@@ -81,7 +82,7 @@ describe("HTTP API", () => {
   });
 
   it("GET /dead-letters lists failed messages and POST /dead-letters/:id/replay requeues once", async () => {
-    const { app, system } = setup({ broker: { maxAttempts: 2 } });
+    const { app, system } = await setup({ broker: { maxAttempts: 2 } });
     await post(app, "k-6", orderInput({ shippingAddress: { ...ADDRESS, postalCode: "00000" } }));
     await system.drain();
     const { deadLetters } = (await app.inject({ method: "GET", url: "/dead-letters" })).json();
@@ -91,21 +92,35 @@ describe("HTTP API", () => {
     expect((await app.inject({ method: "POST", url: replay })).statusCode).toBe(200);
     expect((await app.inject({ method: "POST", url: replay })).statusCode).toBe(409);
     expect((await app.inject({ method: "POST", url: "/dead-letters/999/replay" })).statusCode).toBe(404);
-    expect(system.broker.depth("shipping.commands")).toBe(1);
+    expect(await system.broker.depth("shipping.commands")).toBe(1);
   });
 
   it("GET /health reports the agent provider and queue state", async () => {
-    const { app } = setup();
+    const { app } = await setup();
     await post(app, "k-7", orderInput());
     const health = (await app.inject({ method: "GET", url: "/health" })).json();
     expect(health).toEqual({
       status: "ok",
-      transport: "sqlite",
+      transport: "queue",
+      database: "sqlite",
+      redis: "off",
       agent: { provider: "stub", model: "rule-based stand-in (not a model)" },
       queueDepth: 0,
       outboxPending: 1,
       deadLetters: 0,
       openReviews: 0,
     });
+  });
+
+  it("a worker serves only the probes: /live and /health answer, the order API does not exist", async () => {
+    const { system } = await makeSystem();
+    const probes = buildProbeServer(system);
+    expect((await probes.inject({ method: "GET", url: "/live" })).json()).toEqual({ status: "ok" });
+    expect((await probes.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", database: "sqlite", redis: "off" });
+    expect((await probes.inject({ method: "POST", url: "/orders", payload: {} })).statusCode).toBe(404);
+    await probes.close();
+    expect(loadSettings({}).role).toBe("all");
+    expect(loadSettings({ PROCESS_ROLE: "worker" }).role).toBe("worker");
+    expect(() => loadSettings({ PROCESS_ROLE: "cron" })).toThrow(/all, api or worker/);
   });
 });

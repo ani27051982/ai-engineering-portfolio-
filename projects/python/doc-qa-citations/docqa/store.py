@@ -127,6 +127,8 @@ class Store:
     journal is WAL (readers do not block the writer) and a busy writer is waited for.
     """
 
+    kind = "sqlite"
+
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
         if self.path != ":memory:":
@@ -326,3 +328,35 @@ class Store:
         counts = {status: 0 for status in JOB_STATUSES}
         counts.update({status: n for status, n in rows})
         return counts
+
+
+def store_errors() -> tuple[type[BaseException], ...]:
+    """Database errors of either backend (psycopg only if it is installed)."""
+    try:
+        import psycopg
+    except ImportError:  # pragma: no cover - psycopg is in requirements.txt
+        return (sqlite3.Error,)
+    return (sqlite3.Error, psycopg.Error)
+
+
+def open_store(settings) -> "Store":
+    """PostgreSQL when DATABASE_URL is set (system of record), else the SQLite file."""
+    if settings.database_url:
+        from .pgstore import PgStore
+
+        return PgStore(settings.database_url, settings.db_schema,  # type: ignore[return-value]
+                       min_size=settings.db_pool_min, max_size=settings.db_pool_max,
+                       auto_migrate=settings.db_auto_migrate,
+                       ef_search=settings.hnsw_ef_search)
+    return Store(settings.db_path)
+
+
+def open_blob_store(settings, store):
+    """Where uploads wait for the worker: Postgres rows with a PgStore, else files."""
+    if getattr(store, "kind", None) == "postgres":
+        from .pgstore import PgBlobStore
+
+        return PgBlobStore(store)
+    from .blobs import BlobStore
+
+    return BlobStore(settings.blob_dir)

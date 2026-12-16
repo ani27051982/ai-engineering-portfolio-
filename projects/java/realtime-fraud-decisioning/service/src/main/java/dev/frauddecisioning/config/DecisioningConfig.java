@@ -7,6 +7,8 @@ import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.events.ReplayService;
 import dev.frauddecisioning.features.FeatureStore;
 import dev.frauddecisioning.features.InMemoryFeatureStore;
+import dev.frauddecisioning.idempotency.IdempotencyGuard;
+import dev.frauddecisioning.messaging.MessageCodec;
 import dev.frauddecisioning.model.FaultInjectingScorer;
 import dev.frauddecisioning.model.FraudModel;
 import dev.frauddecisioning.model.LogisticModelScorer;
@@ -14,6 +16,8 @@ import dev.frauddecisioning.model.ModelLoader;
 import dev.frauddecisioning.review.ReviewQueue;
 import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
+import dev.frauddecisioning.store.DecisionStore;
+import dev.frauddecisioning.store.InMemoryDecisionStore;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
@@ -68,14 +72,20 @@ public class DecisioningConfig {
         return new RulesEngine(props.rules(), review, props.thresholds().decline());
     }
 
+    /** Validates and encodes Kafka messages against schemas/*.schema.json. */
     @Bean
-    ReviewQueue reviewQueue(Clock clock) {
-        return new ReviewQueue(clock);
+    MessageCodec messageCodec() {
+        return new MessageCodec();
     }
 
+    /** Default system of record: the in-memory event log and review queue (replaced by Postgres in that profile). */
     @Bean
-    EventLog eventLog(Clock clock, ObjectProvider<DecisionEventSink> sinks) {
-        return new EventLog(clock, sinks.orderedStream().toList());
+    @Profile("!postgres")
+    InMemoryDecisionStore inMemoryDecisionStore(Clock clock, ObjectProvider<DecisionEventSink> sinks,
+                                                MessageCodec codec) {
+        log.info("Decisions, review queue and events are kept in memory (no DATABASE_URL / postgres profile)");
+        return new InMemoryDecisionStore(new EventLog(clock, sinks.orderedStream().toList()), new ReviewQueue(clock),
+                codec);
     }
 
     @Bean
@@ -90,14 +100,15 @@ public class DecisioningConfig {
 
     @Bean
     DecisionService decisionService(FeatureStore featureStore, FaultInjectingScorer scorer, RulesEngine rules,
-                                    ReviewQueue reviewQueue, EventLog eventLog, DecisionStats stats,
+                                    DecisionStore store, ObjectProvider<IdempotencyGuard> guard, DecisionStats stats,
                                     ExecutorService scoringExecutor, FraudProperties props) {
-        return new DecisionService(featureStore, scorer, rules, reviewQueue, eventLog, stats, scoringExecutor,
-                Duration.ofMillis(props.model().timeoutMs()));
+        return new DecisionService(featureStore, scorer, rules, store, guard.getIfAvailable(() -> IdempotencyGuard.NONE),
+                stats, scoringExecutor, Duration.ofMillis(props.model().timeoutMs()),
+                props.idempotency().inFlightWait());
     }
 
     @Bean
-    ReplayService replayService(EventLog eventLog, FeatureStore featureStore) {
-        return new ReplayService(eventLog, featureStore);
+    ReplayService replayService(DecisionStore store, FeatureStore featureStore) {
+        return new ReplayService(store, featureStore);
     }
 }

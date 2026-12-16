@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 
 import pytest
@@ -16,6 +17,25 @@ from tests.fakes import BrokenModel, FlippedModel
 
 ADMIN_TOKEN = "test-admin-token"
 MODEL_NAME = "test-model"
+
+# Integration tests read these once, here. Every test then runs with them removed from
+# the environment, so the offline tests behave the same whether or not they are set.
+EXTERNAL_ENV = ("DATABASE_URL", "REDIS_URL", "KAFKA_BOOTSTRAP_SERVERS")
+INTEGRATION_ENV = {name: os.environ.get(name) for name in EXTERNAL_ENV}
+
+
+@pytest.fixture(autouse=True)
+def _offline_environment(monkeypatch):
+    for name in EXTERNAL_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+def pytest_collection_modifyitems(config, items):
+    needs = {"postgres": "DATABASE_URL", "redis": "REDIS_URL", "kafka": "KAFKA_BOOTSTRAP_SERVERS"}
+    for item in items:
+        for marker, env in needs.items():
+            if marker in item.keywords and not INTEGRATION_ENV[env]:
+                item.add_marker(pytest.mark.skip(reason=f"{env} is not set"))
 
 
 @pytest.fixture(scope="session")

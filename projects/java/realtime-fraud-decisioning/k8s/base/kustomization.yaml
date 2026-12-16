@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the API (scoring, reviews, cases, outbox relay) and the worker (Kafka consumer groups
+# fraud-review-notifier and fraud-review-resolutions). Postgres, Redis and Kafka are external here (managed
+# services in production); overlays/local adds single replica StatefulSets of them for kind.
+#
+# Both Deployments read the Secret fraud-decisioning-secrets (DATABASE_URL). It is named here and never given
+# values in base: overlays/local generates it with local-only values, production would sync it from a secret
+# manager.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: realtime-fraud-decisioning
+    includeSelectors: false
+resources:
+  - configmap.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - worker-deployment.yaml
+  - worker-pdb.yaml

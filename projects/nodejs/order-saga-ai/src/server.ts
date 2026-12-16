@@ -58,7 +58,10 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     }
     const parsed = CreateOrderSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "invalid order", issues: issues(parsed.error) });
-    const result = system.orders.createOrder(parsed.data, key, request.otelCtx!);
+    const result = await system.orders.createOrder(parsed.data, key, request.otelCtx!);
+    if (result.kind === "in_progress") {
+      return reply.code(409).send({ error: "a request with this Idempotency-Key is still being processed; retry shortly" });
+    }
     if (result.kind === "conflict") {
       return reply.code(409).send({ error: "Idempotency-Key was already used with a different request body", orderId: result.orderId });
     }
@@ -68,7 +71,7 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
   });
 
   app.get<{ Params: { id: string } }>("/orders/:id", async (request, reply) => {
-    const order = system.orders.getOrder(request.params.id);
+    const order = await system.orders.getOrder(request.params.id);
     if (!order) return reply.code(404).send({ error: "order not found" });
     return order;
   });
@@ -78,38 +81,72 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     if (status !== "open" && status !== "resolved" && status !== "all") {
       return reply.code(400).send({ error: "status must be open, resolved or all" });
     }
-    return { reviews: system.agent.listReviews(status === "all" ? undefined : status) };
+    return { reviews: await system.agent.listReviews(status === "all" ? undefined : status) };
   });
 
   app.post<{ Params: { id: string } }>("/reviews/:id/resolve", async (request, reply) => {
     const parsed = ResolveReviewSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "invalid resolution", issues: issues(parsed.error) });
-    const result = system.agent.resolveReview(request.params.id, parsed.data, request.otelCtx!);
+    const result = await system.agent.resolveReview(request.params.id, parsed.data, request.otelCtx!);
     if (!result.ok) return reply.code(result.status).send({ error: result.error });
     return result.review;
   });
 
-  app.get("/dead-letters", async () => ({ deadLetters: system.broker.deadLetters() }));
+  app.get("/dead-letters", async () => ({ deadLetters: await system.broker.deadLetters() }));
 
   app.post<{ Params: { id: string } }>("/dead-letters/:id/replay", async (request, reply) => {
     const id = Number(request.params.id);
     if (!Number.isInteger(id)) return reply.code(400).send({ error: "id must be an integer" });
-    if (!system.broker.deadLetters().some((d) => d.id === id)) return reply.code(404).send({ error: "dead letter not found" });
+    if (!(await system.store.deadLetters.get(id))) return reply.code(404).send({ error: "dead letter not found" });
     if (!(await system.replayDeadLetter(id))) return reply.code(409).send({ error: "dead letter already replayed" });
     return { replayed: id };
   });
 
   app.get("/messaging/stats", async () => system.messagingStats());
 
-  app.get("/health", async () => ({
-    status: "ok",
-    transport: system.transportName,
-    agent: { provider: system.agent.provider.name, model: system.agent.provider.model },
-    queueDepth: await system.queueDepth(),
-    outboxPending: system.relay.pending(),
-    deadLetters: system.broker.deadLetters().filter((d) => d.replayedAt === null).length,
-    openReviews: system.agent.listReviews("open").length,
-  }));
+  // Readiness: the database must answer (it is the system of record). Redis being down is reported
+  // but not fatal, because every Redis use falls back to the database.
+  registerProbes(app, system);
 
+  return app;
+}
+
+/**
+ * GET /health (readiness: the database answers, plus queue and outbox counts; Redis is reported but
+ * optional) and GET /live (liveness: the event loop answers, no dependency checks).
+ */
+export function registerProbes(app: FastifyInstance, system: OrderSystem): void {
+  app.get("/health", async (_request, reply) => {
+    try {
+      const [queueDepth, outboxPending, deadLetters, openReviews, redis] = await Promise.all([
+        system.queueDepth(),
+        system.relay.pending(),
+        system.broker.deadLetters(),
+        system.agent.listReviews("open"),
+        system.cache.health(),
+      ]);
+      return {
+        status: "ok",
+        transport: system.transportName,
+        database: system.store.kind,
+        redis,
+        agent: { provider: system.agent.provider.name, model: system.agent.provider.model },
+        queueDepth,
+        outboxPending,
+        deadLetters: deadLetters.filter((d) => d.replayedAt === null).length,
+        openReviews: openReviews.length,
+      };
+    } catch (err) {
+      return reply.code(503).send({ status: "unavailable", database: system.store.kind, error: (err as Error).message });
+    }
+  });
+
+  app.get("/live", async () => ({ status: "ok" }));
+}
+
+/** The worker's HTTP surface: probes only, no order API. */
+export function buildProbeServer(system: OrderSystem, options: { logger?: boolean } = {}): FastifyInstance {
+  const app = Fastify({ logger: options.logger ?? false });
+  registerProbes(app, system);
   return app;
 }

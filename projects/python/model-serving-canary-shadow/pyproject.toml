@@ -10,6 +10,11 @@ authors = [{ name = "Animesh Kumar Dubey" }]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+  "postgres: needs PostgreSQL at DATABASE_URL (skipped when it is not set)",
+  "redis: needs Redis at REDIS_URL (skipped when it is not set)",
+  "kafka: needs a Kafka broker at KAFKA_BOOTSTRAP_SERVERS (skipped when it is not set)",
+]
 filterwarnings = [
   "ignore::DeprecationWarning",
   "ignore:Using `httpx` with `starlette.testclient`",

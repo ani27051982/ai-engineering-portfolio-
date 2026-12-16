@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Walks through the README examples against a freshly started service (demo profile).
-#   make run      # in one terminal
-#   make demo     # in another
+#   make run                          # in one terminal: everything in memory
+#   make run-platform                 # or: Postgres, Redis and Kafka (plus `make run-worker` for the consumers)
+#   make demo                         # in another; BASE_URL=http://host:port to point elsewhere
 set -euo pipefail
 
 BASE="${BASE_URL:-http://localhost:8080}"
@@ -44,7 +45,7 @@ score '{"transactionId":"tx-2001","accountId":"acct-90","amount":2600.00,"curren
 score '{"transactionId":"tx-2002","accountId":"acct-90","amount":30.00,"currency":"USD","merchantCategory":"restaurant","country":"US","deviceId":"dev-q","timestamp":"2026-12-03T12:00:00Z"}'
 "${C[@]}" -X PUT "$BASE/v1/admin/fault-injection" -H 'Content-Type: application/json' -d '{"mode":"NONE"}'; echo
 
-step "8. Feature state, replay from the event log, feature state again (identical)"
+step "8. Feature state, replay (event log in memory, decisions table with Postgres), feature state again (identical)"
 "${C[@]}" "$BASE/v1/admin/features/acct-42"; echo
 "${C[@]}" -X POST "$BASE/v1/admin/replay"; echo
 "${C[@]}" "$BASE/v1/admin/features/acct-42"; echo

@@ -1,23 +1,26 @@
 import { SpanStatusCode, type Context, type Span, type Tracer } from "@opentelemetry/api";
-import { transaction, type Clock, type Db } from "../db.js";
+import type { Clock } from "../db.js";
+import type { Repositories, Store } from "../store/types.js";
 import { SpanKind, extractTraceparent, injectTraceparent, startSpan } from "../tracing.js";
 import type { Broker, Delivery } from "./broker.js";
 import { writeOutbox, type OutgoingMessage } from "./outbox.js";
 
 /** Handle for writes made while processing one message. */
 export interface Tx {
+  /** The repositories, bound to this message's transaction. */
+  repos: Repositories;
   /** Queues a message in the outbox, carrying the current trace context and order id. */
-  emit(message: OutgoingMessage): string;
+  emit(message: OutgoingMessage): Promise<string>;
 }
 
 export interface HandlerContext {
   ctx: Context;
   span: Span;
   /**
-   * Runs fn in one SQLite transaction that also records the message as processed. A handler does
-   * its async work (an LLM call) first, then all its writes and outgoing messages in here.
+   * Runs fn in one database transaction that also records the message as processed. A handler does
+   * its slow external work (an LLM call) first, then all its writes and outgoing messages in here.
    */
-  transact<T>(fn: (tx: Tx) => T): T;
+  transact<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
 export type Handler = (delivery: Delivery, hc: HandlerContext) => Promise<void> | void;
@@ -30,7 +33,7 @@ export class TransientFault extends Error {
 }
 
 export interface ConsumerDeps {
-  db: Db;
+  store: Store;
   broker: Broker;
   tracer: Tracer;
   clock: Clock;
@@ -57,7 +60,7 @@ export interface Settle {
 
 /**
  * Idempotent consumer: a message id is handled at most once per consumer, however often it is
- * delivered. The same class serves both transports: processOne() pulls from the SQLite queue, and
+ * delivered. The same class serves both transports: processOne() pulls from the database queue, and
  * the Kafka transport calls handle() for each record it receives.
  */
 export class Consumer {
@@ -70,22 +73,10 @@ export class Consumer {
     private readonly deps: ConsumerDeps,
   ) {}
 
-  private isProcessed(messageId: string): boolean {
-    return !!this.deps.db
-      .prepare(`SELECT 1 FROM processed_messages WHERE consumer = ? AND message_id = ?`)
-      .get(this.name, messageId);
-  }
-
-  private markProcessed(messageId: string): void {
-    this.deps.db
-      .prepare(`INSERT INTO processed_messages (consumer, message_id, processed_at) VALUES (?, ?, ?)`)
-      .run(this.name, messageId, this.deps.clock.now());
-  }
-
-  /** Processes at most one message from the SQLite queue. Returns false when the topic had nothing visible. */
+  /** Processes at most one message from the database queue. Returns false when the topic had nothing visible. */
   async processOne(): Promise<boolean> {
     const { broker } = this.deps;
-    const delivery = broker.receive(this.topic);
+    const delivery = await broker.receive(this.topic);
     if (!delivery) return false;
     await this.handle(delivery, { ack: () => broker.ack(delivery), nack: (error) => broker.nack(delivery, error) });
     return true;
@@ -98,7 +89,7 @@ export class Consumer {
    * nack() themselves (for example the broker is down) propagates, so the transport redelivers.
    */
   async handle(delivery: Delivery, settle: Settle): Promise<void> {
-    const { db, broker, tracer, clock } = this.deps;
+    const { store, broker, tracer, clock } = this.deps;
     const { span, ctx } = startSpan(
       tracer,
       `consume ${delivery.type}`,
@@ -115,19 +106,20 @@ export class Consumer {
     try {
       let failure: string | null = null;
       try {
-        if (this.isProcessed(delivery.messageId)) {
+        if (await store.processed.has(this.name, delivery.messageId)) {
           span.setAttribute("messaging.duplicate", true);
           this.stats.duplicates++;
         } else {
           if (broker.random() < (broker.faults.transientFailureRate ?? 0)) throw new TransientFault();
 
           let committed = false;
-          const transact = <T>(fn: (tx: Tx) => T): T => {
+          const transact = async <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => {
             if (committed) throw new Error("transact may only be called once per message");
-            const result = transaction(db, () => {
+            const result = await store.transaction(async (repos) => {
               const tx: Tx = {
+                repos,
                 emit: (message) =>
-                  writeOutbox(db, clock, {
+                  writeOutbox(repos, clock, {
                     ...message,
                     headers: {
                       orderId: delivery.headers.orderId,
@@ -137,8 +129,8 @@ export class Consumer {
                     },
                   }),
               };
-              const value = fn(tx);
-              this.markProcessed(delivery.messageId);
+              const value = await fn(tx);
+              await repos.processed.mark(this.name, delivery.messageId, clock.now());
               return value;
             });
             committed = true;
@@ -146,7 +138,7 @@ export class Consumer {
           };
 
           await this.handler(delivery, { ctx, span, transact });
-          if (!committed) transaction(db, () => this.markProcessed(delivery.messageId));
+          if (!committed) await store.processed.mark(this.name, delivery.messageId, clock.now());
           this.stats.processed++;
         }
       } catch (err) {

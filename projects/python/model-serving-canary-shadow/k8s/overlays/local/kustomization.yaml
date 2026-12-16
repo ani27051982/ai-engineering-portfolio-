@@ -1,0 +1,51 @@
+# Local overlay for a kind cluster: the image built on the host and loaded into kind,
+# local-only secrets, and single-replica Postgres (pgvector image), Redis and Kafka
+# (KRaft) so the whole stack runs in the cluster. Production would use managed services.
+#
+#   docker build -t model-serving-canary-shadow:local .
+#   kind load docker-image model-serving-canary-shadow:local
+#   kubectl apply -k k8s/overlays/local
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: model-serving
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+
+images:
+  - name: model-serving-canary-shadow
+    newName: model-serving-canary-shadow
+    newTag: local
+
+patches:
+  - path: pull-policy-gateway.yaml
+    target:
+      kind: Deployment
+      name: model-gateway
+  - path: pull-policy-single.yaml
+    target:
+      kind: Deployment
+      name: log-consumer
+  - path: pull-policy-single.yaml
+    target:
+      kind: Job
+      name: model-serving-seed
+
+secretGenerator:
+  - name: model-serving-secrets
+    behavior: replace
+    literals:
+      - ADMIN_TOKEN=dev-admin-token
+      - DATABASE_URL=postgresql://model_serving:local-only-password@postgres:5432/model_serving
+      - REDIS_URL=redis://redis:6379/3
+  - name: postgres-credentials
+    literals:
+      - POSTGRES_USER=model_serving
+      - POSTGRES_PASSWORD=local-only-password
+      - POSTGRES_DB=model_serving

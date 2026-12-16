@@ -4,8 +4,7 @@ import { request } from 'node:http';
 import { promisify } from 'node:util';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Services } from '../src/app.js';
-import { connectHttp, makeServices, OPS_KEY, READER_KEY, RETIRED_KEY, resultJson, startHttp, testClients } from './helpers.js';
+import { connectHttp, makeServices, type FileServices, OPS_KEY, READER_KEY, RETIRED_KEY, resultJson, startHttp, testClients } from './helpers.js';
 
 const run = promisify(execFile);
 const INIT = {
@@ -21,7 +20,7 @@ afterEach(async () => {
   stop = undefined;
 });
 
-async function serve(services: Services = makeServices()) {
+async function serve(services: FileServices = makeServices()) {
   const http = await startHttp(services);
   stop = http.close;
   return { ...http, services };

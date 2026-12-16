@@ -40,6 +40,10 @@ public class ReviewQueue {
                 ReviewCase.Status.PENDING, null, null, null));
     }
 
+    public Optional<ReviewCase> find(String id) {
+        return Optional.ofNullable(cases.get(id));
+    }
+
     public List<ReviewCase> list(Optional<ReviewCase.Status> status) {
         return cases.values().stream()
                 .filter(c -> status.isEmpty() || c.status() == status.get())

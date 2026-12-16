@@ -4,25 +4,28 @@
  *   KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka
  *
  * Every test uses its own topic prefix and consumer group prefix, so reruns against the same
- * broker do not see each other's records. Topics are created by the transport's admin client.
+ * broker do not see each other's records. Topics are created by the transport's admin client and
+ * deleted, with the run's consumer groups, after the file finishes. The database is SQLite in
+ * memory here; tests/e2e.integration.test.ts runs Kafka with Postgres and Redis.
  */
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadKafkaSettings, type KafkaSettings } from "../src/config.js";
-import { openDb, type Db } from "../src/db.js";
 import type { IncomingRecord } from "../src/messaging/kafka/client.js";
 import { H } from "../src/messaging/kafka/codec.js";
 import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
+import { SqliteStore } from "../src/store/sqlite.js";
+import type { Store } from "../src/store/types.js";
 import type { OrderSystem } from "../src/system.js";
-import { ADDRESS, makeKafkaSystem, place } from "./helpers.js";
+import { ADDRESS, deleteKafkaRun, makeKafkaSystem, place, view } from "./helpers.js";
 
 const BOOTSTRAP = process.env.KAFKA_BOOTSTRAP_SERVERS;
-const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+const RUN_PREFIX = `it-order-saga-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
 function kafkaSettings(name: string): KafkaSettings {
   return {
     ...loadKafkaSettings({ KAFKA_BOOTSTRAP_SERVERS: BOOTSTRAP ?? "", KAFKA_LOG_LEVEL: "error" }),
-    topicPrefix: `it-${RUN}-${name}.`,
-    groupPrefix: `it-${RUN}-${name}`,
+    topicPrefix: `${RUN_PREFIX}-${name}.`,
+    groupPrefix: `${RUN_PREFIX}-${name}`,
     partitions: 3,
     connectionTimeoutMs: 3000,
     requestTimeoutMs: 10_000,
@@ -34,14 +37,14 @@ const systems: OrderSystem[] = [];
 
 async function realSystem(
   name: string,
-  options: { db?: Db; maxAttempts?: number; skipCommit?: (consumer: string, record: IncomingRecord) => boolean } = {},
+  options: { store?: Store; maxAttempts?: number; skipCommit?: (consumer: string, record: IncomingRecord) => boolean } = {},
 ) {
   const kafka = kafkaSettings(name);
   const client = await createKafkaJsClient(kafka);
-  const made = makeKafkaSystem({
+  const made = await makeKafkaSystem({
     client,
     kafka,
-    db: options.db,
+    store: options.store,
     broker: { maxAttempts: options.maxAttempts ?? 5, backoffBaseMs: 50, backoffMaxMs: 200 },
     skipCommit: options.skipCommit,
     log: () => {},
@@ -75,18 +78,24 @@ describe.skipIf(!BOOTSTRAP)("saga over a real Kafka broker", { timeout: 120_000 
     while (systems.length) await systems.pop()!.stop();
   });
 
+  afterAll(async () => {
+    await deleteKafkaRun(kafkaSettings("cleanup"), RUN_PREFIX);
+  }, 60_000);
+
   it("runs several orders to their final states, keyed by order id, with the envelope in headers", async () => {
     const { system, settings } = await realSystem("saga");
     const ids = [
-      place(system, { lines: [{ sku: "TENT-2P", quantity: 1 }] }, "it-1"),
-      place(system, { lines: [{ sku: "STOVE-MINI", quantity: 3 }] }, "it-2"),
-      place(system, { lines: [{ sku: "BAG-20F", quantity: 1 }], paymentToken: "tok_processor_down" }, "it-3"),
-      place(system, { lines: [{ sku: "BOTTLE-1L", quantity: 1 }], note: "Please leave the parcel at the side door" }, "it-4"),
+      await place(system, { lines: [{ sku: "TENT-2P", quantity: 1 }] }, "it-1"),
+      await place(system, { lines: [{ sku: "STOVE-MINI", quantity: 3 }] }, "it-2"),
+      await place(system, { lines: [{ sku: "BAG-20F", quantity: 1 }], paymentToken: "tok_processor_down" }, "it-3"),
+      await place(system, { lines: [{ sku: "BOTTLE-1L", quantity: 1 }], note: "Please leave the parcel at the side door" }, "it-4"),
     ];
     await system.drain();
-    expect(ids.map((id) => system.orders.getOrder(id)!.saga.state)).toEqual(["COMPLETED", "COMPLETED", "CANCELLED", "COMPLETED"]);
+    const states: string[] = [];
+    for (const id of ids) states.push((await view(system, id)).saga.state);
+    expect(states).toEqual(["COMPLETED", "COMPLETED", "CANCELLED", "COMPLETED"]);
     const kafka = await system.kafka();
-    expect(kafka.pending()).toBe(0);
+    expect(await kafka.pending()).toBe(0);
     expect((await kafka.lag()).every((g) => g.lag === 0)).toBe(true);
     expect(system.consumers.reduce((n, c) => n + c.stats.poison + c.stats.deadLettered, 0)).toBe(0);
 
@@ -129,8 +138,8 @@ describe.skipIf(!BOOTSTRAP)("saga over a real Kafka broker", { timeout: 120_000 
 
   it("retries, dead-letters a failing command and a poison record, and compensates both orders", async () => {
     const { system } = await realSystem("dlt", { maxAttempts: 2 });
-    const outage = place(system, { shippingAddress: { ...ADDRESS, postalCode: "00000" } }, "it-dlt-1");
-    const poisoned = place(system, { lines: [{ sku: "LAMP-300", quantity: 1 }] }, "it-dlt-2");
+    const outage = await place(system, { shippingAddress: { ...ADDRESS, postalCode: "00000" } }, "it-dlt-1");
+    const poisoned = await place(system, { lines: [{ sku: "LAMP-300", quantity: 1 }] }, "it-dlt-2");
     // Replace the second order's first command with a record that breaks its schema.
     system.db.prepare(`UPDATE outbox SET published_at = 1 WHERE type = 'ReserveInventory' AND headers LIKE ?`).run(`%"${poisoned}"%`);
     const kafka = await system.kafka();
@@ -142,48 +151,48 @@ describe.skipIf(!BOOTSTRAP)("saga over a real Kafka broker", { timeout: 120_000 
           {
             key: poisoned,
             value: JSON.stringify({ orderId: poisoned, lines: "one lamp" }),
-            headers: { [H.messageId]: `poison-${RUN}`, [H.type]: "ReserveInventory", [H.schemaVersion]: "1", [H.orderId]: poisoned },
+            headers: { [H.messageId]: `poison-${RUN_PREFIX}`, [H.type]: "ReserveInventory", [H.schemaVersion]: "1", [H.orderId]: poisoned },
           },
         ],
       },
     ]);
     await system.drain();
 
-    expect(system.orders.getOrder(outage)!.saga).toMatchObject({ state: "CANCELLED", cancelReason: "step failed: CreateShipment was dead-lettered" });
-    expect(system.orders.getOrder(poisoned)!.saga).toMatchObject({ state: "CANCELLED", cancelReason: "step failed: ReserveInventory was dead-lettered" });
-    const letters = system.broker.deadLetters();
+    expect((await view(system, outage)).saga).toMatchObject({ state: "CANCELLED", cancelReason: "step failed: CreateShipment was dead-lettered" });
+    expect((await view(system, poisoned)).saga).toMatchObject({ state: "CANCELLED", cancelReason: "step failed: ReserveInventory was dead-lettered" });
+    const letters = await system.broker.deadLetters();
     expect(letters.find((d) => d.type === "CreateShipment")).toMatchObject({
       topic: "shipping.commands",
       attempts: 2,
       lastError: "carrier label service unavailable",
       headers: { poison: "false" },
     });
-    expect(letters.find((d) => d.messageId === `poison-${RUN}`)).toMatchObject({ topic: "inventory.commands", attempts: 1, headers: { poison: "true" } });
+    expect(letters.find((d) => d.messageId === `poison-${RUN_PREFIX}`)).toMatchObject({ topic: "inventory.commands", attempts: 1, headers: { poison: "true" } });
     expect(system.consumers.find((c) => c.name === "shipping")!.stats).toMatchObject({ retried: 1, deadLettered: 1 });
     expect(system.consumers.find((c) => c.name === "inventory")!.stats.poison).toBe(1);
   });
 
   it("redelivers a record whose offset was not committed before a restart, and applies it once", async () => {
-    const db = openDb(":memory:");
+    const store = SqliteStore.open(":memory:");
     let skipped = 0;
     const first = await realSystem("restart", {
-      db,
+      store,
       skipCommit: (consumer, record) => consumer === "inventory" && record.headers[H.type] === "ReserveInventory" && skipped++ === 0,
     });
-    const orderId = place(first.system, { lines: [{ sku: "BAG-20F", quantity: 3 }] }, "it-restart-1");
+    const orderId = await place(first.system, { lines: [{ sku: "BAG-20F", quantity: 3 }] }, "it-restart-1");
     await first.system.start();
     const inventory = () => first.system.consumers.find((c) => c.name === "inventory")!;
     await waitFor(() => inventory().stats.processed === 1, 60_000);
     systems.splice(systems.indexOf(first.system), 1);
     await first.system.stop();
-    const free = () => Number(db.prepare(`SELECT on_hand - reserved AS free FROM inv_stock WHERE sku = 'BAG-20F'`).get()?.free);
-    expect(free()).toBe(5);
+    const free = () => store.inventory.available("BAG-20F");
+    expect(await free()).toBe(5);
 
-    const second = await realSystem("restart", { db });
+    const second = await realSystem("restart", { store });
     await second.system.drain();
     expect(second.system.consumers.find((c) => c.name === "inventory")!.stats.duplicates).toBe(1);
-    expect(free()).toBe(5);
-    expect(second.system.orders.getOrder(orderId)!.saga.state).toBe("COMPLETED");
-    expect(second.system.payments.authorizations(orderId)).toHaveLength(1);
+    expect(await free()).toBe(5);
+    expect((await view(second.system, orderId)).saga.state).toBe("COMPLETED");
+    expect(await second.system.payments.authorizations(orderId)).toHaveLength(1);
   });
 });

@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application: MCP server (stateless, scaled by an HPA), audit verifier and ticket worker.
+# Postgres, Redis and Kafka are external here; overlays/local adds single-replica ones for kind.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: mcp-tool-server
+    includeSelectors: false
+resources:
+  - configmap.yaml
+  - secret.yaml
+  - server.yaml
+  - verifier.yaml
+  - ticket-worker.yaml
+  - hpa.yaml
+  - pdb.yaml
+images:
+  - name: mcp-tool-server
+    newName: mcp-tool-server
+    newTag: "1.0.0"

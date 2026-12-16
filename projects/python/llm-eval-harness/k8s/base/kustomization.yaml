@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The harness processes. Postgres, Redis and Kafka are not part of the base: production uses managed
+# services and puts their addresses in the ConfigMap and the evalh-secrets Secret; overlays/local adds
+# single-replica StatefulSets for a kind cluster.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: llm-eval-harness
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - worker.yaml
+  - results-sink.yaml
+  - eval-job.yaml

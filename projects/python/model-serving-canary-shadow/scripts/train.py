@@ -2,6 +2,7 @@
 
 Usage:
     python -m scripts.train [--registry-dir model_registry] [--model-name NAME]
+    DATABASE_URL=postgresql://... python -m scripts.train --if-empty   # Postgres registry
 """
 
 from __future__ import annotations
@@ -26,15 +27,52 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also (re)write examples/predict_request.json from the held out split",
     )
+    parser.add_argument(
+        "--database-url",
+        default=os.getenv("DATABASE_URL"),
+        help="register into the Postgres registry (migrations are applied first)",
+    )
+    parser.add_argument(
+        "--if-empty",
+        action="store_true",
+        help="do nothing if the registry already has versions (seed jobs)",
+    )
     args = parser.parse_args(argv)
 
-    registry = build_registry(args.registry_dir, args.model_name, os.getenv("MLFLOW_TRACKING_URI"))
+    pool = None
+    backend = os.getenv("REGISTRY_BACKEND", "auto")
+    if args.database_url and backend in ("auto", "postgres"):
+        from app.db import make_pool, migrate
+
+        pool = make_pool(args.database_url, max_size=2, application_name="model-serving-train")
+        migrate(pool)
+    try:
+        registry = build_registry(
+            args.registry_dir,
+            args.model_name,
+            os.getenv("MLFLOW_TRACKING_URI"),
+            backend=backend,
+            pool=pool,
+            artifact_dir=os.getenv("ARTIFACT_DIR") or None,
+            actor="scripts.train",
+        )
+        if args.if_empty and registry.list_versions():
+            print(f"registry already has {len(registry.list_versions())} versions; nothing to do")
+            print("production version:", registry.get_production())
+            return 0
+        return _train(registry, args.write_example)
+    finally:
+        if pool is not None:
+            pool.close()
+
+
+def _train(registry, write_example: bool) -> int:
     for mv in bootstrap(registry):
         print(f"registered {mv.version}: {mv.description}")
         print("  offline metrics:", json.dumps(mv.metrics, sort_keys=True))
     print("production version:", registry.get_production())
 
-    if args.write_example:
+    if write_example:
         EXAMPLES_DIR.mkdir(exist_ok=True)
         payload = {"features": sample_rows(1)[0]}
         (EXAMPLES_DIR / "predict_request.json").write_text(json.dumps(payload, indent=2) + "\n")

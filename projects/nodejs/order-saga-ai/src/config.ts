@@ -20,7 +20,27 @@ export interface BrokerSettings {
   backoffMaxMs: number;
 }
 
-export type TransportName = "sqlite" | "kafka";
+/** queue: the database-backed queue (SQLite offline, Postgres with DATABASE_URL). kafka: Apache Kafka. */
+export type TransportName = "queue" | "kafka";
+
+export interface DatabaseSettings {
+  /** postgresql://user:pass@host:5432/db. When set, Postgres is the system of record; otherwise SQLite at dbPath. */
+  url?: string;
+  poolMax: number;
+  /** Apply pending node-pg-migrate migrations on start. */
+  migrate: boolean;
+}
+
+export interface RedisSettings {
+  /** redis://host:6379/N. When unset, nothing is cached and idempotency is enforced by the database alone. */
+  url?: string;
+  keyPrefix: string;
+  idempotencyTtlSeconds: number;
+  idempotencyLockSeconds: number;
+  orderViewTtlSeconds: number;
+  decisionTtlSeconds: number;
+  commandTimeoutMs: number;
+}
 
 export interface KafkaSettings {
   /** Comma-separated host:port list; required when the transport is kafka. */
@@ -42,10 +62,20 @@ export interface KafkaSettings {
   logLevel: "nothing" | "error" | "warn" | "info" | "debug";
 }
 
+/**
+ * What a process runs. "all" (the default) serves the API and runs the relay and consumers, as one
+ * process does on a laptop. In a deployment, "api" serves HTTP only and "worker" runs the outbox
+ * relay and the consumers, with a small probe server on the same port.
+ */
+export type ProcessRole = "all" | "api" | "worker";
+
 export interface Settings {
+  role: ProcessRole;
   port: number;
   host: string;
   dbPath: string;
+  database: DatabaseSettings;
+  redis: RedisSettings;
   pollIntervalMs: number;
   traceConsole: boolean;
   provider: ProviderName;
@@ -83,10 +113,18 @@ export function selectProvider(env: Env): ProviderName {
   return "stub";
 }
 
+export function selectRole(env: Env): ProcessRole {
+  const raw = (env.PROCESS_ROLE ?? "all").trim().toLowerCase();
+  if (raw === "all" || raw === "api" || raw === "worker") return raw;
+  throw new Error(`PROCESS_ROLE must be all, api or worker, got "${raw}"`);
+}
+
 export function selectTransport(env: Env): TransportName {
-  const raw = (env.MESSAGE_TRANSPORT ?? "sqlite").trim().toLowerCase();
-  if (raw === "sqlite" || raw === "kafka") return raw;
-  throw new Error(`MESSAGE_TRANSPORT must be sqlite or kafka, got "${raw}"`);
+  const raw = (env.MESSAGE_TRANSPORT ?? "queue").trim().toLowerCase();
+  if (raw === "queue" || raw === "kafka") return raw;
+  // The database queue was called "sqlite" before it could also run on Postgres; the old value still works.
+  if (raw === "sqlite") return "queue";
+  throw new Error(`MESSAGE_TRANSPORT must be queue or kafka, got "${raw}"`);
 }
 
 const LOG_LEVELS = ["nothing", "error", "warn", "info", "debug"] as const;
@@ -122,9 +160,24 @@ export function loadSettings(env: Env = process.env): Settings {
     throw new Error("MESSAGE_TRANSPORT=kafka needs KAFKA_BOOTSTRAP_SERVERS (for example localhost:9092)");
   }
   return {
+    role: selectRole(env),
     port: num(env, "PORT", 3000),
     host: env.HOST ?? "0.0.0.0",
     dbPath: env.DB_PATH ?? "data/orders.db",
+    database: {
+      url: env.DATABASE_URL || undefined,
+      poolMax: num(env, "PG_POOL_MAX", 10),
+      migrate: (env.DB_MIGRATE ?? "true") !== "false",
+    },
+    redis: {
+      url: env.REDIS_URL || undefined,
+      keyPrefix: env.REDIS_KEY_PREFIX ?? "saga:",
+      idempotencyTtlSeconds: num(env, "IDEMPOTENCY_TTL_SECONDS", 86_400),
+      idempotencyLockSeconds: num(env, "IDEMPOTENCY_LOCK_SECONDS", 30),
+      orderViewTtlSeconds: num(env, "ORDER_CACHE_TTL_SECONDS", 30),
+      decisionTtlSeconds: num(env, "DECISION_CACHE_TTL_SECONDS", 86_400),
+      commandTimeoutMs: num(env, "REDIS_COMMAND_TIMEOUT_MS", 500),
+    },
     pollIntervalMs: num(env, "POLL_INTERVAL_MS", 50),
     traceConsole: env.TRACE_CONSOLE === "true",
     provider: selectProvider(env),

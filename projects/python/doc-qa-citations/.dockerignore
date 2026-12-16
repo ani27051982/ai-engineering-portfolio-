@@ -4,3 +4,14 @@ __pycache__/
 var/
 *.db
 tests/
+k8s/
+docs/
+examples/
+scripts/
+Makefile
+docker-compose.yml
+Dockerfile
+.dockerignore
+.gitignore
+requirements-dev.txt
+README.md

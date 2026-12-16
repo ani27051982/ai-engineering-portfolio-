@@ -1,0 +1,20 @@
+# The MCP server is stateless (rate limits in Redis, audit chain and clients in Postgres), so it
+# scales on CPU. The consumers are not scaled here: their parallelism is the partition count.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mcp-server
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mcp-server
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

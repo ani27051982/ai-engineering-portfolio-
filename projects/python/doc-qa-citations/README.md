@@ -1,12 +1,14 @@
 # Document QA with Citations: Hybrid Retrieval, Page Level Citations and Refusals
 
-A personal reference implementation of question answering over a document collection that cites its sources. It ingests PDFs, Markdown and plain text, splits each page into sentence based chunks that remember their document, page and character offsets, and retrieves with a hand written BM25 index and a vector index fused by Reciprocal Rank Fusion. Answers cite a numbered source after every sentence; a post-processing step checks every citation, drops sentences that cite nothing or cite a source that was not retrieved, and maps each `[n]` to a document title and page. When the documents do not support an answer the service replies "Not found in the documents." instead of guessing. An `eval` command measures retrieval quality (recall@k, MRR, nDCG) for each retriever and checks citations and refusals on a labelled query set. Everything runs offline with deterministic stand-ins for the embedding model and the answer generator; OpenAI or Anthropic models switch on when an API key is set. It is built from scratch, with SQLite and numpy as the only storage and math, small enough to read in one sitting.
+A personal reference implementation of question answering over a document collection that cites its sources. It ingests PDFs, Markdown and plain text, splits each page into sentence based chunks that remember their document, page and character offsets, and retrieves with a hand written BM25 index and a vector index fused by Reciprocal Rank Fusion. Answers cite a numbered source after every sentence; a post-processing step checks every citation, drops sentences that cite nothing or cite a source that was not retrieved, and maps each `[n]` to a document title and page. When the documents do not support an answer the service replies "Not found in the documents." instead of guessing. An `eval` command measures retrieval quality (recall@k, MRR, nDCG) for each retriever and checks citations and refusals on a labelled query set. Everything runs offline with deterministic stand-ins for the embedding model and the answer generator; OpenAI or Anthropic models switch on when an API key is set. With no services configured it uses SQLite and numpy, small enough to read in one sitting.
 
-Ingestion can also run event driven through Kafka. In Kafka mode `POST /documents` stores the file under its SHA-256, publishes a `document.uploaded` event and answers 202; a separate worker process (`python -m docqa worker`, consumer group `docqa-ingest`) parses, chunks, embeds and stores it, commits the offset only after the SQLite write, retries failures with backoff and sends what cannot be ingested to a dead-letter topic with the error in its headers. Every `/ask` publishes a `question.answered` analytics event through a non-blocking producer, and `python -m docqa analytics` aggregates them. Kafka is off by default: without `KAFKA_BOOTSTRAP_SERVERS` ingestion is synchronous exactly as before and nothing needs a broker.
+With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record: documents, pages and chunks with a `vector` column behind an HNSW index (cosine) and a generated `tsvector` column behind a GIN index, ingest jobs, the uploaded bytes waiting for the worker, and question analytics. A `pg` retrieval mode then runs the keyword side as Postgres full-text search (`ts_rank_cd`) and the vector side as a pgvector nearest neighbour query, both in SQL, and fuses them with the same RRF in Python; the in-process BM25 and numpy path stays available next to it, and the evaluation reports both. Schema changes are plain numbered SQL migrations with a small runner (`python -m docqa migrate`). With `REDIS_URL` set, Redis caches query embeddings and `/ask` answers (keyed by question, k, mode and a corpus revision counter that every write bumps), and rate limits uploads per API key.
+
+Ingestion can also run event driven through Kafka. In Kafka mode `POST /documents` stores the file under its SHA-256, publishes a `document.uploaded` event and answers 202; a separate worker process (`python -m docqa worker`, consumer group `docqa-ingest`) parses, chunks, embeds and stores it, commits the offset only after the store write, retries failures with backoff and sends what cannot be ingested to a dead-letter topic with the error in its headers. With Postgres the API and the worker share the database (including the uploaded bytes) instead of a SQLite file and a folder. Every `/ask` publishes a `question.answered` analytics event through a non-blocking producer, and `python -m docqa analytics` aggregates them (and stores them in Postgres). Kafka, Postgres and Redis are all off by default: without their environment variables ingestion is synchronous, the store is a SQLite file and nothing needs a server. A multi-stage Dockerfile, a docker compose file for the whole stack and kustomize manifests for Kubernetes (`k8s/base`, `k8s/overlays/local` for kind) are included.
 
 ## Architecture
 
-![Architecture: ingestion, hybrid retrieval, cited answers and evaluation](docs/architecture.png)
+![Architecture: ingestion, hybrid retrieval in process or in Postgres, cited answers, Redis cache, Kafka and evaluation](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
@@ -18,34 +20,43 @@ flowchart LR
         PARSE --> CHUNK["sentence chunks<br/>page + char offsets"]
         CHUNK --> EMB["embed<br/>stand-in or OpenAI"]
     end
-    EMB --> DB[("SQLite<br/>documents, pages,<br/>chunks, float32 vectors")]
+    EMB --> STORE{"store"}
+    STORE -->|"DATABASE_URL unset"| DB[("SQLite<br/>documents, pages,<br/>chunks, float32 vectors")]
+    STORE -->|"DATABASE_URL set"| PG[("PostgreSQL + pgvector<br/>chunks: vector(1024) HNSW,<br/>tsvector GIN, terms GIN;<br/>ingest_jobs, upload_blobs,<br/>question_events")]
+    EMB -.->|"INCR corpus:rev"| RD[("Redis<br/>answers, query vectors,<br/>corpus revision,<br/>upload rate limit")]
 
     subgraph KAF["Kafka mode: INGEST_MODE=kafka"]
-        UP202["POST /documents<br/>blob by sha256, 202"] -->|"document.uploaded<br/>key = document id"| TUP[["docqa.document.uploaded<br/>3 partitions"]]
-        TUP --> WRK["worker, group docqa-ingest<br/>retry with backoff,<br/>commit after SQLite write"]
+        UP202["POST /documents<br/>bytes in upload_blobs or a folder, 202"] -->|"document.uploaded<br/>key = document id"| TUP[["docqa.document.uploaded<br/>3 partitions"]]
+        TUP --> WRK["worker, group docqa-ingest<br/>retry with backoff,<br/>commit after the store write"]
         WRK -->|"ack, then commit"| TING[["docqa.document.ingested"]]
         WRK -->|"poison, corrupt or<br/>max attempts"| TDLT[["docqa.document.uploaded.dlt<br/>error in headers"]]
     end
     WRK -->|"same parse, chunk, embed"| PARSE
 
-    Q["Question"] --> BM["BM25 (own Okapi)"]
-    Q --> VEC["Vector search (cosine)"]
+    Q["Question"] --> CACHE{"Redis answer cache<br/>key: question, k, mode,<br/>corpus revision"}
+    CACHE -->|"hit"| ANS
+    CACHE -->|"miss"| MODE{"mode"}
+    MODE -->|"bm25, vector, hybrid"| BM["BM25 (own Okapi)<br/>+ numpy cosine,<br/>in process"]
+    MODE -->|"pg, pg-fts, pg-vector"| SQL["Postgres in SQL:<br/>ts_rank_cd full-text<br/>+ pgvector HNSW"]
     DB -->|"load index"| BM
-    DB -->|"load index"| VEC
-    BM --> RRF["Reciprocal Rank Fusion<br/>w / (60 + rank)"]
-    VEC --> RRF
-    RRF --> TOP["top k passages<br/>with both retrievers' scores"]
+    PG -->|"load index"| BM
+    PG --> SQL
+    BM --> RRF["Reciprocal Rank Fusion<br/>w / (60 + rank), in Python"]
+    SQL --> RRF
+    RRF --> TOP["top k passages<br/>with each retriever's scores"]
 
-    TOP --> GATE{"support gate<br/>idf weighted term coverage"}
+    TOP --> GATE{"support gate<br/>idf weighted term coverage<br/>(idf counted in SQL in pg mode)"}
     GATE -->|"below MIN_SUPPORT"| NF["Not found in the documents."]
     GATE -->|"pass"| GEN["generate<br/>extractive stand-in,<br/>OpenAI or Anthropic"]
     GEN --> CHECK["citation check<br/>parse [n], drop invalid sentences"]
     CHECK -->|"no valid sentence"| NF
     CHECK --> ANS["answer + citations<br/>title, page, snippet"]
+    ANS -.->|"SET EX 300 s"| RD
     ANS -.->|"question.answered<br/>non-blocking"| TQ[["docqa.question.answered"]]
     TQ -.-> AGG["python -m docqa analytics<br/>refusal rate, mean support"]
+    AGG -.->|"idempotent on event_id"| PG
 
-    EVQ["queries.jsonl<br/>labelled pages"] --> EV["eval: recall@k, MRR, nDCG,<br/>citations, refusals"]
+    EVQ["queries.jsonl<br/>labelled pages"] --> EV["eval: recall@k, MRR, nDCG<br/>per mode, citations, refusals"]
     EV -.-> TOP
     EV -.-> ANS
 ```
@@ -64,10 +75,16 @@ flowchart LR
 * **Extractive stand-in answerer.** Without a model key, `ExtractiveAnswerer` returns the one or two sentences from the top three passages that best cover the question's terms, verbatim, each with its source number. It is a stand-in for an LLM, not a language model: it never paraphrases or combines facts. For a list item it keeps the list's lead-in, so "The warranty does not cover:" is not lost.
 * **Evaluation at page level.** Labels are (document, page) pairs, which survive changes to chunk size. Chunk rankings are collapsed to page rankings (first occurrence wins) before computing recall@k, MRR@10 and nDCG@5 with binary relevance.
 * **Sample PDFs are generated and reproducible.** `scripts/pdfwriter.py` is a dependency free PDF 1.4 writer (Helvetica and Helvetica-Bold, standard glyph widths for wrapping, running footers). Its output is byte for byte deterministic, and a test checks that the committed PDFs match their source text.
-* **In Kafka mode, Kafka is the ingestion transport.** The API only stores the bytes (content addressed, so a second write is a no-op) and publishes `document.uploaded`; it answers 202 only after the broker acknowledged the event (acks=all), and 503 if it did not. The worker owns parsing, chunking and embedding, so a slow PDF or a slow embedding API never holds an HTTP request, and workers scale by adding members to the consumer group. The API and the worker share the SQLite file and the blob folder, which is what `GET /documents` reads its `queued`, `ingested` or `failed` status from.
-* **At-least-once plus an idempotent consumer.** The worker commits a record's offset only after the SQLite write and the broker's acknowledgement of `document.ingested`; the content hash that already made re-ingestion a no-op makes a redelivered record harmless. Details, failure classes and what happens when the broker is down are in [Kafka design](#kafka-design).
-* **Analytics never touch the answer.** `question.answered` goes through a separate producer with a bounded buffer and a background delivery thread; a full buffer or a broker outage drops the event and counts it, and `/ask` neither waits nor fails. The event carries a SHA-256 of the normalised question, not its text, unless `ANALYTICS_INCLUDE_QUESTION=true`.
-* **Uploads are opt in.** `POST /documents` requires `X-API-Key`, compared in constant time. If `DOCQA_API_KEY` is not set it returns 503 instead of accepting unauthenticated writes. Read endpoints are open.
+* **Postgres is the system of record when it is configured, SQLite stays the offline default.** `open_store` returns a `PgStore` when `DATABASE_URL` is set and the SQLite `Store` otherwise; both have the same methods, so the service, the API, the worker and the evaluation do not care which one they hold. `PgStore` uses a `psycopg_pool` connection pool, parameterised SQL only, and one transaction per write (a document with its pages, chunks, vectors and the revision bump). A unique constraint on `source` plus `SELECT ... FOR UPDATE` on the previous version makes "a changed file with the same name replaces the old one" safe with several workers, and a unique violation on `sha256` from two workers storing the same bytes at once turns into `created: false` (a test runs exactly that race).
+* **Retrieval in SQL, fusion in Python.** The `pg` mode runs two queries: full-text search (`to_tsquery('english', ...)` with the question's words joined by `|`, because `plainto_tsquery` would AND every word, ranked by `ts_rank_cd` with length normalisation 1) and a pgvector nearest neighbour query (`ORDER BY embedding <=> $q LIMIT n`, served by the HNSW index, with `hnsw.ef_search` raised to at least n so the index returns enough rows). The two rankings go through the same `rrf_fuse` as the in-process hybrid mode. `pg-fts` and `pg-vector` run one side alone. With `DATABASE_URL`, `POST /ask` uses `pg` by default (`ASK_MODE`), so answering never loads the corpus into process memory; the in-process modes still work on the same data, loaded from Postgres and cached per revision.
+* **The support gate counts its idf in SQL with the BM25 tokenizer.** Each chunk row keeps `terms`, the distinct terms of the project's own tokenizer, behind a GIN index. In pg mode the gate asks Postgres for the document frequency of the question's terms only (`terms @> ARRAY[t]`), so the idf values are exactly the in-process BM25 ones (a test checks equality) and a question gets the same support score in either mode when the same passages come back.
+* **The vector column follows the embedder.** Migration 001 creates `vector(1024)`, the stand-in's size. When every chunk is re-embedded by a model with another dimension (for example 1536 for `text-embedding-3-small`), the store changes the column type and Postgres rebuilds the HNSW index, in the same transaction as the new vectors; storing a vector of another dimension next to old ones is refused.
+* **Plain SQL migrations with a tiny runner.** `docqa/migrations/NNN_name.sql` files are applied in order, each in its own transaction, recorded in `schema_migrations` with their SHA-256 (an edited, already applied file is an error), under a Postgres advisory lock so the API, the worker and an init container can start together. `DB_SCHEMA` selects the schema, which is how the tests and `make eval-pg` isolate themselves.
+* **Redis for what it is good at, never required.** Answers and query embeddings are cached with TTLs, the corpus revision is an `INCR` counter that is part of every answer key, and the upload rate limit is a fixed window counter updated by one Lua script (INCR and PEXPIRE together). Every Redis call has a 0.5 second timeout and fails open: with Redis down `/ask` answers uncached and uploads are not limited, and the errors are counted under `cache` in `/health`. Details in [Data stores](#data-stores).
+* **In Kafka mode, Kafka is the ingestion transport.** The API only stores the bytes (content addressed, so a second write is a no-op) and publishes `document.uploaded`; it answers 202 only after the broker acknowledged the event (acks=all), and 503 if it did not. The worker owns parsing, chunking and embedding, so a slow PDF or a slow embedding API never holds an HTTP request, and workers scale by adding members to the consumer group. With Postgres the API and the worker share the database, bytes included (`upload_blobs`), so they need no shared volume; without it they share the SQLite file and a blob folder. `GET /documents` reads its `queued`, `ingested` or `failed` status from the same store.
+* **At-least-once plus an idempotent consumer.** The worker commits a record's offset only after the store write and the broker's acknowledgement of `document.ingested`; the content hash that already made re-ingestion a no-op makes a redelivered record harmless. Details, failure classes and what happens when the broker is down are in [Kafka design](#kafka-design).
+* **Analytics never touch the answer.** `question.answered` goes through a separate producer with a bounded buffer and a background delivery thread; a full buffer or a broker outage drops the event and counts it, and `/ask` neither waits nor fails. The event carries a SHA-256 of the normalised question, not its text, unless `ANALYTICS_INCLUDE_QUESTION=true`. A cached answer still produces an event, marked `cache_hit: true`.
+* **Uploads are opt in.** `POST /documents` requires `X-API-Key`, compared in constant time against every configured key (`DOCQA_API_KEY` takes a comma separated list, one key per client). If no key is set it returns 503 instead of accepting unauthenticated writes. Read endpoints are open.
 
 ## Quick start
 
@@ -87,7 +104,7 @@ added    data/sample/it-security-policy.pdf  id=91058b2ae0314219 pages=4 chunks=
 added    data/sample/office-guide.md  id=e189a07b1b1a7099 pages=1 chunks=2 title='Alder Falls Office Guide'
 added    data/sample/product-warranty-guide.pdf  id=c3153854755f37c8 pages=4 chunks=8 title='Product Warranty Guide'
 added    data/sample/travel-expense-policy.pdf  id=e4205707296ea8de pages=4 chunks=9 title='Travel and Expense Policy'
-store: 5 documents, 38 chunks (hashing-stand-in-1024)
+store: 5 documents, 38 chunks (hashing-stand-in-1024, sqlite)
 ```
 
 Running it again prints `skipped` for every file and the store keeps 5 documents and 38 chunks.
@@ -104,7 +121,7 @@ make ask
 # holidays [1].
 # [1] Employee Handbook, page 3: Full-time employees receive 27 days of paid annual leave per calendar year, in addition to public holidays.
 #
-# support 1.000 (MIN_SUPPORT 0.45), generator extractive-stand-in
+# support 1.000 (MIN_SUPPORT 0.45), generator extractive-stand-in, mode hybrid
 
 make ask Q="Can employees bring their dogs to the office?"
 # Not found in the documents.
@@ -157,8 +174,8 @@ In a second terminal:
 export DOCQA_API_KEY=dev-api-key
 
 curl -s localhost:8000/health
-# {"status":"ok","documents":5,"chunks":38,"embedder":"hashing-stand-in-1024","generator":"extractive-stand-in",
-#  "ingest_mode":"sync","events":{"kafka":false,"uploads":null,"analytics":null}}
+# {"status":"ok","documents":5,"chunks":38,"store":"sqlite","ask_mode":"hybrid","embedder":"hashing-stand-in-1024",
+#  "generator":"extractive-stand-in","cache":null,"ingest_mode":"sync","events":{"kafka":false,"uploads":null,"analytics":null}}
 
 # uploads need the key
 curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8000/documents \
@@ -177,7 +194,7 @@ curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' \
   -d @examples/ask_request.json
 ```
 
-Excerpt of the `/ask` response (the full response also lists `sentences`, `dropped_sentences` and all five `sources`):
+Excerpt of the `/ask` response (the full response also lists `mode`, `sentences`, `dropped_sentences` and all five `sources`):
 
 ```json
 {
@@ -254,6 +271,28 @@ The report also sweeps the support threshold, using the support score recorded f
 
 The default of 0.45 was chosen by looking at this same query set, so the refusal results above are optimistic; a held out set would be needed for an unbiased estimate.
 
+#### The same evaluation on PostgreSQL
+
+`make eval-pg` ingests the sample into the schema `eval` of the database at `PG` and runs the same queries in all six modes: the three in-process modes on chunks loaded from Postgres, and the three SQL modes. Local run against PostgreSQL 16 with pgvector 0.6.0, same stand-in embedder and answerer:
+
+| Mode | Recall@1 | Recall@3 | Recall@5 | MRR@10 | nDCG@5 |
+|------|----------|----------|----------|--------|--------|
+| bm25 (in process) | 0.984 | 1.000 | 1.000 | 1.000 | 0.998 |
+| vector (numpy) | 0.938 | 0.984 | 1.000 | 0.964 | 0.974 |
+| hybrid (RRF) | 0.984 | 1.000 | 1.000 | 1.000 | 0.998 |
+| pg-fts (`ts_rank_cd`) | 0.875 | 0.984 | 1.000 | 0.927 | 0.947 |
+| pg-vector (pgvector, HNSW) | 0.938 | 0.984 | 1.000 | 0.964 | 0.974 |
+| pg (RRF of the two) | 0.938 | 0.984 | 1.000 | 0.969 | 0.977 |
+
+Answers from the `pg` mode (the default `ASK_MODE` with Postgres): 25 of 32 answerable queries answered, citation validity 1.000, cited page precision 0.929, 0.781 of answerable queries with a relevant citation, 8 of 8 unanswerable refused. With `--ask-mode hybrid` on the same database the answer metrics are the SQLite ones above (26 of 32, 0.964, 0.812, 8 of 8).
+
+Why the numbers differ:
+
+* The in-process modes give exactly the SQLite numbers: same chunks, same vectors, same code. `pg-vector` equals `vector` too: the cosine similarities agree to 1e-5 and the order is the same (a test checks ten questions); on 38 rows the HNSW search finds the true nearest neighbours. On a large corpus HNSW is approximate and `hnsw.ef_search` trades recall for speed.
+* The difference is the keyword side. `ts_rank_cd` has no inverse document frequency: a match on "work" or "employee", which occur everywhere, counts as much as a match on "laptop" or "USB", while BM25 weights rare terms up. It also uses Postgres' English Snowball stemmer and stopword list instead of the project's tokenizer ("use" is a stopword here, not there). Four queries lose their first place page to it (q11 laptop return, q15 USB stick, q16 lost phone, q18 firmware signing keys), and fusing with the vector side recovers part of that (recall@1 0.938, not 0.875).
+* One more answer is refused in pg mode (q15 "Can I use a USB stick on my work laptop?", support 0.312 against 0.475 in hybrid): the passage that answers it is no longer in the top three the support gate looks at. q18 cites an extra, irrelevant page next to the right one, which lowers the cited page precision.
+* Normalisation 1 (divide by 1 + log of the chunk length) was chosen before looking at results, to mirror BM25's length normalisation. Tried afterwards on the same set: normalisation 0 or 32 gives pg-fts recall@1 0.906 and normalisation 2 gives 0.859. Picking one of those because of this set would be tuning on the test data, and none closes the gap to BM25. A production system on Postgres would add idf (for example a `ts_rank` variant over a term statistics table, or the `terms` column this schema already keeps) or use BM25 in an extension; the point here is to show both paths on the same data and measure the difference.
+
 ### Use a real model
 
 ```bash
@@ -265,35 +304,77 @@ make ask
 
 `LLM_PROVIDER=stub|openai|anthropic` and `EMBEDDINGS_PROVIDER=hashing|openai` override the automatic choice. The adapters are plain `httpx` calls (OpenAI Chat Completions and embeddings, Anthropic Messages) and are tested against a mocked transport only; no real API was called while building this project, so no numbers are shown for them.
 
-### Docker
+### PostgreSQL and Redis
+
+Everything above runs on SQLite. Against a local PostgreSQL 16 with pgvector 0.6.0 and Redis 7 (here at `PG=postgresql://portfolio:portfolio@localhost:5432/docqa` and `REDIS=redis://localhost:6379/5`, the Makefile defaults; `docker compose up -d postgres redis` gives an equivalent pair):
 
 ```bash
-docker build -t doc-qa-citations .
-docker run -p 8000:8000 -e DOCQA_API_KEY=change-me doc-qa-citations
+make migrate
+# applied  001_documents_and_chunks
+# applied  002_question_events
+# schema public: 2 migrations applied, 2 new
+make ingest-pg
+# added    data/sample/employee-handbook.pdf  id=783d81be6441fbb4 pages=4 chunks=11 title='Employee Handbook'
+# ...    (the same five documents as with SQLite)
+# store: 5 documents, 38 chunks (hashing-stand-in-1024, postgres)
+make ingest-pg                     # again: every file "skipped", nothing written
+make migrate                       # again: "2 migrations applied, 0 new"
 ```
 
-The image ingests the sample corpus at build time and runs as a non-root user with a health check on `/health`. The same image runs the Kafka worker.
-
-### Kafka mode with docker compose
-
-Not run here: there is no Docker daemon or Kafka broker in the environment this was built in, so the commands below have no recorded output.
+The `pg` mode with both retrievers' ranks and raw scores (`fts` is `ts_rank_cd`, `vector` is cosine similarity from pgvector):
 
 ```bash
-docker compose up --build                     # kafka (KRaft, apache/kafka:3.9.0), kafka-init, api, worker
-docker compose --profile analytics up --build # also the analytics consumer
-
-export DOCQA_API_KEY=dev-api-key
-curl -s -X POST localhost:8000/documents -H "X-API-Key: $DOCQA_API_KEY" \
-  -F file=@examples/calibration-lab-rules.md   # 202, "status":"queued", plus the event's partition and offset
-curl -s localhost:8000/documents/331bde37121e7ce9   # queued, then ingested once the worker is done
-
-docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 \
-  --topic docqa.document.ingested --from-beginning --property print.key=true --property print.headers=true
-docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 \
-  --describe --group docqa-ingest              # committed offsets and lag per partition
+DATABASE_URL=$PG python -m docqa search "How many vacation days do full-time staff get per year?" --mode pg
+# 1. Employee Handbook, page 3  score 0.0328  fts #1 (0.275)  vector #1 (0.268)
+# 2. Employee Handbook, page 3  score 0.0320  fts #3 (0.207)  vector #2 (0.182)
+# 3. Employee Handbook, page 1  score 0.0313  fts #5 (0.139)  vector #3 (0.178)
+# (5 results, shortened here)
+DATABASE_URL=$PG python -m docqa ask "How many days of annual leave do full-time employees get?"
+# Full-time employees receive 27 days of paid annual leave per calendar year, in addition to public
+# holidays [1].
+# [1] Employee Handbook, page 3: Full-time employees receive 27 days of paid annual leave per calendar year, in addition to public holidays.
+#
+# support 1.000 (MIN_SUPPORT 0.45), generator extractive-stand-in, mode pg
 ```
 
-`kafka-init` creates the four topics (partitions and retention as in the table under [Kafka design](#kafka-design)) and exits; broker side auto-creation is off. The API and the worker share the `docqa-var` volume (SQLite file and blobs), which Docker seeds from the image on first start, so the sample corpus is there. To run the API and worker from a checkout against that broker instead: `docker compose up -d kafka kafka-init`, then `make run-kafka` and `make worker` in two terminals.
+The vector scores are the ones numpy computes in the in-process mode (0.268, 0.182, 0.178 in the SQLite walkthrough above).
+
+The API on Postgres and Redis, started with a small upload limit so the 429 shows quickly (all output from one local run):
+
+```bash
+UPLOAD_RATE_LIMIT=3 make run-pg
+curl -s localhost:8000/health
+# {"status":"ok","documents":5,"chunks":38,"store":"postgres","ask_mode":"pg","embedder":"hashing-stand-in-1024",
+#  "generator":"extractive-stand-in","cache":{"redis":true,"prefix":"docqa:","answer_ttl_s":300,"embedding_ttl_s":86400,
+#  "answer_hits":0,"answer_misses":0,"embedding_hits":0,"embedding_misses":0,"revision_bumps":0,"rate_limited":0,
+#  "errors":0,"upload_rate_limit":"3/60s"},"ingest_mode":"sync","events":{"kafka":false,"uploads":null,"analytics":null}}
+
+curl -s -D - -X POST localhost:8000/documents -H "X-API-Key: $DOCQA_API_KEY" -F file=@examples/calibration-lab-rules.md
+# x-ratelimit-limit: 3
+# x-ratelimit-remaining: 2
+# {"created":true,"replaced":null,"id":"331bde37121e7ce9",...}      the corpus revision in Redis is now 1
+
+curl -s -D - -X POST localhost:8000/ask -H 'Content-Type: application/json' -d @examples/ask_request.json
+# x-cache: miss       "mode":"pg", the same answer and citation as in the SQLite walkthrough, support 0.6806
+curl -s -D - -X POST localhost:8000/ask -H 'Content-Type: application/json' -d @examples/ask_request.json
+# x-cache: hit        byte for byte the same body
+
+# two more uploads of the same file (201, "created": false; they still count), then:
+curl -s -D - -X POST localhost:8000/documents -H "X-API-Key: $DOCQA_API_KEY" -F file=@examples/calibration-lab-rules.md
+# HTTP/1.1 429, x-ratelimit-remaining: 0, retry-after: 60
+# {"detail":"upload rate limit exceeded for this API key"}
+```
+
+The first sources of that answer, now with `fts` next to `vector` (`bm25` is null in pg mode):
+
+```json
+{"n": 1, "chunk_id": 39, "doc_id": "331bde37121e7ce9", "title": "Calibration Laboratory Rules", "page": 1, "score": 0.032787,
+ "bm25": null, "vector": {"rank": 1, "score": 0.3382}, "fts": {"rank": 1, "score": 0.1216}}
+{"n": 2, "chunk_id": 24, "doc_id": "c3153854755f37c8", "title": "Product Warranty Guide", "page": 2, "score": 0.032258,
+ "bm25": null, "vector": {"rank": 2, "score": 0.2164}, "fts": {"rank": 2, "score": 0.0474}}
+```
+
+Then each of the 40 evaluation questions twice through HTTP on localhost (first a miss, then a hit, each checked by its `X-Cache` header): median latency 7.3 ms on a miss (p90 10.1 ms) and 2.3 ms on a hit (p90 2.7 ms), measured with `httpx` in one local run. With the stand-ins a miss is cheap; with an LLM a miss costs a model call and the hit saves all of it. The Redis keys after that run: `docqa:corpus:rev`, one `docqa:answer:<sha256>` per question and k and mode, one `docqa:emb:hashing-stand-in-1024:<sha256>` per distinct question, and `docqa:ratelimit:upload:<key id>:<window>`.
 
 ### The Kafka flow without a broker
 
@@ -340,7 +421,7 @@ The worker's `document.ingested` record has the same key, so it lands in the sam
 
 ```json
 {"citation_count": 1, "event_id": "577bc30bfdfd44a39891bcd5af60be7e", "generator": "extractive-stand-in",
- "latency_ms": 5.61, "occurred_at": "2026-12-16T04:00:17.408Z",
+ "latency_ms": 5.61, "mode": "hybrid", "occurred_at": "2026-12-16T04:00:17.408Z",
  "question_sha256": "c96ca9dc596700b5e128051a56ad41f7a47b783f521f36eb9cff98eeff1d8b3d",
  "reason": null, "refused": false, "source_count": 5, "support": 1.0,
  "top_source": {"bm25": {"rank": 1, "score": 7.2469}, "chunk_id": 7, "doc_id": "783d81be6441fbb4",
@@ -365,9 +446,77 @@ The analytics consumer over the two questions of the demo (one answered, one ref
  "documents_ingested": 1, "chunks_ingested": 11, "duplicates_skipped": 0, "invalid_events": 0}
 ```
 
+### Kafka, Postgres and Redis together
+
+A local run of the processes against the local Kafka 3.9.0 broker, Postgres and Redis, with `INGEST_MODE=kafka`, `DB_SCHEMA=demo`, `REDIS_PREFIX=docqa:demo:` and topic names with a `demo7.` prefix (the broker is shared, so the run used its own topics and deleted them afterwards). The API (`uvicorn`) and the worker (`python -m docqa worker`) were two processes sharing only Postgres and Redis:
+
+```bash
+curl -s -X POST localhost:8000/documents -H "X-API-Key: $DOCQA_API_KEY" -F file=@examples/calibration-lab-rules.md
+# {"id":"331bde37121e7ce9",...,"status":"queued","attempts":0,...,"event":{"topic":"demo7.document.uploaded","partition":2,"offset":0}}
+curl -s localhost:8000/documents/331bde37121e7ce9     # "queued", one second later "ingested" with 1 chunk
+# worker stats at shutdown: {"consumed": 1, "ingested": 1, ..., "committed": 1, ..., "lag": {... all 0}}
+# Postgres: 1 row in upload_blobs (619 bytes); no blob folder was created
+
+curl -s -D - -X POST localhost:8000/ask ... -d @examples/ask_request.json            # x-cache: miss
+curl -s -D - -X POST localhost:8000/ask ... -d @examples/ask_request.json            # x-cache: hit
+curl -s -D - -X POST localhost:8000/ask ... -d '{"question": "Can employees bring their dogs to the office?"}'   # x-cache: miss, refused
+
+python -m docqa analytics --idle-timeout 8
+# {"questions": 3, "refused": 1, "refusal_rate": 0.3333, "mean_support": 0.5242, "mean_latency_ms": 5.7, "mean_citations": 0.667,
+#  "documents_ingested": 1, "chunks_ingested": 1, "duplicates_skipped": 0, "invalid_events": 0, "stored_in_postgres": 3}
+python -m docqa analytics-report
+# [{"day": "2026-12-16", "questions": 3, "refused": 1, "refusal_rate": 0.3333, "mean_support": 0.5242,
+#   "mean_latency_ms": 5.7, "cache_hits": 1, "distinct_questions": 2}]
+```
+
+The cache hit is in the daily numbers because every answer, cached or not, publishes `question.answered` with `cache_hit` and `mode`.
+
+## Data stores
+
+### PostgreSQL (with pgvector): the system of record
+
+Used when `DATABASE_URL` is set. Everything that must survive a restart and be shared by the API replicas and the workers lives here; nothing of it can be rebuilt from Redis or Kafka (Kafka keeps events for 7 days, the data must outlive that).
+
+| Table | What | Keys, constraints and indexes |
+|-------|------|-------------------------------|
+| `documents` | one row per stored file: slug, title, source file name, content type, SHA-256, page count | `id` = first 16 hex of `sha256` (CHECK), `sha256` UNIQUE, `source` UNIQUE (one version per file name) |
+| `pages` | the normalised text of every page, which chunk offsets point into | PK (`doc_id`, `page`), FK to `documents` ON DELETE CASCADE |
+| `chunks` | chunk text and offsets, the document title (copied, see below), `terms text[]`, `embedding vector(1024)`, and `tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || text)) STORED` | identity PK; FK to `pages` ON DELETE CASCADE; `chunks_embedding_hnsw_idx` HNSW `vector_cosine_ops` (m 16, ef_construction 64); `chunks_tsv_gin_idx` GIN on `tsv`; `chunks_terms_gin_idx` GIN on `terms`; btree on `doc_id` |
+| `corpus_state` | one row: the corpus revision and the embedder that built the vectors | CHECK `id = 1` |
+| `ingest_jobs` | Kafka mode: queued, ingested or failed, attempts, last error, correlation id | PK `doc_id`, CHECK on `status`, index on `status` |
+| `upload_blobs` | Kafka mode: the uploaded bytes until (and after) the worker ingests them | PK `sha256`, CHECK that `size_bytes` matches the data |
+| `question_events` | `question.answered` events stored by the analytics consumer | PK `event_id` (idempotent sink), index on `occurred_at`; the view `question_daily` aggregates by day |
+| `schema_migrations` | applied migration versions with their SHA-256 | PK `version` |
+
+Why each piece is in Postgres:
+
+* The title is copied into `chunks` because a generated column can only read its own row; full-text search then sees the same "title + text" that the in-process BM25 index sees.
+* `terms` holds the project tokenizer's terms per chunk, so the support gate's document frequencies come from one indexed query and match the BM25 idf exactly. Postgres' own `tsvector` uses a different stemmer and stopword list, which is fine for ranking but would change the gate.
+* The uploaded bytes are in `upload_blobs` (bytea) rather than on a shared volume, so the API and worker pods need no ReadWriteMany storage; uploads are capped at `MAX_UPLOAD_MB` (20). They are kept after ingestion, like the files of the folder store; a cleanup job would be needed at scale.
+* A write is one transaction: the document, its pages, its chunks with vectors and terms, and the revision bump commit together, so a reader never sees half a document and the worker's "commit the offset after the write" means what it says.
+
+Connections come from a `psycopg_pool.ConnectionPool` (`DB_POOL_MIN` 1, `DB_POOL_MAX` 5 per process, checked before use). Migrations run on startup by default (`DB_AUTO_MIGRATE`), under an advisory lock; docker compose and Kubernetes run them in a separate step instead and set it to false.
+
+### Redis: cache, revision counter and rate limit
+
+Used when `REDIS_URL` is set. Nothing in Redis is the only copy of anything: losing all of it costs some recomputation and resets the rate limit windows.
+
+| Key (after `REDIS_PREFIX`, default `docqa:`) | Value | TTL | Why Redis |
+|-----|-------|-----|-----------|
+| `corpus:rev` | integer, `INCR` after every write that changes retrieval (new or replaced document, re-embedding), by whichever process wrote: API, CLI or worker | none | one counter all API replicas read in one round trip |
+| `answer:<sha256>` | the `/ask` response body as JSON; the hash covers the normalised question, k, mode, `corpus:rev`, generator, embedder, `MIN_SUPPORT` and the citation policy | `CACHE_ANSWER_TTL_S`, 300 s | shared by every replica; invalidated as a whole by the revision, cleaned up by the TTL |
+| `emb:<embedder>:<sha256 of the text>` | a query vector, float32 bytes | `CACHE_EMBEDDING_TTL_S`, 86400 s | a model gives the same vector for the same text, so it is never invalidated, only expired; saves an embeddings API call per repeated question (with the stand-in it saves little) |
+| `ratelimit:upload:<key id>:<window>` | upload count in the current fixed window, `INCR` and `PEXPIRE` in one Lua script | `UPLOAD_RATE_WINDOW_S`, 60 s | a limit per API key that holds across all replicas; the key id is a SHA-256 prefix of the API key, never the key |
+
+A generator error is not cached, so a model outage is not served from the cache for five minutes. `X-Cache: hit|miss` on `/ask` says which path answered.
+
+What happens when Redis is down: every call has a 0.5 second connect and read timeout and the code fails open. `/ask` answers without the cache (and `X-Cache: miss`), query embeddings are computed again, uploads are not rate limited, and each failure is logged and counted in `/health` under `cache.errors`, with `cache.redis` false. A test runs the API against a closed port to check this. The one real risk is a missed revision bump: if Redis is unreachable at the moment a worker commits a new document and reachable again before the next request, answers cached under the old revision can be served until their TTL (300 s) runs out. The bump failure is logged at WARNING for that reason. Every process that writes the corpus needs `REDIS_URL` (the `ingest-pg` make target sets it) for the same reason.
+
+The SQLite path has no Redis by default; `REDIS_URL` works with SQLite too (the Redis tests use SQLite).
+
 ## Kafka design
 
-The Kafka paths are unit tested with fakes in place of the client's `Producer` and `Consumer`, and the client configuration is checked by constructing real `confluent_kafka` clients; they have not been run against a live broker here. Integration tests for a real broker are included (see [Tests](#tests)).
+The Kafka paths are unit tested with fakes in place of the client's `Producer` and `Consumer`, the client configuration is checked by constructing real `confluent_kafka` clients, and the integration tests run here against a local Apache Kafka 3.9.0 broker (KRaft, single node): the three Kafka tests and the full stack test with Postgres and Redis pass (see [Tests](#tests)).
 
 **Topics** (defaults; every name is configurable):
 
@@ -382,7 +531,7 @@ Retention is 7 days, 28 days for the dead-letter topic.
 
 **Ordering.** Kafka orders records within a partition, and a key always maps to the same partition, so everything about one document (an upload, a re-upload of the same bytes, a redelivery) is processed in order by one worker, while different documents are ingested in parallel by up to 3 workers. The limit of this key: a changed file with the same name has a new document id (the id is its content hash), so two versions can sit in different partitions, and the "same file name replaces the old version" rule keeps whichever version the workers finish last. Keying by file name would order versions of a file; it is not implemented. Analytics events are keyed by question hash so that repeats of one question stay together for any per question aggregation.
 
-**Delivery semantics.** Every producer runs with `acks=all` and `enable.idempotence=true`: a record counts as written only when all in-sync replicas have it, and the producer's own retries cannot duplicate or reorder records within a partition. The API answers 202 only after that acknowledgement. The worker consumes with `enable.auto.commit=false` and commits each record synchronously after (1) the SQLite write and (2) the acknowledgement of its `document.ingested` or dead-letter record. A crash anywhere before the commit means the record is delivered again: at least once. The redelivery finds the SHA-256 in the store, skips chunking and embedding, and publishes `document.ingested` again with `already_stored: true`, so downstream consumers must tolerate duplicates (the analytics consumer drops repeated `event_id`s). Exactly once is not possible here without putting the SQLite write and the offset in one transaction, which Kafka transactions cannot span; the idempotent consumer is the practical substitute.
+**Delivery semantics.** Every producer runs with `acks=all` and `enable.idempotence=true`: a record counts as written only when all in-sync replicas have it, and the producer's own retries cannot duplicate or reorder records within a partition. The API answers 202 only after that acknowledgement. The worker consumes with `enable.auto.commit=false` and commits each record synchronously after (1) the store write (one SQLite or Postgres transaction) and (2) the acknowledgement of its `document.ingested` or dead-letter record. A crash anywhere before the commit means the record is delivered again: at least once. The redelivery finds the SHA-256 in the store, skips chunking and embedding, and publishes `document.ingested` again with `already_stored: true`, so downstream consumers must tolerate duplicates (the analytics consumer drops repeated `event_id`s). Exactly once is not possible here without putting the SQLite write and the offset in one transaction, which Kafka transactions cannot span; the idempotent consumer is the practical substitute.
 
 **Retries and dead letters.** The worker classifies every failure:
 
@@ -390,7 +539,7 @@ Retention is 7 days, 28 days for the dead-letter topic.
 |---------|----------|----------|
 | poison record | value not JSON, unknown `schema-version`, schema violation, key not equal to `document_id` | dead-letter at once (`dlt-reason: poison`) |
 | content that can never be ingested | corrupt or empty PDF, unsupported type, blob bytes not matching their hash | dead-letter after 1 attempt (`non-retriable`), document `failed` |
-| anything else, possibly transient | blob not yet visible, SQLite busy, embedding API error | retry in the worker with backoff 500 ms, 1 s, 2 s ... capped at 8 s; after `KAFKA_MAX_ATTEMPTS` (3) dead-letter (`max-attempts`), document `failed` |
+| anything else, possibly transient | blob not yet visible, database busy or unreachable, embedding API error | retry in the worker with backoff 500 ms, 1 s, 2 s ... capped at 8 s; after `KAFKA_MAX_ATTEMPTS` (3) dead-letter (`max-attempts`), document `failed` |
 
 A dead-letter record keeps the original key, value and headers and adds `dlt-reason`, `dlt-error-type`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `-partition`, `-offset`, `-timestamp`, `dlt-consumer-group` and `dlt-failed-at`, so it can be inspected and replayed to the original topic once the cause is fixed (or the file uploaded again). Its offset is committed, so one bad file never blocks the partition. Retries do block the partition while they run, which keeps per key order and is cheap at a few seconds; a chain of delay topics would avoid that head of line blocking at the cost of more moving parts.
 
@@ -408,16 +557,87 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 
 **Graceful shutdown.** The worker handles SIGINT and SIGTERM by finishing the current record (or abandoning a retry wait, leaving that record uncommitted), then flushing and closing; closing the consumer leaves the group, so its partitions move to another worker at once. The API flushes the analytics producer for up to 5 seconds when it stops.
 
+## Run on Docker and Kubernetes
+
+None of this was run here: the environment this was built in has no Docker daemon and no Kubernetes cluster, so the image was not built and the manifests were not applied. The YAML files were parsed (every compose and Kubernetes file loads with PyYAML) and the commands below are the intended use.
+
+### Docker
+
+```bash
+docker build -t doc-qa-citations:local .
+docker run -p 8000:8000 -e DOCQA_API_KEY=change-me doc-qa-citations:local     # SQLite, sample corpus baked in
+```
+
+The Dockerfile has two stages: the build stage installs `requirements.txt` (no test tools) into a virtual environment and ingests the sample corpus into a SQLite file; the runtime stage (`python:3.13.1-slim-bookworm`) copies only the venv and the application, runs as the non-root user 10001 and has a `HEALTHCHECK` on `/health`. The same image runs the API, the worker, the migrations and the analytics consumer. `.dockerignore` keeps tests, docs, `var/` and local databases out of the build context.
+
+### docker compose: the whole stack
+
+```bash
+docker compose up --build                     # postgres, redis, kafka, kafka-init, db-init, api, worker
+docker compose --profile analytics up --build # also the analytics consumer
+
+export DOCQA_API_KEY=dev-api-key
+curl -s -X POST localhost:8000/documents -H "X-API-Key: $DOCQA_API_KEY" \
+  -F file=@examples/calibration-lab-rules.md   # 202, "status":"queued", plus the event's partition and offset
+curl -s localhost:8000/documents/331bde37121e7ce9   # queued, then ingested once the worker is done
+
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 \
+  --topic docqa.document.ingested --from-beginning --property print.key=true --property print.headers=true
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 \
+  --describe --group docqa-ingest              # committed offsets and lag per partition
+docker compose exec postgres psql -U docqa -d docqa -c 'SELECT * FROM question_daily'
+```
+
+`postgres` is `pgvector/pgvector:pg16` with a named volume, `redis` is `redis:7-alpine` run as a cache (256 MB, `allkeys-lru`, no persistence), `kafka` is `apache/kafka:3.9.0` in KRaft mode. Each has a healthcheck. `kafka-init` creates the four topics (partitions and retention as in the table under [Kafka design](#kafka-design)) because broker side auto-creation is off; `db-init` builds the image, runs `python -m docqa migrate` and ingests the sample corpus into Postgres (a no-op on later starts). The API and the worker wait for both one-shot services to complete (`service_completed_successfully`) and share only Postgres, Redis and Kafka; there is no shared volume. To run the API and worker from a checkout against those containers instead: `docker compose up -d postgres redis kafka kafka-init`, then `make migrate`, `make run-pg` with `INGEST_MODE=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092`, and `make worker` with `DATABASE_URL` and `REDIS_URL` set.
+
+### Kubernetes (kustomize)
+
+```
+k8s/
+  base/                  the application only
+    configmap.yaml       non-secret settings (INGEST_MODE, KAFKA_BOOTSTRAP_SERVERS, REDIS_URL, pool size, TTLs, limits)
+    api-deployment.yaml  2 replicas, init container `python -m docqa migrate`, startup and liveness on /livez,
+                         readiness on /health (needs the store), requests and limits, non-root, read-only root
+    api-service.yaml     ClusterIP on port 8000
+    api-hpa.yaml         HorizontalPodAutoscaler on CPU (70 percent, 2 to 6 replicas): the API is stateless
+    api-pdb.yaml         minAvailable 1
+    worker-deployment.yaml  2 replicas (3 partitions; more would idle), migrate init container, heartbeat probes
+    worker-pdb.yaml      maxUnavailable 1
+  overlays/local/        for kind
+    kustomization.yaml   namespace docqa, image doc-qa-citations:local, 1 replica each, secretGenerator
+    pull-policy.yaml     imagePullPolicy IfNotPresent (the image is loaded into kind, never pulled)
+    postgres.yaml        StatefulSet pgvector/pgvector:pg16 with a 1 Gi volume claim, headless Service
+    redis.yaml           StatefulSet redis:7-alpine as a cache, Service
+    kafka.yaml           StatefulSet apache/kafka:3.9.0 (KRaft, single node) with a 2 Gi claim, Service
+    kafka-topics-job.yaml  creates the four topics
+    seed-job.yaml        migrate and ingest the sample corpus
+```
+
+```bash
+docker build -t doc-qa-citations:local .
+kind create cluster --name docqa
+kind load docker-image doc-qa-citations:local --name docqa
+kubectl apply -k k8s/overlays/local
+kubectl -n docqa wait --for=condition=complete job/docqa-seed --timeout=300s
+kubectl -n docqa port-forward svc/docqa-api 8000:8000
+curl -s localhost:8000/health
+```
+
+Both Deployments read `docqa-config` and the Secret `docqa-secrets` (`DATABASE_URL`, `DOCQA_API_KEY`) through `envFrom`. The base names that Secret but does not contain it; the local overlay generates it with local-only values. Pods run as user 10001 with `runAsNonRoot`, a read-only root filesystem (an `emptyDir` on `/tmp` is the only writable path; with Postgres the app writes no files), all capabilities dropped, `RuntimeDefault` seccomp and no service account token. `enableServiceLinks: false` keeps Kubernetes from injecting `KAFKA_PORT`-style variables, which the Kafka image would read as broker settings. The worker has no HTTP port, so it touches `WORKER_HEARTBEAT_FILE` on every pass of its poll loop (at most every 5 seconds) and its probes check that the file is less than a minute old. The liveness probe of the API is `/livez`, which does not touch Postgres, so a database outage takes pods out of the Service (readiness) without restarting them.
+
+The local overlay's Postgres, Redis and Kafka are single replica StatefulSets for a kind cluster. Production would use managed services (a managed PostgreSQL with pgvector, a managed Redis, a managed Kafka), point `docqa-config` at them in an overlay, and fill `docqa-secrets` from a secret manager.
+
 ## API
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/health` | none | status, document and chunk counts, active embedder and generator, `ingest_mode`, `ingest_jobs` (Kafka mode) and producer counters under `events` |
-| POST | `/documents` | `X-API-Key` | multipart `file` (.pdf, .md, .txt); 201 with the document, `created` false for a duplicate, `replaced` set when a same name file was replaced; 401 bad key, 503 uploads disabled, 413 too large, 415 unsupported type, 422 unreadable or no text. In Kafka mode: 202 with `status` queued, the event's topic, partition and offset and a `Location` header; 200 with `created` false if the same bytes are already ingested; 503 if Kafka does not acknowledge in time; unreadable files end as `failed` instead of 422. Optional `X-Request-ID` becomes the correlation id |
+| GET | `/health` | none | readiness: status, document and chunk counts (so it needs the store), `store` (sqlite or postgres), `ask_mode`, active embedder and generator, `cache` (Redis reachable, hit, miss and error counters, upload limit) or null, `ingest_mode`, `ingest_jobs` (Kafka mode) and producer counters under `events` |
+| GET | `/livez` | none | liveness: the process answers; touches no store |
+| POST | `/documents` | `X-API-Key` | multipart `file` (.pdf, .md, .txt); 201 with the document, `created` false for a duplicate, `replaced` set when a same name file was replaced; 401 bad key, 503 uploads disabled, 413 too large, 415 unsupported type, 422 unreadable or no text; with Redis, 429 with `Retry-After` past `UPLOAD_RATE_LIMIT` per window and key, and `X-RateLimit-Limit` and `X-RateLimit-Remaining` on every upload. In Kafka mode: 202 with `status` queued, the event's topic, partition and offset and a `Location` header; 200 with `created` false if the same bytes are already ingested; 503 if Kafka does not acknowledge in time; unreadable files end as `failed` instead of 422. Optional `X-Request-ID` becomes the correlation id |
 | GET | `/documents` | none | stored documents with page and chunk counts and `status` ingested; in Kafka mode also queued and failed uploads with `attempts` and `error` |
 | GET | `/documents/{id}` | none | one document, or an upload's status (queued, ingested, failed); 404 if unknown |
-| POST | `/search` | none | `{query, mode: bm25, vector or hybrid, k}` returns passages with title, page, offsets, score and each retriever's rank and score |
-| POST | `/ask` | none | `{question, k?}` returns `answer`, `refused`, `reason`, `support`, checked `sentences`, `dropped_sentences`, `citations` (title, page, snippet) and `sources` with scores; echoes or creates `X-Request-ID`; publishes `question.answered` when Kafka is configured |
+| POST | `/search` | none | `{query, mode, k}` with mode `bm25`, `vector`, `hybrid`, or with Postgres `pg`, `pg-fts`, `pg-vector` (400 without it); returns passages with title, page, offsets, score and each retriever's rank and score (`bm25`, `vector`, and `fts` in the pg modes) |
+| POST | `/ask` | none | `{question, k?, mode?}` (mode defaults to `ASK_MODE`) returns `answer`, `refused`, `reason`, `support`, `generator`, `mode`, checked `sentences`, `dropped_sentences`, `citations` (title, page, snippet) and `sources` with scores; with Redis, `X-Cache: hit` or `miss`; echoes or creates `X-Request-ID`; publishes `question.answered` when Kafka is configured |
 
 ## CLI
 
@@ -425,20 +645,22 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 |---------|---------|
 | `python -m docqa ingest PATH... [--recursive]` | add files or folders; prints added, skipped (same content) or replaced |
 | `python -m docqa docs [--json]` | list stored documents |
-| `python -m docqa search QUERY [--mode bm25\|vector\|hybrid] [--k 5] [--json]` | retrieve passages with per retriever scores |
-| `python -m docqa ask QUESTION [--k 5] [--json]` | answer with page citations or refuse |
-| `python -m docqa eval [--queries FILE] [--out FILE] [--json]` | retrieval and answer metrics on a labelled set |
+| `python -m docqa search QUERY [--mode bm25\|vector\|hybrid\|pg\|pg-fts\|pg-vector] [--k 5] [--json]` | retrieve passages with per retriever scores (pg modes need `DATABASE_URL`) |
+| `python -m docqa ask QUESTION [--k 5] [--mode MODE] [--json]` | answer with page citations or refuse (not cached: the cache is for the API) |
+| `python -m docqa eval [--queries FILE] [--out FILE] [--ask-mode MODE] [--json]` | retrieval metrics for every mode the store supports, answer metrics with `ASK_MODE` or `--ask-mode` |
+| `python -m docqa migrate` | apply pending SQL migrations to `DATABASE_URL` in `DB_SCHEMA` |
 | `python -m docqa worker [--max-messages N] [--idle-timeout S] [--stats-interval S]` | Kafka mode: consume `document.uploaded` in group `docqa-ingest` and ingest; logs stats and lag |
-| `python -m docqa analytics [--interval S] [--max-messages N] [--idle-timeout S]` | read `question.answered` and `document.ingested` and print refusal rate, mean support, latency and counts |
+| `python -m docqa analytics [--interval S] [--max-messages N] [--idle-timeout S]` | read `question.answered` and `document.ingested` and print refusal rate, mean support, latency and counts; with `DATABASE_URL` also store each question event in `question_events` |
+| `python -m docqa analytics-report [--days 30]` | daily aggregates from the `question_daily` view |
 
-`--db FILE` before the command overrides `DOCQA_DB`. Make targets: `install`, `sample`, `ingest-sample`, `run`, `ask`, `search` (both take `Q="..."`), `eval`, `test`, `clean`; for Kafka: `run-kafka`, `worker`, `analytics` (broker at `KAFKA`, default `localhost:9092`), `kafka-demo` and `test-kafka`.
+`--db FILE` before the command overrides `DOCQA_DB` (ignored when `DATABASE_URL` is set). Make targets: `install`, `sample`, `ingest-sample`, `run`, `ask`, `search` (both take `Q="..."`), `eval`, `test`, `clean`; for Kafka: `run-kafka`, `worker`, `analytics` (broker at `KAFKA`, default `localhost:9092`), `kafka-demo` and `test-kafka`; for Postgres and Redis (at `PG` and `REDIS`): `migrate`, `ingest-pg`, `run-pg`, `eval-pg`, `test-pg` and `test-platform`.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `DOCQA_DB` | `docqa.db` (`var/docqa.db` with make) | SQLite file |
-| `DOCQA_API_KEY` | unset (uploads disabled) | value expected in `X-API-Key`; `make run` sets `dev-api-key` |
+| `DOCQA_DB` | `docqa.db` (`var/docqa.db` with make) | SQLite file, used when `DATABASE_URL` is not set |
+| `DOCQA_API_KEY` | unset (uploads disabled) | value expected in `X-API-Key`, or several separated by commas (one per client, each with its own rate limit); `make run` sets `dev-api-key` |
 | `MAX_UPLOAD_MB` | `20` | upload size limit |
 | `CHUNK_MAX_WORDS` | `120` | maximum words per chunk |
 | `CHUNK_OVERLAP_SENTENCES` | `1` | sentences repeated at the start of the next chunk |
@@ -458,7 +680,7 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 | `HTTP_TIMEOUT` | `60` | seconds, for model calls |
 | `INGEST_MODE` | `sync` | `sync` ingests inside `POST /documents`; `kafka` stores the file, publishes `document.uploaded` and answers 202 (needs `KAFKA_BOOTSTRAP_SERVERS`) |
 | `KAFKA_BOOTSTRAP_SERVERS` | unset (no Kafka) | broker list; when set, `/ask` also publishes analytics events |
-| `DOCQA_BLOB_DIR` | `blobs` (`var/blobs` with make) | uploads waiting for the worker, named by SHA-256; shared by API and worker |
+| `DOCQA_BLOB_DIR` | `blobs` (`var/blobs` with make) | without Postgres: uploads waiting for the worker, named by SHA-256, shared by API and worker (with Postgres they are rows in `upload_blobs`) |
 | `KAFKA_CLIENT_ID` | `docqa` | prefix of the client ids (`docqa-api`, `docqa-worker`, `docqa-analytics`) |
 | `KAFKA_TOPIC_UPLOADED`, `KAFKA_TOPIC_INGESTED` | `docqa.document.uploaded`, `docqa.document.ingested` | ingestion topics |
 | `KAFKA_TOPIC_DLT` | `docqa.document.uploaded.dlt` | dead-letter topic |
@@ -471,6 +693,18 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 | `ANALYTICS_BUFFER_MESSAGES` | `10000` | bound of the analytics producer's local buffer; beyond it events are dropped and counted |
 | `ANALYTICS_INCLUDE_QUESTION` | `false` | include the raw question text in `question.answered` |
 | `DOCQA_SCHEMA_DIR` | `schemas/` of the project | where the event JSON Schemas are read from |
+| `DATABASE_URL` | unset (SQLite) | `postgresql://user:pass@host:5432/db`; PostgreSQL with pgvector becomes the store |
+| `DB_SCHEMA` | `public` | schema for the tables (the tests and `make eval-pg` use their own) |
+| `DB_POOL_MIN`, `DB_POOL_MAX` | `1`, `5` | connection pool size per process |
+| `DB_AUTO_MIGRATE` | `true` | apply pending migrations when a process opens the store; compose and Kubernetes set `false` and run `python -m docqa migrate` first |
+| `HNSW_EF_SEARCH` | `100` | `hnsw.ef_search` for vector queries (raised to the number of rows asked for when that is larger) |
+| `ASK_MODE` | `pg` with `DATABASE_URL`, else `hybrid` | retrieval mode of `/ask` and `ask` when the request names none |
+| `REDIS_URL` | unset (no cache, no rate limit) | `redis://host:6379/N` |
+| `REDIS_PREFIX` | `docqa:` | prefix of every Redis key |
+| `CACHE_ANSWER_TTL_S` | `300` | TTL of cached `/ask` answers |
+| `CACHE_EMBEDDING_TTL_S` | `86400` | TTL of cached query embeddings |
+| `UPLOAD_RATE_LIMIT`, `UPLOAD_RATE_WINDOW_S` | `30`, `60` | uploads per API key per fixed window (0 turns the limit off) |
+| `WORKER_HEARTBEAT_FILE` | unset | file the worker touches every poll loop pass, for an exec liveness probe (`/tmp/docqa-worker.heartbeat` in Kubernetes) |
 
 ## Tests
 
@@ -478,35 +712,49 @@ A dead-letter record keeps the original key, value and headers and adds `dlt-rea
 make test
 ```
 
-99 tests run offline (pytest and FastAPI `TestClient`, about 3 seconds locally). 66 of them cover text normalisation, sentence spans and footer removal; the PDF writer and a check that the committed sample PDFs match their source; chunk offsets, overlap and over long sentences; idempotent ingestion and replacement of a changed file; BM25 against a hand computed score; the stand-in embedder; RRF math and weights; all three search modes on the sample corpus; re-embedding when the embedder changes; citation parsing in several styles, the drop and flag policies and refusals; the extractive stand-in and the LLM path with a fake model; the OpenAI and Anthropic adapters and the OpenAI embedder over `httpx.MockTransport` (request shape, parsing, errors); provider selection; the metrics against hand computed values and the eval runner; every API endpoint with its auth and error cases; and the CLI.
+111 tests run offline (pytest and FastAPI `TestClient`, about 4 seconds locally); 26 more are integration tests, skipped unless their services are configured. 66 of the offline tests cover text normalisation, sentence spans and footer removal; the PDF writer and a check that the committed sample PDFs match their source; chunk offsets, overlap and over long sentences; idempotent ingestion and replacement of a changed file; BM25 against a hand computed score; the stand-in embedder; RRF math and weights; all three search modes on the sample corpus; re-embedding when the embedder changes; citation parsing in several styles, the drop and flag policies and refusals; the extractive stand-in and the LLM path with a fake model; the OpenAI and Anthropic adapters and the OpenAI embedder over `httpx.MockTransport` (request shape, parsing, errors); provider selection; the metrics against hand computed values and the eval runner; every API endpoint with its auth and error cases; and the CLI.
 
 The other 33 cover the Kafka paths with `docqa/events/memory.py` injected in place of `confluent_kafka.Producer` and `Consumer`: schema files and record mapping (topic, key, JSON value, headers), seven kinds of poison record, decoding a real `confluent_kafka.Message`, the client configuration accepted by librdkafka (real `Producer` and `Consumer` objects, no broker), both publishers (acknowledgement, timeout, full buffer, delivery failure); the worker committing only after the SQLite write and the `document.ingested` acknowledgement, redelivery of an uncommitted record without duplicate chunks, a transient failure retried with backoff, dead-lettering after the maximum attempts with every header checked, a corrupt PDF dead-lettered without retries, a poison record followed by a good one, a failed commit, consumer error records, shutdown during a retry wait; the 202 flow end to end on the in-memory bus (upload, queued, worker, ingested, ask, duplicate upload), a corrupt upload ending `failed`, 503 when the bus is down; the `question.answered` event (hash, not text), `/ask` succeeding while analytics cannot be delivered, and the analytics consumer's numbers, duplicate and invalid handling.
 
-Three integration tests need a real broker and are skipped unless `KAFKA_BOOTSTRAP_SERVERS` is set. Each creates its own topics and consumer groups (random suffix), and fails within about 10 seconds if nothing listens:
+The last 12 offline tests (`tests/test_platform.py`) cover what the Postgres and Redis paths do without either service: migration file discovery and checksums, schema name validation, the OR `tsquery` builder (no operator can be injected), the `terms` column matching the BM25 tokenizer, the pg modes refused with 400 without Postgres, several API keys and `/livez`, answer cache keys changing with question, k, mode and revision, the analytics event built from a cached body, and the API with Redis pointed at a closed port (answers uncached, uploads not limited, errors counted).
 
-```bash
-docker compose up -d kafka            # or any broker on localhost:9092
-make test-kafka                       # KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka
-```
+Integration tests, run here against the local services (PostgreSQL 16 with pgvector 0.6.0, Redis 7, Apache Kafka 3.9.0). Each run isolates itself: a schema `docqa_test_<random>` per test (dropped afterwards; the session wide sample corpus gets its own), a Redis key prefix `docqa:test:<random>:` (its keys deleted afterwards, never FLUSHDB), and topics and consumer groups with a random suffix (topics deleted afterwards).
 
-They upload a sample PDF through the API in Kafka mode, run the worker until the document is ingested, check the `document.ingested` record, ask a question and read its `question.answered` event; restart the worker and check it resumes from the committed offset; and send a corrupt PDF to the dead-letter topic. They have not been run here (no broker); their logic was exercised once locally with the in-memory broker standing in for the client library.
+| Marker | Tests | Command (local run result) |
+|--------|-------|----------------------------|
+| `postgres` | 16 | `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/docqa python -m pytest -m postgres` (16 passed, 1 skipped: the full stack test) |
+| `redis` | 6 | `REDIS_URL=redis://localhost:6379/5 python -m pytest -m redis` (6 passed, 1 skipped) |
+| `kafka` | 3 | `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka` (3 passed, 1 skipped, about 35 seconds) |
+| all three | 1 | with all three variables: `python -m pytest -m "postgres and redis and kafka"` (1 passed, about 14 seconds) |
+
+`make test-pg` runs the Postgres and Redis tests (22 passed, 1 skipped) and `make test-platform` runs all 26 (26 passed in about 51 seconds). With all three variables exported, plain `python -m pytest` runs everything: 137 passed. The offline tests unset `DATABASE_URL` and `REDIS_URL` for themselves, so exported variables never point them at a real service.
+
+* Postgres: migrations apply once, record checksums and reject an edited file; the HNSW, full-text GIN and terms GIN indexes and the generated `tsvector` exist; the sample corpus stores the same 5 documents and 38 chunks as SQLite, re-ingestion changes nothing and chunk offsets survive the round trip; a changed file with the same name replaces the old one; the three pg modes find the right page and `pg` fuses with RRF; `pg-vector` returns the same chunks and scores as numpy; with sequential scans disabled the plan uses `chunks_embedding_hnsw_idx`; the idf counted in SQL equals the BM25 idf for every question term; `ask` in pg mode cites and refuses; re-embedding with a 256 dimensional embedder changes the column type and a vector of the old size is then refused; two services ingesting the same file at the same moment store it once; upload blobs (duplicate, missing, corrupt) and ingest jobs; question events stored once per event id and the daily view; the API in sync mode on Postgres.
+* Redis: a repeated question is a cache hit with the same body, a different k or mode is a miss, keys carry the TTL; a new document bumps the revision and makes the next answer a miss, a duplicate upload does not; query embeddings are cached; the upload limit returns 429 with `Retry-After` per API key while a second key keeps its own budget, and the raw key never appears in Redis; fixed windows expire; the sample ingest bumps the revision once per new document.
+* Kafka (unchanged): upload through the API in Kafka mode, the worker ingests, `document.ingested` and `question.answered` records are checked; a restarted worker resumes from the committed offset; a corrupt PDF goes to the dead-letter topic.
+* Full stack (`tests/test_platform_integration.py`): upload through the API in Kafka mode, the worker (in a thread, with its own service and connection pool) ingests into Postgres, the bytes travel through `upload_blobs` and no folder is created, the worker bumps the Redis revision, `/ask` answers with a citation from the `pg` mode, the repeat is an `X-Cache: hit` with the same body, a second upload makes it a miss again, and the analytics consumer stores the three `question.answered` events in Postgres (one marked as a cache hit).
 
 ## Project structure
 
 ```
 docqa/
-  api.py           FastAPI app, upload auth, sync or Kafka (202) uploads, document status
-  service.py       DocQA: ingest, search, ask (support gate, generation, citation check)
+  api.py           FastAPI app, upload auth and rate limit, sync or Kafka (202) uploads, answer cache, status
+  service.py       DocQA: ingest, search, ask (support gate, generation, citation check), cached ask
   ingest.py        PDF, Markdown and text loading; sentence chunking with offsets
   text.py          normalisation, footer removal, sentence splitting, tokenizer and stemmer
-  store.py         SQLite schema and access (documents, pages, chunks, vectors, ingest jobs)
-  blobs.py         content addressed file store for uploads waiting for the worker
+  store.py         SQLite schema and access; open_store picks SQLite or Postgres
+  pgstore.py       PostgreSQL store: documents, chunks with pgvector and tsvector, full-text and vector
+                   search in SQL, idf from the terms column, upload blobs, ingest jobs, question events
+  migrate.py       numbered SQL migration runner (schema_migrations, checksums, advisory lock)
+  migrations/      001_documents_and_chunks.sql, 002_question_events.sql
+  cache.py         Redis: answer and query embedding cache, corpus revision, upload rate limit (Lua)
+  blobs.py         content addressed file store for uploads waiting for the worker (without Postgres)
   bm25.py          Okapi BM25
   embeddings.py    Embedder protocol, HashingEmbedder (stand-in), OpenAIEmbedder
-  retrieval.py     BM25, vector and hybrid search, Reciprocal Rank Fusion
+  retrieval.py     BM25, vector and hybrid search in process; pg, pg-fts and pg-vector in SQL; RRF
   answer.py        prompt, extractive stand-in, LLM answerer, citation parsing and checks
   llm.py           OpenAI and Anthropic chat adapters over httpx
-  evaluation.py    recall@k, MRR, nDCG, answer metrics, threshold sweep
+  evaluation.py    recall@k, MRR, nDCG per mode, answer metrics, threshold sweep
   cli.py           python -m docqa
   config.py        settings from environment variables
   events/
@@ -515,21 +763,25 @@ docqa/
     publishers.py  SyncPublisher (waits for acks=all) and AsyncPublisher (bounded, never blocks)
     kafka.py       confluent-kafka producer, consumer and topic settings (imported lazily)
     clients.py     what the API publishes: document.uploaded and question.answered
-    worker.py      ingest worker: retries, dead letters, commit after success, lag
-    analytics.py   question.answered event, aggregator and consumer
+    worker.py      ingest worker: retries, dead letters, commit after success, lag, heartbeat file
+    analytics.py   question.answered event, aggregator, consumer with an optional Postgres sink
     memory.py      in-memory broker with the same producer and consumer calls (tests, demo)
 schemas/           document.uploaded.v1, document.ingested.v1, question.answered.v1 JSON Schemas
 scripts/           pdfwriter.py (PDF 1.4 writer), build_sample_pdfs.py, kafka_demo.py
 data/sample/       generated PDFs, office-guide.md, source/ text for the PDFs
 data/eval/         queries.jsonl
 examples/          a Markdown file to upload and an /ask request body
-tests/             pytest suite; test_kafka_events.py (fakes), test_kafka_integration.py (marker kafka)
-docker-compose.yml kafka (KRaft), kafka-init (topics), api, worker, optional analytics
+tests/             pytest suite; test_platform.py (offline), test_postgres.py, test_redis.py,
+                   test_kafka_events.py (fakes), test_kafka_integration.py, test_platform_integration.py
+k8s/base/          API and worker Deployments, Service, HPA, PDBs, ConfigMap
+k8s/overlays/local/  kind: Postgres, Redis and Kafka StatefulSets, topic and seed Jobs, local Secret
+Dockerfile         multi-stage build, non-root runtime, health check
+docker-compose.yml postgres (pgvector), redis, kafka (KRaft), kafka-init, db-init, api, worker, analytics
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data, except where a section says it was not run: docker compose, and anything that needs a live Kafka broker.
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data: the offline tests, the evaluation on SQLite and on PostgreSQL, the walkthroughs, and the Postgres, Redis and Kafka integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 broker. Not run here: Docker image builds, docker compose and Kubernetes (no Docker daemon or cluster in that environment), and any real OpenAI or Anthropic API call.
 
 ## License
 

@@ -87,3 +87,24 @@ def format_trend(suite: str, scan: TrendScan, topic: str, last: int | None = Non
     if scan.rejected:
         lines.append(f"note: {scan.rejected} message(s) for this suite failed schema validation and were skipped")
     return "\n".join(lines)
+
+
+def format_case_trend(suite: str, rows: list[dict[str, Any]]) -> str:
+    """Per-case pass rates over the last runs, from the case_pass_rate_trend view (rows oldest first per case)."""
+    if not rows:
+        return f"Suite {suite}: no case results in Postgres"
+    by_case: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_case.setdefault(r["case_id"], []).append(r)
+    runs = max(len(v) for v in by_case.values())
+    width = max(len(c) for c in by_case) + 2
+    lines = [f"Per-case pass rate, last {runs} run(s) (view case_pass_rate_trend)", "",
+             f"{'Case':<{width}}{'Crit':<6}{'Pass rate, oldest to newest':<{max(30, 7 * runs + 2)}}"
+             f"{'Change':<9}Rolling 5"]
+    for case_id, hist in by_case.items():
+        latest = hist[-1]
+        series = " ".join(f"{h['pass_rate']:.2f}" for h in hist)
+        change = "-" if latest["change"] is None else f"{latest['change']:+.2f}"
+        lines.append(f"{case_id:<{width}}{'yes' if latest['critical'] else '':<6}{series:<{max(30, 7 * runs + 2)}}"
+                     f"{change:<9}{latest['rolling_pass_rate_5']:.2f}")
+    return "\n".join(lines)

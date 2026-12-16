@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica Postgres
+# (pgvector), Redis and Kafka, a topic setup Job and a seed Job. Production would use
+# managed Postgres, Redis and Kafka and a secret manager instead.
+#
+#   docker build -t doc-qa-citations:local .
+#   kind load docker-image doc-qa-citations:local
+#   kubectl apply -k k8s/overlays/local
+namespace: docqa
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+  - seed-job.yaml
+images:
+  - name: doc-qa-citations
+    newName: doc-qa-citations
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: docqa-secrets
+    literals:
+      - DATABASE_URL=postgresql://docqa:docqa-local@postgres:5432/docqa
+      - DOCQA_API_KEY=dev-api-key
+      - POSTGRES_PASSWORD=docqa-local
+replicas:
+  - name: docqa-api
+    count: 1
+  - name: docqa-worker
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: docqa-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

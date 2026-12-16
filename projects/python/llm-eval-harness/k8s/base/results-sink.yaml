@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: evalh-results-sink
+  labels:
+    app.kubernetes.io/name: evalh-results-sink
+    app.kubernetes.io/component: results-sink
+spec:
+  # One replica is enough for the write rate; a second would share the partitions of evalh.results and
+  # evalh.runs in the consumer group evalh-results-sink, and the inserts are idempotent either way.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: evalh-results-sink
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: evalh-results-sink
+        app.kubernetes.io/component: results-sink
+    spec:
+      serviceAccountName: evalh
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: results-sink
+          image: llm-eval-harness:0.1.0
+          # Applies pending migrations on start (advisory lock, so replicas do not race), then consumes.
+          args: ["results-sink"]
+          envFrom:
+            - configMapRef:
+                name: evalh-config
+            - secretRef:
+                name: evalh-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            exec:
+              command: ["python", "-m", "evalh", "healthcheck", "--max-age", "30"]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["python", "-m", "evalh", "healthcheck", "--max-age", "120"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: evalh-results-sink
+spec:
+  # A single replica: allow the drain; uncommitted results are re-read by the next pod.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: evalh-results-sink

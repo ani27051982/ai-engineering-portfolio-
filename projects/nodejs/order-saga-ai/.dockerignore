@@ -1,7 +1,20 @@
+# Only package files, src/, scripts/, tsconfig*.json and migrations/ are needed in the build context.
+.git
+.github
 node_modules
 dist
 coverage
 data
 *.db
+*.db-*
+.env
+.env.*
 tests
 docs
+k8s
+examples
+schemas
+*.md
+docker-compose.yml
+Dockerfile
+.dockerignore

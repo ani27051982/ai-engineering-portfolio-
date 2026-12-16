@@ -7,3 +7,7 @@ httpx>=0.27
 python-multipart>=0.0.9
 jsonschema>=4.21
 confluent-kafka>=2.6
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
+pgvector>=0.3
+redis>=5.0

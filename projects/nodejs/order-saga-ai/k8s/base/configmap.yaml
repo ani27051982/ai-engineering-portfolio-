@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-saga-config
+data:
+  MESSAGE_TRANSPORT: kafka
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_PARTITIONS: "3"
+  KAFKA_REPLICATION_FACTOR: "3"
+  KAFKA_CREATE_TOPICS: "true"
+  KAFKA_LOG_LEVEL: warn
+  REDIS_KEY_PREFIX: "saga:"
+  PG_POOL_MAX: "10"
+  # The init container runs the migrations (node-pg-migrate takes an advisory lock, so replicas
+  # starting together wait for each other); the app processes do not migrate again.
+  DB_MIGRATE: "false"
+  LLM_PROVIDER: stub
+  PORT: "3000"

@@ -3,19 +3,29 @@
  * until the system is idle, and prints each order's timeline. Uses the offline stand-in agent unless
  * an LLM provider is configured. Pass --chaos to inject duplicate deliveries and transient failures.
  *
- * Transport: the SQLite queue by default. --kafka-memory runs the Kafka transport against the
+ * Transport: the database queue by default. --kafka-memory runs the Kafka transport against the
  * in-process InMemoryKafka; MESSAGE_TRANSPORT=kafka with KAFKA_BOOTSTRAP_SERVERS runs it against a
- * real broker, on topics with a fresh per-run prefix unless KAFKA_TOPIC_PREFIX is set.
+ * real broker, on topics with a fresh per-run prefix unless KAFKA_TOPIC_PREFIX is set. The demo
+ * deletes the topics and consumer groups of a generated prefix when it ends, so reruns leave
+ * nothing behind on a shared broker.
+ *
+ * Store: an in-memory SQLite database by default. With DATABASE_URL the demo runs on Postgres and
+ * needs --reset, which empties the application's tables first (stock levels decide the outcomes).
+ * With REDIS_URL, idempotency keys, order views and agent decisions also go through Redis, and the
+ * keys under REDIS_KEY_PREFIX are deleted first.
  */
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { GuardedDecision } from "../src/agent/policy.js";
+import { RedisCache } from "../src/cache.js";
 import { loadSettings } from "../src/config.js";
-import { openDb } from "../src/db.js";
 import { seededRandom } from "../src/messaging/broker.js";
+import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
 import { InMemoryKafka } from "../src/messaging/kafka/memory.js";
 import { buildServer } from "../src/server.js";
 import type { OrderView } from "../src/services/orders.js";
-import { OrderSystem } from "../src/system.js";
+import { PostgresStore } from "../src/store/postgres.js";
+import { SqliteStore } from "../src/store/sqlite.js";
+import { OrderSystem, openCache } from "../src/system.js";
 
 const chaos = process.argv.includes("--chaos");
 const kafkaMemory = process.argv.includes("--kafka-memory");
@@ -24,16 +34,36 @@ settings.dbPath = process.env.DEMO_DB_PATH ?? ":memory:";
 settings.broker.maxAttempts = 4;
 const memoryKafka = kafkaMemory ? new InMemoryKafka(settings.kafka.partitions) : undefined;
 if (kafkaMemory) settings.transport = "kafka";
+let throwawayPrefix: string | null = null;
 if (settings.transport === "kafka" && !kafkaMemory && !process.env.KAFKA_TOPIC_PREFIX) {
-  // The demo database is in memory, so start from empty topics and fresh consumer groups each run.
+  // Start from empty topics and fresh consumer groups each run, and delete them at the end.
   const run = Date.now().toString(36);
+  throwawayPrefix = `demo-${run}`;
   settings.kafka.topicPrefix = `demo-${run}.`;
   settings.kafka.groupPrefix = `demo-${run}`;
 }
 const exporter = new InMemorySpanExporter();
-const system = new OrderSystem({
+let store: SqliteStore | PostgresStore;
+if (settings.database.url) {
+  if (!process.argv.includes("--reset")) {
+    console.error("DATABASE_URL is set: pass --reset to empty the application's tables in that database before the demo.");
+    process.exit(2);
+  }
+  store = await PostgresStore.open({ databaseUrl: settings.database.url });
+  await store.truncateAll();
+} else {
+  store = SqliteStore.open(settings.dbPath);
+}
+const cache = await openCache(settings);
+if (cache instanceof RedisCache) {
+  // --reset was required above for Postgres; keys under the prefix from an earlier run would point at deleted orders.
+  const deleted = await cache.clearPrefix();
+  if (deleted > 0) console.log(`deleted ${deleted} Redis keys under "${settings.redis.keyPrefix}" left by an earlier run`);
+}
+const system = await OrderSystem.create({
   settings,
-  db: openDb(settings.dbPath),
+  store,
+  cache,
   exporter,
   faults: chaos ? { duplicateRate: 0.25, transientFailureRate: 0.25, random: seededRandom(2026) } : undefined,
   kafkaClient: memoryKafka,
@@ -101,13 +131,14 @@ function printOrder(label: string, order: OrderView): void {
 }
 
 const transportLabel =
-  settings.transport === "sqlite"
-    ? "SQLite queue"
+  settings.transport === "queue"
+    ? `database queue (${store.kind})`
     : kafkaMemory
       ? `Kafka transport on InMemoryKafka (${settings.kafka.partitions} partitions per topic, not a broker)`
       : `Kafka at ${settings.kafka.bootstrapServers.join(",")}, topic prefix "${settings.kafka.topicPrefix}"`;
 console.log(`Agent: ${system.agent.provider.name} (${system.agent.provider.model})${chaos ? "  [chaos: 25% duplicates, 25% transient failures]" : ""}`);
 console.log(`Transport: ${transportLabel}`);
+console.log(`Store: ${store.kind === "postgres" ? "PostgreSQL (DATABASE_URL)" : "SQLite in memory"}, cache: ${cache.enabled ? "Redis (REDIS_URL)" : "none"}`);
 
 const ids: string[] = [];
 for (const [i, s] of scenarios.entries()) {
@@ -142,23 +173,21 @@ for (const review of reviews.filter((r) => r.reasons.includes("substitution_over
 await system.drain();
 const elapsed = performance.now() - started;
 
-for (const [i, id] of ids.entries()) printOrder(`${i + 1}. ${scenarios[i]!.label}`, system.orders.getOrder(id)!);
+const views: OrderView[] = [];
+for (const id of ids) views.push((await system.orders.getOrder(id))!);
+for (const [i, view] of views.entries()) printOrder(`${i + 1}. ${scenarios[i]!.label}`, view);
 
-const views = ids.map((id) => system.orders.getOrder(id)!);
 const spans = exporter.getFinishedSpans();
-const tracesPerOrder = ids.map((id) => {
-  const traceId = system.orders.getOrder(id)!.traceId;
-  return spans.filter((s) => s.spanContext().traceId === traceId).length;
-});
-const deadLetters = system.broker.deadLetters();
+const tracesPerOrder = views.map((view) => spans.filter((s) => s.spanContext().traceId === view.traceId).length);
+const deadLetters = await system.broker.deadLetters();
 const duplicates = spans.filter((s) => s.attributes["messaging.duplicate"] === true).length;
 const failedDeliveries = spans.filter((s) => s.attributes["messaging.outcome"] !== undefined).length;
 
 console.log("\n== Summary ==");
 console.log(`idempotent replay of demo-1: HTTP ${replay.statusCode}, same order: ${replay.json().orderId === ids[0]}`);
 console.log(`final states: ${Object.entries(views.reduce<Record<string, number>>((acc, o) => ({ ...acc, [o.saga.state]: (acc[o.saga.state] ?? 0) + 1 }), {})).map(([k, v]) => `${k} ${v}`).join(", ")}`);
-console.log(`reviews opened: ${reviews.length} (${reviews.map((r) => r.reasons.join("+")).join(", ")}), resolved by a reviewer: ${system.agent.listReviews("resolved").length}`);
-console.log(`agent model calls: ${system.agent.calls}, decisions: ${system.db.prepare("SELECT COUNT(*) AS n FROM agent_decisions").get()?.n}`);
+console.log(`reviews opened: ${reviews.length} (${reviews.map((r) => r.reasons.join("+")).join(", ")}), resolved by a reviewer: ${(await system.agent.listReviews("resolved")).length}`);
+console.log(`agent model calls: ${system.agent.calls}, decisions: ${await system.store.agent.countDecisions()}`);
 console.log(`dead letters: ${deadLetters.map((d) => `${d.type} after ${d.attempts} attempts`).join(", ") || "none"}`);
 console.log(`duplicate deliveries skipped: ${duplicates}, failed deliveries retried or dead-lettered: ${failedDeliveries}`);
 console.log(`spans recorded: ${spans.length}; spans in each order's trace: ${tracesPerOrder.join(", ")}`);
@@ -192,5 +221,23 @@ if (memoryKafka) {
   }
 }
 
+if (cache.enabled) {
+  const c = cache.stats;
+  console.log(
+    `redis: order views ${c.orderView.hits} hits / ${c.orderView.misses} misses, decisions ${c.decision.hits} hits / ${c.decision.misses} misses, idempotency keys ${c.idempotency.hits} hits / ${c.idempotency.misses} reserved`,
+  );
+}
+
 await app.close();
-await system.stop();
+await system.close();
+
+if (throwawayPrefix) {
+  const admin = (await createKafkaJsClient(settings.kafka)).admin();
+  await admin.connect();
+  const groups = (await admin.listGroups()).filter((g) => g.startsWith(throwawayPrefix));
+  await admin.deleteGroups(groups).catch((err) => console.error(`could not delete consumer groups: ${(err as Error).message}`));
+  const topics = (await admin.listTopics()).filter((t) => t.startsWith(`${throwawayPrefix}.`));
+  await admin.deleteTopics(topics);
+  await admin.disconnect();
+  console.log(`deleted this run's ${topics.length} topics and ${groups.length} consumer groups (prefix ${throwawayPrefix})`);
+}

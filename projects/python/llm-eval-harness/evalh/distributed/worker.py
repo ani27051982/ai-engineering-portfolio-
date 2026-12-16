@@ -20,10 +20,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from ..judge import LLMJudge, StandInJudge
+from ..judge import Judge
 from ..runner import execute_target, score_trial
 from ..suite import Case
 from ..targets import Target
+from ..health import Heartbeat
 from ..trace import Trace
 from . import messages as m
 from .kafka_client import ClientFactory, DeliveryError, KafkaSettings, produce_and_wait
@@ -67,15 +68,16 @@ def default_worker_id() -> str:
 
 class Worker:
     def __init__(self, settings: KafkaSettings, factory: ClientFactory, target_factory: TargetFactory,
-                 judge: LLMJudge | StandInJudge, *, worker_id: str | None = None,
+                 judge: Judge, *, worker_id: str | None = None,
                  options: WorkerOptions | None = None, log: Callable[[str], None] | None = None,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, heartbeat: Heartbeat | None = None):
         self.settings, self.factory = settings, factory
         self.target_factory, self.judge = target_factory, judge
         self.worker_id = worker_id or default_worker_id()
         self.opts = options or WorkerOptions()
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.sleep = sleep
+        self.heartbeat = heartbeat or Heartbeat(None)
         self.stats = WorkerStats()
         self.stop_event = threading.Event()
         self._targets: dict[str, tuple[Target, str]] = {}
@@ -91,11 +93,12 @@ class Worker:
         handled = 0
         try:
             while not self.stop_event.is_set():
+                self.heartbeat.beat()
                 msg = self.consumer.poll(self.opts.poll_timeout_s)
                 now = time.monotonic()
                 if now - last_stats >= self.opts.stats_interval_s:
                     self._update_lag()
-                    self.log(self.stats.line(self.worker_id))
+                    self.log(self._stats_line())
                     last_stats = now
                 if msg is None:
                     if self.opts.exit_when_idle_s is not None and now - last_msg >= self.opts.exit_when_idle_s:
@@ -123,7 +126,14 @@ class Worker:
         finally:
             self._update_lag()
             self.consumer.close()
-            self.log(self.stats.line(self.worker_id))
+            self.log(self._stats_line())
+
+    def _stats_line(self) -> str:
+        line = self.stats.line(self.worker_id)
+        counts = getattr(self.judge, "counts", None)  # CachedJudge: this worker's judge cache hits and misses
+        if counts is not None:
+            line += f", judge cache hits {counts['hit']}, misses {counts['miss']}"
+        return line
 
     # ---- one request ----
     def handle(self, msg: Any) -> None:
@@ -157,8 +167,8 @@ class Worker:
         outcome = score_trial(case, req["trial"], req["seed"], trace, self.judge)
         payload = {
             "schema_version": m.SCHEMA_VERSION, "type": m.TRIAL_COMPLETED,
-            "run_id": req["run_id"], "trial_id": trial_id, "case_id": req["case_id"], "trial": req["trial"],
-            "worker_id": self.worker_id, "attempts": attempts,
+            "run_id": req["run_id"], "trial_id": trial_id, "suite": req["suite"], "target": req["target"],
+            "case_id": req["case_id"], "trial": req["trial"], "worker_id": self.worker_id, "attempts": attempts,
             "agent_llm": agent_label, "judge": self.judge.label,
             "outcome": outcome, "completed_at": m.now_iso(),
         }

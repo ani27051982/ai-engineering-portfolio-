@@ -25,6 +25,10 @@ class RouterState:
     candidate_version: str | None = None
     mode: Mode = Mode.OFF
     canary_percent: float = 0.0
+    # Comparison window: prediction records are tagged with it and the report reads only
+    # the current window. A new id starts when the candidate changes, on reset, promote
+    # and rollback. Not part of to_dict, which is the public router shape.
+    window_id: str = ""
 
     def to_dict(self) -> dict:
         return {

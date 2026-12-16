@@ -15,4 +15,6 @@ pythonpath = ["."]
 addopts = "-q"
 markers = [
     "kafka: integration tests against a real Kafka broker; skipped unless KAFKA_BOOTSTRAP_SERVERS is set",
+    "postgres: integration tests against a real PostgreSQL; skipped unless DATABASE_URL is set",
+    "redis: integration tests against a real Redis; skipped unless REDIS_URL is set",
 ]

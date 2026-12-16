@@ -1,23 +1,23 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadKafkaSettings, loadSettings } from "../src/config.js";
-import { openDb } from "../src/db.js";
 import type { IncomingRecord } from "../src/messaging/kafka/client.js";
 import { H, decodeRecord, encodeMessage } from "../src/messaging/kafka/codec.js";
 import { KafkaJsClient, createKafkaJsClient, type KafkaLike } from "../src/messaging/kafka/kafkajs.js";
 import { InMemoryKafka, MemoryConsumer } from "../src/messaging/kafka/memory.js";
 import { MESSAGE_SCHEMAS, jsonSchemaFor, schemaFileName } from "../src/messaging/schemas.js";
 import { buildServer } from "../src/server.js";
+import { SqliteStore } from "../src/store/sqlite.js";
 import type { OrderSystem } from "../src/system.js";
-import { ADDRESS, makeKafkaSystem, makeSystem, place, timelineTypes } from "./helpers.js";
+import { ADDRESS, makeKafkaSystem, makeSystem, place, timelineTypes, view } from "./helpers.js";
 
 const systems: OrderSystem[] = [];
 afterEach(async () => {
   while (systems.length) await systems.pop()!.stop();
 });
 
-function kafkaSystem(options: Parameters<typeof makeKafkaSystem>[0] = {}) {
-  const made = makeKafkaSystem(options);
+async function kafkaSystem(options: Parameters<typeof makeKafkaSystem>[0] = {}) {
+  const made = await makeKafkaSystem(options);
   systems.push(made.system);
   return made;
 }
@@ -161,7 +161,7 @@ describe("message codec and schemas", () => {
 
 describe("outbox relay to Kafka", () => {
   it("marks outbox rows published only after the broker acknowledged them, and keeps accepting orders while it is down", async () => {
-    const { system, client } = kafkaSystem();
+    const { system, client } = await kafkaSystem();
     const memory = client as InMemoryKafka;
     memory.available = false;
     const app = buildServer(system);
@@ -174,18 +174,18 @@ describe("outbox relay to Kafka", () => {
     expect(res.statusCode).toBe(201);
     const kafka = await system.kafka();
     await expect(kafka.relayOnce()).rejects.toThrow("in-memory broker unavailable");
-    expect(kafka.pending()).toBe(1);
+    expect(await kafka.pending()).toBe(1);
 
     memory.available = true;
     await system.drain();
-    expect(system.orders.getOrder(res.json().orderId)!.saga.state).toBe("COMPLETED");
-    expect(kafka.pending()).toBe(0);
+    expect((await view(system, res.json().orderId)).saga.state).toBe("COMPLETED");
+    expect(await kafka.pending()).toBe(0);
     await app.close();
   });
 
   it("a crash between the broker ack and marking the row sends the same message id again, and the consumer applies it once", async () => {
-    const { system, client } = kafkaSystem();
-    const orderId = place(system, { lines: [{ sku: "TENT-2P", quantity: 2 }] });
+    const { system, client } = await kafkaSystem();
+    const orderId = await place(system, { lines: [{ sku: "TENT-2P", quantity: 2 }] });
     const kafka = await system.kafka();
     await expect(kafka.relayOnce({ crashAfterSend: true })).rejects.toThrow("simulated crash");
     await kafka.start();
@@ -194,16 +194,15 @@ describe("outbox relay to Kafka", () => {
     expect(reserves).toHaveLength(2);
     expect(reserves[0]!.headers[H.messageId]).toBe(reserves[1]!.headers[H.messageId]);
     expect(system.consumers.find((c) => c.name === "inventory")!.stats.duplicates).toBe(1);
-    expect(system.inventory.available("TENT-2P")).toBe(8);
-    expect(system.orders.getOrder(orderId)!.saga.state).toBe("COMPLETED");
+    expect(await system.inventory.available("TENT-2P")).toBe(8);
+    expect((await view(system, orderId)).saga.state).toBe("COMPLETED");
   });
 
   it("rejects a payload that fails its schema on produce and parks it on the dead-letter topic", async () => {
-    const { system, client } = kafkaSystem();
+    const { system, client } = await kafkaSystem();
     const { writeOutbox } = await import("../src/messaging/outbox.js");
-    const { transaction } = await import("../src/db.js");
-    transaction(system.db, () =>
-      writeOutbox(system.db, system.clock, { topic: "payments.commands", type: "AuthorizePayment", payload: { orderId: "ord-x", amountCents: -5 }, headers: { orderId: "ord-x" } }),
+    await system.store.transaction((tx) =>
+      writeOutbox(tx, system.clock, { topic: "payments.commands", type: "AuthorizePayment", payload: { orderId: "ord-x", amountCents: -5 }, headers: { orderId: "ord-x" } }),
     );
     const kafka = await system.kafka();
     await system.drain();
@@ -213,7 +212,7 @@ describe("outbox relay to Kafka", () => {
     expect(letter!.headers).toMatchObject({ [H.poison]: "true", [H.consumerGroup]: "outbox-relay", [H.originalTopic]: "payments.commands" });
     expect(letter!.headers[H.error]).toMatch(/^rejected on produce: AuthorizePayment v1 failed schema validation at amountCents/);
     expect(kafka.relayStats.rejectedOnProduce).toBe(1);
-    expect(system.broker.deadLetters()[0]).toMatchObject({ type: "AuthorizePayment", topic: "payments.commands", attempts: 0 });
+    expect((await system.broker.deadLetters())[0]).toMatchObject({ type: "AuthorizePayment", topic: "payments.commands", attempts: 0 });
   });
 });
 
@@ -228,17 +227,23 @@ describe("saga over the Kafka transport (in-memory client)", () => {
       { lines: [{ sku: "BOTTLE-1L", quantity: 1 }], note: "Please leave the parcel at the side door" },
       { lines: [{ sku: "TENT-2P", quantity: 1 }], paymentToken: "tok_processor_flaky" },
     ];
-    const sqlite = makeSystem().system;
-    const sqliteIds = scenarios.map((s, i) => place(sqlite, s, `s-${i}`));
+    const { system: sqlite } = await makeSystem();
+    const sqliteIds: string[] = [];
+    for (const [i, s] of scenarios.entries()) sqliteIds.push(await place(sqlite, s, `s-${i}`));
     await sqlite.drain();
 
-    const { system, client } = kafkaSystem();
-    const ids = scenarios.map((s, i) => place(system, s, `k-${i}`));
+    const { system, client } = await kafkaSystem();
+    const ids: string[] = [];
+    for (const [i, s] of scenarios.entries()) ids.push(await place(system, s, `k-${i}`));
     await system.drain();
 
-    const states = (sys: OrderSystem, list: string[]) => list.map((id) => sys.orders.getOrder(id)!.saga.state);
-    expect(states(system, ids)).toEqual(states(sqlite, sqliteIds));
-    expect(states(system, ids)).toEqual(["COMPLETED", "CANCELLED", "COMPLETED", "COMPLETED", "AWAITING_CUSTOMER", "COMPLETED", "COMPLETED"]);
+    const states = async (sys: OrderSystem, list: string[]) => {
+      const out: string[] = [];
+      for (const id of list) out.push((await view(sys, id)).saga.state);
+      return out;
+    };
+    expect(await states(system, ids)).toEqual(await states(sqlite, sqliteIds));
+    expect(await states(system, ids)).toEqual(["COMPLETED", "CANCELLED", "COMPLETED", "COMPLETED", "AWAITING_CUSTOMER", "COMPLETED", "COMPLETED"]);
     expect(system.consumers.reduce((n, c) => n + c.stats.poison + c.stats.deadLettered, 0)).toBe(0);
 
     const memory = client as InMemoryKafka;
@@ -250,12 +255,12 @@ describe("saga over the Kafka transport (in-memory client)", () => {
     }
     const replies = memory.records("saga.replies").filter((r) => r.key === ids[1]).map((r) => r.headers[H.type]);
     expect(replies).toEqual(["InventoryReserved", "PaymentDeclined", "IssueDecided", "PaymentDeclined", "IssueDecided", "InventoryReleased"]);
-    await sqlite.stop();
+    await sqlite.close();
   });
 
   it("retries through the consumer's retry topic with backoff, then dead-letters with the error and origin in headers and compensates", async () => {
-    const { system, client } = kafkaSystem({ broker: { maxAttempts: 3 } });
-    const orderId = place(system, { shippingAddress: CARRIER_OUTAGE });
+    const { system, client } = await kafkaSystem({ broker: { maxAttempts: 3 } });
+    const orderId = await place(system, { shippingAddress: CARRIER_OUTAGE });
     await system.drain();
     const memory = client as InMemoryKafka;
 
@@ -277,9 +282,9 @@ describe("saga over the Kafka transport (in-memory client)", () => {
     });
     expect(letter!.headers[H.attempt]).toBeUndefined();
 
-    const order = system.orders.getOrder(orderId)!;
+    const order = await view(system, orderId);
     expect(order.saga.state).toBe("CANCELLED");
-    expect(timelineTypes(system, orderId, "out").slice(-2)).toEqual(["VoidPayment", "ReleaseInventory"]);
+    expect((await timelineTypes(system, orderId, "out")).slice(-2)).toEqual(["VoidPayment", "ReleaseInventory"]);
     expect(system.consumers.find((c) => c.name === "shipping")!.stats).toMatchObject({ retried: 2, deadLettered: 1 });
 
     const app = buildServer(system);
@@ -292,8 +297,8 @@ describe("saga over the Kafka transport (in-memory client)", () => {
   });
 
   it("sends a poison record straight to the dead-letter topic without retries, and the saga compensates", async () => {
-    const { system, client } = kafkaSystem();
-    const orderId = place(system);
+    const { system, client } = await kafkaSystem();
+    const orderId = await place(system);
     const kafka = await system.kafka();
     // Take the real command out of the outbox and put a broken one in its place.
     system.db.prepare(`UPDATE outbox SET published_at = 1`).run();
@@ -311,37 +316,37 @@ describe("saga over the Kafka transport (in-memory client)", () => {
     expect(letter!.headers).toMatchObject({ [H.poison]: "true", [H.attempts]: "1", [H.consumerGroup]: "order-saga.inventory" });
     expect(letter!.headers[H.error]).toMatch(/^poison message: ReserveInventory v1 failed schema validation at lines/);
     expect(system.consumers.find((c) => c.name === "inventory")!.stats.poison).toBe(1);
-    expect(system.orders.getOrder(orderId)!.saga).toMatchObject({ state: "CANCELLED", cancelReason: "step failed: ReserveInventory was dead-lettered" });
+    expect((await view(system, orderId)).saga).toMatchObject({ state: "CANCELLED", cancelReason: "step failed: ReserveInventory was dead-lettered" });
   });
 
   it("commits an offset only after the handler's transaction: a restart before the commit redelivers, and the effect happens once", async () => {
     const memory = new InMemoryKafka();
-    const db = openDb(":memory:");
+    const store = SqliteStore.open(":memory:");
     let skipped = 0;
-    const first = makeKafkaSystem({
+    const { system: first } = await makeKafkaSystem({
       client: memory,
-      db,
+      store,
       skipCommit: (consumer, record) => consumer === "inventory" && record.headers[H.type] === "ReserveInventory" && skipped++ === 0,
-    }).system;
-    const orderId = place(first, { lines: [{ sku: "BAG-20F", quantity: 3 }] });
+    });
+    const orderId = await place(first, { lines: [{ sku: "BAG-20F", quantity: 3 }] });
     await first.start();
     await waitFor(() => first.consumers.find((c) => c.name === "inventory")!.stats.processed === 1);
     expect(memory.committedOffset("order-saga.inventory", "inventory.commands", memory.records("inventory.commands")[0]!.partition)).toBeUndefined();
     await first.stop();
-    expect(freeBags(db)).toBe(5);
+    expect(await first.inventory.available("BAG-20F")).toBe(5);
 
     // Same database, same groups: the uncommitted record comes back and is skipped as a duplicate.
-    const second = makeKafkaSystem({ client: memory, db }).system;
+    const { system: second } = await makeKafkaSystem({ client: memory, store });
     systems.push(second);
     await second.drain();
     expect(second.consumers.find((c) => c.name === "inventory")!.stats.duplicates).toBe(1);
-    expect(freeBags(db)).toBe(5);
-    expect(second.orders.getOrder(orderId)!.saga.state).toBe("COMPLETED");
-    expect(second.payments.authorizations(orderId)).toHaveLength(1);
+    expect(await second.inventory.available("BAG-20F")).toBe(5);
+    expect((await view(second, orderId)).saga.state).toBe("COMPLETED");
+    expect(await second.payments.authorizations(orderId)).toHaveLength(1);
   });
 
   it("does not commit when the retry record cannot be produced, so the record is delivered again", async () => {
-    const { system, client } = kafkaSystem({ log: () => {} });
+    const { system, client } = await kafkaSystem({ log: () => {} });
     const memory = client as InMemoryKafka;
     const kafka = await system.kafka();
     let calls = 0;
@@ -356,18 +361,18 @@ describe("saga over the Kafka transport (in-memory client)", () => {
       memory.available = true;
       return original(...args);
     };
-    const orderId = place(system);
+    const orderId = await place(system);
     await kafka.start();
     await system.drain();
     expect(calls).toBe(2);
     expect(memory.records("shipping.retry")).toHaveLength(0);
     expect(shipping.stats).toMatchObject({ processed: 1, retried: 0, deadLettered: 0 });
-    expect(system.orders.getOrder(orderId)!.saga.state).toBe("COMPLETED");
+    expect((await view(system, orderId)).saga.state).toBe("COMPLETED");
   });
 
   it("reports per-consumer counters and consumer lag on GET /messaging/stats and the transport on /health", async () => {
-    const { system } = kafkaSystem({ broker: { maxAttempts: 2 } });
-    place(system, { shippingAddress: CARRIER_OUTAGE });
+    const { system } = await kafkaSystem({ broker: { maxAttempts: 2 } });
+    await place(system, { shippingAddress: CARRIER_OUTAGE });
     await system.drain();
     const app = buildServer(system);
     const stats = (await app.inject({ method: "GET", url: "/messaging/stats" })).json();
@@ -382,12 +387,12 @@ describe("saga over the Kafka transport (in-memory client)", () => {
     expect(health).toMatchObject({ transport: "kafka", queueDepth: 0, outboxPending: 0, deadLetters: 1 });
     await app.close();
 
-    const sqlite = makeSystem();
+    const sqlite = await makeSystem();
     const sqliteApp = buildServer(sqlite.system);
-    place(sqlite.system);
-    sqlite.system.relay.runOnce();
+    await place(sqlite.system);
+    await sqlite.system.relay.runOnce();
     const sqliteStats = (await sqliteApp.inject({ method: "GET", url: "/messaging/stats" })).json();
-    expect(sqliteStats.transport).toBe("sqlite");
+    expect(sqliteStats.transport).toBe("queue");
     expect(sqliteStats.lag.find((g: { group: string }) => g.group === "inventory").lag).toBe(1);
     await sqliteApp.close();
   });
@@ -484,16 +489,13 @@ describe("kafkajs adapter", () => {
 });
 
 describe("Kafka settings", () => {
-  it("defaults to the SQLite transport and requires bootstrap servers for kafka", () => {
-    expect(loadSettings({}).transport).toBe("sqlite");
+  it("defaults to the database queue transport and requires bootstrap servers for kafka", () => {
+    expect(loadSettings({}).transport).toBe("queue");
+    expect(loadSettings({ MESSAGE_TRANSPORT: "sqlite" }).transport).toBe("queue");
     expect(() => loadSettings({ MESSAGE_TRANSPORT: "kafka" })).toThrow(/KAFKA_BOOTSTRAP_SERVERS/);
-    expect(() => loadSettings({ MESSAGE_TRANSPORT: "rabbit" })).toThrow(/sqlite or kafka/);
+    expect(() => loadSettings({ MESSAGE_TRANSPORT: "rabbit" })).toThrow(/queue or kafka/);
     const s = loadSettings({ MESSAGE_TRANSPORT: "kafka", KAFKA_BOOTSTRAP_SERVERS: "a:9092, b:9092", KAFKA_TOPIC_PREFIX: "it.", KAFKA_PARTITIONS: "6" });
     expect(s.kafka).toMatchObject({ bootstrapServers: ["a:9092", "b:9092"], topicPrefix: "it.", partitions: 6, groupPrefix: "order-saga", deadLetterTopic: "dead-letters", createTopics: true });
   });
 });
 
-function freeBags(db: ReturnType<typeof openDb>): number {
-  const row = db.prepare(`SELECT on_hand - reserved AS free FROM inv_stock WHERE sku = 'BAG-20F'`).get();
-  return Number(row?.free);
-}

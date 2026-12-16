@@ -2,6 +2,7 @@ package dev.frauddecisioning.decision;
 
 import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.features.FeatureSnapshot;
+import dev.frauddecisioning.idempotency.IdempotencyGuard;
 import dev.frauddecisioning.features.FeatureStore;
 import dev.frauddecisioning.model.FeatureVectorizer;
 import dev.frauddecisioning.model.ModelResult;
@@ -10,10 +11,13 @@ import dev.frauddecisioning.review.ReviewQueue;
 import dev.frauddecisioning.rules.RuleOutcome;
 import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
+import dev.frauddecisioning.store.DecisionStore;
+import dev.frauddecisioning.store.InMemoryDecisionStore;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -28,7 +32,11 @@ import org.slf4j.LoggerFactory;
 /**
  * The decision pipeline:
  * idempotency check, feature snapshot, model score under a time budget (or rules only fallback),
- * hard rules, score to decision mapping, then review queue, event log and stats.
+ * hard rules, score to decision mapping, then the store (decision, review case and event in one write) and stats.
+ *
+ * <p>Idempotency has three layers: an in-process map (concurrent duplicates on this instance wait for the first),
+ * an optional Redis SET NX EX guard (new ids skip the database lookup), and the store (Postgres primary key;
+ * the loser of a cross-replica race returns the winner's decision).
  */
 public class DecisionService {
 
@@ -40,24 +48,38 @@ public class DecisionService {
     private final FeatureStore featureStore;
     private final ModelScorer scorer;
     private final RulesEngine rules;
-    private final ReviewQueue reviewQueue;
-    private final EventLog eventLog;
+    private final DecisionStore store;
+    private final IdempotencyGuard guard;
     private final DecisionStats stats;
     private final ExecutorService scoringExecutor;
     private final Duration modelBudget;
+    private final Duration inFlightWait;
     private final ConcurrentMap<String, CompletableFuture<ScoreResponse>> decisions = new ConcurrentHashMap<>();
 
+    /** In-memory wiring: event log and review queue, no idempotency guard. */
     public DecisionService(FeatureStore featureStore, ModelScorer scorer, RulesEngine rules, ReviewQueue reviewQueue,
                            EventLog eventLog, DecisionStats stats, ExecutorService scoringExecutor,
                            Duration modelBudget) {
+        this(featureStore, scorer, rules, new InMemoryDecisionStore(eventLog, reviewQueue, null),
+                IdempotencyGuard.NONE, stats, scoringExecutor, modelBudget, Duration.ZERO);
+    }
+
+    /**
+     * @param inFlightWait how long to wait for another replica's decision when the guard says SEEN but the store
+     *                     has no row yet; after that this request decides itself and the primary key settles it
+     */
+    public DecisionService(FeatureStore featureStore, ModelScorer scorer, RulesEngine rules, DecisionStore store,
+                           IdempotencyGuard guard, DecisionStats stats, ExecutorService scoringExecutor,
+                           Duration modelBudget, Duration inFlightWait) {
         this.featureStore = featureStore;
         this.scorer = scorer;
         this.rules = rules;
-        this.reviewQueue = reviewQueue;
-        this.eventLog = eventLog;
+        this.store = store;
+        this.guard = guard;
         this.stats = stats;
         this.scoringExecutor = scoringExecutor;
         this.modelBudget = modelBudget;
+        this.inFlightWait = inFlightWait;
     }
 
     public ScoreOutcome score(Transaction tx) {
@@ -70,9 +92,16 @@ public class DecisionService {
             return new ScoreOutcome(existing.join(), true);
         }
         try {
-            ScoreResponse response = decide(tx);
-            mine.complete(response);
-            return new ScoreOutcome(response, false);
+            ScoreOutcome outcome = decideOnce(tx);
+            mine.complete(outcome.response());
+            if (store.durable()) {
+                // The database answers later duplicates; the map only has to cover requests in flight.
+                decisions.remove(tx.transactionId(), mine);
+            }
+            if (outcome.idempotentReplay()) {
+                stats.recordIdempotentReplay();
+            }
+            return outcome;
         } catch (RuntimeException e) {
             decisions.remove(tx.transactionId(), mine);
             mine.completeExceptionally(e);
@@ -80,7 +109,44 @@ public class DecisionService {
         }
     }
 
-    private ScoreResponse decide(Transaction tx) {
+    private ScoreOutcome decideOnce(Transaction tx) {
+        IdempotencyGuard.Claim claim = guard.claim(tx.transactionId());
+        if (claim != IdempotencyGuard.Claim.NEW) {
+            Optional<ScoreResponse> prior = store.findDecision(tx.transactionId());
+            if (prior.isEmpty() && claim == IdempotencyGuard.Claim.SEEN) {
+                prior = awaitInFlight(tx.transactionId());
+            }
+            if (prior.isPresent()) {
+                return new ScoreOutcome(prior.get(), true);
+            }
+        }
+        try {
+            return decide(tx);
+        } catch (RuntimeException e) {
+            guard.release(tx.transactionId());
+            throw e;
+        }
+    }
+
+    /** Polls the store while another replica may still be deciding the same id. */
+    private Optional<ScoreResponse> awaitInFlight(String transactionId) {
+        long deadline = System.nanoTime() + inFlightWait.toNanos();
+        while (System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            Optional<ScoreResponse> found = store.findDecision(transactionId);
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
+    }
+
+    private ScoreOutcome decide(Transaction tx) {
         long start = System.nanoTime();
         FeatureSnapshot snapshot = featureStore.snapshotAndRecord(tx);
         List<String> hardHits = rules.hardRuleHits(tx);
@@ -113,12 +179,14 @@ public class DecisionService {
         ScoreResponse response = new ScoreResponse(tx.transactionId(), decision, score, distinctReasons,
                 scorer.modelVersion(), latencyMs, fallbackUsed);
 
-        eventLog.appendDecision(tx, decision, score, distinctReasons, fallbackUsed, scorer.modelVersion());
-        if (decision == Decision.REVIEW) {
-            reviewQueue.enqueue(tx, response);
+        Optional<ScoreResponse> winner = store.recordDecision(tx, response);
+        if (winner.isPresent()) {
+            log.info("Transaction {} was decided by another request first; returning that decision",
+                    tx.transactionId());
+            return new ScoreOutcome(winner.get(), true);
         }
         stats.record(decision, latencyMs, fallbackUsed);
-        return response;
+        return new ScoreOutcome(response, false);
     }
 
     private Decision fallback(Transaction tx, FeatureSnapshot snapshot, List<String> reasons) {

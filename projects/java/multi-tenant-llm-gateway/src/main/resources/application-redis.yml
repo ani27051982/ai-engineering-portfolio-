@@ -1,0 +1,15 @@
+# Redis for shared rate limits, token budgets and the response cache. Switched on by REDIS_URL
+# or SPRING_PROFILES_ACTIVE=redis. Short timeouts: when Redis is slow or down the gateway degrades
+# (local rate limiter, budget check skipped, cache miss) instead of waiting.
+spring:
+  data:
+    redis:
+      host: ${gateway.derived.redis.host:localhost}
+      port: ${gateway.derived.redis.port:6379}
+      database: ${gateway.derived.redis.database:1}
+      username: ${gateway.derived.redis.username:}
+      password: ${gateway.derived.redis.password:}
+      ssl:
+        enabled: ${gateway.derived.redis.ssl:false}
+      timeout: 250ms
+      connect-timeout: 500ms

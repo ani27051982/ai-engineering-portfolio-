@@ -196,9 +196,14 @@ class Coordinator:
         return outcomes, stats
 
 
+CASE_KEYS = ("id", "tags", "critical", "trials", "passed", "pass_rate", "status", "mean_judge_score", "judge_errors",
+             "failures")
+
+
 def publish_run_completed(settings: KafkaSettings, factory: ClientFactory, results: dict[str, Any], *,
                           transport: str, gate_passed: bool | None, gate_failures: list[str],
-                          baseline: str | None, git_sha: str | None, run_id: str | None = None) -> tuple[int, int]:
+                          baseline: str | None, git_sha: str | None, run_id: str | None = None,
+                          branch: str | None = None) -> tuple[int, int]:
     """Publish the run summary and gate verdict to evalh.runs, keyed by suite name. Returns (partition, offset)."""
     s = results["summary"]
     dist = results.get("distributed", {})
@@ -216,7 +221,12 @@ def publish_run_completed(settings: KafkaSettings, factory: ClientFactory, resul
         "gate": {"evaluated": gate_passed is not None, "passed": gate_passed, "baseline": baseline,
                  "failures": gate_failures},
         "completed_at": m.now_iso(),
+        # Optional (additive in v1): what the results sink needs to store the run without results.json.
+        "branch": branch,
+        "cases": [{k: c[k] for k in CASE_KEYS} for c in results["cases"]],
     }
+    if dist:
+        payload["distributed"] = dist
     value, headers = m.encode(m.RUN_COMPLETED, payload, producer_id="coordinator")
     producer = factory.producer(settings.producer_config(f"{settings.client_id}-runs"))
     try:

@@ -1,0 +1,57 @@
+package dev.frauddecisioning.store;
+
+import dev.frauddecisioning.decision.Decision;
+import dev.frauddecisioning.decision.ScoreResponse;
+import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.events.DecisionEvent;
+import dev.frauddecisioning.review.ReviewCase;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Consumer;
+
+/**
+ * System of record for decisions, the review queue and the decision event stream.
+ *
+ * <p>Two implementations: {@link InMemoryDecisionStore} (default, wraps the in-memory event log and review queue)
+ * and {@link JdbcDecisionStore} (Postgres, {@code postgres} profile or DATABASE_URL), where a decision, its review
+ * case and its outbox event are written in one database transaction.
+ */
+public interface DecisionStore {
+
+    /** True when decisions survive a restart and are shared by replicas (Postgres). */
+    boolean durable();
+
+    /**
+     * The stored decision for a transaction id, if any. The in-memory store answers empty: there the decision
+     * service's own in-process map is the idempotency store.
+     */
+    Optional<ScoreResponse> findDecision(String transactionId);
+
+    /**
+     * Records a decision, its DECISION event and, for REVIEW, a pending review case, atomically.
+     *
+     * @return empty when this call recorded the decision; the already stored response when another request
+     *         (another replica, or a retry after a lost response) recorded the same transaction id first
+     */
+    Optional<ScoreResponse> recordDecision(Transaction tx, ScoreResponse response);
+
+    /**
+     * Resolves a pending review case and records its REVIEW_RESOLVED event, atomically.
+     *
+     * @throws dev.frauddecisioning.review.ReviewQueue.NotFoundException        no such case
+     * @throws dev.frauddecisioning.review.ReviewQueue.AlreadyResolvedException the case is already resolved
+     */
+    ReviewCase resolveReview(String transactionId, Decision outcome, String note);
+
+    Optional<ReviewCase> findReview(String transactionId);
+
+    List<ReviewCase> reviews(Optional<ReviewCase.Status> status);
+
+    long pendingReviews();
+
+    /** The most recent events, oldest first. */
+    List<DecisionEvent> recentEvents(int limit);
+
+    /** Calls {@code consumer} with every decided transaction in the order the decisions were recorded. */
+    void forEachDecidedTransaction(Consumer<Transaction> consumer);
+}

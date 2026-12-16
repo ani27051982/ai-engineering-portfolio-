@@ -1,10 +1,47 @@
-# Kafka mode: a single-node Kafka (KRaft), a one-shot topic creation step, the MCP server
-# (publishes tool-call events and ticket commands), the audit verifier and the ticket worker.
+# The full stack: Postgres (pgvector image), Redis, a single-node Kafka (KRaft) with its topics,
+# a one-shot database step (migrations and client seed), the MCP server, the audit verifier and
+# the ticket worker.
 #   docker compose up --build
-# The server is on localhost:3000, verifier metrics on :3001, ticket worker metrics on :3002,
-# and Kafka on localhost:9094 for tools on the host (inside the network it is kafka:9092).
+# Server on localhost:3000, verifier metrics on :3001, ticket worker metrics on :3002,
+# Postgres on localhost:5432, Redis on localhost:6379, Kafka on localhost:9094 for tools on the host
+# (inside the network it is kafka:9092).
 # Not run while writing this file: there is no Docker daemon in the environment it was written in.
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://mcp:mcp-local-only@postgres:5432/mcp_server
+  REDIS_URL: redis://redis:6379/0
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  # db-init applies the migrations once; the processes do not race to do it.
+  DB_MIGRATE_ON_START: "false"
+
 services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: mcp
+      POSTGRES_PASSWORD: mcp-local-only
+      POSTGRES_DB: mcp_server
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcp -d mcp_server"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-ttl"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   kafka:
     image: apache/kafka:3.9.0
     hostname: kafka
@@ -47,18 +84,38 @@ services:
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
     restart: "no"
 
+  # Migrations, then the demo clients from config/clients.json (a re-run updates, never un-revokes).
+  db-init:
+    build: .
+    image: mcp-tool-server:local
+    command: ["sh", "-c", "node dist/src/db/cli.js migrate && node dist/src/db/cli.js seed-clients"]
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
   mcp-server:
     build: .
     image: mcp-tool-server:local
     ports:
       - "3000:3000"
     environment:
+      <<: *app-env
       KAFKA_ENABLED: "true"
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       ALLOWED_HOSTS: localhost,127.0.0.1
-    volumes:
-      - mcp-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
     depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
 
@@ -69,15 +126,15 @@ services:
     ports:
       - "3001:3001"
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      VERIFIER_STATE_FILE: /app/data/verifier-state.json
-    volumes:
-      - verifier-data:/app/data
+      <<: *app-env
+      HOST: 0.0.0.0
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
     depends_on:
+      db-init:
+        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
 
@@ -88,21 +145,21 @@ services:
     ports:
       - "3002:3002"
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      TICKETS_FILE: /app/data/tickets.jsonl
+      <<: *app-env
+      HOST: 0.0.0.0
       # Fault injection for the dead-letter demo, for example: route-planner
       TICKET_WORKER_FAIL_SERVICES: ${TICKET_WORKER_FAIL_SERVICES:-}
-    volumes:
-      - worker-data:/app/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
     depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
 
 volumes:
-  mcp-data:
-  verifier-data:
-  worker-data:
+  pg-data:

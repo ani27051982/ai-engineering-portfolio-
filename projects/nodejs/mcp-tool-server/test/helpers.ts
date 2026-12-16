@@ -7,13 +7,15 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createServices, type ServiceOverrides, type Services } from '../src/app.js';
-import { hashKey, type ClientConfig } from '../src/clients.js';
+import type { AuditLog } from '../src/audit.js';
+import { hashKey, type ClientConfig, type ClientRegistry } from '../src/clients.js';
 import { loadSettings, type Settings } from '../src/config.js';
 import { createHttpApp } from '../src/http.js';
 import { loadKafkaSettings } from '../src/kafka/config.js';
 import type { KafkaClients } from '../src/kafka/types.js';
 import { StubClient } from '../src/llm/stub.js';
 import { buildMcpServer } from '../src/mcp.js';
+import type { TicketStore } from '../src/tools/tickets.js';
 
 export const READER_KEY = 'test-reader-key-0001';
 export const OPS_KEY = 'test-ops-key-0002';
@@ -53,26 +55,28 @@ export function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'mcp-tool-server-'));
 }
 
+/** Services in the default file and memory mode, with the concrete types the unit tests inspect. */
+export type FileServices = Services & { audit: AuditLog; auditLog: AuditLog; registry: ClientRegistry; tickets: TicketStore };
+
 export function makeServices(
   opts: { settings?: Partial<Settings>; clients?: ClientConfig[] } & Omit<ServiceOverrides, 'clients'> = {},
-): Services {
+): FileServices {
   const settings: Settings = {
     ...loadSettings({}),
     auditFile: join(tempDir(), 'audit.jsonl'),
     ...opts.settings,
   };
+  const { settings: _s, clients, llm, ...rest } = opts;
   return createServices(settings, {
-    clients: opts.clients ?? testClients(),
-    llm: opts.llm ?? new StubClient(),
-    ...(opts.clock ? { clock: opts.clock } : {}),
-    ...(opts.kafkaClients ? { kafkaClients: opts.kafkaClients } : {}),
-    ...(opts.kafkaStatusGroup ? { kafkaStatusGroup: opts.kafkaStatusGroup } : {}),
-  });
+    ...rest,
+    clients: clients ?? testClients(),
+    llm: llm ?? new StubClient(),
+  }) as FileServices;
 }
 
 export function principalFor(services: Services, id: string) {
   const key = { reader: READER_KEY, ops: OPS_KEY }[id];
-  const p = key ? services.registry.authenticate(key) : undefined;
+  const p = key ? services.registry?.authenticate(key) : undefined;
   if (!p) throw new Error(`no principal ${id}`);
   return p;
 }
@@ -125,7 +129,7 @@ export function makeKafkaServices(
   kafka: KafkaClients,
   env: Record<string, string> = {},
   opts: Omit<Parameters<typeof makeServices>[0] & object, 'kafkaClients' | 'settings'> = {},
-): Services {
+): FileServices {
   return makeServices({
     ...opts,
     settings: { kafka: loadKafkaSettings({ KAFKA_ENABLED: 'true', ...env }) },

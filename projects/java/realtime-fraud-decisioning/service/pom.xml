@@ -22,6 +22,10 @@
         <!-- The exported model lives at the repository root so training and serving share one artifact. -->
         <model.dir>${project.basedir}/../model</model.dir>
         <argLine></argLine>
+        <json-schema-validator.version>1.5.6</json-schema-validator.version>
+        <!-- Integration tests (JUnit tag "integration") need Postgres, Redis or Kafka and are excluded by default. -->
+        <surefire.groups></surefire.groups>
+        <surefire.excludedGroups>integration</surefire.excludedGroups>
     </properties>
 
     <dependencies>
@@ -47,6 +51,30 @@
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka</artifactId>
         </dependency>
+        <!-- PostgreSQL as system of record (postgres profile / DATABASE_URL): JDBC, Flyway migrations, driver. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- Validates Kafka messages against the JSON Schemas in schemas/ on produce and consume. -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>${json-schema-validator.version}</version>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -59,6 +87,13 @@
         <resources>
             <resource>
                 <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../schemas</directory>
+                <targetPath>schemas</targetPath>
+                <includes>
+                    <include>*.schema.json</include>
+                </includes>
             </resource>
             <resource>
                 <directory>${model.dir}</directory>
@@ -90,8 +125,30 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar} -Xshare:off</argLine>
+                    <includes>
+                        <include>**/*Test.java</include>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <groups>${surefire.groups}</groups>
+                    <excludedGroups>${surefire.excludedGroups}</excludedGroups>
+                    <systemPropertyVariables>
+                        <!-- Unit tests stay in-memory even when DATABASE_URL / REDIS_URL / KAFKA_BOOTSTRAP_SERVERS are exported. -->
+                        <fraud.env-profiles>false</fraud.env-profiles>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- mvn -B verify -Pintegration : runs only the tests tagged "integration" (each one skips itself
+             unless DATABASE_URL, REDIS_URL or KAFKA_BOOTSTRAP_SERVERS is set). -->
+        <profile>
+            <id>integration</id>
+            <properties>
+                <surefire.groups>integration</surefire.groups>
+                <surefire.excludedGroups></surefire.excludedGroups>
+            </properties>
+        </profile>
+    </profiles>
 </project>

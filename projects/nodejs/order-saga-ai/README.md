@@ -1,39 +1,43 @@
 # Order Saga with a Guarded AI Issue Agent
 
-A personal reference implementation of an event-driven order workflow in TypeScript with an LLM agent inside it. An orchestrated saga takes each order through inventory, payment and shipping, and compensates in reverse order when the order is cancelled. Every state change and its outgoing event are written in one SQLite transaction (transactional outbox). In production mode (`MESSAGE_TRANSPORT=kafka`, what `docker compose up` runs) a relay publishes the outbox to Kafka with an idempotent producer, keyed by order id; each service consumes in its own consumer group and commits offsets only after its SQLite transaction, failed records go through a per-consumer retry topic with backoff and then to a dead-letter topic, and every payload is checked against a versioned JSON Schema on produce and consume. Offline (the default, used by the tests and `npm run demo`) the same outbox, consumers and saga run on a SQLite-backed queue. Consumers are idempotent by message id in both modes, and a W3C `traceparent` in every message header links one order's OpenTelemetry spans across all services. When a step fails or an order needs attention (payment declined, item out of stock, address rejected, a customer note), the saga hands the issue to an "order issue agent": an LLM that classifies the issue and proposes one action as JSON. Code, not the prompt, decides whether that action may run: a zod schema, per-category action allowlists, refund and substitution limits and a confidence threshold, with everything else routed to a human review queue. It runs offline with a deterministic rule-based stand-in for the model, and it is small enough to read in one sitting.
+A personal reference implementation of an event-driven order workflow in TypeScript with an LLM agent inside it. An orchestrated saga takes each order through inventory, payment and shipping, and compensates in reverse order when the order is cancelled. Postgres is the system of record when `DATABASE_URL` is set: orders, order items, saga state, the transactional outbox, processed message ids, dead letters, the human review queue, agent decisions and idempotency keys live in per-service schemas, created by node-pg-migrate migrations. Every state change and its outgoing event are written in one transaction. A relay publishes the outbox to Kafka with an idempotent producer, keyed by order id; several relay replicas can run at once because each claims its rows with `SELECT ... FOR UPDATE SKIP LOCKED`. Each service consumes in its own consumer group and commits offsets only after its database transaction; failed records go through a per-consumer retry topic with backoff and then to a dead-letter topic, and every payload is checked against a versioned JSON Schema on produce and consume. Redis, when `REDIS_URL` is set, holds `Idempotency-Key` reservations for `POST /orders`, a cache of `GET /orders/:id` that is invalidated when the order changes, and a cache of agent decisions by issue id in front of Postgres; when Redis is down, every path falls back to Postgres. Offline (the default, used by the unit tests, `npm run demo` and a plain `npm start`) the same code runs on SQLite (`node:sqlite`) with a database-backed queue instead of Kafka. Consumers are idempotent by message id everywhere, and a W3C `traceparent` in every message header links one order's OpenTelemetry spans across all services. When a step fails or an order needs attention (payment declined, item out of stock, address rejected, a customer note), the saga hands the issue to an "order issue agent": an LLM that classifies the issue and proposes one action as JSON. Code, not the prompt, decides whether that action may run: a zod schema, per-category action allowlists, refund and substitution limits and a confidence threshold, with everything else routed to a human review queue. It runs offline with a deterministic rule-based stand-in for the model.
 
 ## Architecture
 
-![Architecture: one order from POST /orders through the outbox, broker, services and the issue agent](docs/architecture.png)
+![Architecture: one order from POST /orders through the outbox, Kafka, the services and the issue agent, with Postgres, Redis and the deployment targets](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
 
 ```mermaid
 flowchart LR
-    CL["Client"] -->|"POST /orders + Idempotency-Key"| OS["Orders service<br/>order + saga state + first command<br/>in one SQLite transaction"]
-    OS --> OB[("Outbox table")]
-    OB --> RL["Outbox relay<br/>schema check, send (acks=all,<br/>idempotent), then mark"]
-    RL -->|"key = order id<br/>headers: message-id, type,<br/>schema-version, traceparent"| K[("Kafka topics<br/>*.commands, saga.replies<br/>(SQLite queue offline)")]
-    K --> C["Consumer group per service<br/>auto-commit off, commit after<br/>the SQLite tx, dedupe by message id"]
+    CL["Client"] -->|"POST /orders + Idempotency-Key"| API["API process (PROCESS_ROLE=api)<br/>Fastify"]
+    API -->|"SET NX EX saga:idem:key"| RD[("Redis<br/>idempotency keys,<br/>order views, decisions")]
+    API --> OS["Orders service<br/>order + saga state + first command<br/>in one Postgres transaction"]
+    OS --> OB[("messaging.outbox")]
+    OB --> RL["Outbox relay in each worker<br/>FOR UPDATE SKIP LOCKED, schema check,<br/>send (acks=all, idempotent), then mark"]
+    RL -->|"key = order id<br/>headers: message-id, type,<br/>schema-version, traceparent"| K[("Kafka topics<br/>*.commands, saga.replies<br/>(database queue offline)")]
+    K --> C["Consumer group per service<br/>in the worker processes;<br/>commit after the database tx,<br/>dedupe by message id"]
     C -->|"handler failed"| RT[("consumer.retry topics<br/>attempt, not-before time")]
     RT -->|"retry group, same handler"| C
     C -->|"attempts used up or poison"| DLT[("dead-letters topic<br/>error and origin in headers")]
-    DLT --> REC["Dead-letter recorder<br/>dead_letters table"]
+    DLT --> REC["Dead-letter recorder<br/>messaging.dead_letters"]
     REC -->|"StepDeadLettered"| OB
-    C --> INV["Inventory<br/>reserve / release"]
+    C --> INV["Inventory<br/>row locks, reserve / release"]
     C --> PAY["Payments<br/>authorize / void"]
     C --> SHP["Shipping<br/>address check, label"]
     C --> SG["Saga orchestrator<br/>state machine, compensations"]
     C --> AG["Order issue agent"]
     INV & PAY & SHP & AG -->|"replies via their own outbox writes"| OB
     SG -->|"ResolveIssue"| AG
+    SG -->|"after commit: INCR order version"| RD
     AG --> LLM["LLM: stand-in, OpenAI or Anthropic<br/>called once per issue"]
     LLM --> GR{"Guardrails in code<br/>schema, allowlist, limits,<br/>confidence"}
-    GR -->|"in policy"| DEC["IssueDecided"]
+    GR -->|"in policy"| DEC["IssueDecided<br/>agent.decisions, then Redis"]
     GR -->|"malformed or out of policy"| HR["Human review queue<br/>GET /reviews"]
     HR -->|"POST /reviews/:id/resolve"| SG
     DEC --> SG
+    OS & INV & PAY & SHP & SG & AG & REC --- PG[("Postgres<br/>schemas orders, inventory, payments,<br/>shipping, agent, messaging")]
 ```
 
 </details>
@@ -53,25 +57,76 @@ flowchart LR
 
 The four waiting states from `RESERVING_INVENTORY` to `RESOLVING_ISSUE` also leave on `StepDeadLettered`, which starts compensation.
 
+
 ## Design decisions
 
-* **Outbox in the same transaction, broker treated as external.** A service handler writes its state change, its outgoing messages and the `processed_messages` row for the incoming message in one SQLite transaction, so either all of it happens or none of it does. The relay publishes first and marks the outbox row second; a crash in between publishes the same message id again, which is the classic at-least-once outbox, and consumers absorb it.
-* **Kafka is the transport, not a side channel.** With `MESSAGE_TRANSPORT=kafka` every command and reply of the saga travels over Kafka; there is no other path between the services. The SQLite queue stays as the offline transport so the tests, the demo and a plain `npm start` need no broker. Both run the same `Consumer` class, outbox and saga; only receiving, acknowledging and retrying differ. Details in [Kafka design](#kafka-design).
-* **Two layers of idempotency.** Transport: each consumer records the message ids it has handled and skips repeats. Business: `POST /orders` maps an `Idempotency-Key` to the order it created and the request body hash, so a retry returns the same order (200 with `idempotent-replayed: true`) and a different body under the same key is a 409. On top of both, the saga ignores replies that do not match its current state and logs them as `ignored`.
-* **Retries with a dead end.** On Kafka, a failed record goes to the consumer's retry topic and then to the dead-letter topic (see [Kafka design](#kafka-design)). On the SQLite queue, `receive` leases a message for the visibility timeout; a crashed consumer's message reappears when the lease runs out. A failed handler is retried after `base * 2^(attempt-1)` milliseconds, half fixed and half random (equal jitter), capped. After the last attempt the message moves to `dead_letters`, and if it was a saga command the same transaction tells the saga (`StepDeadLettered`) so the order compensates instead of waiting forever.
+* **Postgres is the system of record; SQLite keeps the project runnable offline.** Every read and write goes through repository interfaces (`src/store/types.ts`) with two implementations: `PostgresStore` (node-postgres pool, parameterized SQL, per-service schemas) and `SqliteStore` (`node:sqlite`, one connection serialized by an async lock). `DATABASE_URL` picks Postgres; without it nothing changes from the offline behaviour, and the unit tests, `npm run demo` and `npm start` need no server. The 77 offline tests run on SQLite; the Postgres integration tests run the same seven saga scenarios to the same final states on Postgres.
+* **Outbox in the same transaction, broker treated as external.** A service handler writes its state change, its outgoing messages and the `processed_messages` row for the incoming message in one database transaction, so either all of it happens or none of it does. The relay publishes first and marks the outbox row second; a crash in between publishes the same message id again, which is the classic at-least-once outbox, and consumers absorb it.
+* **Concurrency is decided by the database, not by the process count.** On Postgres the saga row is read `FOR UPDATE` for each message, stock rows are locked in SKU order before a reservation (so two reservations on the same SKUs cannot deadlock), and a `CHECK (reserved <= on_hand)` constraint is the last guard against overselling; a test runs 8 concurrent reservations against 3 units and gets exactly 3. The outbox relay and the database queue claim rows with `FOR UPDATE SKIP LOCKED`, so API and worker replicas can be scaled without coordination.
+* **Kafka is the transport, not a side channel.** With `MESSAGE_TRANSPORT=kafka` every command and reply of the saga travels over Kafka; there is no other path between the services. The database queue (`MESSAGE_TRANSPORT=queue`, the default; on SQLite or Postgres) stays as the offline transport. Both run the same `Consumer` class, outbox and saga; only receiving, acknowledging and retrying differ. Details in [Kafka design](#kafka-design).
+* **Two layers of idempotency, and Redis only in front of them.** Transport: each consumer records the message ids it has handled and skips repeats. Business: `POST /orders` maps an `Idempotency-Key` to the order it created and the request body hash, so a retry returns the same order (200 with `idempotent-replayed: true`) and a different body under the same key is a 409. With Redis, the key is first reserved with `SET NX EX` so concurrent duplicates across API replicas are answered without touching Postgres (409 "still being processed" while the first request runs, then a replay); the unique key in `orders.idempotency_keys` still decides when Redis is down or has lost the key. On top of both, the saga ignores replies that do not match its current state and logs them as `ignored`.
+* **Caches that cannot serve stale data after a change.** The order view is cached under a version number that the saga increments in Redis after each committed change, instead of deleting a key: a reader that loaded the old row just before the write stores it under the old version, which nobody asks for again. Agent decisions are written to Redis only after the Postgres commit, so Redis never holds a decision Postgres does not.
+* **Retries with a dead end.** On Kafka, a failed record goes to the consumer's retry topic and then to the dead-letter topic (see [Kafka design](#kafka-design)). On the database queue, `receive` leases a message for the visibility timeout; a crashed consumer's message reappears when the lease runs out. A failed handler is retried after `base * 2^(attempt-1)` milliseconds, half fixed and half random (equal jitter), capped. After the last attempt the message moves to the dead letters, and if it was a saga command the same transaction tells the saga (`StepDeadLettered`) so the order compensates instead of waiting forever.
 * **Compensation in reverse.** The saga keeps a stack of completed steps. Cancelling pops it: void the payment authorization, then release the inventory reservation, each waiting for its reply before the next.
 * **The agent proposes, code decides.** The model returns `{category, action, rationale, confidence, customer_message, substitute_sku?}`. The guardrails reject anything that fails the zod schema, a category that does not fit the trigger, an action outside the category's allowlist, a second payment retry, a refund above `AGENT_REFUND_LIMIT_CENTS`, a substitution that was not offered, is out of stock or costs the shop more than `AGENT_SUBSTITUTION_LIMIT_CENTS`, and any decision with confidence below `AGENT_CONFIDENCE_THRESHOLD`. Every rejection becomes `escalate_to_human` with a fixed, safe customer message and a review in the queue; the model's proposal is kept for the reviewer.
-* **One model call per issue, auditable and replay-safe.** Issue ids are derived from saga state (`<order>-issue-<n>`). The raw model output is stored by issue id right after the call, and the guarded decision is stored by issue id and emitted through the outbox. A repeated `ResolveIssue` returns the stored decision; a crash between the call and the commit reuses the stored output. The decision, including what the model proposed and which guardrails fired, is part of the order's timeline.
+* **One model call per issue, auditable and replay-safe.** Issue ids are derived from saga state (`<order>-issue-<n>`). The raw model output is stored by issue id right after the call, and the guarded decision is stored by issue id and emitted through the outbox. A repeated `ResolveIssue` returns the stored decision (from Redis when it has it, else from Postgres, which then refills Redis); a crash between the call and the commit reuses the stored output.
 * **Human decisions go through the same path.** A reviewer may pick only an action that the category allows (escalation excluded), and a substitution must name an offered SKU. The resolution is written with an outbox event in one transaction and reaches the saga like any other reply.
 * **Explicit trace propagation.** There is no global context manager: each span gets its parent context passed in, and a consumer rebuilds its parent from the message's `traceparent`. The HTTP request, every relay publish, every consumer, the agent decision and the LLM call of one order form a single trace (asserted by a test with the in-memory exporter). A reviewer's `POST /reviews/:id/resolve` starts its own trace.
-* **One process, separate tables.** All services run in one Node process and share one SQLite file, but each touches only its own tables (`orders`/`saga_*`, `inv_*`, `pay_*`, `ship_*`, `agent_*`) and they communicate only through messages. On Kafka each service already has its own consumer group, so moving a service out would mean giving it its own database; the message flow would stay the same.
+* **Separate processes and schemas, one codebase.** `PROCESS_ROLE=api` serves HTTP only, `PROCESS_ROLE=worker` runs the outbox relay and every consumer behind a probe-only server, and `all` (the default) does both in one process. Each service touches only its own schema (`orders`, `inventory`, `payments`, `shipping`, `agent`; `messaging` holds the outbox, dedupe, dead letters and queue) and they communicate only through messages, so a service could move to its own database without changing the message flow.
 * **Deterministic simulators.** The card processor, address validator and carrier are rule-based so every path can be reproduced: payment tokens choose the outcome, postal code `00000` makes the carrier label service fail on every attempt.
+
+## Data stores
+
+### Postgres: what it holds and why
+
+Postgres holds everything that must survive a restart and be shared between replicas. One migration, `migrations/001_initial-schema.sql`, creates six schemas; `node-pg-migrate` records it in `public.pgmigrations` and takes an advisory lock, so replicas that start together wait for one another. The app runs it on start unless `DB_MIGRATE=false`; Compose and Kubernetes run it once as a separate step (`npm run migrate` does the same by hand).
+
+| Schema | Tables | Notes |
+|--------|--------|-------|
+| `orders` | `orders`, `order_items`, `idempotency_keys`, `saga_instances`, `saga_log` | status and saga state are `CHECK` lists; `idempotency_keys` stores the key, a 64-character request hash and the order id |
+| `inventory` | `stock`, `reservations` | `CHECK (reserved <= on_hand)`; reservations keyed by (order, SKU) |
+| `payments` | `authorizations`, `attempts` | one attempt row per (order, attempt number) |
+| `shipping` | `shipments` | one shipment per order (`UNIQUE`) |
+| `agent` | `model_calls`, `decisions`, `reviews` | raw model output and the guarded decision as `jsonb`, keyed by issue id; one review per decision |
+| `messaging` | `outbox`, `processed_messages`, `dead_letters`, `queue_messages` | `outbox.message_id` is a `uuid UNIQUE`; `processed_messages` has the primary key (consumer, message id), which is the dedupe |
+
+Times are `timestamptz`, money is integer cents, addresses and payloads are `jsonb`, ids that grow are identity columns. Indexes follow the queries: partial indexes on the rows that are still open (`outbox_unpublished ... WHERE published_at IS NULL`, `reviews_open ... WHERE status = 'open'`, `dead_letters_not_replayed`, `orders_open_by_status`, `saga_instances_active`), `saga_log (order_id, id)` for the timeline, `queue_messages (topic, available_at, delivery_id)` for the database queue, `orders (customer_id, created_at DESC)` and an expression index on `decision ->> 'outcome'` for review reports. The pool size is `PG_POOL_MAX` (10).
+
+Rows after the 8-order demo on Postgres, Redis and the local Kafka broker (`npm run demo -- --reset` with all three variables set, a local run):
+
+| Table | Rows |
+|-------|------|
+| `orders.orders` | 8 (5 completed, 2 cancelled, 1 on hold) |
+| `messaging.outbox` | 75, all published |
+| `messaging.processed_messages` | 75 |
+| `orders.saga_log` | 75 |
+| `agent.model_calls`, `agent.decisions` | 7, 7 |
+| `agent.reviews` | 1 |
+| `payments.authorizations` | 7 |
+| `shipping.shipments` | 5 |
+| `messaging.dead_letters` | 1 (the carrier outage) |
+| `messaging.queue_messages` | 0 (Kafka carried the messages) |
+
+### Redis: what it holds and why
+
+Redis is optional and never the only copy of anything. Keys carry `REDIS_KEY_PREFIX` (`saga:`):
+
+| Key | Value | TTL | Why Redis |
+|-----|-------|-----|-----------|
+| `saga:idem:<Idempotency-Key>` | `{"state":"pending",requestHash}` from `SET NX EX`, then `{"state":"done",requestHash,orderId,traceId}` | 30 s while pending (`IDEMPOTENCY_LOCK_SECONDS`), 24 h when done (`IDEMPOTENCY_TTL_SECONDS`) | one atomic command decides the winner among concurrent duplicates on any API replica, and replays are answered without a Postgres transaction |
+| `saga:order:<id>:v` | version counter, `INCR` after each committed saga change | 24 h | lets cached views of older versions expire unread |
+| `saga:order:<id>:view:<v>` | the `GET /orders/:id` body for that version | 30 s (`ORDER_CACHE_TTL_SECONDS`) | order views are read often while a client polls and change only a few times per order |
+| `saga:decision:<issueId>` | the guarded agent decision | 24 h (`DECISION_CACHE_TTL_SECONDS`) | a redelivered or replayed `ResolveIssue` is answered without a Postgres read or a model call |
+
+After the full-stack demo above, Redis DB 7 held 23 keys under the prefix: 8 `idem:demo-<n>`, 8 `order:<id>:v` and 7 `decision:<issue>`; the 30-second views had already expired. `saga:idem:demo-1` read `{"state":"done","requestHash":"60f11a1f...","orderId":"ord-58140afd","traceId":"632e0814..."}` with a TTL of 86064 seconds.
+
+**When Redis is down**: the client is created with no offline queue, one retry and a 500 ms command timeout (`REDIS_COMMAND_TIMEOUT_MS`), so a dead Redis costs a request milliseconds. Every operation then falls back: idempotency is decided by the unique key in Postgres, views and decisions are read from Postgres, invalidations are skipped (so a view cached just before the outage can be served for up to its 30-second TTL once Redis is back), and one log line per 10 seconds says so. `/health` stays 200 with `"redis":"down"` because Redis is not needed for correctness. `tests/redis.integration.test.ts` checks this against a closed port: orders are created, replayed, completed and read, and `/health` reports `"redis":"down"`.
 
 ## Kafka design
 
-Kafka is the production transport (`MESSAGE_TRANSPORT=kafka`, set by `docker-compose.yml`). The offline default is the SQLite queue, so tests and `npm run demo` need no broker. The client is kafkajs 2.2.4, imported lazily: the SQLite path never loads it.
+Kafka is the production transport (`MESSAGE_TRANSPORT=kafka`, set by `docker-compose.yml` and the Kubernetes ConfigMap). The offline default is the database queue, so the unit tests and `npm run demo` need no broker. The client is kafkajs 2.2.4, imported lazily: the queue path never loads it.
 
-**Kafka paths in this repository were tested with an in-memory fake client (`InMemoryKafka`) and with a fake kafkajs object for the adapter. They have not been run against a live broker here: there is no broker or Docker daemon in the environment this was written in. The integration tests in `tests/kafka.integration.test.ts` and `docker-compose.yml` were written but not run.**
+**Run here against a live broker.** The Kafka integration tests (`tests/kafka.integration.test.ts`, 3 tests) and the end-to-end test (`tests/e2e.integration.test.ts`, Postgres, Redis and Kafka together) pass against a local Apache Kafka 3.9.0 broker on `localhost:9092` (single node, KRaft). Each run uses its own topic and consumer group prefix (`it-order-saga-<run id>-...`) and deletes its topics and groups when it finishes. The 8-order demo also ran against that broker (results in [The demo](#the-demo)). Before that, the Kafka code was tested only with the in-memory fake client (`InMemoryKafka`) and a fake kafkajs object, which the offline tests still use.
 
 ### Topics, keys and consumer groups
 
@@ -97,7 +152,7 @@ A record that goes through a retry topic leaves its partition: later records of 
 
 ### Producer: idempotent, acks=all, mark after ack
 
-The outbox relay reads unpublished rows in order, checks each payload against its JSON Schema, sends the batch with `acks: -1` (all in-sync replicas) through a producer created with `idempotent: true` and `maxInFlightRequests: 1`, and marks the rows published in one SQLite transaction only after the send resolves. The idempotent producer stops broker-side duplicates and reordering when the client retries a send whose acknowledgement was lost. It does not cover a crash between the ack and marking the rows: the next relay pass sends the same message ids again, and consumers drop them (below). kafkajs logs a warning that a bounded producer retry count can weaken its exactly-once guarantee; `KAFKA_PRODUCER_RETRIES` (default 5) is bounded on purpose so a broker outage reaches the relay, which keeps the rows and retries with backoff.
+The outbox relay reads unpublished rows in order, checks each payload against its JSON Schema, sends the batch with `acks: -1` (all in-sync replicas) through a producer created with `idempotent: true` and `maxInFlightRequests: 1`, and marks the rows published only after the send resolves. On Postgres the relay reads its batch with `SELECT ... FOR UPDATE SKIP LOCKED` inside a transaction that stays open until the rows are marked, so several worker replicas can relay at once: each locks a different batch, and rows another relay holds are skipped instead of waited on. `tests/postgres.integration.test.ts` runs three relays side by side over 24 rows and checks that every row was published exactly once. Two relays could reorder two rows of the same order only if both were unpublished at the same moment; the saga makes that rare by waiting for each reply before it sends the next command, and it ignores a reply that does not match its state (see [Ordering](#ordering)). The idempotent producer stops broker-side duplicates and reordering when the client retries a send whose acknowledgement was lost. It does not cover a crash between the ack and marking the rows: the next relay pass sends the same message ids again, and consumers drop them (below). kafkajs logs a warning that a bounded producer retry count can weaken its exactly-once guarantee; `KAFKA_PRODUCER_RETRIES` (default 5) is bounded on purpose so a broker outage reaches the relay, which keeps the rows and retries with backoff.
 
 Headers on every record:
 
@@ -110,9 +165,9 @@ Headers on every record:
 | `order-id`, `causation-id` | correlation |
 | `content-type` | `application/json` |
 
-### Consumers: commit after the SQLite transaction
+### Consumers: commit after the database transaction
 
-Each consumer group runs with `autoCommit: false`. For each record the consumer opens a span from the `traceparent` header, validates the payload, and runs the handler. The handler's state change, its outgoing outbox rows and the `processed_messages` row for the message id are one SQLite transaction. Only after that transaction commits does the consumer call `commitOffsets` with the next offset. If the process dies before the commit, Kafka redelivers the record to the group, the consumer finds the message id in `processed_messages` and skips it. So delivery is at least once, and the effect on each service's state is once per message id: effectively once, without Kafka transactions. Kafka transactions would not help here because the state lives in SQLite, not in Kafka; the outbox plus the dedupe table is what makes the write and the "already handled" mark atomic. The one external side effect, the model call in the issue agent, is cached by issue id for the same reason.
+Each consumer group runs with `autoCommit: false`. For each record the consumer opens a span from the `traceparent` header, validates the payload, and runs the handler. The handler's state change, its outgoing outbox rows and the `processed_messages` row for the message id are one database transaction (Postgres, or SQLite offline). Only after that transaction commits does the consumer call `commitOffsets` with the next offset. If the process dies before the commit, Kafka redelivers the record to the group, the consumer finds the message id in `processed_messages` and skips it. So delivery is at least once, and the effect on each service's state is once per message id: effectively once, without Kafka transactions. Kafka transactions would not help here because the state lives in the database, not in Kafka; the outbox plus the dedupe table is what makes the write and the "already handled" mark atomic. The one external side effect, the model call in the issue agent, is cached by issue id for the same reason.
 
 ### Retries and dead letters
 
@@ -134,13 +189,12 @@ The zod schemas in `src/messaging/schemas.ts` are the source of truth. `npm run 
 
 ### When the broker is down
 
-The HTTP API keeps accepting orders: they are written to SQLite with their outbox rows, and the relay retries with backoff and counts `sendErrors`. Consumers reconnect in the background, and `start()` does not wait for the broker. In a local run with `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (a closed port, no broker), the server started listening immediately, `POST /orders` returned 201 with status `processing`, `/health` returned `"transport":"kafka"`, `"queueDepth":null` and `"outboxPending":1`, and each of the 11 consumer groups logged a "connect ECONNREFUSED 127.0.0.1:1; retrying" line. When the broker comes back, the outbox drains in order and consumers resume from their committed offsets.
+The HTTP API keeps accepting orders: they are written to the database with their outbox rows, and the relay retries with backoff and counts `sendErrors`. Consumers reconnect in the background, and `start()` does not wait for the broker. In a local run on the SQLite store with `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (a closed port, no broker), the server started listening immediately, `POST /orders` returned 201 with status `processing`, `/health` returned `"transport":"kafka"`, `"queueDepth":null` and `"outboxPending":1`, and each of the 11 consumer groups logged a "connect ECONNREFUSED 127.0.0.1:1; retrying" line. When the broker comes back, the outbox drains in order and consumers resume from their committed offsets.
 
 On shutdown (SIGINT or SIGTERM) the server closes HTTP, stops the relay loop, lets every consumer finish and commit the record in hand, runs a last relay pass (up to 10 seconds, rows that do not make it stay in the outbox), and disconnects the producer and admin client.
-
 ### Message on the wire
 
-The first record on `inventory.commands` from a local run of `npm run demo -- --kafka-memory` (the demo on the in-memory fake, with 3 partitions per topic):
+The first record on `inventory.commands` from an earlier local run of `npm run demo -- --kafka-memory` (the demo on the in-memory fake, with 3 partitions per topic; the record format has not changed since):
 
 ```json
 {
@@ -183,7 +237,7 @@ The headers of the dead letter from the same run (order 8, carrier outage, 4 att
 }
 ```
 
-The rest of that run's output: the same final states as the SQLite demo (COMPLETED 5, CANCELLED 2, AWAITING_CUSTOMER 1), and
+The rest of that run's output: the same final states as the queue demo (COMPLETED 5, CANCELLED 2, AWAITING_CUSTOMER 1), and
 
 ```
 relay: published 75, send errors 0; dead-letter recorder: recorded 1; consumer lag after drain: 0
@@ -193,44 +247,53 @@ records per topic: agent.commands 7, dead-letters 1, inventory.commands 13, inve
 ### Running it on Kafka
 
 ```bash
-docker compose up --build          # broker, topic creation, then the app on :3000 with MESSAGE_TRANSPORT=kafka
-docker compose --profile demo run --rm demo     # the 8-order demo against the same broker
+# the integration tests against a local broker (each run creates and then deletes its own topics)
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka
 
-# or from the host against the Compose broker (listener on localhost:9094)
-MESSAGE_TRANSPORT=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9094 npm run demo
-npm run build && MESSAGE_TRANSPORT=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9094 npm start
+# the demo against a real broker, with Postgres and Redis (empties the app's tables and Redis keys first)
+DATABASE_URL=postgresql://user:pass@localhost:5432/order_saga REDIS_URL=redis://localhost:6379/7 \
+MESSAGE_TRANSPORT=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run demo -- --reset
+
+# the server
+npm run build && MESSAGE_TRANSPORT=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm start
 
 # the demo on the in-memory fake, no broker needed
 npm run demo -- --kafka-memory
 ```
 
-On a real broker the demo uses a fresh topic prefix and group prefix per run (`demo-<id>.`) so reruns do not mix. None of the Compose or real-broker commands above were run here.
+On a real broker the demo uses a fresh topic and group prefix per run (`demo-<id>.`) and deletes that run's topics and groups at the end. The test and demo commands above were run here against the local broker, and the server was run against it as one API process and two workers (see [API and worker processes](#api-and-worker-processes)); `docker compose up` was not run (no Docker daemon).
 
 ## Quick start
 
-Requires Node.js 22 or later (`node:sqlite` is built in; Node prints an experimental warning for it).
+Requires Node.js 22 or later (`node:sqlite` is built in; Node prints an experimental warning for it when the SQLite store is used).
 
 ```bash
 npm ci
-npm test              # 76 tests, offline (3 more need a Kafka broker and are skipped)
-npm run demo          # 8 synthetic orders on the SQLite queue, prints each order's timeline
+npm test              # 77 tests offline; 15 more need Postgres, Redis or Kafka and are skipped
+npm run demo          # 8 synthetic orders on SQLite and the database queue, prints each order's timeline
 npm run demo -- --kafka-memory   # the same demo on the Kafka transport with the in-memory fake client
 npm run build && npm start     # HTTP API on http://localhost:3000, data in data/orders.db
-docker compose up --build      # Kafka mode: broker, topic creation and the app (not run here)
+
+# with the real stores (a local run of each of these is shown below)
+export DATABASE_URL=postgresql://user:pass@localhost:5432/order_saga REDIS_URL=redis://localhost:6379/7
+npm run migrate                # node-pg-migrate up (the app also migrates on start unless DB_MIGRATE=false)
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration   # 15 tests against all three
+docker compose up --build      # Postgres, Redis, Kafka, migrations, API and 2 workers (not run here)
 ```
 
 `npm run dev` starts the server from source with tsx. No API key is needed: without one the issue agent uses the rule-based stand-in.
 
 ### The demo
 
-`npm run demo` places eight orders through the HTTP API in process, runs the workers until the queue is empty (on Kafka: until the outbox is empty and every consumer group's lag is 0), lets a reviewer approve the one held decision, and prints each timeline (`>` sent by the saga, `<` received). The demo uses 4 delivery attempts instead of 5 to keep it short. Excerpts from a local run on the synthetic catalog:
+`npm run demo` places eight orders through the HTTP API in process, runs the workers until the queue is empty (on Kafka: until the outbox is empty and every consumer group's lag is 0), lets a reviewer approve the one held decision, and prints each timeline (`>` sent by the saga, `<` received). The demo uses 4 delivery attempts instead of 5 to keep it short. Excerpts from a local run on the synthetic catalog, SQLite in memory:
 
 ```
 Agent: stub (rule-based stand-in (not a model))
-Transport: SQLite queue
+Transport: database queue (sqlite)
+Store: SQLite in memory, cache: none
 
 == 2. Payment declined, processor down ==
-order ord-29147770  status cancelled  saga CANCELLED  total $149.00
+order ord-e9c62c1c  status cancelled  saga CANCELLED  total $149.00
   > ReserveInventory   1 x BAG-20F
   < InventoryReserved
   > AuthorizePayment   attempt 1, $149.00
@@ -243,11 +306,11 @@ order ord-29147770  status cancelled  saga CANCELLED  total $149.00
   < IssueDecided       cancel_and_refund (accepted, confidence 0.8)
   > ReleaseInventory
   < InventoryReleased
-  customer message draft: "We could not process the payment for order ord-29147770, so we have cancelled it. You have not been charged."
+  customer message draft: "We could not process the payment for order ord-e9c62c1c, so we have cancelled it. You have not been charged."
   cancel reason: cancelled by agent: cancel_and_refund
 
 == 7. Substitution over the value limit (human review) ==
-order ord-11e62bc8  status completed  saga COMPLETED  total $219.00
+order ord-91280631  status completed  saga COMPLETED  total $219.00
   > ReserveInventory   1 x PACK-45
   < StockShortage      PACK-45 requested 1, available 0
   > ResolveIssue       stock_shortage
@@ -258,10 +321,10 @@ order ord-11e62bc8  status completed  saga COMPLETED  total $219.00
   > AuthorizePayment   attempt 1, $219.00
   < PaymentAuthorized
   > CreateShipment
-  < ShipmentCreated    tracking LTS775713AAF6
+  < ShipmentCreated    tracking LTS097245EECE
 
 == 8. Carrier outage (dead letter) ==
-order ord-196e5836  status cancelled  saga CANCELLED  total $189.00
+order ord-26942622  status cancelled  saga CANCELLED  total $189.00
   > ReserveInventory   1 x TENT-2P
   < InventoryReserved
   > AuthorizePayment   attempt 1, $189.00
@@ -282,7 +345,7 @@ agent model calls: 7, decisions: 7
 dead letters: CreateShipment after 4 attempts
 duplicate deliveries skipped: 0, failed deliveries retried or dead-lettered: 4
 spans recorded: 177; spans in each order's trace: 13, 29, 23, 23, 19, 19, 11, 23
-time to drain (includes retry backoff waits): 606 ms
+time to drain (includes retry backoff waits): 647 ms
 
 == Messaging ==
 inventory    processed 13, duplicates 0, retried 0, dead-lettered 0, poison 0
@@ -292,9 +355,18 @@ issue-agent  processed 7, duplicates 0, retried 0, dead-lettered 0, poison 0
 saga         processed 38, duplicates 0, retried 0, dead-lettered 0, poison 0
 ```
 
-`npm run demo -- --kafka-memory` runs the same orders through the Kafka transport (outbox relay, consumer groups, retry and dead-letter topics) on the in-memory fake client. In a local run it reached the same final states, agent calls, reviews and per-consumer counters as above; it recorded 179 spans instead of 177 (the carrier-outage order's trace had 25 instead of 23) and drained in 619 ms. Its Kafka-specific output is in [Message on the wire](#message-on-the-wire). With `MESSAGE_TRANSPORT=kafka` and `KAFKA_BOOTSTRAP_SERVERS` set, `npm run demo` runs against a real broker instead (not run here).
-
 The other orders: the happy path completes; partial stock (3 stoves ordered, 2 in stock) is accepted as `ship_partial` and the total drops from $147.00 to $98.00; an out-of-stock headlamp is replaced with an approved substitute at the original price; an invalid postal code after payment puts the order on hold with `request_customer_info`; a delivery-instruction note is classified as `delivery_instruction` and the saga proceeds. Order 7's trace has fewer spans because the reviewer's request starts its own trace.
+
+The same demo with the other stores and transports, each a local run on this machine (the summary lines that differ from the run above; final states, reviews, agent calls and decisions, the dead letter and the per-consumer counters were identical in all four):
+
+| Run | Store, cache, transport | Spans | Time to drain | Other output |
+|-----|-------------------------|-------|---------------|--------------|
+| `npm run demo` | SQLite in memory, none, database queue | 177 | 647 ms | |
+| `npm run demo -- --kafka-memory` | SQLite in memory, none, Kafka on `InMemoryKafka` | 179 | 788 ms | relay published 75, consumer lag after drain 0 |
+| `DATABASE_URL=... REDIS_URL=... npm run demo -- --reset` | Postgres 16, Redis 7, database queue on Postgres | 177 | 930 ms | `redis: order views 0 hits / 8 misses, decisions 0 hits / 7 misses, idempotency keys 1 hits / 8 reserved` |
+| the same plus `MESSAGE_TRANSPORT=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092` | Postgres 16, Redis 7, Kafka 3.9.0 broker | 179 | 5011 ms | relay published 75, send errors 0, lag after drain 0; `deleted this run's 11 topics and 11 consumer groups` |
+
+On both Kafka runs the carrier-outage order's trace has 25 spans instead of 23. The single idempotency hit in the Redis runs is the demo's replay of `demo-1`; the order views and decisions miss because each is read once.
 
 ### Fault injection
 
@@ -304,59 +376,59 @@ The other orders: the happy path completes; partial stock (3 stoves ordered, 2 i
 final states: COMPLETED 5, CANCELLED 2, AWAITING_CUSTOMER 1
 agent model calls: 7, decisions: 7
 dead letters: CreateShipment after 4 attempts, CreateShipment after 4 attempts
-duplicate deliveries skipped: 24, failed deliveries retried or dead-lettered: 32
+duplicate deliveries skipped: 25, failed deliveries retried or dead-lettered: 33
 ```
 
 The second dead letter is the duplicated copy of the same failing command: dead letters are recorded per delivery, and the saga ignores the second `StepDeadLettered` because the order is no longer in a waiting state.
 
-`--chaos` also works with `--kafka-memory`. Over four local runs, three ended in the same final states as above; in one, a `StockShortage` reply to the saga failed its injected faults on all 4 attempts and was dead-lettered, and that order stayed in `RESERVING_INVENTORY`. A dead-lettered saga reply has no automatic follow-up (only dead-lettered commands notify the saga); it shows in `GET /dead-letters` and is put back with `POST /dead-letters/:id/replay`. With 25 percent of handler runs failing and 4 attempts, about 1 delivery in 256 is dead-lettered, so this is expected to happen now and then under the injected faults.
+`--chaos` also works with `--kafka-memory`. Three local runs in a row all ended in the same final states as above, with one dead letter each and 17, 22 and 21 duplicates skipped. In an earlier series of four runs, one ended differently: a `StockShortage` reply to the saga failed its injected faults on all 4 attempts and was dead-lettered, and that order stayed in `RESERVING_INVENTORY`. A dead-lettered saga reply has no automatic follow-up (only dead-lettered commands notify the saga); it shows in `GET /dead-letters` and is put back with `POST /dead-letters/:id/replay`. With 25 percent of handler runs failing and 4 attempts, about 1 delivery in 256 is dead-lettered, so this is expected now and then under the injected faults.
 
 ### Place an order over HTTP
 
-With the server running (`npm start`), from the project directory. `examples/` holds the request bodies.
+With the server running (`npm start`, SQLite and the database queue), from the project directory. `examples/` holds the request bodies. Outputs from a local run:
 
 ```bash
 curl -s localhost:3000/health
-# {"status":"ok","transport":"sqlite","agent":{"provider":"stub","model":"rule-based stand-in (not a model)"},"queueDepth":0,"outboxPending":0,"deadLetters":0,"openReviews":0}
+# {"status":"ok","transport":"queue","database":"sqlite","redis":"off","agent":{"provider":"stub","model":"rule-based stand-in (not a model)"},"queueDepth":0,"outboxPending":0,"deadLetters":0,"openReviews":0}
 
 curl -s -X POST localhost:3000/orders -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: qs-1' -d @examples/partial-stock.json
-# {"orderId":"ord-a668dc36","status":"processing","traceId":"081b602b022e621c62f532d1b8f905b0"}
+# {"orderId":"ord-80566b94","status":"processing","traceId":"2b19f0d5178a78a8e0b8e7b89e6044d2"}
 
-# same key, same body: the same order, not a new one
+# same key, same body: the same order, not a new one (by now the saga has finished it)
 curl -s -i -X POST localhost:3000/orders -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: qs-1' -d @examples/partial-stock.json
 # HTTP/1.1 200 OK
 # idempotent-replayed: true
-# {"orderId":"ord-a668dc36","status":"processing","traceId":"081b602b022e621c62f532d1b8f905b0"}
+# {"orderId":"ord-80566b94","status":"completed","traceId":"2b19f0d5178a78a8e0b8e7b89e6044d2"}
 
 # same key, different body
 curl -s -X POST localhost:3000/orders -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: qs-1' -d @examples/happy-path.json
-# {"error":"Idempotency-Key was already used with a different request body","orderId":"ord-a668dc36"}   (HTTP 409)
+# {"error":"Idempotency-Key was already used with a different request body","orderId":"ord-80566b94"}   (HTTP 409)
 
-curl -s localhost:3000/orders/ord-a668dc36
+curl -s localhost:3000/orders/ord-80566b94
 ```
 
 Excerpt of the order view from that run: status, saga state, and the agent decision from the timeline. The timeline has ten entries, from `ReserveInventory` to `ShipmentCreated`.
 
 ```json
 {
-  "id": "ord-a668dc36",
+  "id": "ord-80566b94",
   "status": "completed",
   "totalCents": 9800,
   "lines": [{"sku": "STOVE-MINI", "quantity": 2, "unitPriceCents": 4900}],
-  "traceId": "081b602b022e621c62f532d1b8f905b0",
+  "traceId": "2b19f0d5178a78a8e0b8e7b89e6044d2",
   "saga": {"state": "COMPLETED", "completedSteps": ["inventory", "payment"], "pendingIssueId": null,
-           "paymentAttempts": 1, "paymentRetries": 0, "trackingNumber": "LTS743221169B", "cancelReason": null},
+           "paymentAttempts": 1, "paymentRetries": 0, "trackingNumber": "LTS4559041286", "cancelReason": null},
   "timeline": [
     {
-      "at": "2026-12-16T03:29:03.207Z",
+      "at": "2026-12-16T04:47:35.884Z",
       "direction": "in",
       "type": "IssueDecided",
       "state": "RESOLVING_ISSUE",
       "detail": {
-        "issueId": "ord-a668dc36-issue-1",
+        "issueId": "ord-80566b94-issue-1",
         "category": "stock_shortage",
         "proposedAction": "ship_partial",
         "action": "ship_partial",
@@ -364,7 +436,7 @@ Excerpt of the order view from that run: status, saga state, and the agent decis
         "reasons": [],
         "confidence": 0.78,
         "rationale": "Part of the order is available; ship it and refund the rest.",
-        "customerMessage": "Part of order ord-a668dc36 is out of stock. We are shipping what we have and will not charge you for the missing items.",
+        "customerMessage": "Part of order ord-80566b94 is out of stock. We are shipping what we have and will not charge you for the missing items.",
         "provider": "stub",
         "refundCents": 4900
       }
@@ -372,6 +444,8 @@ Excerpt of the order view from that run: status, saga state, and the agent decis
   ]
 }
 ```
+
+With Redis configured, a second `Idempotency-Key` request that arrives while the first is still being written gets `409 {"error":"a request with this Idempotency-Key is still being processed; retry shortly"}`, and `GET /orders/:id` is served from Redis until the saga changes the order.
 
 ### Human review queue
 
@@ -381,15 +455,15 @@ A card flagged as suspected fraud is escalated by the agent itself; the reviewer
 curl -s -X POST localhost:3000/orders -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: qs-2' -d @examples/suspected-fraud.json
 curl -s localhost:3000/reviews
-# {"reviews":[{"id":"rev-9dabe70e","issueId":"ord-26810bab-issue-1","orderId":"ord-26810bab","trigger":"payment_declined",
+# {"reviews":[{"id":"rev-ecf7618b","issueId":"ord-5ee3c478-issue-1","orderId":"ord-5ee3c478","trigger":"payment_declined",
 #   "category":"payment_declined","proposedAction":"escalate_to_human","reasons":["agent_escalated"],
 #   "allowedActions":["retry_payment","request_customer_info","cancel_and_refund"],"status":"open",...}]}
 
-curl -s -X POST localhost:3000/reviews/rev-9dabe70e/resolve -H 'Content-Type: application/json' \
+curl -s -X POST localhost:3000/reviews/rev-ecf7618b/resolve -H 'Content-Type: application/json' \
   -d '{"action": "ship_partial", "reviewer": "ops-sam"}'
 # {"error":"action must be one of: retry_payment, request_customer_info, cancel_and_refund"}   (HTTP 400)
 
-curl -s -X POST localhost:3000/reviews/rev-9dabe70e/resolve -H 'Content-Type: application/json' \
+curl -s -X POST localhost:3000/reviews/rev-ecf7618b/resolve -H 'Content-Type: application/json' \
   -d '{"action": "cancel_and_refund", "reviewer": "ops-sam", "note": "card flagged by issuer"}'
 ```
 
@@ -401,26 +475,26 @@ The order then ends `CANCELLED` with `cancelReason` "cancelled by reviewer ops-s
 curl -s -X POST localhost:3000/orders -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: qs-3' -d @examples/carrier-outage.json
 curl -s localhost:3000/dead-letters
-# {"deadLetters":[{"id":1,"topic":"shipping.commands","type":"CreateShipment","attempts":5,
-#   "lastError":"carrier label service unavailable","replayedAt":null,...}]}
+# {"deadLetters":[{"id":1,"messageId":"551d3c54-...","topic":"shipping.commands","type":"CreateShipment",...,
+#   "attempts":5,"lastError":"carrier label service unavailable","deadAt":1797396460483,"replayedAt":null}]}
 ```
 
 After five failed deliveries the order is `CANCELLED` ("step failed: CreateShipment was dead-lettered") with the payment voided before the inventory is released. `POST /dead-letters/1/replay` puts the message back on its topic once; the saga ignores a late reply for an order it already cancelled.
 
-`GET /messaging/stats` after that order, from a local run (SQLite transport, `npm start`); the shipping consumer failed four times and dead-lettered on the fifth:
+`GET /messaging/stats` after those three orders, from the same run; the shipping consumer failed four times on the outage order and dead-lettered it on the fifth:
 
 ```
-{"transport":"sqlite","consumers":[
-  {"name":"inventory","topic":"inventory.commands","processed":2,"duplicates":0,"retried":0,"deadLettered":0,"poison":0},
-  {"name":"payments","topic":"payments.commands","processed":2,"duplicates":0,"retried":0,"deadLettered":0,"poison":0},
-  {"name":"shipping","topic":"shipping.commands","processed":0,"duplicates":0,"retried":4,"deadLettered":1,"poison":0},
-  {"name":"issue-agent","topic":"agent.commands","processed":0,"duplicates":0,"retried":0,"deadLettered":0,"poison":0},
-  {"name":"saga","topic":"saga.replies","processed":5,"duplicates":0,"retried":0,"deadLettered":0,"poison":0}],
+{"transport":"queue","consumers":[
+  {"name":"inventory","topic":"inventory.commands","processed":6,"duplicates":0,"retried":0,"deadLettered":0,"poison":0},
+  {"name":"payments","topic":"payments.commands","processed":4,"duplicates":0,"retried":0,"deadLettered":0,"poison":0},
+  {"name":"shipping","topic":"shipping.commands","processed":1,"duplicates":0,"retried":4,"deadLettered":1,"poison":0},
+  {"name":"issue-agent","topic":"agent.commands","processed":2,"duplicates":0,"retried":0,"deadLettered":0,"poison":0},
+  {"name":"saga","topic":"saga.replies","processed":15,"duplicates":0,"retried":0,"deadLettered":0,"poison":0}],
  "relay":{"pending":0},
  "lag":[{"group":"inventory","topic":"inventory.commands","lag":0,"partitions":[]}, ...]}
 ```
 
-The same order on the Kafka transport with the in-memory fake (a local run of a short script around the test helper `makeKafkaSystem`) gave the same consumer counters, plus `"relay":{"pending":0,"published":10,"sendErrors":0,"rejectedOnProduce":0}`, `"deadLetterRecorder":{"recorded":1,"duplicates":0}` and 11 lag entries, all on partition 1 because every record had the same order id as key, for example:
+An earlier run of the carrier-outage order alone on the Kafka transport with the in-memory fake (a short script around the test helper `makeKafkaSystem`) gave `"relay":{"pending":0,"published":10,"sendErrors":0,"rejectedOnProduce":0}`, `"deadLetterRecorder":{"recorded":1,"duplicates":0}` and 11 lag entries, all on partition 1 because every record had the same order id as key, for example:
 
 ```
 {"group":"order-saga.shipping.retry","topic":"shipping.retry","lag":0,"partitions":[
@@ -428,6 +502,23 @@ The same order on the Kafka transport with the in-memory fake (a local run of a 
 ```
 
 (`committed: -1` means the group has not committed on that partition yet.)
+
+### API and worker processes
+
+The same build runs as separate processes. A local run with one `PROCESS_ROLE=api` process and two `PROCESS_ROLE=worker` processes on Postgres, Redis and the local Kafka broker (`node dist/src/main.js` three times, with its own topic, group and key prefix, on empty tables):
+
+```
+api    /health  {"status":"ok","transport":"kafka","database":"postgres","redis":"ok",...,"queueDepth":0,"outboxPending":0,"deadLetters":0,"openReviews":0}
+worker /health  {"status":"ok","transport":"kafka","database":"postgres","redis":"ok",...}
+worker POST /orders  404   (workers serve only /health and /live)
+
+happy-path:     ord-7069f69e completed COMPLETED
+partial-stock:  ord-87588b43 completed COMPLETED
+carrier-outage: ord-ccc6ce0f cancelled CANCELLED step failed: CreateShipment was dead-lettered
+messaging stats on the api: relay published 0 (the workers relay), total consumer lag 0
+```
+
+The orders were posted to the API process only; both workers ran an outbox relay and joined the same consumer groups, so the partitions of each topic were split between them. The run's 11 topics, 11 consumer groups and Redis keys were deleted afterwards.
 
 ### Issue agent: categories and allowed actions
 
@@ -445,42 +536,93 @@ The same order on the Kafka transport with the in-memory fake (a local run of a 
 
 The stand-in (`RuleBasedStandIn` in `src/agent/providers.ts`) is a deterministic classifier, not a model. Its output goes through the same parsing and guardrails as a real model's. With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` set, the same prompt (`SYSTEM_PROMPT` plus the issue context, allowlists and offered substitutes as JSON) goes to the Anthropic Messages API or OpenAI Chat Completions over plain `fetch`. A provider error, timeout or refusal becomes `agent_error` and an escalation. The adapters are tested only against a stubbed `fetch`; no real API was called while building this project.
 
-### Docker
+## Run on Docker and Kubernetes
+
+**None of this was run here: the environment has no Docker daemon and no Kubernetes cluster.** The image, the Compose file and the manifests were written to match what did run locally (the same processes, environment variables, migrations and probes), and every YAML file was parsed with PyYAML, but no image was built and nothing was deployed.
+
+### Docker Compose
 
 ```bash
-docker compose up --build                       # Kafka (apache/kafka:3.9.0, single-node KRaft), topic creation, app
-docker compose --profile demo run --rm demo     # the demo against that broker
-
-docker build -t order-saga-ai .                 # the image alone, SQLite transport
-docker run -p 3000:3000 order-saga-ai
+docker compose up --build                       # Postgres, Redis, Kafka, topics, migrations, API on :3000, 2 workers
+docker compose up --build --scale worker=3      # more relay and consumer replicas
+docker compose --profile demo run --rm demo     # the 8-order demo against the same broker and Redis
+curl -s localhost:3000/health
 ```
 
-`docker-compose.yml` runs three services: `kafka` (KRaft broker and controller in one node, broker auto-creation off, listener `kafka:9092` inside Compose and `localhost:9094` from the host), `kafka-init` (a one-shot `kafka-topics.sh --create --if-not-exists` for the 11 topics with 3 partitions each) and `app` (`MESSAGE_TRANSPORT=kafka`, `KAFKA_BOOTSTRAP_SERVERS=kafka:9092`, `KAFKA_CREATE_TOPICS=false`, started after the topics exist). The image runs as the non-root `node` user, keeps the database in `/app/data` and has a health check on `/health`. Neither the image nor the Compose file was built or run in the environment this project was written in (no Docker daemon).
+| Service | Image | Role |
+|---------|-------|------|
+| `postgres` | `pgvector/pgvector:pg16` | system of record, volume `postgres-data`, health check `pg_isready` |
+| `redis` | `redis:7-alpine` | cache, no persistence, `maxmemory 256mb` with `volatile-lru`, health check `redis-cli ping` |
+| `kafka` | `apache/kafka:3.9.0` | single-node KRaft broker, auto-creation off, `kafka:9092` inside, `localhost:9094` from the host |
+| `kafka-init` | `apache/kafka:3.9.0` | one shot: creates the 11 topics with 3 partitions |
+| `migrate` | this image | one shot: `node-pg-migrate up` once Postgres is healthy |
+| `api` | this image | `PROCESS_ROLE=api`, port 3000, starts after `migrate` and `kafka-init` completed and Redis is healthy |
+| `worker` | this image | `PROCESS_ROLE=worker`, 2 replicas, same conditions |
+| `demo` (profile `demo`) | this image | the demo on in-memory SQLite with the broker and Redis (key prefix `saga-demo:`) |
+
+The pgvector image is the standard Postgres image of this portfolio; this project uses no vector columns. The passwords in the Compose file are local development values.
+
+The image (`Dockerfile`) is multi-stage: a build stage compiles TypeScript with dev dependencies, a second stage installs production dependencies only, and the runtime stage (`node:22.13.1-bookworm-slim`, pinned) copies `dist/`, `migrations/` and those `node_modules`, runs as the non-root `node` user and has a `HEALTHCHECK` on `/health`. On Postgres it writes nothing to disk, so the root filesystem can be read-only.
+
+```bash
+docker build -t order-saga-ai:local .
+docker run -p 3000:3000 order-saga-ai:local      # SQLite and the database queue, no other services
+```
+
+### Kubernetes (kind)
+
+`k8s/base` has a Deployment per process (`order-saga-api`, `order-saga-worker`), each with an init container that runs the migrations, readiness on `/health` (database reachable), liveness on `/live` (event loop only), CPU and memory requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem`, no privilege escalation and all capabilities dropped. The API has a Service, a HorizontalPodAutoscaler on CPU (70 percent, 2 to 6 replicas) and a PodDisruptionBudget; the worker has a PodDisruptionBudget. Settings come from the ConfigMap `order-saga-config` and from the Secret `order-saga-secrets` (`DATABASE_URL`, `REDIS_URL`, optional model API keys), which the base references but does not define.
+
+`k8s/overlays/local` sets the image to `order-saga-ai:local` with `imagePullPolicy: IfNotPresent`, one replica of each process, generates the Secret from local development values, and adds single-replica StatefulSets with Services for Postgres (`pgvector/pgvector:pg16`, 1 Gi volume), Redis and Kafka (KRaft, 2 Gi volume), all in the namespace `order-saga`.
+
+```bash
+docker build -t order-saga-ai:local .
+kind create cluster --name order-saga
+kind load docker-image order-saga-ai:local --name order-saga
+kubectl apply -k k8s/overlays/local
+kubectl -n order-saga rollout status deploy/order-saga-api
+kubectl -n order-saga port-forward svc/order-saga-api 3000:80
+curl -s localhost:3000/health
+```
+
+In production Postgres, Redis and Kafka are managed services (backups, failover, a multi-broker Kafka with replication factor 3, as the base ConfigMap assumes); only the Secret and `KAFKA_BOOTSTRAP_SERVERS` change, and the local overlay's StatefulSets are not used.
 
 ## API
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/orders` | `{customerId, lines[{sku, quantity}], paymentToken, shippingAddress, note?}` with an `Idempotency-Key` header. 201 new, 200 replay (`idempotent-replayed: true`), 409 key reused with another body, 400 invalid |
-| GET | `/orders/:id` | status, lines, total, trace id, saga state and the full timeline including agent decisions and ignored replies |
+| POST | `/orders` | `{customerId, lines[{sku, quantity}], paymentToken, shippingAddress, note?}` with an `Idempotency-Key` header. 201 new, 200 replay (`idempotent-replayed: true`), 409 key reused with another body, 409 key still being processed (Redis reservation held by another request), 400 invalid |
+| GET | `/orders/:id` | status, lines, total, trace id, saga state and the full timeline including agent decisions and ignored replies; served from Redis when it has the current version |
 | GET | `/reviews?status=open\|resolved\|all` | human review queue (default `open`), with the actions a reviewer may choose |
 | POST | `/reviews/:id/resolve` | `{action, reviewer, note?, substituteSku?}`; 400 action not allowed, 404 unknown, 409 already resolved |
 | GET | `/dead-letters` | dead-lettered deliveries with attempts and last error |
 | POST | `/dead-letters/:id/replay` | put a dead letter back on its topic once; 409 if already replayed |
 | GET | `/messaging/stats` | per consumer processed, duplicates, retried, dead-lettered and poison counts; relay counters; consumer lag per group (on Kafka per partition) |
-| GET | `/health` | transport, agent provider, queue depth (on Kafka: total consumer lag, null if the broker is unreachable), unpublished outbox rows, dead letters, open reviews |
+| GET | `/health` | readiness: 200 with transport, `database` (`sqlite` or `postgres`), `redis` (`off`, `ok` or `down`), agent provider, queue depth (on Kafka: total consumer lag, null if the broker is unreachable), unpublished outbox rows, dead letters, open reviews; 503 when the database does not answer |
+| GET | `/live` | liveness: `{"status":"ok"}` while the event loop answers, no dependency checks |
 
-Every request accepts an incoming W3C `traceparent` header and continues that trace.
+Worker processes (`PROCESS_ROLE=worker`) serve only `/health` and `/live`. Every request accepts an incoming W3C `traceparent` header and continues that trace.
 
-Payment tokens for the simulated processor: `tok_ok` (any unlisted token) authorizes, `tok_processor_flaky` declines once then authorizes, `tok_processor_down` always declines with `processor_unavailable`, `tok_insufficient_funds`, `tok_suspected_fraud`. Catalog SKUs and stock are in `src/catalog.ts`.
+Payment tokens for the simulated processor: `tok_ok` (any unlisted token) authorizes, `tok_processor_flaky` declines once then authorizes, `tok_processor_down` always declines with `processor_unavailable`, `tok_insufficient_funds`, `tok_suspected_fraud`. Catalog SKUs and stock are in `src/catalog.ts`; on Postgres the stock rows are seeded once (existing rows are kept, so a restart does not reset stock).
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `PORT`, `HOST` | `3000`, `0.0.0.0` | HTTP listener |
-| `DB_PATH` | `data/orders.db` | SQLite file (gitignored) |
-| `POLL_INTERVAL_MS` | `50` | worker loop interval |
+| `PROCESS_ROLE` | `all` | `api` (HTTP only), `worker` (relay and consumers, probe-only HTTP) or `all` |
+| `PORT`, `HOST` | `3000`, `0.0.0.0` | HTTP listener (the API, or the worker's probes) |
+| `DATABASE_URL` | unset | `postgresql://...`; when set, Postgres is the system of record, otherwise SQLite |
+| `PG_POOL_MAX` | `10` | connections in the Postgres pool per process |
+| `DB_MIGRATE` | `true` | run the migrations on start (with an advisory lock); `false` when a separate step runs them |
+| `DB_PATH` | `data/orders.db` | SQLite file when `DATABASE_URL` is unset (gitignored) |
+| `REDIS_URL` | unset | `redis://host:6379/N`; when unset nothing is cached and the database alone enforces idempotency |
+| `REDIS_KEY_PREFIX` | `saga:` | prefix of every Redis key |
+| `IDEMPOTENCY_LOCK_SECONDS`, `IDEMPOTENCY_TTL_SECONDS` | `30`, `86400` | how long a reservation may stay pending; how long a completed key is replayed from Redis |
+| `ORDER_CACHE_TTL_SECONDS` | `30` | TTL of a cached order view |
+| `DECISION_CACHE_TTL_SECONDS` | `86400` | TTL of a cached agent decision |
+| `REDIS_COMMAND_TIMEOUT_MS` | `500` | per-command timeout before falling back to the database |
+| `MESSAGE_TRANSPORT` | `queue` | `queue` (database queue on SQLite or Postgres) or `kafka`; the old value `sqlite` still means `queue` |
+| `POLL_INTERVAL_MS` | `50` | worker loop interval on the database queue |
 | `TRACE_CONSOLE` | unset | `true` prints finished spans with the console exporter |
 | `LLM_PROVIDER` | anthropic if its key is set, else openai if its key is set, else `stub` | `stub`, `openai` or `anthropic` |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | unset, `claude-sonnet-5-5` | Anthropic Messages API |
@@ -490,9 +632,8 @@ Payment tokens for the simulated processor: `tok_ok` (any unlisted token) author
 | `AGENT_REFUND_LIMIT_CENTS` | `25000` | largest refund or credit the agent may decide alone |
 | `AGENT_SUBSTITUTION_LIMIT_CENTS` | `2000` | largest price difference the shop absorbs on a substitution |
 | `AGENT_MAX_PAYMENT_RETRIES` | `1` | payment retries the agent may request |
-| `MESSAGE_TRANSPORT` | `sqlite` | `sqlite` (offline queue in the database) or `kafka` |
 | `BROKER_MAX_ATTEMPTS` | `5` | deliveries before a message is dead-lettered (both transports) |
-| `BROKER_VISIBILITY_TIMEOUT_MS` | `30000` | lease on a received message (SQLite queue only) |
+| `BROKER_VISIBILITY_TIMEOUT_MS` | `30000` | lease on a received message (database queue only) |
 | `BROKER_BACKOFF_BASE_MS`, `BROKER_BACKOFF_MAX_MS` | `100`, `5000` | retry backoff (both transports; on Kafka it sets `x-retry-at`) |
 | `KAFKA_BOOTSTRAP_SERVERS` | unset | comma-separated `host:port` list; required when `MESSAGE_TRANSPORT=kafka` |
 | `KAFKA_CLIENT_ID` | `order-saga-ai` | client id sent to the broker |
@@ -508,10 +649,11 @@ Payment tokens for the simulated processor: `tok_ok` (any unlisted token) author
 ## Tests
 
 ```bash
-npm test
+npm test                  # offline: SQLite, the database queue and the in-memory Kafka fake
+npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when its variables are missing
 ```
 
-79 tests in 10 files (vitest): 76 run offline and need nothing; the 3 in `kafka.integration.test.ts` need a Kafka broker and are skipped unless `KAFKA_BOOTSTRAP_SERVERS` is set. A local `npm test` run reports `Test Files 9 passed | 1 skipped (10)` and `Tests 76 passed | 3 skipped (79)`. Most tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
+92 tests in 13 files (vitest). 77 run offline and need nothing; 15 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 9 passed | 4 skipped (13)` and `Tests 77 passed | 15 skipped (92)`. Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
 
 * `broker.test.ts` (7): delivery and ack, redelivery after the visibility timeout, backoff bounds with jitter, retry scheduling, dead-lettering with the hook in the same transaction, replay, duplicate injection.
 * `reliability.test.ts` (7): a handler that fails mid-transaction leaves neither the state change nor the event; events survive a crash before the relay runs; a crash between publish and mark republishes and the effect still happens once; every message delivered twice still reserves, charges and ships once; a consumer crash recovers after the lease; five orders reach the same final states under 30 percent duplicates and transient failures; a step that keeps failing is dead-lettered and compensated in reverse.
@@ -519,24 +661,37 @@ npm test
 * `guardrails.test.ts` (13): in-policy acceptance, action outside the allowlist, unknown action and category, wrong category for the trigger, refund limit, partial-shipment refund value, substitution checks, retry limit, low confidence, malformed and schema-invalid output and provider errors, fenced JSON, the agent's own escalation, and the stand-in's classifications.
 * `agent.test.ts` (6): decision caching by issue id, stored model output reused after a crash, provider failure escalates, an out-of-policy decision is never executed, reviewer approval of an over-limit substitution, low-confidence note resumed by a reviewer.
 * `tracing.test.ts` (2): traceparent round trip and rejection of malformed headers; one order's HTTP, relay, consumer, agent and LLM spans form one trace with the expected parent links (in-memory exporter).
-* `api.test.ts` (6): idempotent create and replay, 409, 400s, order view with the agent decision, review queue endpoints, dead-letter endpoints, health (all through `fastify.inject`).
+* `api.test.ts` (7): idempotent create and replay, 409, 400s, order view with the agent decision, review queue endpoints, dead-letter endpoints, health with `database` and `redis`; the worker's probe-only server and `PROCESS_ROLE` parsing (all through `fastify.inject`).
 * `adapters.test.ts` (5): OpenAI and Anthropic request shape and response parsing with a stubbed `fetch`, HTTP errors and refusals, provider selection, settings from the environment.
 * `kafka.test.ts` (19), all on the in-memory fake client or a fake kafkajs object:
   * fake client (3): same key goes to one partition in order; offsets are committed only on request and uncommitted records are redelivered to the next group member; partitions are split between members and handed over when one leaves.
   * codec and schemas (3): message to record (key, value, headers) and back; poison detection (missing headers, bad JSON, unknown type, unknown version, invalid payload); the committed `schemas/` files equal what the code generates.
   * relay (3): rows are marked only after the broker ack and orders are still accepted while the broker is down; a crash between ack and mark resends the same message id and the consumer applies it once; a payload that fails its schema is parked on the dead-letter topic on produce.
-  * saga over Kafka (6): seven scenarios reach the same final states as on the SQLite queue, with each order on one partition; retry topic with `x-attempt` 2 and 3, then a dead letter with error and origin headers, compensation and replay over HTTP; a poison record goes straight to the dead-letter topic and the saga compensates; an offset is committed only after the handler's transaction, and a restart before the commit redelivers with the effect applied once; no commit when the retry record cannot be produced; `/messaging/stats` and `/health` on both transports.
+  * saga over Kafka (6): seven scenarios reach the same final states as on the database queue, with each order on one partition; retry topic with `x-attempt` 2 and 3, then a dead letter with error and origin headers, compensation and replay over HTTP; a poison record goes straight to the dead-letter topic and the saga compensates; an offset is committed only after the handler's transaction, and a restart before the commit redelivers with the effect applied once; no commit when the retry record cannot be produced; `/messaging/stats` and `/health` on both transports.
   * kafkajs adapter (3): idempotent producer with `acks: -1`, key, value and headers; consumer with auto-commit off, Buffer header decoding, explicit offset commits and admin offset mapping; kafkajs is loaded only on demand.
-  * settings (1): SQLite is the default and `kafka` requires bootstrap servers.
-* `kafka.integration.test.ts` (3, skipped without a broker): several orders to their final states with keys, partitions and headers read back from `saga.replies`; a failing command and a poison record dead-lettered and both orders compensated; redelivery after a restart without commit, applied once. Each run uses its own topic and group prefix (`it-<run id>-...`), creates its topics with the admin client, and fails within about 20 seconds when no broker answers.
+  * settings (1): `queue` is the default (`sqlite` still accepted), and `kafka` requires bootstrap servers.
 
-Run the integration tests against a broker on localhost:9092 (for example the CI service container `apache/kafka:3.9.0`, or `docker compose up kafka` with `localhost:9094`):
+Integration tests (each file isolated: Postgres tables are truncated with `TRUNCATE ... RESTART IDENTITY` before each test, Redis keys go under a per-run prefix `saga:it-<run>:` and are deleted with `SCAN` and `DEL` afterwards, Kafka topics and consumer groups carry a per-run prefix `it-order-saga-<run>-` and are deleted afterwards; the files run one at a time with `--no-file-parallelism`):
+
+* `postgres.integration.test.ts` (6, needs `DATABASE_URL`): the migration is recorded once in `pgmigrations` and a second run applies nothing, with the expected tables per schema; seven orders reach the same final states as on SQLite and leave consistent rows (all outbox rows published, decisions, released stock, shipments, saga log, no oversold stock); four concurrent requests with one `Idempotency-Key` create one order and three replays; three outbox relays side by side publish 24 rows exactly once with `FOR UPDATE SKIP LOCKED`; 8 concurrent reservations against 3 units reserve exactly 3; duplicates and transient failures still give one authorization and one shipment per order.
+* `redis.integration.test.ts` (5, needs `REDIS_URL`; the database is SQLite in memory): the key is reserved with `SET NX EX`, stored as done with a 24-hour TTL, replayed, and a different body is a 409; a held key gives 409 and a burst of six concurrent requests creates one order; `GET /orders/:id` is a miss then a hit, and after the saga changes the order the version moves and the new state is served; a decision is cached by issue id, a redelivered issue is answered from Redis, and after the Redis key is deleted the decision comes from Postgres, which refills Redis, with no second model call; with Redis on a closed port, orders are created, replayed, completed and read, and `/health` reports `"redis":"down"`.
+* `kafka.integration.test.ts` (3, needs `KAFKA_BOOTSTRAP_SERVERS`): several orders to their final states with keys, partitions and headers read back from `saga.replies`; a failing command and a poison record dead-lettered and both orders compensated; redelivery after a restart without commit, applied once.
+* `e2e.integration.test.ts` (1, needs all three): five orders over HTTP on Postgres, Redis and Kafka (two complete; a declined payment the agent retries and then cancels; a carrier outage that is dead-lettered and compensated by voiding the payment and releasing stock; an invalid postal code the agent puts on hold), a retried request answered from Redis, then checks in Postgres: order statuses and saga states, `VoidPayment` then `ReleaseInventory` in the saga log, the authorization `voided`, no reservations or shipments for the cancelled orders, one dead letter, three agent decisions each cached in Redis, every outbox row published, no queue rows, consumer lag 0 and `/health` on all three stores.
+
+Local runs against PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 on localhost:
 
 ```bash
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka
+DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/order_saga \
+REDIS_URL=redis://localhost:6379/7 \
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration
+#  Test Files  4 passed (4)
+#       Tests  15 passed (15)
+#    Duration  51.54s
+
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka     # 3 passed, 38.41s
 ```
 
-They were not run against a live broker here. Without the variable, `npm run test:kafka` reports 3 skipped; with `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (nothing listening) a local run failed in about 10 seconds with a kafkajs connection error instead of hanging.
+Most of that time is the Kafka file, whose tests each start 11 consumer groups on the broker; run alone, the Postgres file took 2.42 s, the Redis file 1.29 s and the end-to-end file 9.41 s. With `KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1` (nothing listening) an earlier local run of the Kafka file failed in about 10 seconds with a kafkajs connection error instead of hanging.
 
 `npm run build` type-checks and compiles `src` and `scripts`; `npm run typecheck` also covers the tests. `npm run schemas` regenerates `schemas/` from the zod schemas.
 
@@ -544,46 +699,55 @@ They were not run against a live broker here. Without the variable, `npm run tes
 
 ```
 src/
-  main.ts              server entry point: HTTP API plus the worker loop
-  server.ts            Fastify routes and the request span hooks
-  system.ts            wires the services, transport, relay and consumers; tick, drain, start, messaging stats
-  config.ts            settings from environment variables, including the transport and Kafka settings
-  db.ts                SQLite schema, transactions with savepoints, clocks
+  main.ts              entry point: PROCESS_ROLE api, worker or all; graceful shutdown
+  server.ts            Fastify routes, request span hooks, /health and /live, the worker's probe server
+  system.ts            opens the store and cache, wires services, transport, relay and consumers; tick, drain, start, stats
+  config.ts            settings from environment variables (role, database, Redis, transport, Kafka, agent)
+  cache.ts             Redis: idempotency reservations, versioned order views, decision cache; no-op cache without Redis
+  db.ts                clocks and JSON helpers
   tracing.ts           tracer provider, traceparent inject and extract, span helpers
   catalog.ts           synthetic product catalog
   contracts.ts         topics and message payload types
+  store/
+    types.ts           repository interfaces and the Store (transactions, outbox relay)
+    postgres.ts        Postgres repositories, pool, nested transactions as savepoints, SKIP LOCKED relay, migrations runner
+    sqlite.ts          the same repositories on node:sqlite (offline default)
   messaging/
-    broker.ts          SQLite queue: lease, ack, backoff with jitter, dead letters, fault injection
+    broker.ts          database queue: lease, ack, backoff with jitter, dead letters, fault injection
     outbox.ts          outbox writer and relay
     consumer.ts        idempotent consumer with one transaction per message, per-consumer counters
     schemas.ts         message types, topics and versioned zod schemas; validation on produce and consume
     kafka/
       client.ts        the small producer, consumer and admin interface the transport uses
-      kafkajs.ts       that interface on kafkajs (idempotent producer, manual commits, admin offsets)
+      kafkajs.ts       that interface on kafkajs (idempotent producer, manual commits, admin offsets, cleanup)
       memory.ts        in-memory fake: partitions by key, consumer groups, commits, redelivery
       codec.ts         message to record and back: key, JSON value, headers, poison detection
       transport.ts     outbox relay, consumer groups, retry and dead-letter topics, recorder, lag, drain
   services/
-    orders.ts          order creation with Idempotency-Key, order view
+    orders.ts          order creation with Idempotency-Key (Redis, then the database), order view
     saga.ts            saga orchestrator: state machine, issues, compensations, timeline
-    inventory.ts       reservations
+    inventory.ts       reservations with row locks
     payments.ts        simulated card processor
     shipping.ts        address validation, simulated carrier
   agent/
     policy.ts          categories, allowlists, zod schema, guardrails
     providers.ts       prompt, rule-based stand-in, OpenAI and Anthropic adapters
     service.ts         issue agent consumer, call and decision cache, review queue
-scripts/demo.ts        synthetic orders and their timelines (--chaos, --kafka-memory, or a real broker)
+migrations/            node-pg-migrate SQL migrations (001_initial-schema.sql)
+scripts/demo.ts        synthetic orders and their timelines (--chaos, --kafka-memory, --reset, or a real broker)
 scripts/gen-schemas.ts writes schemas/ from the zod schemas
 schemas/               JSON Schema per message type and version (17 files, v1)
-docker-compose.yml     Kafka (KRaft), topic creation, app in Kafka mode, demo profile
+tests/                 vitest suite: offline tests and *.integration.test.ts
+Dockerfile             multi-stage image, non-root, HEALTHCHECK
+docker-compose.yml     Postgres, Redis, Kafka (KRaft), topic creation, migrations, API, workers, demo profile
+k8s/base/              Deployments for api and worker, Service, HPA, PDBs, ConfigMap
+k8s/overlays/local/    kind overlay: local image, Secret generator, Postgres, Redis and Kafka StatefulSets
 examples/              request bodies used in this README
-tests/                 vitest suite
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README was produced by running the code in this repository locally on the sample data, except where it says otherwise. The Kafka paths were tested only with the in-memory fake client and a fake kafkajs object; the integration tests, the Docker image and `docker-compose.yml` were not run here.
+This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker image, `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster), and no real model API was called.
 
 ## License
 

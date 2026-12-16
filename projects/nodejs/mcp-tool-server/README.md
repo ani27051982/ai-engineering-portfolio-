@@ -1,8 +1,10 @@
 # MCP Tool Server: Scoped, Rate Limited and Audited Tools for AI Assistants
 
-A personal reference implementation of a Model Context Protocol (MCP) server that gives AI assistants a small set of safe engineering-operations tools. Every client authenticates with its own API key (stored only as a SHA-256 hash) and holds scopes that decide which tools it can see and call. Each tool call passes one policy pipeline: scope check, token bucket rate limit, strict zod input validation, the tool itself, output schema and size checks, and finally a hash-chained JSON Lines audit entry with sensitive arguments redacted. The tools work on synthetic data for Tidewell Freight, a fictional parcel carrier: runbook search, service status, metric queries, a ticket write tool that defaults to a dry run, and an AI-backed incident summariser whose model output is validated before it is returned. It is served over Streamable HTTP (Express) and stdio, written in TypeScript on the official MCP SDK, and runs offline with a deterministic stand-in summariser.
+A personal reference implementation of a Model Context Protocol (MCP) server that gives AI assistants a small set of safe engineering-operations tools. Every client authenticates with its own API key (stored only as a SHA-256 hash) and holds scopes that decide which tools it can see and call. Each tool call passes one policy pipeline: scope check, token bucket rate limit, strict zod input validation, the tool itself, output schema and size checks, and finally a hash-chained audit entry with sensitive arguments redacted. The tools work on synthetic data for Tidewell Freight, a fictional parcel carrier: runbook search, service status, metric queries, a ticket write tool that defaults to a dry run, and an AI-backed incident summariser whose model output is validated before it is returned. It is served over Streamable HTTP (Express) and stdio, written in TypeScript on the official MCP SDK, and runs offline with a deterministic stand-in summariser.
 
-With `KAFKA_ENABLED=true` the server also works through Kafka (kafkajs). Every audit entry is published as a `tool.called` event keyed by client id, with its hash-chain fields, and a separate verifier process (consumer group `mcp-audit-verifier`) checks each client's chain from the topic, counts usage and raises `audit.alert` events on tampering, gaps or bursts of denials. The write tool becomes asynchronous: a real ticket request is published as an `incident.requested` command, a ticket worker (group `mcp-ticket-worker`) creates the ticket idempotently with retries and a dead-letter topic, and the new `get_ticket_request` tool reports the outcome. Kafka is off by default, so the offline run and the tests need no broker; the Kafka paths are tested with an in-memory broker and have not been run against a live broker here.
+With `DATABASE_URL` set, PostgreSQL is the system of record: clients (key digests, scopes, limits, a revoked flag), the audit log as an append-only, hash-chained table whose link from one row to the next is checked inside the database, incident tickets and ticket requests, and the audit verifier's per-client chain heads and usage counts. With `REDIS_URL` set, Redis holds the token buckets so that every server replica enforces one shared limit (an atomic Lua script), a short-TTL cache of client records that is dropped on revoke, and a dedupe key per ticket request in front of the Postgres unique constraint. Without either URL the server behaves as before: the clients file, a JSON Lines audit file and in-memory buckets, with no database needed.
+
+With `KAFKA_ENABLED=true` the server also works through Kafka (kafkajs). Every audit entry is published as a `tool.called` event keyed by client id, with its hash-chain fields, and a separate verifier process (consumer group `mcp-audit-verifier`) checks each client's chain from the topic, counts usage and raises `audit.alert` events on tampering, gaps or bursts of denials. The write tool becomes asynchronous: a real ticket request is published as an `incident.requested` command, a ticket worker (group `mcp-ticket-worker`) creates the ticket idempotently with retries and a dead-letter topic, and the `get_ticket_request` tool reports the outcome. The Kafka paths are unit tested with an in-memory broker and were also run here against a local Apache Kafka 3.9.0 broker; Postgres 16 and Redis 7 were real local servers too. Docker, docker compose and Kubernetes were not run here.
 
 ## Architecture
 
@@ -13,15 +15,17 @@ With `KAFKA_ENABLED=true` the server also works through Kafka (kafkajs). Every a
 
 ```mermaid
 flowchart LR
-    CL["AI client<br/>MCP SDK or desktop app"] -->|"POST /mcp<br/>Authorization: Bearer key"| AUTH{"Auth<br/>SHA-256 + constant time"}
-    AUTH -->|"no or wrong key"| E401["401, no MCP code runs"]
-    AUTH -->|"principal"| SRV["Per-client MCP server<br/>stateless, built per request"]
+    CL["AI client<br/>MCP SDK or desktop app"] -->|"POST /mcp<br/>Authorization: Bearer key"| AUTH{"Auth<br/>SHA-256 digest lookup"}
+    AUTH -->|"no, wrong or revoked key"| E401["401, no MCP code runs"]
+    AUTH -->|"principal"| SRV["Per-client MCP server<br/>stateless, any replica"]
     STDIO["stdio entrypoint<br/>MCP_API_KEY"] --> SRV
-    CFG[("config/clients.json<br/>key hashes, scopes, limits")] --> AUTH
+    AUTH <-->|"client record, TTL 60 s"| RCACHE[("Redis<br/>client cache")]
+    AUTH <-->|"cache miss"| PGC[("Postgres clients<br/>or config/clients.json")]
 
     SRV -->|"tools/list"| LIST["only permitted tools"]
     SRV -->|"tools/call"| AZ{"Authorize<br/>scope + allowlist"}
     AZ -->|"pass"| RL{"Rate limit<br/>client and tool buckets"}
+    RL <-->|"Lua token bucket<br/>shared by replicas"| RBUCK[("Redis buckets<br/>or in-memory")]
     RL -->|"pass"| VAL{"Validate input<br/>zod, strict"}
     VAL -->|"pass"| RUN["Run tool"]
     RUN --> OUT{"Output schema<br/>and size cap"}
@@ -30,20 +34,24 @@ flowchart LR
     RUN --> READ["search_runbooks<br/>get_service_status<br/>query_metrics"]
     RUN --> WRITE["create_incident_ticket<br/>dry_run defaults to true"]
     RUN --> SUM["summarize_incident"] --> LLM["LLM adapter<br/>stub, OpenAI or Anthropic"]
+    WRITE -->|"no Kafka"| PGT[("Postgres incident_tickets<br/>or in-memory")]
 
-    AZ -.->|"denied"| AUD[("Audit log JSONL<br/>prev_hash + hash")]
+    AZ -.->|"denied"| AUD[("Audit: Postgres audit_log<br/>or JSONL file<br/>prev_hash + hash")]
     RL -.->|"rate_limited"| AUD
     VAL -.->|"invalid"| AUD
     OUT -.->|"ok or error"| AUD
-    AUD --> VER["npm run verify-audit"]
-    SRV -.-> MET["/health and /metrics"]
+    AUD --> VER["npm run verify-audit<br/>file or --db"]
+    SRV -.-> MET["/health, /livez, /metrics"]
 
     AUD -.->|"KAFKA_ENABLED: tool.called<br/>key = client id, buffered"| TC[["mcp.tool-calls"]]
     TC --> VERIF["Audit verifier<br/>group mcp-audit-verifier"]
+    VERIF -->|"chain heads, usage"| PGV[("Postgres verifier state")]
     VERIF -->|"audit.alert"| ALERTS[["mcp.alerts"]]
     VERIF -.->|"unparseable"| DLQ1[["mcp.tool-calls.dlq"]]
     WRITE -->|"dry_run false, Kafka mode<br/>incident.requested, key = service"| CMD[["mcp.incident-commands"]]
     CMD --> WORKER["Ticket worker<br/>group mcp-ticket-worker"]
+    WORKER <-->|"SET NX request id"| RDED[("Redis dedupe")]
+    WORKER -->|"unique request_id"| PGW[("Postgres incident_tickets<br/>ticket_requests")]
     WORKER -->|"incident.created or incident.failed"| EVT[["mcp.incident-events"]]
     WORKER -.->|"failed after retries, unparseable"| DLQ2[["mcp.incident-commands.dlq"]]
     CMD --> STATUS["Status read model<br/>get_ticket_request"]
@@ -58,10 +66,11 @@ flowchart LR
 |------|-----------|----------------|---------------|
 | API key | Express middleware, before the body is parsed | HTTP 401 with `WWW-Authenticate: Bearer` | none (counted in `mcp_auth_failures_total`) |
 | Scope and allowlist | `ToolGateway` | `tool_not_available` (same text for unknown tools) | `denied` |
-| Rate limit | token bucket per client, optional bucket per (client, tool) | `rate_limited` with `retry_after_ms` | `rate_limited` |
+| Rate limit | token bucket per client, optional bucket per (client, tool); in Redis when `REDIS_URL` is set | `rate_limited` with `retry_after_ms`; `rate_limiter_unavailable` only in the `closed` Redis failure mode | `rate_limited` |
 | Input | the tool's zod schema (`.strict()`, enums, lengths, ranges) | `invalid_arguments` with up to 10 issues | `invalid` |
 | Tool | the handler; known failures throw a `ToolError` with a reason code | `not_found`, `llm_output_invalid`, `llm_unavailable`, `internal_error` | `error` |
 | Output | the tool's output schema and `MAX_OUTPUT_BYTES` | `output_invalid` or `output_too_large` | `error` |
+| Audit write | the audit store (Postgres table or JSONL file) | `audit_unavailable`: the result is withheld because it could not be recorded | none (counted in `mcp_audit_write_failures_total`) |
 
 Successful calls return `structuredContent` that matches the tool's declared `outputSchema`, plus the same JSON as text. Failures are MCP tool results with `isError: true` and a JSON body `{"error": "<code>", "message": "..."}`, so the model sees why the call failed and can react.
 
@@ -69,21 +78,155 @@ Successful calls return `structuredContent` that matches the tool's declared `ou
 
 * **One policy pipeline for every transport.** HTTP, stdio and the in-memory test transport all end in `ToolGateway.call`, which runs authorization, rate limiting, validation, the tool, output checks and the audit write in a fixed order. Each path through it writes exactly one audit entry and one metrics increment, so there is no transport that skips a check.
 * **Hidden means hidden.** `tools/list` is filtered per client, and calling a tool that exists but is out of scope returns the same `Tool not available: <name>` as calling a tool that does not exist. The audit log keeps the difference (`missing_scope` or `unknown_tool`), the client does not learn it.
-* **Keys are stored as SHA-256 digests and compared in constant time.** The clients file holds only `keySha256`; startup rejects anything that is not a 64 character hex digest. A presented key is hashed and compared with `crypto.timingSafeEqual` against every registered digest without an early exit. Keys are 32 random bytes from `npm run hash-key`, so a fast hash is enough; this would not be acceptable for human passwords. Disabled clients get the same 401 as unknown keys.
+* **Keys are stored as SHA-256 digests and compared in constant time.** The clients file and the `clients` table hold only the digest; anything that is not a 64 character hex digest is rejected (by startup for the file, by a check constraint for the table). With the file, a presented key is hashed and compared with `crypto.timingSafeEqual` against every registered digest without an early exit. With Postgres, the digest is the lookup key (a unique index), so no comparison against other clients' digests happens at all. Keys are 32 random bytes from `npm run hash-key`, so a fast hash is enough; this would not be acceptable for human passwords. Disabled clients get the same 401 as unknown keys.
 * **Authentication happens before MCP.** The bearer check runs before the JSON body parser and before any MCP object exists, so an unauthenticated request costs one hash. Each authenticated POST gets a fresh stateless MCP server with the principal bound in a closure; there are no sessions to hijack or leak between clients.
-* **Two levels of token buckets.** Every client has a bucket (`capacity`, `refillPerSecond`), and a client can have tighter buckets per tool, used here to keep the LLM-backed `summarize_incident` at 3 calls then one every 20 seconds for the ops client. A token is taken only when every applicable bucket has one, so a call refused by the tool bucket does not drain the client bucket. Rate limiting runs before validation, so malformed calls also cost a token.
+* **Two levels of token buckets.** Every client has a bucket (`capacity`, `refillPerSecond`), and a client can have tighter buckets per tool, used here to keep the LLM-backed `summarize_incident` at 3 calls then one every 20 seconds for the ops client. A token is taken only when every applicable bucket has one, so a call refused by the tool bucket does not drain the client bucket. Rate limiting runs before validation, so malformed calls also cost a token. With Redis, both buckets of a call are checked and taken in one Lua script, so two replicas cannot both spend the last token.
 * **The schemas are the contract.** Input schemas are zod objects with `.strict()`, enums, string lengths and numeric ranges; the JSON Schema shown in `tools/list` is generated from the same zod object at startup, so what the client sees cannot drift from what is enforced. Outputs are validated against each tool's output schema and capped at `MAX_OUTPUT_BYTES` (32 KB by default); `query_metrics` also caps a series at 120 points.
 * **The write tool is safe by default.** `create_incident_ticket` has `dry_run: true` as its default, is annotated `readOnlyHint: false`, does not echo the reporter's email in its result, and its `reporter_email` argument is marked sensitive so the audit log stores `[REDACTED]`. Keys that look like credentials (`password`, `token`, `api_key`, and so on) are redacted in every tool.
 * **Model output is treated as untrusted.** `summarize_incident` puts the incident events between `<events>` markers, tells the model they are data, and parses the reply as JSON validated by a strict zod schema (impact, timeline, suspected cause, 1 to 6 next steps). Invalid output becomes `llm_output_invalid`, a failed call becomes `llm_unavailable`; nothing unvalidated reaches the client. Results say which provider and model produced them and whether it was the stand-in.
 * **Offline by default, real models when keys are set.** With no key the summariser is a deterministic stand-in (`stub-summariser`, not a model) that applies fixed rules to the same prompt. `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` switch to Chat Completions or the Messages API over plain `fetch`. The Anthropic adapter sends no sampling parameters, asks for server-side refusal fallback (`fallbacks: "default"` with the `server-side-fallback-2026-07-01` beta header), and treats a final `stop_reason: "refusal"` as an error.
-* **A hash chain, with its limits stated.** Each audit line stores `prev_hash` and `hash = SHA-256(canonical JSON of the entry)`. Editing, deleting, inserting or reordering a line is detected by `npm run verify-audit`. Two things a chain alone cannot catch: truncating the tail, and someone with write access recomputing every later hash. Both are caught by recording the head hash somewhere else, which is why `/health` reports it. Appends are synchronous so concurrent calls are chained in one order, and a restart continues the existing chain.
-* **The server is deliberately single process.** Rate limit buckets, the default ticket store and the audit chain live in one process. Several replicas would need a shared limiter (for example Redis) and either a shared log service or one chain per replica. In Kafka mode the work that does not belong in a request (verifying the audit stream, creating tickets) runs in separate consumer processes.
-* **Kafka carries the audit stream and the ticket commands, and the file stays the source of truth.** A tool call never waits for Kafka: its event goes into a bounded buffer that a background sender drains, and drops or send errors are counted on `/metrics`. Each event carries the audit line unchanged plus the client's own chain position (`client_seq`, `client_prev_hash`), so a consumer can verify one client from one partition. The ticket command is different: it is the request itself, so the tool waits for the broker to acknowledge it (acks=all) and says `queue_unavailable` if it does not. Details in [Kafka design](#kafka-design).
-* **Consumers are written for redelivery.** Offsets are committed only after a message is fully handled, so every handler is idempotent: the verifier skips an event whose `client_seq` it has already seen, the ticket worker looks up the request id before creating a ticket, and the status read model only moves a request forward. Unusable messages go to a dead-letter topic with their origin and error in headers, so one bad record does not stop a partition.
+* **A hash chain, with its limits stated.** Each audit line stores `prev_hash` and `hash = SHA-256(canonical JSON of the entry)`. Editing, deleting, inserting or reordering a line is detected by `npm run verify-audit`. Two things a chain alone cannot catch: truncating the tail, and someone with write access recomputing every later hash. Both are caught by recording the head hash somewhere else, which is why `/health` reports it. Appends are synchronous so concurrent calls are chained in one order, and a restart continues the existing chain. In Postgres the same chain is enforced by the database as well: triggers refuse UPDATE, DELETE and TRUNCATE on `audit_log` and refuse an insert whose `prev_hash` is not the previous row's hash, and `verify-audit --db` recomputes every hash, so an edit made by someone who switched the triggers off is still found.
+* **Replicas share Postgres and Redis, and the offline default stays.** Several server replicas can run behind one Service: they authenticate from one `clients` table, append to one audit chain, and draw from one set of token buckets in Redis. Each backend sits behind a small interface (`Authenticator`, `AuditStore`, `RateLimit`, `TicketSink`, `VerifierStateStore`), and `src/platform.ts` picks the Postgres and Redis versions only when `DATABASE_URL` or `REDIS_URL` is set. Without them nothing changes: the clients file, the JSONL audit file and in-memory buckets, which is what the offline tests and the Quick start use.
+* **One audit chain across replicas, with a gapless sequence.** An append locks the single row of `audit_chain_head` (`SELECT ... FOR UPDATE`), reads the client's last entry for the per-client chain, inserts the row and moves the head in one transaction. A Postgres `SEQUENCE` was not used for `seq` because a rolled-back insert would leave a gap that the verifier would report as tampering. The cost is that appends are serialised on one row; in a local run the integration test that makes 40 concurrent appends from two pools, then verifies the table, took 156 ms in total, which is ample for this server's call rate, but it is the first thing to change (one chain per replica, anchored together) if it ever is not.
+* **Redis is a fast path, never the only record.** Rate limit buckets are the only state that lives only in Redis, and losing them only resets limits. The client cache is a copy of a Postgres row with a 60 second TTL, deleted on revoke. The ticket dedupe key is a shortcut in front of the unique constraint on `incident_tickets.request_id`, which is what actually guarantees one ticket per request. See [Data stores](#data-stores) for what happens when Redis is down.
+* **Kafka carries the audit stream and the ticket commands, and the audit store stays the source of truth.** A tool call never waits for Kafka: its event goes into a bounded buffer that a background sender drains, and drops or send errors are counted on `/metrics`. Each event carries the audit line unchanged plus the client's own chain position (`client_seq`, `client_prev_hash`), so a consumer can verify one client from one partition. The ticket command is different: it is the request itself, so the tool waits for the broker to acknowledge it (acks=all) and says `queue_unavailable` if it does not. Details in [Kafka design](#kafka-design).
+* **Consumers are written for redelivery.** Offsets are committed only after a message is fully handled, so every handler is idempotent: the verifier skips an event whose `client_seq` it has already seen, the ticket worker looks up the request id (Redis, then Postgres) and the insert itself is `ON CONFLICT (request_id) DO NOTHING`, and the status read model only moves a request forward. Unusable messages go to a dead-letter topic with their origin and error in headers, so one bad record does not stop a partition.
+
+## Data stores
+
+Both stores are optional and independent: `DATABASE_URL` alone moves clients, the audit log, tickets and verifier state to Postgres; `REDIS_URL` alone moves rate limiting to Redis (client caching and ticket dedupe need Postgres behind them, so they are used only with both). Unset, the server uses the clients file, the JSONL audit file and in-memory structures, as in the Quick start.
+
+### PostgreSQL
+
+Postgres holds everything that must survive a restart and be the same for every replica. The schema is created by four plain-SQL migrations in `migrations/`, run with node-pg-migrate (`npm run db:migrate`, or on server start unless `DB_MIGRATE_ON_START=false`; the Kubernetes manifests run them in an init container instead). `DATABASE_SCHEMA` selects the schema, which is how each test run isolates itself.
+
+| Table | Written by | Contents and constraints |
+|-------|-----------|--------------------------|
+| `clients` | `npm run db:seed-clients` (from `config/clients.json`), `npm run clients -- revoke` | `id` (primary key), `key_sha256` (`char(64)`, unique, checked to be lower-case hex), `scopes` (`text[]`, checked against the five known scopes), `allowed_tools`, `rate_capacity` and `rate_refill_per_sec` (both or neither), `tool_rate_limits` (`jsonb` object), `revoked` and `revoked_at` (checked to agree). A re-seed updates scopes and limits but never clears `revoked`. |
+| `audit_log` | every server replica, one row per tool call | `seq` (`bigint` primary key, gapless), `ts`, `client_id`, `transport`, `tool`, `args` (`json`, not `jsonb`, so the stored text is byte for byte what was hashed), `outcome` (checked), `reason`, `latency_ms`, `prev_hash`, `hash` (unique), `client_seq` and `client_prev_hash` (the per-client chain the Kafka verifier checks; unique per client). |
+| `audit_chain_head` | the same transaction as each append | one row (`id boolean primary key check (id)`) with the current `seq` and `hash`; appends lock it with `FOR UPDATE`, and `verify-audit --db` checks that it matches the last row. |
+| `incident_tickets` | `create_incident_ticket` (no Kafka), the ticket worker (Kafka mode) | `id` (`INC-` and a number from a sequence starting at 3001), `request_id` (unique constraint `incident_tickets_request_id_unique`), `service`, `severity` (checked), `title` (5 to 120 characters), `description` (up to 2000), `created_by`, `created_at`. |
+| `ticket_requests` | the ticket worker | `request_id` (primary key), `status` (`created` or `failed`), the requested fields, `ticket_id` (foreign key; required when created), `attempts`, `error`. A `failed` row never overwrites a `created` one. |
+| `verifier_client_state` | the audit verifier | per consumer group and client: the last verified `client_seq`, its `hash` and the global `entry_seq`. Updated only forward, in the same step as the usage count. |
+| `verifier_usage` | the audit verifier | calls per consumer group, client and outcome. |
+
+Indexes beyond the primary and unique keys: a BRIN index on `audit_log(ts)` (rows arrive in time order, so a few pages of BRIN summaries cover time-range queries on a table that only grows), a partial index on `audit_log(outcome, ts)` for rows that are not `ok` (denials and errors are the rows people search for), `incident_tickets(service, created_at desc)` and `ticket_requests(requested_by, requested_at desc)`.
+
+The audit table is append-only in the database, not only in the code. Two triggers raise an error for `UPDATE`, `DELETE` and `TRUNCATE`, and a `BEFORE INSERT` trigger rejects a row whose `seq` is not the next number or whose `prev_hash` is not the previous row's `hash`. A role that owns the table can still switch the triggers off, so `verify-audit --db` recomputes every hash and both chains from the rows, like the file check does. In production the server would connect as a role with only `INSERT` and `SELECT` on `audit_log`; the local setup uses one role for everything.
+
+### Redis
+
+| Key (after `REDIS_KEY_PREFIX`, default `mcp:`) | Type | TTL | Purpose |
+|-----------------------------------------------|------|-----|---------|
+| `rl:{<client>}:client` and `rl:{<client>}:tool:<tool>` | hash (`tokens`, `ts`) | time for an empty bucket to refill, plus 1 s, reset on every check | token buckets shared by all replicas. One Lua script reads the clock with `TIME`, refills, and takes a token from every bucket of the call only if all have one. The `{client}` hash tag keeps a call's buckets in one Redis Cluster slot. The script is called with `EVALSHA` and loaded with `EVAL` when Redis answers `NOSCRIPT`. |
+| `client:<sha256 of key>` | string (JSON) | `CLIENT_CACHE_TTL_SECONDS`, 60 s | the authenticated client record, so a request does not need a Postgres query. Only active clients are cached; `clients -- revoke` deletes the entry. A cached record is checked against the schema and its digest before use. |
+| `ticket-req:<request id>` | string | `TICKET_DEDUPE_TTL_SECONDS`, 7 days | the ticket worker's dedupe set: written with `SET NX EX` after a ticket is created; a command whose id is already there is answered from the existing ticket without touching the tracker's insert path. |
+
+Every key has a TTL, so the compose file runs Redis with no persistence and `maxmemory-policy volatile-ttl`.
+
+### When a store is down
+
+* **Redis down, rate limiting.** The behaviour is chosen with `RATE_LIMIT_REDIS_FAILURE`. The default, `local`, falls back to each replica's own in-memory buckets with the same limits: limits stay in force, but with N replicas a client can get up to N times its limit until Redis is back. `open` lets calls through without a limit; `closed` refuses every call with `rate_limiter_unavailable` (audited as `rate_limited`, reason `limiter_unavailable`). `local` is the default because the limits protect the tools and the LLM budget from one noisy client, and a short period of per-replica limits does that well enough, while refusing every call would turn a cache outage into a full outage. A deployment whose limit is a hard quota should set `closed`. Each fallback decision is counted in `mcp_rate_limit_redis_failures_total{fallback}`; Redis commands time out after `REDIS_COMMAND_TIMEOUT_MS` (250) so a hung Redis does not hold calls.
+* **Redis down, client cache and dedupe.** Authentication goes straight to Postgres and the dedupe check falls through to the Postgres unique constraint. Nothing is refused.
+* **Postgres down.** `/mcp` answers 503 (`Client registry unavailable; retry later`) when a key is not in the Redis cache; a call whose audit row cannot be written gets `audit_unavailable` and its result is withheld, because an unaudited result is not allowed. The tool has run by then, so a retried non-Kafka `create_incident_ticket` can open a second ticket; in Kafka mode the request id prevents that. `/health` answers 503 with the error. Kafka consumers do not commit, so their messages are processed again when Postgres is back.
+
+### Walkthrough: two replicas on Postgres and Redis
+
+All output below is from one local run against PostgreSQL 16 and Redis 7 on localhost, in a throwaway schema and key prefix that were dropped afterwards. Hashes, TTLs and `retry_after_ms` differ on every run.
+
+```bash
+export DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/mcp_server
+export REDIS_URL=redis://localhost:6379/6 REDIS_KEY_PREFIX=mcp:readme: DATABASE_SCHEMA=readme
+
+npm run --silent db:migrate
+# applied: 1765900000001_clients, 1765900000002_audit-log, 1765900000003_tickets, 1765900000004_verifier-state
+npm run --silent db:seed-clients
+# seeded 3 clients from config/clients.json: 3 inserted, 0 updated
+npm run --silent clients -- list
+# assistant-readonly     active   runbooks:read,status:read,metrics:read
+# ops-assistant          active   runbooks:read,status:read,metrics:read,incidents:read,incidents:write
+# retired-bot            revoked  status:read
+
+npm run build
+PORT=3000 npm start &
+PORT=3010 npm start &
+# mcp-tool-server listening on http://127.0.0.1:3000/mcp (clients=postgres, llm=stub, audit=postgres, rate_limit=redis)
+# mcp-tool-server listening on http://127.0.0.1:3010/mcp (clients=postgres, llm=stub, audit=postgres, rate_limit=redis)
+
+curl -s localhost:3000/health
+# {"status":"ok",...,"clients":3,"audit":{"entries":0,"head_hash":"0000...0000"},
+#  "stores":{"clients":"postgres","audit":"postgres","rate_limit":"redis","postgres":"ok","redis":"ready"}}
+```
+
+`ops-assistant` may call `summarize_incident` 3 times in a burst. Two calls on the first replica and two on the second: the second replica refuses the fourth, because both use one bucket.
+
+```bash
+MCP_URL=http://127.0.0.1:3000/mcp MCP_API_KEY=$OPS_KEY npm run --silent example -- summarize_incident '{"incident_id":"INC-2042"}' 2
+# [1] ok (922 bytes)
+# [2] ok (922 bytes)
+MCP_URL=http://127.0.0.1:3010/mcp MCP_API_KEY=$OPS_KEY npm run --silent example -- summarize_incident '{"incident_id":"INC-2042"}' 2
+# [1] ok (922 bytes)
+# [2] ERROR {"error":"rate_limited","message":"Rate limit exceeded for tool summarize_incident; retry in 18809 ms","retry_after_ms":18809,"limit":{"scope":"tool","capacity":3,"refill_per_sec":0.05}}
+```
+
+After one `get_service_status` call by the read-only client on the second replica and one real ticket on the first, both replicas' calls are in one chain:
+
+```
+ seq |     client_id      |          tool          |   outcome    |   reason    |     hash
+-----+--------------------+------------------------+--------------+-------------+--------------
+   1 | ops-assistant      | summarize_incident     | ok           |             | aaea4607e0f9
+   2 | ops-assistant      | summarize_incident     | ok           |             | 239c6c0228f5
+   3 | ops-assistant      | summarize_incident     | ok           |             | b6e6a6be7b65
+   4 | ops-assistant      | summarize_incident     | rate_limited | tool_bucket | 2cebe6bf3a31
+   5 | assistant-readonly | get_service_status     | ok           |             | fc1c00e7f707
+   6 | ops-assistant      | create_incident_ticket | ok           |             | 79226e79db2b
+```
+
+The ticket row is `INC-3001` with its `request_id`, and the stored arguments have the email redacted: `{"service":"billing-worker","severity":"sev3","title":"Invoice queue backlog","reporter_email":"[REDACTED]","dry_run":false}`.
+
+```bash
+npm run --silent verify-audit -- --db
+# OK: 6 entries, chain intact, head 79226e79db2b4c8c58828869ea037626e2e27930c2427ca51de00e476af5f412
+
+psql "$DATABASE_URL" -c "SET search_path=readme; UPDATE audit_log SET outcome='ok' WHERE seq=4"
+# ERROR:  audit_log is append-only: UPDATE is not allowed
+psql "$DATABASE_URL" -c "SET search_path=readme; DELETE FROM audit_log WHERE seq=5"
+# ERROR:  audit_log is append-only: DELETE is not allowed
+# an INSERT with seq 7 and an all-zero prev_hash:
+# ERROR:  audit_log: entry 7 does not link to entry 6
+
+# the table owner switches the trigger off, rewrites the rate-limited call as ok, and switches it on again
+npm run --silent verify-audit -- --db; echo "exit $?"
+# TAMPERED: seq 4: hash does not match the entry contents (3 entries verified before it)
+# exit 1
+```
+
+Redis held these keys right after the calls (`redis-cli -n 6 --scan --pattern 'mcp:readme:*'` with `PTTL`): two `client:<digest>` strings with about 50 s left, and the hashes `rl:{assistant-readonly}:client`, `rl:{ops-assistant}:client` and `rl:{ops-assistant}:tool:summarize_incident`, the last with about 51 s left (three tokens to refill at 0.05 per second). Revoking a client drops its cached record, so both replicas refuse it on the next request:
+
+```bash
+npm run --silent clients -- revoke assistant-readonly
+# revoked assistant-readonly
+# dropped 1 cached record(s)
+# POST /mcp with the read-only key: 401 from port 3000, 401 from port 3010
+npm run --silent clients -- revoke no-such-client; echo "exit $?"
+# no client no-such-client
+# exit 1
+```
+
+The client cache counters on the first replica at that point were `mcp_client_cache_total{result="hit"} 10` and `{result="miss"} 2`.
+
+Two more instances pointed at a Redis port with nothing listening (`REDIS_URL=redis://127.0.0.1:6399/6`), one with the default failure mode and one with `RATE_LIMIT_REDIS_FAILURE=closed`:
+
+```
+redis: connect ECONNREFUSED 127.0.0.1:6399; falling back until it is reachable again
+redis: not reachable at start; rate limits use the "local" fallback until it is
+```
+
+The first answered `get_service_status` as usual and reported `"redis":"reconnecting"` in `/health`; the second answered `{"error":"rate_limiter_unavailable","message":"The shared rate limiter is unavailable and this server refuses calls without it; retry later","retry_after_ms":1000}`, counted `mcp_rate_limit_redis_failures_total{fallback="closed"} 1`, and audited the call as `rate_limited` with reason `limiter_unavailable`.
 
 ## Kafka design
 
-Kafka is used only when `KAFKA_ENABLED=true`. The client is kafkajs 2.2.4, loaded lazily so the default path never imports it, behind a small interface (`src/kafka/types.ts`) that the unit tests implement with an in-memory broker. **The Kafka paths are tested with that in-memory broker and with fake kafkajs objects; they have not been run against a live broker here.** Integration tests for a real broker are included and skipped unless `KAFKA_BOOTSTRAP_SERVERS` is set (see [Tests](#tests)).
+Kafka is used only when `KAFKA_ENABLED=true`. The client is kafkajs 2.2.4, loaded lazily so the default path never imports it, behind a small interface (`src/kafka/types.ts`) that the unit tests implement with an in-memory broker. The Kafka paths are unit tested with that in-memory broker and with fake kafkajs objects, and the broker integration tests (`npm run test:kafka`) and the combined platform test (`npm run test:platform`) were run here against a local single-node Apache Kafka 3.9.0 broker; both pass (see [Tests](#tests)). Those tests create their own topics and consumer groups with a random suffix and delete the topics afterwards.
 
 ### Topics, keys and ordering
 
@@ -101,7 +244,7 @@ Kafka is used only when `KAFKA_ENABLED=true`. The client is kafkajs 2.2.4, loade
 ### Delivery semantics
 
 * **`tool.called`: at least once while the server runs, bounded.** An event leaves the buffer only after the broker acknowledged it; a failed send is retried with backoff (200 ms doubling to 10 s). When the buffer is full (`KAFKA_BUFFER_MAX`) new events are dropped and counted, and on shutdown the buffer gets 5 seconds to flush. A dropped event shows up downstream as a `chain_gap` alert, and the JSONL file still has it. A duplicate (a resend after an unknown outcome) is recognised by `client_seq` and skipped.
-* **Consumers: at least once with idempotent handlers.** `autoCommit` is off; the offset after a message is committed only when its handler returned. If the handler throws, nothing is committed and kafkajs restarts the consumer from the committed offset, so the message is processed again. The verifier writes its alerts before committing (an alert that cannot be written means the event is checked again) and alert ids are deterministic (`kind:client:client_seq`) so a downstream consumer can de-duplicate. The ticket worker keeps a request-id index in its tracker file, so a command redelivered after a crash republishes the existing ticket's `incident.created` instead of opening a second ticket.
+* **Consumers: at least once with idempotent handlers.** `autoCommit` is off; the offset after a message is committed only when its handler returned. If the handler throws, nothing is committed and kafkajs restarts the consumer from the committed offset, so the message is processed again. The verifier writes its alerts before committing (an alert that cannot be written means the event is checked again) and alert ids are deterministic (`kind:client:client_seq`) so a downstream consumer can de-duplicate. The ticket worker looks the request id up before creating a ticket (the Redis dedupe key first, then the tracker: the `ticket_requests` and `incident_tickets` tables with `DATABASE_URL`, its JSONL tracker file without), and with Postgres the insert is `ON CONFLICT (request_id) DO NOTHING` under a unique constraint. A command redelivered after a crash, or produced twice, republishes the existing ticket's `incident.created` instead of opening a second ticket; the platform integration test produces the same command twice against the local broker and finds one ticket row.
 * **`incident.requested`: acknowledged or refused.** `create_incident_ticket` with `dry_run: false` waits up to `KAFKA_COMMAND_TIMEOUT_MS` for acks=all. If the broker does not answer it returns `queue_unavailable` with the request id; the send may still complete later, so the message tells the client to check `get_ticket_request` before retrying.
 
 ### Retries, dead letters and poison messages
@@ -118,7 +261,7 @@ The zod schemas in `src/events/schemas.ts` are the source of truth. Producers va
 |---------|--------|
 | MCP server (`/metrics`) | `mcp_kafka_events_published_total{topic}`, `mcp_kafka_events_dropped_total{reason=buffer_full,invalid,shutdown}`, `mcp_kafka_publish_errors_total{topic,kind=error,stalled}`, `mcp_kafka_buffer_depth`, `mcp_kafka_producer_connected`, `mcp_ticket_requests_total{result}`, and the consumer series below for its status group |
 | Verifier (`:3001/metrics`) | `mcp_verifier_events_total{result=verified,anchored,duplicate,alerted,dead_lettered}`, `mcp_verifier_alerts_total{kind}`, `mcp_verifier_client_calls_total{client,outcome}` |
-| Ticket worker (`:3002/metrics`) | `mcp_ticket_worker_commands_total{result=created,duplicate,failed,dead_lettered}`, `mcp_ticket_worker_tickets` |
+| Ticket worker (`:3002/metrics`) | `mcp_ticket_worker_commands_total{result=created,duplicate,failed,dead_lettered}`, `mcp_ticket_worker_dedupe_total{source=redis,tracker}` (which check recognised a duplicate), `mcp_ticket_worker_tickets` |
 | Every consumer | `mcp_kafka_consumer_lag{group,topic,partition}` (from kafkajs' end-of-batch events), `mcp_kafka_consumer_messages_total`, `mcp_kafka_consumer_failures_total` |
 
 In Kafka mode the server's `/health` adds a `kafka` block: brokers, `producer_connected`, `buffer_depth`, `status_consumer_running` and request counts by status.
@@ -276,7 +419,7 @@ MCP_API_KEY=$OPS_KEY npm run --silent example -- create_incident_ticket \
 # {"dry_run": false, "ticket_id": "INC-3001", "ticket": { ... same fields ... }}
 ```
 
-The ticket store is in memory and numbering starts at INC-3001 after each restart.
+Without `DATABASE_URL` the ticket store is in memory and numbering starts at INC-3001 after each restart; with it, tickets go to `incident_tickets` and the numbers come from a sequence.
 
 ### AI-backed tool: summarize_incident
 
@@ -413,7 +556,7 @@ npm run --silent hash-key
 # keySha256: 64 hex chars   (put this in config/clients.json)
 ```
 
-Then add an entry with `id`, `keySha256`, `scopes` and optionally `allowedTools`, `rateLimit`, `toolRateLimits` and `disabled`, and restart. `npm run hash-key -- -` reads an existing key from stdin instead.
+Then add an entry with `id`, `keySha256`, `scopes` and optionally `allowedTools`, `rateLimit`, `toolRateLimits` and `disabled`, and restart. `npm run hash-key -- -` reads an existing key from stdin instead. With `DATABASE_URL` set, run `npm run db:seed-clients` after editing the file instead of restarting: it inserts or updates the rows and, with `REDIS_URL` set, drops the seeded clients' cached records, so the change applies to the next request. Revoke with `npm run clients -- revoke <id>`, which takes effect at once.
 
 ### Kafka mode without a broker: npm run kafka-demo
 
@@ -512,7 +655,19 @@ mcp_verifier_alerts_total{kind="repeated_denials"} 1
 
 13 audit entries became 13 `tool.called` events; the topic also holds the one poison record. The `hash_mismatch` alert came from the second consumer group, whose metrics are not shown.
 
-### Kafka mode with docker compose
+## Run on Docker and Kubernetes
+
+None of this section was run here: there was no Docker daemon, kind cluster or kubectl in the environment where this was written. The files were checked by parsing every YAML file. Two of the commands the containers run, `node dist/src/main.js` and `node dist/src/db/cli.js migrate`, were run locally from a normal `npm run build` against the local Postgres and Redis; the worker entrypoints were built but only their classes were exercised, by the tests.
+
+### Docker image
+
+```bash
+docker build -t mcp-tool-server:local .
+```
+
+The `Dockerfile` has three stages on `node:22.23.5-bookworm-slim`: `build` (`npm ci`, `npm run build`), `prod-deps` (`npm ci --omit=dev`) and the runtime, which copies `dist/`, the production `node_modules`, `migrations/` and `config/` (owned by root, so the app cannot change them), runs as the non-root `node` user and has a `HEALTHCHECK` on `/livez`. `.dockerignore` keeps `node_modules`, `dist`, `data`, tests, docs, `k8s` and local env files out of the build context. One image runs every process: the server (default command), `node dist/src/workers/verifier.js`, `node dist/src/workers/ticketWorker.js` and `node dist/src/db/cli.js`.
+
+### docker compose
 
 ```bash
 docker compose up --build
@@ -520,17 +675,23 @@ docker compose up --build
 TICKET_WORKER_FAIL_SERVICES=route-planner docker compose up --build
 ```
 
-`docker-compose.yml` starts `apache/kafka:3.9.0` as a single-node KRaft broker, a one-shot `kafka-init` step that creates the six topics with 3 partitions each, the MCP server with `KAFKA_ENABLED=true` on port 3000, the audit verifier (metrics on port 3001, state file on a volume) and the ticket worker (port 3002, tracker file on a volume). The same image runs all three Node processes. From the host, Kafka is on `localhost:9094`. The compose file was written for this README but not run: there was no Docker daemon available.
+`docker-compose.yml` starts `pgvector/pgvector:pg16` (database `mcp_server`, data on a volume), `redis:7-alpine` (no persistence, `volatile-ttl` eviction), `apache/kafka:3.9.0` as a single-node KRaft broker, and three one-shot or long-running app containers from the same image: `kafka-init` creates the six topics with 3 partitions each, `db-init` runs the migrations and seeds the demo clients, then the MCP server (port 3000), the audit verifier (3001) and the ticket worker (3002) start with `DATABASE_URL`, `REDIS_URL` and `KAFKA_ENABLED=true`. Every service has a health check, and `depends_on` waits for healthy stores and for the init containers to finish. From the host, Postgres is on `localhost:5432`, Redis on `localhost:6379` and Kafka on `localhost:9094`; stop a local Postgres or Redis first, or change the host ports. The database password in the compose file (`mcp-local-only`) is for local use only.
 
-### Docker
+### Kubernetes (kind)
 
 ```bash
-docker build -t mcp-tool-server .
-docker run --rm -p 3000:3000 -e ALLOWED_HOSTS=localhost,127.0.0.1 \
-  -v "$PWD/config/clients.json:/app/config/clients.json:ro" -v mcp-audit:/app/data mcp-tool-server
+kind create cluster --name mcp
+docker build -t mcp-tool-server:local .
+kind load docker-image mcp-tool-server:local --name mcp
+kubectl apply -k k8s/overlays/local
+kubectl -n mcp-tool-server wait --for=condition=complete job/kafka-topics job/mcp-db-seed --timeout=300s
+kubectl -n mcp-tool-server port-forward svc/mcp-server 3000:3000
+curl -s localhost:3000/health
 ```
 
-The image runs as the non-root `node` user with a health check on `/health`. Docker builds were not run while writing this README. For Kafka mode with Docker, see the compose section above.
+`k8s/base` is what a real environment would start from: Deployments for `mcp-server` (2 replicas, an init container that runs the migrations, readiness probe on `/health`, liveness probe on `/livez`), `audit-verifier` and `ticket-worker` (probes on their own `/health`), each with resource requests and limits and a `securityContext` with `runAsNonRoot`, `readOnlyRootFilesystem` (writable `emptyDir` only for `/app/data` and `/tmp`), no privilege escalation and all capabilities dropped; a Service for each; the `mcp-tool-server-config` ConfigMap; the `mcp-tool-server-secrets` Secret, named in the base with placeholder values only; a HorizontalPodAutoscaler on CPU for the server (2 to 6 replicas at 70%); and PodDisruptionBudgets for the server and the consumers. Several server replicas are safe because the rate limit, clients and audit chain are shared through Redis and Postgres.
+
+`k8s/overlays/local` adds the namespace, single-replica StatefulSets with Services for Postgres (pgvector image, 1 GiB volume), Redis and Kafka (KRaft), a Job that creates the topics and a Job that seeds the clients, the local Secret values through `secretGenerator`, the image `mcp-tool-server:local` with `imagePullPolicy: IfNotPresent` (kind has it loaded), one server replica and an HPA of 1 to 2. A production setup would use managed PostgreSQL, Redis and Kafka services instead of these StatefulSets, and a secret manager instead of literal values.
 
 ## API
 
@@ -540,10 +701,23 @@ The image runs as the non-root `node` user with a health check on `/health`. Doc
 |--------|------|------|---------|
 | POST | `/mcp` | Bearer key | MCP Streamable HTTP, stateless, JSON responses; body limit `MAX_REQUEST_BYTES` |
 | GET, DELETE | `/mcp` | Bearer key | 405: no server-initiated streams or sessions in stateless mode |
-| GET | `/health` | none | server info, LLM provider, client count, audit entry count and head hash |
-| GET | `/metrics` | none | Prometheus text: tool calls by client, tool and outcome; latency sum and count; auth failures; audit entries; in Kafka mode also the `mcp_kafka_*` and `mcp_ticket_*` series listed under Kafka design |
+| GET | `/health` | none | server info, LLM provider, client count, audit entry count and head hash; with Postgres or Redis a `stores` block (`clients`, `audit`, `rate_limit` backends, `postgres` `ok` or the error, Redis connection status). 503 when Postgres cannot be read. Used as the readiness probe |
+| GET | `/livez` | none | `{"status":"ok"}` without touching any store; the liveness probe and the image `HEALTHCHECK`, so a store outage takes a replica out of the Service without restarting it |
+| GET | `/metrics` | none | Prometheus text: tool calls by client, tool and outcome; latency sum and count; auth failures (with reason `store_unavailable` when Postgres is down); audit entries and audit write failures; `mcp_client_cache_total{result}` and `mcp_rate_limit_redis_failures_total{fallback}` with Redis; in Kafka mode also the `mcp_kafka_*` and `mcp_ticket_*` series listed under Kafka design |
 
-In Kafka mode `/health` gains a `kafka` block: `brokers`, `producer_connected`, `buffer_depth`, `status_consumer_running` and `ticket_requests` (counts by status). The audit verifier (default port 3001) and the ticket worker (default port 3002) each serve their own `GET /health` (`status` is `starting` until the consumer runs, then `ok`) and `GET /metrics`, with no authentication. They bind to `HOST`, which defaults to `127.0.0.1`.
+In Kafka mode `/health` gains a `kafka` block: `brokers`, `producer_connected`, `buffer_depth`, `status_consumer_running` and `ticket_requests` (counts by status). The audit verifier (default port 3001) and the ticket worker (default port 3002) each serve their own `GET /health` (`status` is `starting` until the consumer runs, then `ok`) and `GET /metrics`, with no authentication. They bind to `HOST`, which defaults to `127.0.0.1`. The verifier's `/health` says where its state lives (`state`: `postgres`, `file` or `memory`), the ticket worker's says `tracker` (`postgres` or `file`) and `dedupe` (`redis (<status>)` or `none`).
+
+### Command line
+
+| Command | Does | Exit codes |
+|---------|------|------------|
+| `npm run db:migrate` (`node dist/src/db/cli.js migrate`) | applies pending migrations to `DATABASE_SCHEMA`; `migrate down` reverts the last one | 0 ok, 1 failed, 2 usage |
+| `npm run db:seed-clients [file]` | inserts or updates clients from `config/clients.json` (or the given file); never clears `revoked` | 0, 1, 2 |
+| `npm run clients -- list` | lists clients with status and scopes | 0, 1 |
+| `npm run clients -- revoke <id>` | sets `revoked`, and with `REDIS_URL` deletes the client's cached record | 0, 1 when there is no such client |
+| `npm run verify-audit [file]` | checks the JSONL chain (reports `line N`) | 0 intact, 1 tampered, 2 unreadable |
+| `npm run verify-audit -- --db` | checks the `audit_log` table, both chains and the head row (reports `seq N`) | 0, 1, 2 |
+| `npm run hash-key` | makes a new key and its SHA-256 digest | 0 |
 
 ### MCP tools
 
@@ -572,8 +746,8 @@ All input objects are strict: unknown keys are rejected. Without Kafka the serve
 | `HOST` | `127.0.0.1` | bind address; on loopback, `/mcp` also checks the Host header against localhost names |
 | `PORT` | `3000` | HTTP port |
 | `ALLOWED_HOSTS` | unset | comma separated Host names accepted on `/mcp` (use when binding to `0.0.0.0`) |
-| `CLIENTS_FILE` | `config/clients.json` | client ids, key hashes, scopes, allowlists, rate limits |
-| `AUDIT_LOG_FILE` | `data/audit.jsonl` | audit log path (created with mode 0600; gitignored) |
+| `CLIENTS_FILE` | `config/clients.json` | client ids, key hashes, scopes, allowlists, rate limits (ignored when `DATABASE_URL` is set; the seed command reads it) |
+| `AUDIT_LOG_FILE` | `data/audit.jsonl` | audit log path (created with mode 0600; gitignored; not used when `DATABASE_URL` is set) |
 | `RATE_LIMIT_CAPACITY` | `20` | default bucket size for clients without `rateLimit` |
 | `RATE_LIMIT_REFILL_PER_SEC` | `2` | default refill rate |
 | `MAX_OUTPUT_BYTES` | `32768` | largest tool result returned |
@@ -586,6 +760,22 @@ All input objects are strict: unknown keys are rejected. Without Kafka the serve
 | `OPENAI_API_KEY` | unset | enables the OpenAI Chat Completions adapter |
 | `OPENAI_MODEL` | `gpt-4o-mini` | model for the OpenAI adapter |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | base URL for OpenAI compatible endpoints |
+
+PostgreSQL and Redis settings. Read by the server, the CLI and both workers.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DATABASE_URL` | unset | PostgreSQL connection string; set, clients, audit log, tickets and verifier state live in Postgres |
+| `DATABASE_SCHEMA` | `public` | schema for every table (lower-case letters, digits and `_`); created by the migrations if missing |
+| `DATABASE_POOL_MAX` | `10` | connections per process |
+| `DB_MIGRATE_ON_START` | `true` | run pending migrations when the server or a worker starts; the compose file and Kubernetes set `false` and migrate in a separate step |
+| `REDIS_URL` | unset | Redis connection string, including the logical database (`redis://host:6379/6`); set, rate limits are shared in Redis |
+| `REDIS_KEY_PREFIX` | `mcp:` | prefix for every key |
+| `REDIS_COMMAND_TIMEOUT_MS` | `250` | a Redis command slower than this counts as Redis being down |
+| `RATE_LIMIT_REDIS_FAILURE` | `local` | what rate limiting does when Redis is down: `local` (per-replica in-memory buckets), `open` (no limit) or `closed` (refuse with `rate_limiter_unavailable`) |
+| `CLIENT_CACHE_ENABLED` | `true` | cache client records in Redis (needs `DATABASE_URL` and `REDIS_URL`) |
+| `CLIENT_CACHE_TTL_SECONDS` | `60` | client cache TTL; a revoke also deletes the entry at once |
+| `TICKET_DEDUPE_TTL_SECONDS` | `604800` | how long the ticket worker remembers a request id in Redis (7 days) |
 
 Kafka settings. All are read by the server, the verifier and the ticket worker; none has an effect unless `KAFKA_ENABLED` is true (the workers always use Kafka).
 
@@ -609,11 +799,11 @@ Kafka settings. All are read by the server, the verifier and the ticket worker; 
 | `KAFKA_TICKET_WORKER_GROUP` | `mcp-ticket-worker` | ticket worker consumer group |
 | `KAFKA_STATUS_GROUP_PREFIX` | `mcp-ticket-status` | each server instance reads ticket status with its own group, this prefix plus a random suffix |
 | `VERIFIER_PORT` | `3001` | verifier `/health` and `/metrics` |
-| `VERIFIER_STATE_FILE` | unset | file where the verifier keeps chain heads and usage counts; unset keeps them in memory only |
+| `VERIFIER_STATE_FILE` | unset | file where the verifier keeps chain heads and usage counts when `DATABASE_URL` is not set; with neither they are kept in memory only |
 | `VERIFIER_DENIAL_THRESHOLD` | `5` | denied or rate-limited calls by one client that raise `repeated_denials` |
 | `VERIFIER_DENIAL_WINDOW_SECONDS` | `60` | window for that count |
 | `TICKET_WORKER_PORT` | `3002` | ticket worker `/health` and `/metrics` |
-| `TICKETS_FILE` | `data/tickets.jsonl` | the worker's ticket store (stands in for a ticket tracker) |
+| `TICKETS_FILE` | `data/tickets.jsonl` | the worker's ticket store when `DATABASE_URL` is not set (stands in for a ticket tracker) |
 | `TICKET_WORKER_MAX_ATTEMPTS` | `4` | attempts per command before it is dead-lettered |
 | `TICKET_WORKER_BACKOFF_MS` | `200` | base of the exponential backoff between attempts |
 | `TICKET_WORKER_FAIL_SERVICES` | unset | comma separated services the worker always fails (fault injection for demos and tests) |
@@ -624,9 +814,10 @@ Kafka settings. All are read by the server, the verifier and the ticket worker; 
 npm test
 ```
 
-90 tests (vitest), all offline, plus 2 broker integration tests that are skipped unless `KAFKA_BOOTSTRAP_SERVERS` is set. The Kafka unit tests run against `InMemoryKafka` (`src/kafka/memory.ts`), an in-memory broker with partitions, keys, per-group committed offsets, redelivery from the last commit, a down switch and a way to hold sends open:
+103 tests (vitest) run offline, with no database, Redis or broker; 24 integration tests in four more files are skipped unless their store is configured. Local run: `Test Files 12 passed | 4 skipped (16)`, `Tests 103 passed | 24 skipped (127)`. The Kafka unit tests run against `InMemoryKafka` (`src/kafka/memory.ts`), an in-memory broker with partitions, keys, per-group committed offsets, redelivery from the last commit, a down switch and a way to hold sends open:
 
 * `test/tools.test.ts` (16): the SDK `Client` against the server over `InMemoryTransport`: per-client tool lists and allowlists, JSON Schemas derived from zod, hidden and unknown tools denied the same way and audited, runbook ranking and service filter, service status, deterministic metric series and stats, validation failures (bad enum, unknown key, long string, too many points), ticket dry run and real creation with the email redacted in the audit file, the stand-in summaries for both incidents, invalid or failing model output, the output size cap, resources and the scoped prompt.
+* `test/platform.test.ts` (13): the Postgres and Redis code paths that need no server: no store used unless its URL is set, settings defaults and validation, the three Redis failure modes for rate limiting (`local`, `open`, `closed`, the last audited as `rate_limited`), `NOSCRIPT` answered with `EVAL`, both bucket keys in one cluster slot, `audit_unavailable` when the audit write fails, authentication from Postgres when the cache cannot be reached, a cached record with the wrong digest ignored, dedupe failing open, the verifier state step, and the migration files' order and up and down sections.
 * `test/http.test.ts` (7): real Streamable HTTP on an ephemeral port: `/health`, 401 for missing, malformed, wrong and revoked keys with nothing audited, the SDK client failing with a 401, scoped listing and denial over HTTP, 405 for GET, 413 for oversized bodies, 403 for a foreign Host header, a rate-limit hit with `retry_after_ms`, and an end-to-end audit chain checked by `verify-audit`, then tampered and detected.
 * `test/audit.test.ts` (7): redaction, canonical JSON, chain links, detection of an edited field, a deleted line, reordered lines, a forged link and a non-JSON line, and continuing the chain after a restart.
 * `test/llm.test.ts` (8): provider selection, OpenAI and Anthropic request shapes and response parsing with a stubbed `fetch`, HTTP errors, Anthropic refusals, `summarize_incident` end to end through the Anthropic adapter, and summary validation.
@@ -640,16 +831,24 @@ npm test
 
 `npm run typecheck` checks sources, scripts, the example and the tests with `tsc --noEmit` (TypeScript 7, strict). `npm run schemas -- --check` exits 1 if a file under `schemas/` differs from what the zod schemas generate.
 
-Broker integration tests (`test/kafka.integration.test.ts`, 2 tests): tool calls made over real HTTP are published, consumed by the verifier, and a forged event on the topic raises `hash_mismatch`; and the asynchronous ticket flow runs end to end (command, worker, `incident.created`, `get_ticket_request`). Each run creates its own topics and consumer groups and deletes them afterwards. To run them against a local single-node broker:
+### Integration tests
 
-```bash
-docker run -d --name kafka -p 9092:9092 apache/kafka:3.9.0
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka
-```
+Each is gated with `describe.skipIf` on its environment variables, and each run isolates itself: a new Postgres schema `it_<run id>` that is migrated, used and dropped; Redis keys under `mcp:<run id>:` that are deleted afterwards (never `FLUSHALL`); Kafka topics and consumer groups with a random suffix, with the topics deleted afterwards. All of these were run here, against PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 on localhost, with these results:
 
-With the compose stack running instead, use `KAFKA_BOOTSTRAP_SERVERS=localhost:9094`.
+| Command | Tests | Local result |
+|---------|-------|--------------|
+| `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/mcp_server REDIS_URL=redis://localhost:6379/6 npm run test:integration` | `test/postgres.integration.test.ts` (10) and `test/redis.integration.test.ts` (8) | 18 passed |
+| `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:kafka` | `test/kafka.integration.test.ts` (2) | 2 passed |
+| `DATABASE_URL=... REDIS_URL=redis://localhost:6379/6 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:platform` | `test/platform.integration.test.ts` (4) | 4 passed |
 
-These were not run here: there was no broker and no Docker daemon in the environment where this was written. Pointed at a closed port (`KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:1`), they fail within a few seconds with `KafkaJSNumberOfRetriesExceeded` rather than hanging.
+* **Postgres (10):** migrations create every table and a second run applies nothing; seeding, authentication by digest, and a re-seed that never un-revokes; calls over HTTP land in one chain that verifies from the table, with the ticket in `incident_tickets` and the email redacted; 40 concurrent appends from two pools give one gapless chain; `UPDATE`, `DELETE` and a row that does not link are refused, and an edit made with the triggers off is found by the verifier; `verify-audit --db` and the clients CLI (`list`, `revoke`, exit 1 for an unknown id); two trackers racing on one request id create one ticket; a failed request never overwrites a created one; the ticket worker on the in-memory broker creates once for a duplicated command; verifier state per consumer group, counted once on a repeated event and resumed after a restart.
+* **Redis (8):** one bucket shared by two limiters on separate connections; 50 concurrent checks against a bucket of 10 let exactly 10 through; a tool-bucket refusal leaves the client bucket alone; refill by the Redis clock; the gateway's `rate_limited` answer from the shared bucket; the client cache's TTL, hit, invalidation and a corrupt entry ignored; a duplicate ticket command recognised from the dedupe key; every key under the run prefix.
+* **Kafka (2):** tool calls made over real HTTP are published, consumed by the verifier, and a forged event on the topic raises `hash_mismatch`; the asynchronous ticket flow runs end to end (command, worker, `incident.created`, `get_ticket_request`).
+* **Platform (4), everything real at once:** two server instances built by `createPlatformServices`, on separate ports, sharing one schema, one Redis prefix and one set of topics. The read-only client gets a bucket of 3; three calls spread over both replicas pass and the fourth, on the second replica, is refused with a `retry_after_ms` of over 900 s. The five calls of both replicas are rows 1 to 5 of one chain that `verifyAuditTable` accepts, both `/health` answers show the same head, and five `tool.called` events reach the topic. The ticket worker (Postgres tracker, Redis dedupe) receives the original command and a re-produced duplicate: one `created`, one `duplicate` recognised by Redis, one `incident_tickets` row (`INC-3001`), and `get_ticket_request` on the other replica says `created`. Revoking a client returns 401 from both replicas on the next request.
+
+The Kafka integration file's `afterAll` used to time out at the 10 s hook default during teardown (seen in a local run before this change). Teardown now stops all consumers and producers in parallel, each step with its own time limit, then deletes the run's topics, with a 60 s hook timeout; a local run measured 4942 ms for the whole teardown, and the file passed in each of five local runs.
+
+With the compose stack running instead of local servers, use `KAFKA_BOOTSTRAP_SERVERS=localhost:9094`, `DATABASE_URL=postgresql://mcp:mcp-local-only@localhost:5432/mcp_server` and `REDIS_URL=redis://localhost:6379/6` (not run here).
 
 ## Project structure
 
@@ -657,15 +856,20 @@ These were not run here: there was no broker and no Docker daemon in the environ
 src/
   main.ts           HTTP entrypoint
   stdio.ts          stdio entrypoint (key from MCP_API_KEY)
-  http.ts           Express app: bearer auth, /mcp, /health, /metrics
+  http.ts           Express app: bearer auth, /mcp, /health, /livez, /metrics
   mcp.ts            per-principal McpServer: tool handlers, runbook resources, prompt
   gateway.ts        policy pipeline: authorize, rate limit, validate, run, check output, audit
-  clients.ts        clients file schema, key hashing, constant-time authentication
-  rateLimit.ts      token buckets per client and per tool
-  audit.ts          redaction, canonical JSON, hash-chained JSONL writer and verifier
+  clients.ts        clients file schema, key hashing, constant-time authentication, Authenticator interface
+  rateLimit.ts      in-memory token buckets per client and per tool, RateLimit interface
+  audit.ts          redaction, canonical JSON, chain checker, hash-chained JSONL writer, AuditStore interface
   metrics.ts        Prometheus text counters
-  app.ts            wiring
+  app.ts            wiring of the default (file and in-memory) services
+  platform.ts       wiring with Postgres and Redis when DATABASE_URL or REDIS_URL is set
   config.ts         settings from environment variables
+  db/               config.ts, pool.ts, migrate.ts (node-pg-migrate), clients.ts (store, authenticator),
+                    audit.ts (PgAuditStore, verifyAuditTable), tickets.ts, verifierState.ts, cli.ts
+  redis/            config.ts, client.ts (connection, Lua script loader), rateLimit.ts (shared token bucket),
+                    clientCache.ts, dedupe.ts
   kafka/            types.ts (client interface), kafkajs.ts (adapter), memory.ts (in-memory broker), config.ts
   events/           schemas.ts (zod event schemas), publisher.ts (bounded buffer), toolCalls.ts, incidents.ts,
                     verifier.ts, ticketWorker.ts, consumer.ts (commit after processing, retries, DLQ), runtime.ts
@@ -673,18 +877,24 @@ src/
   data/fixtures.ts  synthetic services, runbooks and incidents
   tools/            ops.ts (four tools plus get_ticket_request), summarize.ts, tickets.ts, types.ts, index.ts
   llm/              adapter.ts, stub.ts, openai.ts, anthropic.ts
-scripts/            hash-key.ts, verify-audit.ts, gen-schemas.ts, kafka-demo.ts
+migrations/         four plain-SQL node-pg-migrate migrations (clients, audit log, tickets, verifier state)
+scripts/            hash-key.ts, verify-audit.ts (file or --db), gen-schemas.ts, kafka-demo.ts
 schemas/            JSON Schema files generated from the zod event schemas
 examples/client.ts  SDK client over Streamable HTTP
-config/clients.json demo clients (hashes only)
-test/               vitest suites and helpers; kafka.*.test.ts for Kafka
-docker-compose.yml  Kafka, the server, the verifier and the ticket worker
+config/clients.json demo clients (hashes only); the seed source for the clients table
+test/               vitest suites and helpers; kafka.*.test.ts for Kafka, *.integration.test.ts for real
+                    Postgres, Redis and Kafka, integration.ts for per-run isolation and cleanup
+Dockerfile          multi-stage, non-root image with a HEALTHCHECK
+.dockerignore       keeps dependencies, build output, data and tests out of the build context
+docker-compose.yml  Postgres (pgvector), Redis, Kafka, init steps, the server, the verifier and the ticket worker
+k8s/base/           Deployments, Services, ConfigMap, Secret (placeholders), HPA, PDBs
+k8s/overlays/local/ kind overlay: namespace, Postgres, Redis and Kafka StatefulSets, topic and seed Jobs, local secrets
 docs/               architecture.png
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data. The Kafka code paths were tested with an in-memory fake broker and a stubbed kafkajs object, and the broker-down behaviour with the real kafkajs client against a closed port. They were never run against a live Kafka broker, and `docker-compose.yml` and the Docker image were not run.
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the synthetic data. The Postgres, Redis and Kafka code was run against local PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 servers: the integration tests, the two-replica walkthrough and the Redis-down checks above. The Docker image, `docker-compose.yml` and the Kubernetes manifests were written but not run, because there was no Docker daemon or Kubernetes cluster available; the YAML files were only parsed.
 
 ## License
 

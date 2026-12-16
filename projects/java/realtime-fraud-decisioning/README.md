@@ -1,10 +1,12 @@
 # Real-time Fraud Decisioning Service
 
-A personal reference implementation of a real-time card fraud decisioning service, built from scratch on synthetic data. A Python pipeline generates a seeded synthetic transaction dataset, trains a logistic regression and exports it as a small JSON file. A Java 21 and Spring Boot 3.4 service loads that file and, for each transaction, checks idempotency, reads online velocity features, scores the transaction under a time budget, applies hard rules and score bands, and returns APPROVE, REVIEW or DECLINE with reason codes. REVIEW decisions go to a manual review queue, every decision is appended to an event log that can rebuild feature state by replay, and the service falls back to rules only when the model fails or is too slow. No real customer data is used; every number below was measured on synthetic data or on a local run of this repository.
+A personal reference implementation of a real-time card fraud decisioning service, built from scratch on synthetic data. A Python pipeline generates a seeded synthetic transaction dataset, trains a logistic regression and exports it as a small JSON file. A Java 21 and Spring Boot 3.4 service loads that file and, for each transaction, checks idempotency, reads online velocity features, scores the transaction under a time budget, applies hard rules and score bands, and returns APPROVE, REVIEW or DECLINE with reason codes. The service falls back to rules only when the model fails or is too slow.
+
+Two ways to run it. With no configuration everything lives in process memory (event log, review queue, feature store), which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, Postgres is the system of record for decisions, the review queue and a transactional outbox; Redis holds feature state and an idempotency fast path; an outbox relay publishes every decision to Kafka, where a separate worker process runs two consumer groups (a case projection for reviewers and a consumer of analyst verdicts) with retries and dead letter topics. No real customer data is used; every number below was measured on synthetic data or on a local run of this repository, and the README says which.
 
 ## Architecture
 
-![Architecture: one request from client to response](docs/architecture.png)
+![Architecture: request path, Postgres and Redis, outbox relay and Kafka consumers, deployment](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
@@ -12,27 +14,51 @@ A personal reference implementation of a real-time card fraud decisioning servic
 ```mermaid
 flowchart LR
     subgraph Training["Offline training (Python)"]
-        GEN["Seeded synthetic data generator"] --> FE["Feature engineering"]
-        FE --> TRAIN["Train logistic regression<br/>(gradient boosting for comparison)"]
-        TRAIN --> MODEL[("model/fraud_model.json<br/>weights, scaling, threshold,<br/>parity samples")]
-        TRAIN --> METRICS["training/metrics.json"]
+        GEN["Seeded synthetic data generator"] --> TRAIN["Train logistic regression<br/>(gradient boosting for comparison)"]
+        TRAIN --> MODEL[("model/fraud_model.json")]
     end
 
-    CLIENT["Client"] -->|"POST /v1/transactions/score"| API["REST API<br/>(validation)"]
-    API --> IDEM{"transactionId<br/>seen before?"}
-    IDEM -->|yes| STORED["Return stored decision<br/>Idempotent-Replay: true"]
-    IDEM -->|no| FS[("Online feature store<br/>velocity 1h and 24h,<br/>device change, country mismatch")]
-    FS --> SCORER["Model scorer<br/>(50 ms budget)"]
-    FS --> RULES["Rules engine<br/>hard rules and score bands"]
-    SCORER -->|score and reasons| RULES
-    SCORER -.->|"error or timeout"| FALLBACK["Rules only fallback<br/>fallbackUsed = true"]
-    FALLBACK --> RULES
-    RULES --> DECISION["Decision<br/>APPROVE, REVIEW, DECLINE"]
-    DECISION -->|REVIEW| QUEUE[("Manual review queue<br/>GET /v1/reviews")]
-    DECISION --> LOG[("Append only event log")]
-    DECISION --> STATS["GET /v1/stats<br/>counts, p50 and p95"]
-    LOG -.->|"POST /v1/admin/replay"| FS
-    LOG -.->|"kafka profile"| KAFKA[["Kafka topic<br/>fraud.decisions"]]
+    subgraph APIP["API process"]
+        API["REST API<br/>(validation)"] --> IDEM{"transactionId seen?<br/>in-flight map, Redis SET NX EX,<br/>Postgres primary key"}
+        IDEM -->|no| FS["Feature store<br/>velocity 1h and 24h,<br/>device and country"]
+        FS --> SCORER["Model scorer<br/>(50 ms budget)"]
+        SCORER -->|score and reasons| RULES["Rules engine<br/>hard rules and score bands"]
+        SCORER -.->|"error or timeout"| RULES
+        RULES --> TX["One Postgres transaction:<br/>decision + review case + outbox row"]
+        RELAY["Outbox relay<br/>advisory lock, id order,<br/>idempotent producer"]
+    end
+
+    CLIENT["Client"] -->|"POST /v1/transactions/score"| API
+    IDEM -->|"yes: stored decision,<br/>Idempotent-Replay: true"| CLIENT
+    TX --> CLIENT
+
+    subgraph Stores["Data stores"]
+        PG[("PostgreSQL 16<br/>decisions, review_cases, outbox,<br/>processed_events, case_notifications")]
+        REDIS[("Redis 7, DB 2, prefix fraud:<br/>acct:* features, idem:* keys")]
+    end
+    TX --> PG
+    FS <--> REDIS
+    IDEM <--> REDIS
+    PG -->|"unpublished rows"| RELAY
+    PG -.->|"POST /v1/admin/replay"| FS
+
+    subgraph Kafka["Kafka"]
+        DEC[["fraud.decisions<br/>3 partitions, key accountId"]]
+        RES[["fraud.review-resolutions<br/>key transactionId"]]
+        DLT[["fraud.decisions.DLT<br/>fraud.review-resolutions.DLT"]]
+    end
+    RELAY --> DEC
+
+    subgraph Worker["Worker process"]
+        NOTIFIER["fraud-review-notifier<br/>manual ack, retries"]
+        RESOLVER["fraud-review-resolutions<br/>manual ack, retries"]
+    end
+    DEC --> NOTIFIER
+    NOTIFIER -->|"case projection"| PG
+    RES --> RESOLVER
+    RESOLVER -->|"resolve review +<br/>REVIEW_RESOLVED outbox row"| PG
+    NOTIFIER -.->|"poison"| DLT
+    RESOLVER -.->|"poison or conflict"| DLT
     MODEL -->|"loaded at startup,<br/>parity checked"| SCORER
 ```
 
@@ -40,37 +66,109 @@ flowchart LR
 
 ## Design decisions
 
-* **Event time windows.** Velocity features (count and sum over 1h and 24h) are computed against the transaction timestamp, not the wall clock. That makes replay deterministic: clearing the store and re-applying the event log gives back exactly the same state, which the tests assert.
+* **Event time windows.** Velocity features (count and sum over 1h and 24h) are computed against the transaction timestamp, not the wall clock. That makes replay deterministic: clearing the store and re-applying the decisions gives back exactly the same state, which the tests assert for both the in-memory event log and the Postgres `decisions` table.
 * **The model is a JSON file, not a runtime.** Training exports feature names, scaling means and standard deviations, coefficients, intercept and the chosen threshold. Java computes `sigmoid(intercept + sum(coef * (x - mean) / std))` with no ML library on the JVM. The export also carries six parity samples scored by scikit-learn; the service checks them at startup and in a unit test (measured max absolute error on this build: 5.6e-17).
 * **Threshold from validation, not from the test set.** The data is split 60/20/20. The REVIEW threshold is the F1 maximising point on the validation split; the metrics below are on the untouched test split. The DECLINE threshold (0.80) and both hard rules are configuration, because they are policy decisions rather than model outputs.
 * **Hard rules always win.** A blocked country or an amount over the limit declines regardless of score. The score is still computed and returned so analysts can see it.
-* **Time budget and fallback.** The model call runs on a virtual thread with a configurable budget (`fraud.model.timeout-ms`, default 50). On error or timeout the decision is made by rules only, `score` is null, `fallbackUsed` is true and the reasons say `MODEL_ERROR` or `MODEL_TIMEOUT`. Rules only mode leans towards REVIEW on risky signals because nothing scored the transaction.
-* **Idempotency without pinning.** The first request for a `transactionId` places a `CompletableFuture` in a concurrent map with `putIfAbsent` and decides; duplicates (including concurrent ones) wait on that future and get the identical response with header `Idempotent-Replay: true`. An earlier version used `computeIfAbsent`, which holds a monitor while scoring. The local load check exposed it: request virtual threads pinned all carrier threads, the scoring tasks starved and every request fell back on `MODEL_TIMEOUT`. A regression test now runs 2,000 concurrent virtual thread requests and asserts zero fallbacks.
-* **Event log as source of truth.** Every decision (and every review resolution) is appended to an in-memory log. With the `kafka` profile each event is also published to Kafka from a single background thread, so a slow or absent broker never adds latency to a decision. A production system would use a transactional outbox here.
-* **Pluggable feature store.** `FeatureStore` has an in-memory implementation (default, per account locking) and a Redis one behind the `redis` profile (sorted set of transactions scored by event time, plus a hash with the last device and country). The Redis snapshot and record are two round trips and not atomic; a Lua script would close that gap.
+* **Time budget and fallback.** The model call runs on a virtual thread with a configurable budget (`fraud.model.timeout-ms`, default 50). On error or timeout the decision is made by rules only, `score` is null, `fallbackUsed` is true and the reasons say `MODEL_ERROR` or `MODEL_TIMEOUT`.
+* **Transactional outbox instead of a background publisher.** The decision row, its review case (for REVIEW) and its event row in `outbox` are written in one Postgres transaction, so an event exists if and only if the decision does. Kafka is never called on the request path: a relay thread reads unpublished outbox rows in id order and publishes them. An earlier version published from a background thread fed by the in-memory log; a crash between the decision and the publish lost the event. That path is gone; the in-memory event log is still the default store when no database is configured.
+* **One relay at a time.** Every API replica runs a relay loop, but each pass first takes `pg_try_advisory_xact_lock`, so only one replica publishes at once. Combined with id order and an idempotent producer, events for one account reach their partition in the order they were decided.
+* **Three layers of idempotency.** A `CompletableFuture` placed with `putIfAbsent` covers duplicates inside one process (no monitor is held while scoring, which would pin virtual threads). Redis `SET fraud:idem:<id> <owner> NX EX 86400` answers "new or seen" in one round trip across replicas. The `decisions` primary key with `ON CONFLICT DO NOTHING` is the final arbiter: a request that loses the insert race returns the winner's decision. If Redis says "seen" but Postgres has no row yet, the request polls Postgres for up to 2 seconds (`fraud.idempotency.in-flight-wait`) before deciding itself; a request that fails releases its Redis key so a retry can decide.
+* **No decision without features.** If Redis or Postgres cannot be reached, the request returns 503 with `Retry-After: 1` and nothing is stored. Deciding without velocity features would approve exactly the bursts the features exist to catch.
+* **Consumers commit after they write.** Both consumer groups use manual acknowledgement: the offset is committed only after the Postgres transaction that applied the message has committed. The case projection records each event id in `processed_events` in that same transaction, so a redelivered event changes nothing.
 * **Explainable reasons.** Model reasons are the features with the largest positive contribution in log odds (up to three, above 0.25), mapped to codes such as `NEW_DEVICE`, `VELOCITY_1H` or `RISKY_MERCHANT_GIFT_CARDS`.
 
-Deliberately out of scope: authentication on the admin endpoints, persistence of the idempotency store and review queue, currency conversion (amounts are treated as one currency), and model monitoring.
+Deliberately out of scope: authentication on the admin endpoints, currency conversion (amounts are treated as one currency), model monitoring, a purge of `processed_events` (it grows by one row per consumed event), and atomic Redis feature updates (snapshot and record are two round trips; a Lua script would close that gap).
+
+## Data stores
+
+| Data | In-memory default | With `DATABASE_URL` / `REDIS_URL` |
+|---|---|---|
+| Decisions (system of record, replay source) | event log in the JVM | Postgres `decisions` |
+| Review queue and resolutions | `ReviewQueue` in the JVM | Postgres `review_cases` |
+| Events waiting for Kafka | event log, relay cursor in memory | Postgres `outbox` |
+| Case projection and consumer dedupe | in-memory map | Postgres `case_notifications`, `processed_events` |
+| Velocity features (1h and 24h windows, last device and country) | per-account maps with locking | Redis `fraud:acct:<accountId>:txns` (sorted set by event time) and `fraud:acct:<accountId>:profile` (hash) |
+| Idempotency fast path | not used | Redis `fraud:idem:<transactionId>` |
+
+**Postgres schema.** Flyway migrations in `service/src/main/resources/db/migration`:
+
+* `V1__decisions_reviews_outbox.sql`: `decisions` (primary key `transaction_id`, identity `seq` for replay order, amount, country, device, event time, decision, score, `reasons text[]`, `fallback_used`, model version, latency, checks on decision and score range), `review_cases` (primary key and foreign key `transaction_id`, status PENDING or RESOLVED with a check that outcome and `resolved_at` are set exactly when resolved, note up to 500 characters), `outbox` (identity `id`, unique `event_id uuid`, `event_type`, `partition_key`, `payload jsonb`, `published_at`, `attempts`, `last_error`).
+* `V2__review_notifier_projection.sql`: `processed_events` (primary key `consumer_group, event_id`) and `case_notifications` (OPEN or CLOSED per transaction).
+
+Indexes, each for one query:
+
+| Index | Serves |
+|---|---|
+| `decisions_account_time_idx (account_id, event_time)` | account history in event time |
+| `review_cases_pending_idx (created_at, transaction_id) WHERE status = 'PENDING'` | the analyst queue, oldest first; partial so resolved cases do not grow it |
+| `outbox_unpublished_idx (id) WHERE published_at IS NULL` | the relay scan; stays as small as the backlog |
+| `outbox_published_at_idx (published_at) WHERE published_at IS NOT NULL` | the retention purge |
+| `case_notifications_open_idx (opened_at) WHERE status = 'OPEN'` | open cases |
+
+**TTLs and retention.** Redis feature keys expire 7 days after an account's last transaction (the longest window is 24 hours, the rest is slack). Idempotency keys expire after 24 hours (`fraud.idempotency.ttl`); after that the Postgres primary key still answers duplicates. Published outbox rows are deleted by the relay every 10 minutes once they are older than 7 days (`fraud.kafka.relay.retention`, the same as the topic retention). Decisions and review cases are kept.
+
+**Database and key space.** The service uses only Redis logical database 2 and the key prefix `fraud:` (`REDIS_URL=redis://host:6379/2`, `fraud.redis.key-prefix`). Spring Boot 3.4 does not read the database index from the path of `spring.data.redis.url`, so the service sets `spring.data.redis.database` from `REDIS_URL` itself; a first local run without that wrote every key to database 0, and a unit test and an integration test now check the index.
+
+**If Redis is down.** Measured locally with `REDIS_URL` pointing at a port with nothing listening: `/actuator/health/readiness` reported `DOWN` (component `redis`), `/actuator/health/liveness` stayed `UP`, and `POST /v1/transactions/score` returned 503 with `Retry-After: 1` and stored no decision. In Kubernetes the pod leaves the Service and is not restarted. The idempotency guard on its own fails open (it answers "unknown" and the Postgres key decides), but the feature store cannot, which is why the request is refused. **If Postgres is down** the readiness group (`readinessState,db,redis`) reports `DOWN` and the same 503 handler covers connection and transaction-start failures; this was not exercised against a stopped Postgres here.
+
+## Kafka design
+
+| Topic | Partitions | Key | Produced by | Consumed by | Retention (compose and kind setup) |
+|---|---|---|---|---|---|
+| `fraud.decisions` | 3 | `accountId` | outbox relay (API process) | `fraud-review-notifier` | 7 days |
+| `fraud.decisions.DLT` | 3 | original key | dead letter recoverer | operators | 28 days |
+| `fraud.review-resolutions` | 3 | `transactionId` | an analyst tool (here: test producers) | `fraud-review-resolutions` | 7 days |
+| `fraud.review-resolutions.DLT` | 3 | original key | dead letter recoverer | operators | 28 days |
+
+Topics are created by `kafka-init` in docker compose and by a Job in the kind overlay, with broker auto creation off. The service also declares them through `KafkaAdmin` (partitions from `fraud.kafka.partitions`, replication factor from `fraud.kafka.replication-factor`: 1 locally, 3 in the base Kubernetes config). A dead letter topic has the partition count of its source because the recoverer writes a failed record to the same partition number.
+
+**Messages.** JSON, validated against JSON Schema 2020-12 files in `schemas/` (`fraud.decisions.v1.schema.json`, `fraud.review-resolutions.v1.schema.json`) when the outbox row is written and again when a consumer reads it. Decision events carry `eventType` DECISION or REVIEW_RESOLVED, a deterministic `eventId` (UUID v3 of type and transaction id, so a re-published event keeps its id), the decision, score, reasons and the transaction. Headers: `event-id`, `event-type`, `schema-version`, `correlation-id` (the transaction id), `outbox-id`, `content-type`.
+
+**Ordering.** Kafka orders records within a partition; keying by `accountId` puts all of an account's events, including the REVIEW_RESOLVED that follows a REVIEW, in one partition. The relay publishes in outbox id order, one relay at a time, through a producer with `enable.idempotence=true`, `acks=all` and at most 5 requests in flight, which keeps order across broker retries. One gap remains: if a send fails in the middle of a batch, records sent after it may already be on the broker, and the next pass sends them again after the failed one. Consumers drop the repeats by event id, and the case projection accepts a REVIEW_RESOLVED that arrives before its DECISION (the late DECISION does not reopen a closed case).
+
+**Delivery semantics.** Producer side, at least once: an event is marked published only after the broker acknowledged it, so a crash between the acknowledgement and the `published_at` update publishes it again with the same event id. Consumer side, effectively once for the stored result: offsets are committed (manual ack, `MANUAL_IMMEDIATE`) only after the Postgres transaction commits; the notifier dedupes on `processed_events`, the resolutions consumer treats a repeated verdict with the same outcome as a duplicate.
+
+**Retries and dead letters.** A listener exception goes to Spring Kafka's `DefaultErrorHandler`: 3 retries with exponential backoff (200 ms, then 400 ms, then 800 ms, capped at 2 s), then a `DeadLetterPublishingRecoverer` writes the original record to `<topic>.DLT` and the offset is committed, so the partition moves on. Messages that cannot succeed on retry skip the retries and go straight to the DLT: invalid JSON, schema violations or an unsupported `schemaVersion` (`InvalidMessageException`), and a verdict that contradicts an already resolved review (`ResolutionConflictException`). Each dead letter carries Spring's `kafka_dlt-*` headers (original topic, partition, offset, consumer group, exception class, stack trace) plus `fraud-dlt-error-class` and `fraud-dlt-error` with the listener's own exception rather than Spring's wrapper.
+
+**Schema evolution.** Both schemas allow additional properties and consumers ignore unknown fields (unit tested), so adding an optional field is a compatible change with no version bump. A breaking change gets a new schema file and `schemaVersion` 2; consumers reject versions they do not know, which sends such records to the DLT instead of misreading them, so consumers are upgraded to accept both versions before producers switch.
+
+**Metrics and lag.** `/actuator/metrics` exposes `fraud.outbox.pending` (gauge), `fraud.outbox.published`, `fraud.outbox.publish.failures`, `fraud.kafka.consumed` (tags `listener`, `result`: applied, duplicate, ignored), `fraud.kafka.dead.lettered` (tag `topic`), Spring Kafka's `spring.kafka.listener` and `spring.kafka.template` timers, and the Kafka client metrics including `kafka.consumer.fetch.manager.records.lag` and `.lag.max` per partition and `kafka.producer.record.send.total`. `GET /v1/admin/messaging` summarises the relay and consumer counters for one process. Lag per group can also be read from committed offsets (`kafka-consumer-groups.sh --describe --group fraud-review-notifier`); in the local run below both groups were at lag 0 three seconds after a 5,500 request load check.
+
+**When the broker is down.** Measured locally by starting the API with `KAFKA_BOOTSTRAP_SERVERS` pointing at a port with nothing listening:
+
+* Startup is not blocked on the broker: the service was ready after 12.2 s, against 4.8 to 5.5 s with the broker up. `KafkaAdmin` gives up on topic creation after `operation-timeout` (5 s) plus `close-timeout` (2 s); before those two settings were added, startup took 25.9 s.
+* Readiness stayed `UP` (Kafka is not in the readiness group) and scoring was unaffected: 6 requests returned 200 in 17.5 to 29 ms after a first request of 237 ms.
+* The events waited in `outbox`. Each relay pass blocked for `max.block.ms` (2 s) on the first record and stopped there; after about 20 s `fraud.outbox.publish.failures` was 9, the first row had `attempts = 9` and `last_error = TimeoutException: Topic fraud.decisions not present in metadata after 2000 ms.`, and the other 5 rows were untouched. An earlier version kept sending the rest of the batch after the first failure, costing 2 s per row per pass; the publisher now ends the batch at the first send that fails at once.
+* SIGTERM still shut down in 3.6 s (log: `Outbox relay stopped after a final drain of 0 events; 6 still pending`). Restarted with the broker reachable, the relay published all 6 (pending 0) by the first check, 2 s after the service was ready.
 
 ## Quick start
 
-Requirements: Python 3.13, Java 21, Maven 3.9.
+Requirements: Python 3.13, Java 21, Maven 3.9. For the platform mode also Postgres 16, Redis 7 and Kafka 3.x (or Docker, see below).
 
 ```bash
 # 1. Train (writes model/fraud_model.json and training/metrics.json; both are committed, so this is optional)
 python3 -m pip install -r training/requirements.txt
 python3 training/train.py
 
-# 2. Test and run the service (demo profile enables the fault injection endpoint used below)
+# 2. Test and run the service in memory (demo profile enables the fault injection endpoint used below)
 cd service && mvn -B verify
 java -jar target/fraud-decisioning-service-0.1.0.jar --spring.profiles.active=demo
+
+# 3. Or against Postgres, Redis and Kafka: the API (scoring, reviews, outbox relay) and the worker (consumers)
+DATABASE_URL=postgresql://fraud:fraud-local@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 FRAUD_KAFKA_NOTIFIER_ENABLED=false FRAUD_KAFKA_RESOLUTIONS_ENABLED=false \
+  java -jar target/fraud-decisioning-service-0.1.0.jar --spring.profiles.active=demo
+DATABASE_URL=postgresql://fraud:fraud-local@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 FRAUD_KAFKA_RELAY_ENABLED=false PORT=8081 \
+  java -jar target/fraud-decisioning-service-0.1.0.jar
 ```
 
-Or with make: `make install train test run`, then `make demo` in a second terminal to replay every example below. Docker: `docker compose up --build` (add Redis with `SPRING_PROFILES_ACTIVE=demo,redis docker compose --profile redis up --build`).
+Or with make: `make install train test run`, `make run-platform` and `make run-worker`, then `make demo` in another terminal to replay every example below.
 
 ### Examples
 
-These are the calls in `scripts/demo.sh`, run against a fresh service; responses are copied from that run (`latencyMs` and timestamps vary).
+These are the calls in `scripts/demo.sh`, run against a fresh API process with the worker beside it, both on local Postgres 16, Redis 7 and Kafka; responses are copied from that run (`latencyMs` and timestamps vary, and are higher than in memory because each decision is a Postgres transaction).
 
 An ordinary purchase:
 
@@ -80,10 +178,10 @@ curl -s -X POST localhost:8080/v1/transactions/score -H 'Content-Type: applicati
   "merchantCategory":"grocery","country":"US","deviceId":"dev-a","timestamp":"2026-12-01T14:05:00Z"}'
 ```
 ```json
-{"transactionId":"tx-1001","decision":"APPROVE","score":0.002124,"reasons":[],"modelVersion":"fraud-lr-1.0.0","latencyMs":2.049,"fallbackUsed":false}
+{"transactionId":"tx-1001","decision":"APPROVE","score":0.002124,"reasons":[],"modelVersion":"fraud-lr-1.0.0","latencyMs":23.394,"fallbackUsed":false}
 ```
 
-Sending the same body again returns the stored decision unchanged, with response header `Idempotent-Replay: true`.
+Sending the same body again returns the stored decision unchanged, with response header `Idempotent-Replay: true`. In the same run, 12 concurrent requests with one new transaction id got one `Idempotent-Replay: false` and eleven `true`; Postgres held 1 decision row and 1 outbox row for it, and the Redis key `fraud:idem:tx-3001` had a TTL of 86,400 s.
 
 Night time, new device, new country, electronics:
 
@@ -93,7 +191,7 @@ curl -s -X POST localhost:8080/v1/transactions/score -H 'Content-Type: applicati
   "merchantCategory":"electronics","country":"GB","deviceId":"dev-b","timestamp":"2026-12-02T02:10:00Z"}'
 ```
 ```json
-{"transactionId":"tx-1002","decision":"REVIEW","score":0.730733,"reasons":["HIGH_AMOUNT","NEW_DEVICE","COUNTRY_MISMATCH"],"modelVersion":"fraud-lr-1.0.0","latencyMs":0.377,"fallbackUsed":false}
+{"transactionId":"tx-1002","decision":"REVIEW","score":0.730733,"reasons":["HIGH_AMOUNT","NEW_DEVICE","COUNTRY_MISMATCH"],"modelVersion":"fraud-lr-1.0.0","latencyMs":11.153,"fallbackUsed":false}
 ```
 
 Fifteen minutes later on yet another device and country, buying gift cards:
@@ -104,7 +202,7 @@ curl -s -X POST localhost:8080/v1/transactions/score -H 'Content-Type: applicati
   "merchantCategory":"gift_cards","country":"FR","deviceId":"dev-d","timestamp":"2026-12-02T02:25:00Z"}'
 ```
 ```json
-{"transactionId":"tx-1003","decision":"DECLINE","score":0.896543,"reasons":["NEW_DEVICE","COUNTRY_MISMATCH","RISKY_MERCHANT_GIFT_CARDS"],"modelVersion":"fraud-lr-1.0.0","latencyMs":0.345,"fallbackUsed":false}
+{"transactionId":"tx-1003","decision":"DECLINE","score":0.896543,"reasons":["NEW_DEVICE","COUNTRY_MISMATCH","RISKY_MERCHANT_GIFT_CARDS"],"modelVersion":"fraud-lr-1.0.0","latencyMs":12.848,"fallbackUsed":false}
 ```
 
 Hard rule (blocked country) declines despite a low score:
@@ -115,10 +213,10 @@ curl -s -X POST localhost:8080/v1/transactions/score -H 'Content-Type: applicati
   "merchantCategory":"grocery","country":"KP","deviceId":"dev-x","timestamp":"2026-12-02T09:00:00Z"}'
 ```
 ```json
-{"transactionId":"tx-1004","decision":"DECLINE","score":0.001267,"reasons":["BLOCKED_COUNTRY"],"modelVersion":"fraud-lr-1.0.0","latencyMs":0.292,"fallbackUsed":false}
+{"transactionId":"tx-1004","decision":"DECLINE","score":0.001267,"reasons":["BLOCKED_COUNTRY"],"modelVersion":"fraud-lr-1.0.0","latencyMs":4.53,"fallbackUsed":false}
 ```
 
-Review queue and resolution:
+Review queue and resolution over HTTP:
 
 ```bash
 curl -s 'localhost:8080/v1/reviews?status=PENDING'
@@ -126,7 +224,7 @@ curl -s -X POST localhost:8080/v1/reviews/tx-1002/resolve -H 'Content-Type: appl
   -d '{"outcome":"DECLINE","note":"customer did not recognise the purchase"}'
 ```
 ```json
-{"id":"tx-1002","accountId":"acct-42","amount":899.00,"currency":"USD","score":0.730733,"reasons":["HIGH_AMOUNT","NEW_DEVICE","COUNTRY_MISMATCH"],"createdAt":"2026-12-15T06:58:07.713212036Z","status":"RESOLVED","outcome":"DECLINE","note":"customer did not recognise the purchase","resolvedAt":"2026-12-15T06:58:07.783238118Z"}
+{"id":"tx-1002","accountId":"acct-42","amount":899.00,"currency":"USD","score":0.730733,"reasons":["HIGH_AMOUNT","NEW_DEVICE","COUNTRY_MISMATCH"],"createdAt":"2026-12-16T04:59:06.169706Z","status":"RESOLVED","outcome":"DECLINE","note":"customer did not recognise the purchase","resolvedAt":"2026-12-16T04:59:06.360972Z"}
 ```
 
 Fallback (demo profile only): make the model exceed its time budget, then fail outright.
@@ -143,11 +241,11 @@ curl -s -X POST localhost:8080/v1/transactions/score -H 'Content-Type: applicati
 curl -s -X PUT localhost:8080/v1/admin/fault-injection -H 'Content-Type: application/json' -d '{"mode":"NONE"}'
 ```
 ```json
-{"transactionId":"tx-2001","decision":"REVIEW","score":null,"reasons":["MODEL_TIMEOUT","FALLBACK_HIGH_AMOUNT"],"modelVersion":"fraud-lr-1.0.0","latencyMs":50.854,"fallbackUsed":true}
-{"transactionId":"tx-2002","decision":"APPROVE","score":null,"reasons":["MODEL_ERROR"],"modelVersion":"fraud-lr-1.0.0","latencyMs":0.66,"fallbackUsed":true}
+{"transactionId":"tx-2001","decision":"REVIEW","score":null,"reasons":["MODEL_TIMEOUT","FALLBACK_HIGH_AMOUNT"],"modelVersion":"fraud-lr-1.0.0","latencyMs":57.08,"fallbackUsed":true}
+{"transactionId":"tx-2002","decision":"APPROVE","score":null,"reasons":["MODEL_ERROR"],"modelVersion":"fraud-lr-1.0.0","latencyMs":7.077,"fallbackUsed":true}
 ```
 
-Replay: inspect an account's feature state, rebuild everything from the event log, inspect again.
+Replay: inspect an account's feature state, rebuild everything from the `decisions` table (the event log in memory mode), inspect again.
 
 ```bash
 curl -s localhost:8080/v1/admin/features/acct-42
@@ -156,21 +254,87 @@ curl -s localhost:8080/v1/admin/features/acct-42
 ```
 ```json
 {"accountId":"acct-42","transactionsRetained":3,"amountRetained":1241.5,"lastDeviceId":"dev-d","lastCountry":"FR","lastSeen":"2026-12-02T02:25:00Z"}
-{"eventsReplayed":7,"accountsRebuilt":3,"durationMs":0.234}
+{"eventsReplayed":7,"accountsRebuilt":3,"durationMs":33.363}
 {"accountId":"acct-42","transactionsRetained":3,"amountRetained":1241.5,"lastDeviceId":"dev-d","lastCountry":"FR","lastSeen":"2026-12-02T02:25:00Z"}
 ```
 
-Stats and health:
+Stats:
 
 ```bash
 curl -s localhost:8080/v1/stats
-curl -s localhost:8080/actuator/health
 ```
 ```json
-{"total":7,"byDecision":{"APPROVE":2,"REVIEW":2,"DECLINE":3},"fallbacks":2,"idempotentReplays":1,"pendingReviews":1,"latencyMs":{"samples":7,"p50":0.377,"p95":50.854,"p99":50.854,"max":50.854},"modelVersion":"fraud-lr-1.0.0","thresholds":{"decline":0.8,"review":0.29737448075813194}}
+{"total":7,"byDecision":{"APPROVE":2,"REVIEW":2,"DECLINE":3},"fallbacks":2,"idempotentReplays":1,"pendingReviews":1,"latencyMs":{"samples":7,"p50":11.153,"p95":57.08,"p99":57.08,"max":57.08},"modelVersion":"fraud-lr-1.0.0","thresholds":{"review":0.29737448075813194,"decline":0.8}}
 ```
 
-Other endpoints: `GET /v1/admin/events?limit=20` shows the tail of the event log. Invalid requests return an RFC 9457 problem body listing each field error.
+#### What the run left in Postgres and Kafka
+
+The outbox after the walkthrough (`psql`): every decision and the review resolution, each published once.
+
+```
+ id |   event_type    | transaction_id | partition_key | attempts | published
+----+-----------------+----------------+---------------+----------+-----------
+  1 | DECISION        | tx-1001        | acct-42       |        1 | t
+  2 | DECISION        | tx-1002        | acct-42       |        1 | t
+  3 | DECISION        | tx-1003        | acct-42       |        1 | t
+  4 | DECISION        | tx-1004        | acct-77       |        1 | t
+  5 | DECISION        | tx-1005        | acct-77       |        1 | t
+  6 | REVIEW_RESOLVED | tx-1002        | acct-42       |        1 | t
+  7 | DECISION        | tx-2001        | acct-90       |        1 | t
+  8 | DECISION        | tx-2002        | acct-90       |        1 | t
+```
+
+On `fraud.decisions`, read back with a Python consumer: `acct-42` and `acct-90` landed on partition 0 and `acct-77` on partition 2, each account in decision order (tx-1001, tx-1002, tx-1003, then the REVIEW_RESOLVED for tx-1002). The REVIEW record:
+
+```
+partition 0, offset 1, key acct-42
+headers {"event-id": "46e901eb-9c8c-3495-b5f0-b85451bb1134", "event-type": "DECISION", "schema-version": "1", "correlation-id": "tx-1002", "outbox-id": "2", "content-type": "application/json"}
+value   {"score": 0.730733, "eventId": "46e901eb-9c8c-3495-b5f0-b85451bb1134", "reasons": ["HIGH_AMOUNT", "NEW_DEVICE", "COUNTRY_MISMATCH"], "decision": "REVIEW", "accountId": "acct-42", "eventType": "DECISION", "occurredAt": "2026-12-16T04:59:06.169705987Z", "transaction": {"amount": "899.00", "country": "GB", "currency": "USD", "deviceId": "dev-b", "timestamp": "2026-12-02T02:10:00Z", "merchantCategory": "electronics"}, "fallbackUsed": false, "modelVersion": "fraud-lr-1.0.0", "schemaVersion": 1, "transactionId": "tx-1002"}
+```
+
+The worker's case projection, `GET /v1/cases` (served by the API, which reads the same table):
+
+```json
+[{"transactionId":"tx-1002","accountId":"acct-42","status":"CLOSED","score":0.730733,"reasons":["HIGH_AMOUNT","NEW_DEVICE","COUNTRY_MISMATCH"],"openedAt":"2026-12-16T04:59:06.169706Z","outcome":"DECLINE","closedAt":"2026-12-16T04:59:06.360972Z"},{"transactionId":"tx-2001","accountId":"acct-90","status":"OPEN","score":null,"reasons":["MODEL_TIMEOUT","FALLBACK_HIGH_AMOUNT"],"openedAt":"2026-12-16T04:59:06.468314Z","outcome":null,"closedAt":null}]
+```
+
+Then an analyst verdict for tx-2001 on `fraud.review-resolutions`, a contradicting verdict, a repeat of the first one, and two broken records on `fraud.decisions`:
+
+```
+fraud.review-resolutions  key tx-2001  {"schemaVersion":1,"resolutionId":"res-2001-a","transactionId":"tx-2001","outcome":"APPROVE","note":"customer confirmed the booking","analyst":"analyst-7"}
+fraud.review-resolutions  key tx-2001  {"schemaVersion":1,"resolutionId":"res-2001-b","transactionId":"tx-2001","outcome":"DECLINE","analyst":"analyst-9"}
+fraud.review-resolutions  key tx-2001  (the first verdict again)
+fraud.decisions           key acct-x   {"schemaVersion":1,"eventType":"DECISION"}
+fraud.decisions           key acct-y   not json
+```
+
+The review was resolved to APPROVE, its REVIEW_RESOLVED went through the outbox, and `GET /v1/cases/tx-2001` showed `"status":"CLOSED","outcome":"APPROVE"`. The worker's `GET /v1/admin/messaging`:
+
+```json
+{"outbox":{"pending":0,"relayRunning":false,"published":0,"failedBatches":0},"topics":{"decisions":"fraud.decisions","resolutions":"fraud.review-resolutions"},"consumers":{"consumed|review-notifier|applied":4,"consumed|review-notifier|ignored":5,"consumed|review-resolutions|applied":1,"consumed|review-resolutions|duplicate":1,"dlt|fraud.decisions":2,"dlt|fraud.review-resolutions":1}}
+```
+
+The dead letters, with their headers (long values cut here):
+
+```
+fraud.review-resolutions.DLT  partition 0, offset 0, key tx-2001
+  kafka_dlt-original-topic = fraud.review-resolutions
+  kafka_dlt-original-consumer-group = fraud-review-resolutions
+  kafka_dlt-exception-cause-fqcn = dev.frauddecisioning.messaging.ResolutionConflictException
+  fraud-dlt-error-class = dev.frauddecisioning.messaging.ResolutionConflictException
+  fraud-dlt-error = Review tx-2001 is already resolved to APPROVE, resolution res-2001-b says DECLINE
+  value {"schemaVersion":1,"resolutionId":"res-2001-b","transactionId":"tx-2001","outcome":"DECLINE","analyst":"analyst-9"}
+
+fraud.decisions.DLT  partition 0, offset 0, key acct-x
+  fraud-dlt-error-class = dev.frauddecisioning.messaging.InvalidMessageException
+  fraud-dlt-error = Message breaks the fraud.decisions v1 schema: $: required property 'accountId' not found; $: required property 'decision' not found; ...
+fraud.decisions.DLT  partition 0, offset 1, key acct-y
+  fraud-dlt-error = Not valid JSON: Unrecognized token 'not': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+```
+
+Committed offsets afterwards: `fraud-review-notifier` at the end of all three `fraud.decisions` partitions (including the two dead-lettered records) and `fraud-review-resolutions` at the end of its partition, lag 0 for both.
+
+Other endpoints: `GET /v1/admin/events?limit=20` shows the latest events (the outbox with Postgres), `GET /v1/cases?status=OPEN` filters the projection. Invalid requests return an RFC 9457 problem body listing each field error.
 
 ## Model metrics (synthetic data)
 
@@ -187,34 +351,103 @@ These numbers describe how well the models recover patterns planted by `training
 
 `scripts/load_check.py` (standard library only) sends synthetic transactions from a thread pool to a running service, after 500 warm up requests, and reads `/v1/stats` afterwards.
 
-Method: 5,000 requests, 16 concurrent client threads, default profile, client and service on the same 4 vCPU Linux container (Intel Xeon), Java 21, Python 3.13. Measured on one run:
+Method: 5,000 requests, 16 concurrent client threads, on one 4 vCPU Linux container (Intel Xeon, 2.1 GHz), Java 21, Python 3.13. The client, the service and (for the second column) Postgres 16, Redis 7, the Kafka broker and the worker process all shared those four cores, and other workloads were running on the machine. One run each:
 
-| Measure | Value |
-|---|---|
-| Throughput seen by the client | 1,381 requests/s |
-| Client round trip p50 / p95 / p99 | 10.2 / 23.7 / 31.5 ms |
-| In-process decision latency p50 / p95 / p99 (5,500 samples incl. warm up) | 0.17 / 5.95 / 14.8 ms |
-| Model fallbacks | 0 |
+| Measure | In memory (default profile) | Postgres + Redis + Kafka (API, worker running beside it) |
+|---|---|---|
+| Throughput seen by the client | 1,016.7 requests/s | 542.5 requests/s |
+| Client round trip p50 / p95 / p99 | 14.1 / 31.1 / 44.9 ms | 25.1 / 61.3 / 84.5 ms |
+| In-process decision latency p50 / p95 / p99 (5,500 samples incl. warm up) | 0.34 / 13.8 / 28.4 ms | 9.9 / 37.2 / 49.5 ms |
+| Model fallbacks (`MODEL_TIMEOUT`) | 6 | 0 |
+| Outbox after the run | n/a | 5,500 published, 0 pending, 0 failed batches |
+| Consumer lag 3 s after the run | n/a | 0 for both groups |
 
-Caveat: this is a smoke check, not a benchmark. The Python client shares the same four cores with the service and is probably the bottleneck, so throughput is a floor for this machine rather than a capacity figure. The random traffic produces many device and country changes, so its decision mix is not meaningful.
+Caveat: this is a smoke check, not a benchmark. The Python client shares the cores with everything else and is probably the bottleneck, so throughput is a floor for this machine rather than a capacity figure. The platform column pays for one Postgres transaction (decision, outbox row, review case for REVIEW) and several Redis round trips (idempotency key, feature snapshot and update) per decision. The 6 fallbacks in the in-memory run are model calls that missed the 50 ms budget; the machine was shared with other workloads during the run, and an earlier in-memory run of this check on the same container recorded none, so the count varies from run to run. The random traffic produces many device and country changes, so its decision mix is not meaningful.
+
+## Run on Docker and Kubernetes
+
+None of this was run here: the environment has no Docker daemon and no Kubernetes cluster. The files were written for the commands below; the YAML was parsed with PyYAML, the kustomize layout (resources, patch targets, image names, ConfigMap references, probes, `runAsNonRoot`, `readOnlyRootFilesystem`) was checked with a small Python script, and the image's health check command was run by hand against a locally started jar.
+
+**Image.** `Dockerfile` (build context: this directory) has a Maven stage (`maven:3.9.11-eclipse-temurin-21`) that resolves dependencies in their own layer and packages the jar with the model and schemas, and a runtime stage (`eclipse-temurin:21.0.8_9-jre-noble`) that runs as uid 10001 with a `HEALTHCHECK` on `/actuator/health/liveness` (bash `/dev/tcp`, because the JRE image has no curl).
+
+```bash
+docker build -t realtime-fraud-decisioning:local .
+```
+
+**docker compose.** `docker-compose.yml` starts `postgres` (`pgvector/pgvector:pg16`), `redis` (`redis:7-alpine`, append-only file), `kafka` (`apache/kafka:3.9.0`, KRaft, auto topic creation off), `kafka-init` (creates the four topics), `api` (port 8080, outbox relay on, consumers off) and `worker` (consumers on, relay off), with health checks, `depends_on` conditions and named volumes for the three stores.
+
+```bash
+docker compose up --build
+BASE_URL=http://localhost:8080 bash scripts/demo.sh
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --all-groups
+docker compose down -v
+```
+
+**Kubernetes (kind).** `k8s/base` holds the application only: Deployments `fraud-api` and `fraud-worker` (startup, readiness and liveness probes on the actuator endpoints, requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, all capabilities dropped), a Service for the API, a ConfigMap, an HPA on CPU for the API (2 to 8 replicas at 70%), and a PodDisruptionBudget per Deployment. Both Deployments read `DATABASE_URL` from the Secret `fraud-decisioning-secrets`, which base names but never defines. `k8s/overlays/local` sets the image to `realtime-fraud-decisioning:local` with `imagePullPolicy: IfNotPresent`, generates that Secret with local-only values, sets one replica of each Deployment and a replication factor of 1, and adds single replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka plus a Job that creates the topics.
+
+```bash
+kind create cluster --name fraud
+docker build -t realtime-fraud-decisioning:local .
+kind load docker-image realtime-fraud-decisioning:local --name fraud
+kubectl apply -k k8s/overlays/local
+kubectl -n fraud-decisioning rollout status deploy/fraud-api
+kubectl -n fraud-decisioning port-forward svc/fraud-api 8080:80
+```
+
+In production the StatefulSets would be replaced by managed Postgres, Redis and Kafka, the Secret would come from a secret manager, and the ConfigMap's hosts would point at those endpoints.
 
 ## Tests
 
 ```bash
-python3 -m pytest -q training/tests     # 6 tests
-cd service && mvn -B verify             # 36 tests
+python3 -m pytest -q training/tests                 # 6 tests
+cd service && mvn -B verify                         # 66 tests, no services needed
+# integration tests (tag "integration"); each class is skipped unless its variables are set
+cd service && DATABASE_URL=postgresql://user:pass@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
+  KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration      # 19 tests
 ```
+
+Offline (66 Java, 6 Python):
 
 * Python: export format and array lengths, parity samples against the plain logistic formula, metrics file, rejection of malformed exports, seeded and imbalanced generator, validity of the committed model.
 * `RulesEngineTest` (13): blocked country, amount limit, threshold band edges, invalid thresholds, rules only fallback.
 * `InMemoryFeatureStoreTest` (5): 1h and 24h windows, device and country flags, account isolation, pruning.
 * `LogisticModelScorerTest` (4): Java and scikit-learn parity, feature names, reason codes.
 * `DecisionServiceTest` (8): idempotency (sequential and 16 concurrent duplicates), 2,000 concurrent requests with no fallback, fallback when the scorer throws, fallback on timeout, hard rule override, review queue, replay rebuilds feature state.
+* `DecisionServiceIdempotencyTest` (5): a new id skips the store lookup, a seen id waits for the other replica, losing the insert race returns the winner's decision, a failed write releases the Redis key.
 * `ScoringApiIntegrationTest` (6): controller happy path with idempotent replay header, review resolve (200, 409, 404), blocked country, injected model failure, validation errors, replay, stats and health.
+* `MessageCodecTest` (7): round trip through the schema, deterministic event ids, producer-side and consumer-side validation, unknown fields tolerated, resolution messages.
+* `OutboxRelayTest` (4): backlog published in order and keyed by account, a failed send keeps it and everything after it, resolutions follow their decision on the same key, drain on shutdown.
+* `KafkaOutboxPublisherTest` (4): record key and headers, confirmed prefix on failure, ack timeout, a send that fails at once ends the batch.
+* `ConsumerListenersTest` (5): cases opened and closed with an ack after each message, redelivery is a duplicate, poison and conflicting messages are not acknowledged.
+* `PlatformEnvironmentPostProcessorTest` (4): `DATABASE_URL` to JDBC properties, profiles switched on by the variables, the Redis database index reaching the connection factory.
+* `ApiExceptionHandlerTest` (1): an unreachable store is a 503 with `Retry-After`.
 
-CI (`.github/workflows/ci.yml`) runs the training script and Python tests, and `mvn -B verify` on Java 21.
+Integration (19), run here against local Postgres 16.16, Redis 7.0.15 and the local Kafka broker, each with its own schema (`it_<run>`), key prefix (`fraud:it-<run>:`), topics (`it-<run>.fraud.*`) and consumer groups, all removed afterwards:
+
+| Class | Needs | Tests | Covers |
+|---|---|---|---|
+| `PostgresStoreIT` | `DATABASE_URL` (one test also `REDIS_URL`) | 11 | Flyway schema, constraints and indexes; decision, review case and outbox row written together; a failed outbox insert rolls the decision back; resolution and its event in one transaction; retries of one transaction id served from Postgres, also after a restart; two replicas racing on one id store one decision, with and without the Redis guard; relay marks confirmed rows and keeps the rest; only one relay publishes at a time; the notifier projection ignores redelivered events; replay from the decisions table |
+| `RedisIT` | `REDIS_URL` | 3 | SET NX EX claims an id once with a TTL and release frees it; an unreachable Redis answers "unknown"; feature keys under the prefix with a TTL |
+| `KafkaInMemoryOutboxIT` | `KAFKA_BOOTSTRAP_SERVERS` | 2 | in-memory store plus Kafka: events keyed by account, the notifier opens a case; a poison message reaches the DLT with its error and the partition moves on |
+| `KafkaPlatformIT` | all three | 3 | over real HTTP: REVIEW decision to Postgres, relay to Kafka in order on one partition, notifier opens the case, a verdict on the resolutions topic resolves the review and closes the case, replay; 12 concurrent retries of one id store 1 decision and 1 outbox row and the Redis key sits in the database named by `REDIS_URL`; a schema-breaking decision event and a conflicting verdict land in their DLTs while a repeated verdict counts as a duplicate |
+
+Last local result: `Tests run: 19, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS in 29.4 s. With only `KAFKA_BOOTSTRAP_SERVERS` set, the 2 `KafkaInMemoryOutboxIT` tests run and the other 17 are skipped; with only `DATABASE_URL` and `REDIS_URL`, the 14 Postgres and Redis tests run and 5 are skipped.
+
+CI: the repository workflow `java-realtime-fraud-decisioning.yml` runs the training script, the Python tests and `mvn -B verify` on Java 21. The integration tests need service containers and are not part of it yet.
 
 ## Configuration
+
+Connection variables (each one also switches on its Spring profile):
+
+| Variable | Example | Effect |
+|---|---|---|
+| `DATABASE_URL` | `postgresql://fraud:secret@host:5432/fraud` | `postgres` profile: Postgres store, Flyway, outbox |
+| `REDIS_URL` | `redis://host:6379/2` | `redis` profile: Redis feature store; with Postgres also the idempotency guard |
+| `KAFKA_BOOTSTRAP_SERVERS` | `host:9092` | `kafka` profile: relay, consumers, topics |
+| `PORT` | `8080` | HTTP port |
+| `DB_POOL_SIZE` | `10` | Hikari pool size |
+
+Properties (as environment variables: upper case, dots to underscores, dashes removed, for example `FRAUD_KAFKA_RELAY_ENABLED`):
 
 | Property | Default | Meaning |
 |---|---|---|
@@ -227,14 +460,30 @@ CI (`.github/workflows/ci.yml`) runs the training script and Python tests, and `
 | `fraud.rules.fallback-review-amount` | `2000` | Rules only mode: review above this |
 | `fraud.rules.fallback-velocity-1h-limit` | `5` | Rules only mode: review above this many prior transactions in 1h |
 | `fraud.admin.fault-injection-enabled` | `false` (`true` in `demo`) | Exposes `/v1/admin/fault-injection` |
+| `fraud.redis.key-prefix` | `fraud:` | Prefix of every Redis key |
+| `fraud.idempotency.ttl` | `24h` | Lifetime of `fraud:idem:*` keys |
+| `fraud.idempotency.in-flight-wait` | `2s` | How long a request polls Postgres for another replica's decision |
+| `fraud.kafka.topics.decisions` | `fraud.decisions` | Decision events topic (DLT: same name plus `.DLT`) |
+| `fraud.kafka.topics.resolutions` | `fraud.review-resolutions` | Analyst verdicts topic |
+| `fraud.kafka.partitions` / `fraud.kafka.replication-factor` | `3` / `1` | Used when the service creates missing topics |
+| `fraud.kafka.relay.enabled` | `true` | Run the outbox relay in this process |
+| `fraud.kafka.relay.batch-size` / `interval` | `200` / `200ms` | Rows per pass, idle pause between passes |
+| `fraud.kafka.relay.ack-timeout` | `12s` | Longest wait for broker acknowledgements of one batch |
+| `fraud.kafka.relay.retention` | `7d` | Published outbox rows older than this are deleted |
+| `fraud.kafka.notifier.enabled` / `group-id` | `true` / `fraud-review-notifier` | Case projection consumer |
+| `fraud.kafka.resolutions.enabled` / `group-id` | `true` / `fraud-review-resolutions` | Verdict consumer |
+| `fraud.kafka.retry.max-retries` / `initial-interval` / `multiplier` / `max-interval` | `3` / `200ms` / `2.0` / `2s` | Consumer retry backoff before the DLT |
 
-Profiles: `demo` (fault injection on), `redis` (Redis feature store, `REDIS_HOST`, `REDIS_PORT`), `kafka` (publish events, `KAFKA_BOOTSTRAP_SERVERS`). The Redis profile was exercised locally against `redis-server`, including replay; the Kafka profile was started without a broker to confirm decisions are unaffected, but has not been run against a live broker.
+Profiles: `demo` (fault injection on), and `postgres`, `redis`, `kafka`, normally switched on by the variables above. The producer settings (`acks=all`, idempotence, `delivery.timeout.ms` 10 s, `max.block.ms` 2 s) and consumer settings (auto commit off, manual immediate ack, 3 listener threads) are in `application-kafka.yml`.
+
+What was run here: the offline build and the Python tests; the 19 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. What was not run here: Docker builds, docker compose, kind or any Kubernetes cluster, and a Postgres outage while the service is running.
 
 ## Structure
 
 ```
 .
 ├── model/fraud_model.json            exported model (shared by training and service)
+├── schemas/                          JSON Schemas of the Kafka messages (packaged into the jar)
 ├── training/
 │   ├── train.py                      generate, split, train, evaluate, export
 │   ├── fraud_training/               data generator, features, export and validation
@@ -242,22 +491,32 @@ Profiles: `demo` (fault injection on), `redis` (Redis feature store, `REDIS_HOST
 │   ├── metrics.json
 │   └── requirements.txt
 ├── service/
-│   ├── pom.xml
-│   ├── Dockerfile                    multi-stage, build context is the repo root
-│   └── src/main/java/dev/frauddecisioning/
-│       ├── api/                      controllers, request validation, problem responses
-│       ├── config/                   properties, wiring, redis and kafka profiles
-│       ├── decision/                 DecisionService pipeline and DTOs
-│       ├── features/                 FeatureStore, in-memory and Redis
-│       ├── model/                    model loading, vectorizer, logistic scorer
-│       ├── rules/                    hard rules, score bands, fallback
-│       ├── review/                   manual review queue
-│       ├── events/                   event log, replay, Kafka sink
-│       └── stats/                    counters and latency percentiles
+│   ├── pom.xml                       Maven profile "integration" runs the tagged integration tests
+│   └── src/
+│       ├── main/java/dev/frauddecisioning/
+│       │   ├── api/                  controllers (scoring, reviews, cases, admin, messaging), problem responses
+│       │   ├── config/               properties, wiring per profile, DATABASE_URL and REDIS_URL mapping
+│       │   ├── decision/             DecisionService pipeline and DTOs
+│       │   ├── events/               in-memory event log and replay
+│       │   ├── features/             FeatureStore, in-memory and Redis
+│       │   ├── idempotency/          Redis SET NX EX guard
+│       │   ├── messaging/            codec and schemas, Kafka publisher, consumers, case projection
+│       │   ├── model/                model loading, vectorizer, logistic scorer
+│       │   ├── outbox/               outbox relay
+│       │   ├── review/               in-memory review queue
+│       │   ├── rules/                hard rules, score bands, fallback
+│       │   ├── stats/                counters and latency percentiles
+│       │   └── store/                DecisionStore: in-memory and Postgres (JDBC)
+│       ├── main/resources/           application*.yml, db/migration (Flyway)
+│       └── test/java/.../it/         integration tests
+├── k8s/
+│   ├── base/                         API and worker Deployments, Service, ConfigMap, HPA, PDBs
+│   └── overlays/local/               kind: image, Secret, Postgres, Redis, Kafka, topic Job
 ├── scripts/                          demo.sh, load_check.py
+├── docs/architecture.png
+├── Dockerfile                        multi-stage, non-root, health check
 ├── docker-compose.yml
-├── Makefile
-└── .github/workflows/ci.yml
+└── Makefile
 ```
 
 ## Built with AI assistance

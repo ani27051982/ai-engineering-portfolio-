@@ -1,6 +1,6 @@
 # LLM Eval Harness: Rule Checks, LLM-as-Judge and a CI Regression Gate for AI Agents
 
-A personal reference implementation of an evaluation harness for LLM agents. Test suites are YAML files of cases; each case is run against an agent several times (trials), every run is recorded as a trace (messages, tool calls, latency, tokens), and the trace is scored by rule checks (text, regex, JSON schema, which tools were called with which arguments, budgets) and by an LLM judge with a rubric. Results are written as JSON, a Markdown summary and JUnit XML, and a regression gate compares them with a committed baseline: the command exits non-zero when the pass rate drops, a critical case that used to pass now fails, or the mean judge score drops. It ships with a demo support agent for a fictional online store, a deliberately degraded variant that the gate catches, and an HTTP target for any agent endpoint. Runs can also be distributed over Kafka: a coordinator publishes one message per trial, a consumer group of workers runs the agent and the scoring and streams the results back, and every finished run is published to a history topic that `evalh trend` reads. Everything runs offline with no API key and no broker, using deterministic stand-ins that are clearly labelled as such.
+A personal reference implementation of an evaluation harness for LLM agents. Test suites are YAML files of cases; each case is run against an agent several times (trials), every run is recorded as a trace (messages, tool calls, latency, tokens), and the trace is scored by rule checks (text, regex, JSON schema, which tools were called with which arguments, budgets) and by an LLM judge with a rubric. Results are written as JSON, a Markdown summary and JUnit XML, and a regression gate compares them with a committed baseline: the command exits non-zero when the pass rate drops, a critical case that used to pass now fails, or the mean judge score drops. It ships with a demo support agent for a fictional online store, a deliberately degraded variant that the gate catches, and an HTTP target for any agent endpoint. Runs can also be distributed over Kafka: a coordinator publishes one message per trial, a consumer group of workers runs the agent and the scoring and streams the results back, and every finished run is published to a history topic. With `DATABASE_URL` set, PostgreSQL is the system of record for results: runs, case results, trials with their traces as JSONB, judge scores and gate verdicts, written by `evalh run` or, for Kafka runs, by a separate results sink that consumes the result topics idempotently. `evalh trend` and `evalh compare` read that history, and the gate can use the latest passing run on `main` as its baseline instead of a committed file. With `REDIS_URL` set, judge verdicts are cached by a hash of what the judge saw, so re-running unchanged cases does not pay for the judge again, and a Redis lock stops two coordinators from running the same suite on the same commit at once. Everything still runs offline with no API key, no broker, no database and no Redis, using deterministic stand-ins that are clearly labelled as such.
 
 ## Architecture
 
@@ -47,7 +47,21 @@ flowchart LR
     RUN -.->|"--transport kafka"| COORD
     COORD -->|"same outcomes"| AGG
     GATE -->|"run.completed<br/>key suite"| RUNS[["evalh.runs"]]
-    RUNS --> TREND["evalh trend"]
+
+    subgraph STORES["Data stores (optional: DATABASE_URL, REDIS_URL)"]
+        PG[("Postgres<br/>runs, case_results, trials (JSONB),<br/>judge_scores, gate_verdicts,<br/>view case_pass_rate_trend")]
+        RD[("Redis<br/>judge cache (SET EX 7 d),<br/>run lock (SET NX EX 120 s)")]
+    end
+    TR -->|"trial.completed"| SINK["evalh results-sink<br/>group evalh-results-sink,<br/>offsets after the DB commit"]
+    RUNS -->|"run.completed"| SINK
+    SINK -->|"ON CONFLICT DO NOTHING"| PG
+    AGG -.->|"local / memory: evalh run writes directly"| PG
+    JUDGE <-->|"cache by hash"| RD
+    WK <-->|"cache by hash"| RD
+    COORD -->|"lock suite + git sha"| RD
+    PG -->|"latest passing run on main"| GATE
+    PG --> TREND["evalh trend<br/>(Postgres, or evalh.runs)"]
+    RUNS --> TREND
 ```
 
 </details>
@@ -84,6 +98,10 @@ A trial passes when every check passes and, if the case has a judge, the score i
 * **Kafka is the transport of the distributed mode, not a side channel.** With `--transport kafka` the coordinator runs no trial itself: each (case, trial) becomes a `trial.requested` message with the case and its seed embedded, workers in one consumer group run the agent and the scoring, and the scored trial comes back as `trial.completed`. Because the seed travels with the message, the outcome does not depend on which worker ran it or in which order, and the coordinator hands the collected trials to the same aggregation and gate as the thread pool. Tests run both transports on the same seed and compare the results field by field, apart from latencies and timestamps.
 * **At-least-once with idempotent consumers, not exactly-once.** A worker commits a request's offset only after the broker acknowledged its result, so a crash re-runs the trial instead of losing it, and the coordinator keeps the first result per trial id. Kafka transactions were not used because a trial includes an agent call to an outside service that cannot be rolled back with the offset; a duplicate costs one extra agent call, never a double count.
 * **Raw HTTP adapters, no SDKs.** The OpenAI Chat Completions and Anthropic Messages adapters are about 60 lines each on httpx, sharing one provider-neutral message format, including tool calls and tool results. Tests run them against `httpx.MockTransport` and check the request bodies.
+* **Postgres is the system of record when it is configured, files stay the default.** Without `DATABASE_URL` nothing changes: reports are files and the baseline is a committed file. With it, every run is also stored as rows (run, 18 case results, 54 trials, judge scores, gate verdict for the sample suite), so history, per-case trends and "the last good run on main" are SQL queries instead of a folder of JSON files. Trial traces are JSONB with a GIN index, because the useful questions about traces are containment questions ("which trials called `create_ticket`?").
+* **One writer per path, both idempotent.** A local or in-memory run is written by `evalh run` in one transaction. A Kafka run is written by `evalh results-sink`, a separate consumer group on `evalh.results` and `evalh.runs`, so persistence does not depend on the coordinator staying alive and does not slow it down. The sink writes a batch in one transaction and commits the Kafka offsets only after the database commit; every insert is keyed (`trial_id` primary key, `ON CONFLICT DO NOTHING`, a run completes once), so a redelivered batch changes nothing. At-least-once delivery, exactly-once effect in the tables.
+* **The judge cache key is everything the judge saw, and nothing else.** A verdict depends on the judge (provider, model, prompt version), the rubric and reference, the customer message and the agent's answer, so the key is a SHA-256 of exactly those. If any of them changes the key changes, which is the main invalidation; the TTL (7 days) and `evalh judge-cache clear` are the others. Only valid verdicts are cached, so a judge error is retried on the next run. If Redis is down the judge is called directly; a cache never fails a run.
+* **The run lock is a guard, not a correctness requirement.** `SET NX EX` on (suite, git sha) stops a second coordinator for the same commit (exit 4) while the first one runs; the TTL is renewed while it runs and released with a compare-and-delete script, so a crashed coordinator frees it within 120 s and a slow one can never delete someone else's lock. If Redis is unreachable the run proceeds with a warning: duplicates would cost agent calls, not correctness, because results are keyed by run and trial id.
 
 ## Quick start
 
@@ -91,13 +109,19 @@ Requires Python 3.12 or 3.13.
 
 ```bash
 make install          # prints the install command: pip install -r requirements-dev.txt
-make test             # 78 tests, plus 4 Kafka integration tests skipped without a broker
+make test             # 91 offline tests; 18 integration tests are skipped without Postgres, Redis and Kafka
 make validate         # checks suites/support_agent.yaml
 make eval             # demo agent vs the committed baseline: gate passes, exit 0
 make eval-regressed   # degraded agent vs the same baseline: gate fails, exit non-zero
 make eval-distributed # coordinator + 2 workers over the in-memory bus: same gate result
 make trend-demo       # three runs published to the run history, then the trend read back
+make migrate          # apply the SQL migrations to DATABASE_URL
+make eval-db          # make eval with Postgres and Redis: run stored, judge verdicts cached
+make trend-db         # pass-rate history and per-case trend from Postgres
+make test-integration # Postgres and Redis integration tests (make test-kafka, make test-all for the rest)
 ```
+
+None of the store targets is needed for the offline commands; with `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` unset the harness behaves exactly as before.
 
 The Makefile uses `python3`; pass `PYTHON=/path/to/venv/bin/python` to use another interpreter. All output below is from a local run on the sample suite with no API key, so the agent is the stand-in policy and the judge is the stand-in heuristic. Latencies are sub-millisecond because the stand-in runs in process.
 
@@ -314,7 +338,7 @@ The split between workers changes from run to run, because the partition key con
 
 ### Run history and trend
 
-Every distributed run publishes a `run.completed` message (summary, gate verdict, git sha from `GIT_SHA` or `GITHUB_SHA`) to `evalh.runs`, keyed by suite name, and `python -m evalh trend SUITE` prints that suite's history from the topic. `examples/trend_demo.py` does three runs over the in-memory bus (good agent, regressed agent, good agent, with placeholder shas) and reads the trend back with the same reader. Local run:
+Every distributed run publishes a `run.completed` message (summary, gate verdict, git sha from `GIT_SHA` or `GITHUB_SHA`) to `evalh.runs`, keyed by suite name, and `python -m evalh trend SUITE` prints that suite's history from the topic (with `DATABASE_URL` set it reads Postgres instead; see the next section). `examples/trend_demo.py` does three runs over the in-memory bus (good agent, regressed agent, good agent, with placeholder shas) and reads the trend back with the same reader. Local run:
 
 ```
 $ python examples/trend_demo.py
@@ -330,6 +354,149 @@ Judge score: 4.17 -> 2.50 -> 4.17
 ```
 
 `Errors` counts trials that were dead-lettered or never came back.
+
+### Results in Postgres, judge verdicts in Redis
+
+With `DATABASE_URL` and `REDIS_URL` set, the same `run` command stores the run and judges through the cache. Local run against PostgreSQL 16 and Redis 7 on localhost (database `eval_harness`, Redis database 4); `GIT_SHA` and `GIT_BRANCH` are placeholders here and come from CI in practice:
+
+```
+$ export DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness REDIS_URL=redis://localhost:6379/4
+$ python -m evalh migrate
+Postgres postgresql://portfolio:***@localhost:5432/eval_harness (schema public)
+applied  001_results_store
+applied  002_case_pass_rate_trend
+
+$ GIT_SHA=1111111 GIT_BRANCH=main python -m evalh run suites/support_agent.yaml --target demo \
+    --out reports/db --baseline baselines/support_agent.json
+Run lock evalh:lock:run:support-agent:1111111 taken (ttl 120 s, renewed while running)
+Suite support-agent  target=demo  trials=3  seed=7
+...
+Pass rate 1.000 (54/54 trials)  cases: 18 pass, 0 flaky, 0 fail  mean judge score 4.17  judge errors 0
+By tag: adversarial 6/6, context 3/3, escalation 3/3, format 6/6, orders 15/15, performance 3/3, policy 15/15, refunds 21/21, robustness 6/6, safety 9/9, scope 3/3, tool-use 15/15
+Judge cache (Redis): 2 hit(s), 16 miss(es)
+...
+Gate: PASS
+
+Stored run 20261216T043523Z-f2c1bca9 in Postgres (schema public): 18 case results, 54 trials, 18 judge scores, gate verdict PASS
+```
+
+The first run already had 2 hits: the three trials of a case often give the same answer, and a trial that started after its sibling's verdict was stored reused it. Trials that run at the same moment on the thread pool all miss. Once there is a passing run on `main` in Postgres, the gate can use it instead of the committed file. The second run on the next commit took every verdict from the cache:
+
+```
+$ GIT_SHA=2222222 GIT_BRANCH=main python -m evalh run suites/support_agent.yaml --target demo \
+    --out reports/db --baseline-from-db
+...
+Judge cache (Redis): 18 hit(s), 0 miss(es)
+Regression gate vs postgres: latest passing run on main (20261216T043523Z-f2c1bca9, 1111111, 2026-12-16T04:35:23)
+Gate: PASS
+Stored run 20261216T043528Z-9e05833a in Postgres (schema public): 18 case results, 54 trials, 18 judge scores, gate verdict PASS
+
+$ GIT_SHA=3333333 GIT_BRANCH=feature/refund-prompt python -m evalh run suites/support_agent.yaml \
+    --target demo-regressed --out reports/db-regressed --baseline-from-db      # exit 1
+Run lock evalh:lock:run:support-agent:3333333 taken (ttl 120 s, renewed while running)
+...
+Judge cache (Redis): 8 hit(s), 10 miss(es)
+Regression gate vs postgres: latest passing run on main (20261216T043528Z-9e05833a, 2222222, 2026-12-16T04:35:28)
+...
+pass rate               1.000     0.333     -0.667   drop <= 0.05    FAIL
+mean judge score        4.167     2.500     -1.667   drop <= 0.25    FAIL
+critical cases passing  7         0         -7       no regressions  FAIL
+
+Gate: FAIL
+...
+Stored run 20261216T043529Z-cf9eab78 in Postgres (schema public): 18 case results, 54 trials, 18 judge scores, gate verdict FAIL
+```
+
+The regressed agent still got 8 hits: for some judged cases it gives the same answer as the good agent, and the key is the answer, not the agent. The failing run on a feature branch is stored with its verdict but never becomes a baseline. `trend` reads Postgres when `DATABASE_URL` is set, and `--by-case` adds the `case_pass_rate_trend` view (table shortened):
+
+```
+$ python -m evalh trend support-agent --by-case
+Suite support-agent: 3 run(s) on Postgres (schema public)
+
+Completed at              Run id                     Target          Git sha   Pass rate  Judge  Errors  Gate
+2026-12-16T04:35:23.325   20261216T043523Z-f2c1bca9  demo            1111111   1.000      4.17   0       PASS
+2026-12-16T04:35:28.597   20261216T043528Z-9e05833a  demo            2222222   1.000      4.17   0       PASS
+2026-12-16T04:35:29.221   20261216T043529Z-cf9eab78  demo-regressed  3333333   0.333      2.50   0       FAIL
+
+Pass rate:   1.000 -> 1.000 -> 0.333
+Judge score: 4.17 -> 4.17 -> 2.50
+
+Per-case pass rate, last 3 run(s) (view case_pass_rate_trend)
+
+Case                           Crit  Pass rate, oldest to newest   Change   Rolling 5
+status-shipped                 yes   1.00 1.00 0.00                -1.00    0.67
+...
+status-unknown-order                 1.00 1.00 1.00                +0.00    1.00
+...
+json-status-shipped                  1.00 1.00 0.33                -0.67    0.78
+json-status-processing               1.00 1.00 0.67                -0.33    0.89
+...
+
+$ python -m evalh judge-cache stats
+Judge cache evalh:judge: 11 cached verdict(s), 28 hit(s), 26 miss(es), hit rate 0.519, ttl 604800 s
+```
+
+`compare` takes the same option, for gating an existing `results.json` in a separate CI step: `python -m evalh compare reports/db-regressed/results.json --baseline-from-db` (exit 1 here). Traces are queryable with SQL; the JSONB containment query below uses the GIN index (plan checked with `EXPLAIN`: `Bitmap Index Scan on trials_trace_gin_idx` once sequential scans are disabled, since three runs are too few rows for the planner to prefer it on its own):
+
+```
+$ psql "$DATABASE_URL" -c "SELECT r.target, count(*) AS trials_that_opened_a_ticket FROM trials t JOIN runs r USING (run_id)
+    WHERE t.trace @> '{\"tool_calls\": [{\"name\": \"create_ticket\"}]}' GROUP BY r.target ORDER BY r.target;"
+     target     | trials_that_opened_a_ticket
+----------------+-----------------------------
+ demo           |                          18
+ demo-regressed |                          21
+```
+
+(18 over the two demo runs, 9 each; 21 in the one regressed run, which opens tickets it should not.)
+
+### Distributed run on a live broker, persisted by the results sink
+
+Local run against the Apache Kafka 3.9.0 broker on `localhost:9092`, with two workers and the results sink as separate processes. The broker is shared, so this run used topic names and group ids with a random suffix (`KAFKA_TOPIC_*=evalh-readme-e7815acd.*`, `KAFKA_WORKER_GROUP`, `EVALH_SINK_GROUP`) and deleted the topics afterwards; with the defaults the names are `evalh.*`, `evalh-workers` and `evalh-results-sink`. A second coordinator for the same commit was started 1.5 s after the first:
+
+```
+$ python -m evalh topics
+created evalh-readme-e7815acd.trials (6 partitions)
+...
+$ python -m evalh worker --worker-id worker-1 --exit-when-idle 25 &
+$ python -m evalh worker --worker-id worker-2 --exit-when-idle 25 &
+$ python -m evalh results-sink --exit-when-idle 25 &
+$ GIT_SHA=4444444 GIT_BRANCH=main python -m evalh run suites/support_agent.yaml --target demo --transport kafka \
+    --baseline-from-db --out reports/kafka-db --timeout 120 &
+$ GIT_SHA=4444444 GIT_BRANCH=main python -m evalh run suites/support_agent.yaml --target demo --transport kafka \
+    --baseline-from-db --out reports/kafka-db2 --timeout 120
+error: run lock: evalh:lock:run:support-agent:4444444 is held by vm-25187-dba9c01a (expires in 119 s)
+                                                                        # exit 4; the first coordinator:
+Run lock evalh:lock:run:support-agent:4444444 taken (ttl 120 s, renewed while running)
+Published 54 trial requests to evalh-readme-e7815acd.trials (run 20261216T043557Z-a1cf5b57)
+...
+Pass rate 1.000 (54/54 trials)  cases: 18 pass, 0 flaky, 0 fail  mean judge score 4.17  judge errors 0
+Judge cache (Redis): 18 hit(s), 0 miss(es)
+Transport kafka, run 20261216T043557Z-a1cf5b57: 54/54 results (workers: worker-1 21, worker-2 33), 0 duplicate(s) dropped, 0 dead-lettered, 0 timed out
+...
+Regression gate vs postgres: latest passing run on main (20261216T043528Z-9e05833a, 2222222, 2026-12-16T04:35:28)
+...
+Gate: PASS
+
+Postgres: this kafka run is stored by `evalh results-sink` (consumer group evalh-results-sink) from evalh.results and evalh.runs
+
+Published run.completed to evalh-readme-e7815acd.runs (partition 0, offset 0)
+```
+
+(The sink-note line shows the default names; it now prints the configured ones.) The workers judged through the same Redis cache, so the verdicts stored by the local runs above were reused: each worker reported `judge cache hits 9, misses 0`. The sink's last stats line, and the trend read back from Postgres:
+
+```
+results-sink: 55 message(s) in 14 batch(es); trials inserted 54, duplicate 0; runs completed 1, duplicate 0; rejected 0; commit failures 0; lag 0
+
+$ python -m evalh trend support-agent
+Suite support-agent: 4 run(s) on Postgres (schema public)
+...
+2026-12-16T04:36:00.540   20261216T043557Z-a1cf5b57  demo            4444444   1.000      4.17   0       PASS
+
+Pass rate:   1.000 -> 1.000 -> 0.333 -> 1.000
+Judge score: 4.17 -> 4.17 -> 2.50 -> 4.17
+```
+
+55 messages: 54 `trial.completed` and one `run.completed`. In the `trials` table the Kafka run has 54 rows from 2 distinct `worker_id`s and 18 judge scores with `cache = 'hit'`.
 
 ### Suite validation errors
 
@@ -372,25 +539,74 @@ Keep one baseline per agent model and judge: the committed baseline was recorded
 ### Docker
 
 ```bash
-docker build -t llm-eval-harness .
-docker run --rm llm-eval-harness                       # make eval equivalent, exit code is the gate result
-docker run --rm llm-eval-harness validate suites/support_agent.yaml
+docker build -t llm-eval-harness:local .
+docker run --rm llm-eval-harness:local                 # make eval equivalent, exit code is the gate result
+docker run --rm llm-eval-harness:local validate suites/support_agent.yaml
 ```
 
-The image runs as a non-root user. It was not built in the environment where this README was written. For the distributed mode with a broker and workers, see [Running it with Docker Compose](#running-it-with-docker-compose).
+For the whole stack (Kafka, Postgres, Redis, workers, results sink) see [Run on Docker and Kubernetes](#run-on-docker-and-kubernetes). No image was built in the environment where this README was written.
+
+## Data stores
+
+Files stay the default: with no `DATABASE_URL` and no `REDIS_URL` a run reads the committed baseline and writes `reports/`, and nothing else changes. The two stores add history and reuse.
+
+### Postgres: the results store
+
+Why Postgres: the questions CI asks of past runs ("latest passing run of this suite on `main`", "how has this case done over the last 20 runs", "which trials called `create_ticket`") are joins, filters and window functions over a few related tables, and traces are irregular JSON that still needs to be queried. Kafka's `evalh.runs` keeps run summaries, but it can only be scanned from the start; Postgres is the system of record and the topic is the feed.
+
+| Table | One row per | Main columns |
+|-------|-------------|--------------|
+| `runs` | run | `run_id` (primary key), suite, target, transport, `status` (`running` or `completed`), agent and judge labels, trials per case, seed, `git_sha`, `branch`, totals, `pass_rate`, `mean_judge_score`, `summary` and `distributed` (JSONB), `created_at`, `completed_at` |
+| `case_results` | case of a run | (`run_id`, `case_id`) primary key, `position` in the suite, critical, tags, trials, passed, pass rate, `status` (`pass`, `flaky`, `fail`), mean judge score, failures (JSONB) |
+| `trials` | trial | `trial_id` (primary key, `<run_id>:<case_id>:<trial>`), `run_id`, case, trial number, seed, passed, failures, checks and `trace` (JSONB), latency, tokens, `worker_id`, attempts; unique (`run_id`, `case_id`, `trial`) |
+| `judge_scores` | judged trial | `trial_id` (primary key and foreign key), judge, score 1 to 5 or an error (a check constraint allows exactly one), reason, attempts, `cache` (`hit`, `miss`, `unavailable`) |
+| `gate_verdicts` | gated run | `run_id`, passed, `baseline_ref` (file path or the Postgres run it was compared with), failures and metrics (JSONB) |
+
+Indexes, each for a query the code runs:
+
+* `runs (suite, branch, completed_at DESC) WHERE status = 'completed'`: the baseline lookup, latest completed run of a suite on a branch whose gate passed.
+* `runs (suite, completed_at DESC) WHERE status = 'completed'`: `evalh trend`.
+* `runs (git_sha)`: finding the runs of a commit.
+* `case_results (case_id, run_id)`: one case across runs, which the trend view reads.
+* `trials USING gin (trace jsonb_path_ops)`: containment queries on traces (`trace @> '{"tool_calls": [{"name": "create_ticket"}]}'`); see the walkthrough for the plan.
+
+The view `case_pass_rate_trend` (migration 002) gives, per suite, case and completed run: the pass rate, the previous run's pass rate, the change, a rolling average over the last 5 runs and `runs_ago`. `trend --by-case` prints it; it is plain SQL for dashboards too.
+
+Migrations are numbered SQL files in `evalh/store/migrations/` (`001_results_store.sql`, `002_case_pass_rate_trend.sql`). `python -m evalh migrate` applies the pending ones, each in its own transaction under a Postgres advisory lock (two processes migrating at once is safe), and records version, name and a SHA-256 of the file in `schema_migrations`; an applied file that was edited afterwards stops the runner with an error instead of being skipped. `migrate --status` lists them. `run`, the results sink and the Kubernetes job migrate before they write.
+
+Who writes:
+
+* `run` with the `local` or `memory` transport writes the whole run (run, case results, trials, judge scores, gate verdict) in one transaction after the gate.
+* With `--transport kafka` the coordinator writes nothing. `python -m evalh results-sink` (consumer group `evalh-results-sink`) consumes `trial.completed` from `evalh.results` and `run.completed` from `evalh.runs` and writes each batch in one transaction: trials with `ON CONFLICT (trial_id) DO NOTHING`, a placeholder `running` run row when trials arrive before their run, and the completed run, case results and gate verdict when `run.completed` arrives (`ON CONFLICT ... WHERE status = 'running'`, so a redelivered `run.completed` changes nothing). Offsets are committed, synchronously, only after the database commit. A crash in between means redelivery, and redelivery means conflicts that do nothing: at-least-once delivery, exactly-once rows.
+* A run row and its children are written by one path only (`--store auto`), so the two writers never race on the same run.
+
+### Redis: judge cache and run lock
+
+Why Redis: both uses are short-lived keys shared by every process of a run (coordinator, workers on several machines), need an expiry, and must not slow a run down when the store is missing. Everything is under the prefix `EVALH_REDIS_PREFIX` (default `evalh:`) in the database chosen by `REDIS_URL`.
+
+| Key | Type | TTL | Content |
+|-----|------|-----|---------|
+| `evalh:judge:v1:<sha256>` | string | 7 days (`EVALH_JUDGE_CACHE_TTL_S`, 604800 s) | a judge verdict: score, reason, attempts |
+| `evalh:judge:stats` | hash | none | `hits` and `misses` counters across processes (`evalh judge-cache stats`) |
+| `evalh:lock:run:<suite>:<git_sha>` | string | 120 s (`EVALH_RUN_LOCK_TTL_S`), renewed every 40 s while the run lasts | the owner token (host name, process id, random suffix) |
+
+* **Judge cache.** The key is a SHA-256 over the judge label (provider and model, or the stand-in), the judge version (a hash of the judge prompts, so editing the prompt invalidates every entry), the case's rubric and reference, the case input and the agent's output. A verdict depends on nothing else, so the same output for the same case is graded once per week instead of on every run and every trial. Only successful verdicts are stored; a `judge_error` is never cached. Each trial's judge result records `cache: hit | miss | unavailable`, the run summary counts them, and they are stored in `judge_scores.cache`. Trials of one case that run at the same moment can all miss, since none has finished.
+* **Run lock.** `run` takes `SET NX EX` on the suite and commit before it starts, so two coordinators (two CI jobs, a retry racing the original) cannot evaluate the same suite at the same commit at the same time. The second one exits with code 4 and the owner and remaining TTL. Release and renewal are Lua scripts that act only if the value is still the owner's, so a coordinator never deletes a lock it lost. If the coordinator dies, the lock expires within 120 s. Without `GIT_SHA` (or `GITHUB_SHA`) no lock is taken, with a note.
+* **Redis down.** Neither use is required for a correct result. The judge cache logs one warning, grades without the cache for 30 s before trying again, and marks those trials `unavailable`; the run lock prints a warning and the run goes ahead unlocked. Checked locally with `REDIS_URL` pointed at a closed port: the run finished with the same results and `Judge cache (Redis): 0 hit(s), 0 miss(es), 18 graded without the cache (Redis unavailable)`. Only `evalh judge-cache stats|clear`, which have nothing to do without Redis, exit 5.
+* **Postgres down** is different: a run that is meant to persist (`DATABASE_URL` set) fails fast before running with exit code 5 and `error: postgres: cannot connect ...`, because a run whose results silently go missing from history would make the next baseline wrong. `--store none` runs without it.
 
 ## Kafka design
 
-Kafka is the transport of the distributed mode. With `--transport kafka` every trial travels to a worker as a message and comes back as one; the default `--transport local` never touches Kafka and needs no broker. The Kafka code is tested with `MemoryBus` injected in place of confluent-kafka's Producer, Consumer and AdminClient, and with real librdkafka clients for the client configuration and the broker-down path. It has not been run against a live broker here; integration tests for one are included (see the end of this section).
+Kafka is the transport of the distributed mode. With `--transport kafka` every trial travels to a worker as a message and comes back as one; the default `--transport local` never touches Kafka and needs no broker. The Kafka code is tested with `MemoryBus` injected in place of confluent-kafka's Producer, Consumer and AdminClient, with real librdkafka clients for the client configuration and the broker-down path, and against a live single-node Apache Kafka 3.9.0 broker on localhost (the integration tests at the end of this section, and the walkthrough above).
 
 ### Topics and keys
 
 | Topic | Message | Key | Partitions | Written by | Read by |
 |-------|---------|-----|------------|------------|---------|
 | `evalh.trials` | `trial.requested` | `<run_id>:<case_id>` | 6 | coordinator | workers, consumer group `evalh-workers` |
-| `evalh.results` | `trial.completed` | `<run_id>` | 3 | workers | the coordinator of that run (assigned partitions, no group) |
+| `evalh.results` | `trial.completed` | `<run_id>` | 3 | workers | the coordinator of that run (assigned partitions, no group); the results sink, group `evalh-results-sink` |
 | `evalh.trials.dlq` | the original request plus error headers | original key | 1 | workers | coordinator (errors for its run), operators |
-| `evalh.runs` | `run.completed` | suite name | 3, `retention.ms=-1` | coordinator, after the gate | `evalh trend` |
+| `evalh.runs` | `run.completed` | suite name | 3, `retention.ms=-1` | coordinator, after the gate | `evalh trend` without Postgres; the results sink |
 
 `python -m evalh topics` creates them (existing topics are left alone); names come from `KAFKA_TOPIC_*`.
 
@@ -402,6 +618,7 @@ Kafka is the transport of the distributed mode. With `--transport kafka` every t
 * **Workers: at-least-once.** `enable.auto.commit=false`. Per request: decode and validate, run the agent, score, produce `trial.completed`, wait for the broker's acknowledgement, then commit that request's offset synchronously. If the result is not acknowledged the worker exits (code 3) without committing; the group gives the partition to another worker, or to the same one after `restart: on-failure`, and the trial runs again.
 * **Idempotent consumers.** A redelivered request (worker died between producing and committing, or lost the partition in a rebalance) produces a second result for the same trial id. The coordinator keeps the first result per trial id and counts the rest as `duplicates_dropped`; a worker also skips trial ids it completed recently (in memory, last 10,000).
 * **Coordinator.** Before publishing it records the end offsets of `evalh.results` and the DLQ and assigns its reader there, so it sees every result of its run and none of the history, without a consumer group or commits. It filters by the `evalh-run-id` header, stops when every trial id is accounted for, and after `--timeout` (default 600 s) records each missing trial as a failed trial with `error: no result within 600 s (timed out)`. Requests carry `expires_at`, so workers skip requests of a run whose coordinator has stopped waiting.
+* **Results sink: at-least-once into idempotent writes.** `enable.auto.commit=false`. It polls up to `--batch-size` (200) messages, writes them in one Postgres transaction, and only after `COMMIT` commits the last offset of each partition in the batch synchronously. If the write fails nothing is committed and the batch is read again; if the commit fails the rows are already there and the redelivered messages hit `ON CONFLICT DO NOTHING`. `trial.completed` now also carries `suite` and `target`, and `run.completed` carries `branch`, the per-case results and the `distributed` block, all optional fields in v1, so the sink can write a full run from the topics alone. A message that does not validate is counted as rejected and committed past.
 
 ### Retries, dead letters and poison messages
 
@@ -424,13 +641,15 @@ Kafka is the transport of the distributed mode. With `--transport kafka` every t
 ### Metrics and consumer lag
 
 * Coordinator: the `distributed` block in `results.json` and the console line shown above (expected, received, per worker, duplicates dropped, dead-lettered, timed out, rejected, wall time).
-* Worker: a line on stderr every 30 s and at shutdown with requests processed, dead-lettered (of which poison), expired, duplicate requests skipped, agent retries, commit failures and consumer lag (high watermark minus position, summed over its assigned partitions). Group lag is also visible with Kafka's own `kafka-consumer-groups.sh --describe --group evalh-workers`.
+* Worker: a line on stderr every 30 s and at shutdown with requests processed, dead-lettered (of which poison), expired, duplicate requests skipped, agent retries, commit failures and consumer lag (high watermark minus position, summed over its assigned partitions). Group lag is also visible with Kafka's own `kafka-consumer-groups.sh --describe --group evalh-workers`. With `REDIS_URL` set the line also has the worker's judge cache hits and misses.
+* Results sink: a line every 30 s and at shutdown with messages, batches, trials inserted and duplicate, runs completed and duplicate, rejected, commit failures and lag (example in the walkthrough above).
 
 ### When the broker is down
 
 * Coordinator: topic metadata is read first and fails after `KAFKA_METADATA_TIMEOUT_S` (10 s) with `error: kafka: cannot read metadata for topic evalh.results: ...` and exit code 3, distinct from exit 1 (gate failed), so CI can tell an infrastructure problem from a regression. Requests not acknowledged within 30 s also exit 3. If the broker goes away mid-run, the missing trials time out as errors and the gate fails with them listed.
 * Workers keep polling while librdkafka retries the connection in the background (seen locally with a worker pointed at a closed port); resuming when a broker comes back is librdkafka's behaviour and was not exercised here. A result that cannot be acknowledged stops the worker without committing (see above).
-* Publishing `run.completed` is best effort: a failure prints a warning and never changes the gate's exit code.
+* Publishing `run.completed` is best effort: a failure prints a warning and never changes the gate's exit code. With the results sink, a run whose `run.completed` was not published stays `running` in Postgres (its trials are there) and is never used as a baseline.
+* Results sink: like the workers, it keeps polling while librdkafka reconnects. If Postgres is down it fails the batch, commits nothing and exits with code 5; the orchestrator restarts it and it resumes from the last committed offset.
 
 The broker-down coordinator path is tested with a real librdkafka consumer pointed at a closed localhost port.
 
@@ -494,21 +713,6 @@ Headers: `schema-version=1, message-type=trial.requested, content-type=applicati
 }
 ```
 
-### Running it with Docker Compose
-
-`docker-compose.yml` starts `apache/kafka:3.9.0` in single-node KRaft mode, a one-shot `topics` service (`evalh topics`), two workers and a one-shot coordinator run of the demo suite against the committed baseline:
-
-```bash
-docker compose build
-docker compose run --rm coordinator           # starts kafka, topics and both workers; exit code = gate result
-docker compose run --rm coordinator run suites/support_agent.yaml --target demo-regressed \
-    --transport kafka --baseline baselines/support_agent.json --out reports/kafka-regressed
-docker compose run --rm coordinator trend support-agent
-docker compose down
-```
-
-The broker is also published on `localhost:9094` for tools on the host. The compose file was not run in the environment where this README was written (no Docker daemon).
-
 ### Integration tests against a real broker
 
 `tests/test_kafka_integration.py` has 4 tests marked `kafka`, skipped unless `KAFKA_BOOTSTRAP_SERVERS` is set: the demo and the regressed suite with a coordinator and two workers on the broker, each compared with the in-process run field by field (apart from latencies and timestamps) and by gate verdict; a poison request arriving on the DLQ with its headers; and two `run.completed` messages read back by the trend reader. Each run creates its own topics and worker group (random suffix) with the admin client and deletes them afterwards, and every wait has a timeout (metadata 10 s, results 120 s, dead letter 60 s).
@@ -517,7 +721,45 @@ The broker is also published on `localhost:9094` for tools on the host. The comp
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka     # or: make test-kafka
 ```
 
-Against the compose broker use `localhost:9094`. These tests were not run here (no broker).
+Against the compose broker use `localhost:9094`. Run here against the local broker on `localhost:9092`: 4 passed. The test that runs the whole platform (Kafka, Postgres and Redis together) is described under [Tests](#tests).
+
+## Run on Docker and Kubernetes
+
+None of this was run in the environment where this README was written: there is no Docker daemon or Kubernetes cluster here, so the image was not built, the compose file was not started and the manifests were not applied. The YAML files were parsed, and the same processes (`migrate`, `topics`, two workers, `results-sink`, a coordinator) were run locally against Postgres, Redis and Kafka, as shown in the walkthroughs.
+
+### Docker Compose
+
+`docker-compose.yml` starts the whole stack: `apache/kafka:3.9.0` (single-node KRaft, also on `localhost:9094`), `pgvector/pgvector:pg16` (database `eval_harness`, on `localhost:5433`), `redis:7-alpine` (no persistence, `maxmemory 256mb`, `volatile-lru`, on `localhost:6380`), one-shot `migrate` and `topics` services, two workers, the results sink and a one-shot coordinator. Postgres and Redis have health checks, and the workers and the sink have heartbeat health checks (`evalh healthcheck`).
+
+```bash
+docker compose build
+docker compose up -d kafka postgres redis worker-1 worker-2 results-sink   # migrate and topics run first
+docker compose run --rm coordinator                                        # demo suite, exit code = gate result
+docker compose run --rm coordinator run suites/support_agent.yaml --target demo-regressed \
+    --transport kafka --baseline-from-db --out reports/kafka-regressed
+docker compose run --rm coordinator trend support-agent --by-case          # from Postgres
+docker compose down                                                        # add -v to drop the Postgres volume
+```
+
+Set `GIT_SHA` and `GIT_BRANCH` in the shell to tag runs; the run lock needs `GIT_SHA`.
+
+### Kubernetes (kind)
+
+`k8s/base` holds the application: a ConfigMap, a ServiceAccount without a token, the worker Deployment (2 replicas, HorizontalPodAutoscaler 2 to 6 on CPU, PodDisruptionBudget), the results-sink Deployment (1 replica) and the `evalh-eval-demo` Job (init containers `migrate` and `topics`, then the coordinator; exit codes 1, 2 and 4 fail the Job at once instead of retrying, since a failed gate, a bad suite or a held lock will not change on retry). Every container runs as a non-root user with a read-only root filesystem and all capabilities dropped; liveness is the heartbeat file checked by `evalh healthcheck` in an exec probe, since nothing listens on a port. Connection strings come from the Secret `evalh-secrets` (`DATABASE_URL`, `REDIS_URL`).
+
+`k8s/overlays/local` adds single-node Postgres, Redis and Kafka StatefulSets for a laptop cluster, generates the secrets, sets the topic replication factor to 1 and the worker count to 1, and uses the locally loaded image:
+
+```bash
+docker build -t llm-eval-harness:local .
+kind create cluster --name evalh
+kind load docker-image llm-eval-harness:local --name evalh
+kubectl apply -k k8s/overlays/local
+kubectl wait --for=condition=complete job/evalh-eval-demo --timeout=10m
+kubectl logs job/evalh-eval-demo -c coordinator
+kubectl port-forward svc/postgres 5432:5432     # then: DATABASE_URL=postgresql://evalh:evalh-local@localhost:5432/eval_harness python -m evalh trend support-agent
+```
+
+The local overlay is for trying it out. In production, Postgres, Redis and Kafka would be managed services: apply `k8s/base` with an overlay that points `KAFKA_BOOTSTRAP_SERVERS` at the managed cluster (replication factor 3 is the base default) and provides `evalh-secrets` from the cluster's secret store, and run the Job from CI with the commit's `GIT_SHA`.
 
 ## CLI
 
@@ -525,16 +767,20 @@ Against the compose broker use `localhost:9094`. These tests were not run here (
 
 | Command | Purpose |
 |---------|---------|
-| `run SUITE [--target T] [--trials N] [--concurrency N] [--seed S] [--transport local\|memory\|kafka] [--workers N] [--timeout S] [--out DIR] [--baseline FILE] [--max-pass-rate-drop X] [--max-judge-drop Y]` | run the suite, print a summary, write `results.json`, `summary.md`, `junit.xml`; with `--baseline` also gate and exit 1 on regression; with `memory` or `kafka` also publish `run.completed` |
-| `compare RESULTS BASELINE [--max-pass-rate-drop X] [--max-judge-drop Y]` | gate an existing `results.json` against a baseline |
+| `run SUITE [--target T] [--trials N] [--concurrency N] [--seed S] [--transport local\|memory\|kafka] [--workers N] [--timeout S] [--out DIR] [--baseline FILE \| --baseline-from-db [--baseline-branch B]] [--store auto\|direct\|none] [--max-pass-rate-drop X] [--max-judge-drop Y]` | run the suite, print a summary, write `results.json`, `summary.md`, `junit.xml`; with a baseline also gate and exit 1 on regression; with `memory` or `kafka` also publish `run.completed`; with `DATABASE_URL` store the run (`--store`, see [Data stores](#data-stores)); with `REDIS_URL` take the run lock and use the judge cache |
+| `compare RESULTS [BASELINE \| --baseline-from-db [--baseline-branch B]] [--max-pass-rate-drop X] [--max-judge-drop Y]` | gate an existing `results.json` against a baseline file or the latest passing run in Postgres |
 | `baseline SUITE --out FILE [run options]` | run the suite and write a compact baseline |
 | `baseline --from-results RESULTS --out FILE` | write a baseline from an existing run |
 | `validate SUITE...` | validate suite files and print case, check and judge counts |
 | `worker [--worker-id ID] [--max-attempts N] [--backoff S] [--exit-when-idle S] [--stats-interval S]` | join the `evalh-workers` group, run and score trial requests, publish results; stops cleanly on SIGTERM or SIGINT |
-| `trend SUITE_NAME [--last N]` | print the pass-rate and judge-score history of a suite from `evalh.runs` |
+| `trend SUITE_NAME [--last N] [--source auto\|postgres\|kafka] [--by-case]` | print the pass-rate and judge-score history of a suite, from Postgres when `DATABASE_URL` is set, otherwise from `evalh.runs`; `--by-case` adds the per-case trend (Postgres only) |
 | `topics` | create the four topics; existing ones are left alone |
+| `migrate [--status]` | apply the pending SQL migrations, or list them |
+| `results-sink [--batch-size N] [--exit-when-idle S] [--stats-interval S]` | persist `trial.completed` and `run.completed` from Kafka to Postgres; migrates first; stops cleanly on SIGTERM or SIGINT |
+| `judge-cache stats\|clear` | show entries, hits, misses and TTL of the judge cache, or delete its entries |
+| `healthcheck [--max-age S]` | exit 0 if `EVALH_HEARTBEAT_FILE` was touched within S seconds (default 120), or if no heartbeat file is configured; used by the Docker and Kubernetes probes |
 
-Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: the suite's `target` and `trials`, `--concurrency 4`, `--seed 7`, `--transport local`, `--workers 2` (memory transport only), `--timeout 600`, `--out reports`, `--max-pass-rate-drop 0.05`, `--max-judge-drop 0.25`; worker `--max-attempts 3`, `--backoff 0.5`, `--stats-interval 30`. `--concurrency` applies to the local transport; with Kafka, parallelism is the number of workers (up to the 6 partitions of `evalh.trials`). Exit codes: 0 ok, 1 gate failed, 2 invalid suite, unknown target or misconfiguration (including a missing `KAFKA_BOOTSTRAP_SERVERS`), 3 Kafka unreachable or a message not acknowledged.
+Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: the suite's `target` and `trials`, `--concurrency 4`, `--seed 7`, `--transport local`, `--workers 2` (memory transport only), `--timeout 600`, `--out reports`, `--max-pass-rate-drop 0.05`, `--max-judge-drop 0.25`; worker `--max-attempts 3`, `--backoff 0.5`, `--stats-interval 30`. `--concurrency` applies to the local transport; with Kafka, parallelism is the number of workers (up to the 6 partitions of `evalh.trials`). Exit codes: 0 ok, 1 gate failed, 2 invalid suite, unknown target or misconfiguration (including a missing `KAFKA_BOOTSTRAP_SERVERS`), 3 Kafka unreachable or a message not acknowledged, 4 run lock held by another coordinator, 5 Postgres unavailable, a migration error or (for `judge-cache`) Redis unavailable.
 
 ### Check types
 
@@ -573,24 +819,60 @@ Targets: `demo`, `demo-regressed`, or an `http://` / `https://` URL. Defaults: t
 | `KAFKA_REPLICATION_FACTOR` | `1` | replication factor used by `evalh topics` |
 | `KAFKA_DELIVERY_TIMEOUT_S` | `30` | `delivery.timeout.ms`, and how long a send waits for its acknowledgement |
 | `KAFKA_METADATA_TIMEOUT_S` | `10` | how long the coordinator and `trend` wait for topic metadata before exit 3 |
-| `GIT_SHA`, `GITHUB_SHA` | unset | written into `run.completed` (the first one set) |
+| `GIT_SHA`, `GITHUB_SHA` | unset | written into `run.completed` and the `runs` row, and part of the run lock key (the first one set) |
+| `GIT_BRANCH`, `GITHUB_HEAD_REF`, `GITHUB_REF_NAME` | unset | branch stored with the run (the first one set); `--baseline-from-db` only takes baselines from `--baseline-branch` |
+| `DATABASE_URL` | unset | Postgres connection string; enables the results store, `--baseline-from-db`, `trend` from Postgres, `migrate` and `results-sink` |
+| `EVALH_DB_SCHEMA` | `public` | schema for the tables (created if missing); the integration tests use a throwaway one |
+| `EVALH_DB_POOL_MAX` | `5` | connection pool size |
+| `EVALH_DB_CONNECT_TIMEOUT_S` | `10` | Postgres connect timeout |
+| `EVALH_SINK_GROUP` | `evalh-results-sink` | consumer group of the results sink |
+| `REDIS_URL` | unset | Redis connection string (database index in the path); enables the judge cache and the run lock |
+| `EVALH_REDIS_PREFIX` | `evalh:` | prefix of every key |
+| `EVALH_JUDGE_CACHE` | on | `off`, `0`, `false` or `no` disables the judge cache (the run lock stays) |
+| `EVALH_JUDGE_CACHE_TTL_S` | `604800` (7 days) | lifetime of a cached verdict |
+| `EVALH_RUN_LOCK_TTL_S` | `120` | run lock expiry; renewed every third of it while the run lasts |
+| `EVALH_REDIS_TIMEOUT_S` | `2` | Redis connect and socket timeout |
+| `EVALH_HEARTBEAT_FILE` | unset | workers and the results sink touch this file every 5 s; `evalh healthcheck` reads it |
 | `EVALH_SCHEMA_DIR` | `schemas/` in the project | where the message JSON Schemas are read from |
 
 ## Tests
 
+109 tests (pytest): 91 offline, and 18 integration tests that are skipped unless their services are configured. Results from local runs here:
+
 ```bash
-make test                                                        # 78 passed, 4 skipped
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka # the 4 broker tests (make test-kafka)
+python -m pytest                                                  # 91 passed, 18 skipped (make test)
+DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness REDIS_URL=redis://localhost:6379/4 \
+  python -m pytest -m "postgres or redis"                         # 13 passed, 1 skipped (make test-integration)
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka  # 4 passed, 1 skipped (make test-kafka)
+DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest   # 109 passed (make test-all)
 ```
 
-82 tests (pytest): 78 run everywhere, and the 4 Kafka integration tests described under [Kafka design](#integration-tests-against-a-real-broker) are skipped unless `KAFKA_BOOTSTRAP_SERVERS` is set. The 78 cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. No test calls a real API or needs a broker.
+The skipped test in each of the two marker runs is the platform test, which needs all three services.
+
+The 91 offline tests cover suite validation and its error messages, every check type including argument matching and budgets, judge verdict parsing, the retry once then `judge_error` path, the stand-in judge, both HTTP adapters against `httpx.MockTransport` (request bodies, headers, tool call and tool result conversion, usage, HTTP errors), provider selection, the demo agent's tool loop with a scripted model, policy refusals, prompt injection, the regressed variant's seeded flakiness, the HTTP target, deterministic results across concurrency levels, the three report formats, every gate rule, and the CLI end to end, including a check that a fresh run reproduces the committed baseline exactly. For Kafka, with `MemoryBus` injected in place of the client: both transports producing identical results and gate verdicts for the same seed, a coordinator with two workers in threads (partition keys, per-case ordering, committed offsets equal to the end of the topic), a worker dying between producing and committing (redelivery to the other worker, duplicate dropped), duplicated writes, an agent that keeps failing (3 attempts, backoff, dead letter headers, counted as an error), poison messages, a timeout, an unacknowledged result leaving the offset uncommitted, expired requests, run history and the trend, topic creation, and schema validation on both sides. With real librdkafka clients and no broker: our producer and consumer configs are accepted, and topic metadata fails fast with exit 3. For the platform code, with an in-memory Redis stand-in: judge cache hit and miss, TTL, which inputs change the key, errors not cached, the back-off when Redis is down, the cache counts in the summary but not in the baseline, settings parsing, migration discovery, the message fields the sink needs, the sink committing offsets only after a successful write (and not at all after a failed one), the heartbeat and `healthcheck`, and CLI usage errors.
+
+The integration tests use their own resources and remove them: a random Postgres schema `evalh_it_<suffix>` dropped afterwards, Redis keys under a random prefix deleted afterwards, and Kafka topics and consumer groups with a random suffix, topics deleted afterwards.
+
+| File | Marker | Tests | What it checks against the real service |
+|------|--------|-------|------------------------------------------|
+| `test_store_integration.py` | `postgres` | 8 | migrations apply once and refuse an edited file; a saved run has 1 run, 18 case results, 54 trials, 18 judge scores and 1 gate verdict, and saving it again inserts nothing; JSONB containment on traces; check and foreign key constraints; the baseline read from Postgres gives the same gate verdict as the committed file; history and the trend view; the sink writing a Kafka-shaped run twice through two groups (0 inserted the second time, 54 duplicates); the CLI `run`, `compare` and `trend` against Postgres; exit 5 for a missing schema |
+| `test_redis_integration.py` | `redis` | 5 | cache round trip with its TTL; errors not cached, `clear`; lock exclusivity, owner-only release and extend; renewal past the TTL and expiry after a crash; a second CLI run with 18 cache hits, and exit 4 while the lock is held |
+| `test_kafka_integration.py` | `kafka` | 4 | described under [Kafka design](#integration-tests-against-a-real-broker) |
+| `test_platform_integration.py` | `postgres`, `redis`, `kafka` | 1 | a distributed run with two workers and the results sink: 54 trials, 18 case results and 18 judge scores in Postgres, the trend read from Postgres, and a second run gated against the first from Postgres with all 18 verdicts from the judge cache (18 hits, 0 misses) |
+
+Suggested CI jobs: an offline job running `python -m pytest`; a job with Postgres and Redis service containers running `python -m pytest -m "postgres or redis"`; a job with a Kafka service running `python -m pytest -m kafka` (or one job with all three running `python -m pytest -m "postgres or redis or kafka"`); and `docker build -t llm-eval-harness:local .`.
 
 ## Project structure
 
 ```
 evalh/
-  cli.py             argparse commands: run, compare, baseline, validate, worker, trend, topics
+  cli.py             argparse commands: run, compare, baseline, validate, worker, trend, topics, migrate,
+                     results-sink, judge-cache, healthcheck
   wiring.py          builds the target and judge from the environment (run and workers)
+  judge_cache.py     Redis judge-result cache around any judge
+  run_lock.py        Redis run lock: SET NX EX, owner-checked release and renewal
+  redis_support.py   Redis settings and client
+  health.py          heartbeat file and the healthcheck
   suite.py           pydantic models for suites, cases and checks; YAML loading and error formatting
   checks.py          rule checks
   judge.py           LLM judge (strict JSON, one retry) and the stand-in judge
@@ -611,18 +893,26 @@ evalh/
     trend.py         reads evalh.runs and formats the history
     memory.py        MemoryBus: in-memory stand-in for the broker and clients
     cluster.py       the memory transport: coordinator and workers in one process
+  store/
+    db.py            Postgres settings and connection pool
+    migrate.py       numbered SQL migration runner
+    results_store.py writes (runs, results, Kafka messages) and reads (baseline, history, trend)
+    sink.py          the results sink: Kafka consumer, one transaction per batch, commit after write
+    migrations/      001_results_store.sql, 002_case_pass_rate_trend.sql
 schemas/             trial.requested, trial.completed, run.completed (JSON Schema, v1)
 suites/              support_agent.yaml
 baselines/           support_agent.json (recorded with the stand-ins)
 examples/            http_agent_server.py, invalid_suite.yaml, trend_demo.py
-tests/               pytest suite (test_kafka_integration.py needs a broker)
+tests/               pytest suite; *_integration.py need Postgres, Redis or Kafka
 docs/                architecture.png
-docker-compose.yml   Kafka (KRaft), topic creation, two workers, coordinator
+k8s/                 base (workers, results sink, eval Job) and overlays/local (kind, with Postgres, Redis, Kafka)
+Dockerfile           multi-stage build, non-root, heartbeat health check
+docker-compose.yml   Kafka (KRaft), Postgres, Redis, migrate, topics, two workers, results sink, coordinator
 ```
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data. The Kafka paths ran against the in-memory bus and real librdkafka clients with no broker; Docker Compose and the broker integration tests were not run here.
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost, and the walkthroughs and integration tests used them. Not run here: building the Docker image, Docker Compose, and the Kubernetes manifests (no Docker daemon or cluster).
 
 ## License
 

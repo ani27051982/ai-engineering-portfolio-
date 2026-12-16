@@ -1,5 +1,7 @@
 server:
-  port: 8080
+  port: ${PORT:8080}
+  # Finish in-flight requests on SIGTERM, then the usage dispatcher drains and the Kafka producer flushes.
+  shutdown: graceful
 
 spring:
   application:
@@ -12,7 +14,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
   endpoint:
     health:
       probes:
@@ -38,9 +40,9 @@ gateway:
           model: echo-fast
       smart:
         - provider: anthropic
-          model: claude-opus-5-5
+          model: claude-sonnet-5-5
         - provider: openai
-          model: gpt-4o
+          model: gpt-4o-mini
         - provider: echo
           model: echo-smart
       resilient:
@@ -67,6 +69,45 @@ gateway:
       max-tokens: 1024
     failing:
       enabled: true
+
+  # USD per million tokens by provider model, used for the cost in the usage ledger.
+  # Illustrative rates for the demo, not vendor price lists: set your own.
+  pricing:
+    models:
+      gpt-4o-mini: { input-per-million: 0.50, output-per-million: 1.50 }
+      claude-sonnet-5-5: { input-per-million: 3.00, output-per-million: 15.00 }
+      echo-fast: { input-per-million: 0.50, output-per-million: 1.50 }
+      echo-smart: { input-per-million: 3.00, output-per-million: 15.00 }
+      echo-resilient: { input-per-million: 0.50, output-per-million: 1.50 }
+
+  # Bounded buffer between the request path and the usage sink (Kafka or Postgres).
+  usage-events:
+    queue-capacity: 10000
+    shutdown-timeout: 10s
+
+  # Used with the postgres profile (DATABASE_URL).
+  postgres:
+    tenant-cache-ttl: 30s
+    hnsw-ef-search: 100
+    seed-tenants: true
+
+  # Used with the redis profile (REDIS_URL).
+  redis:
+    key-prefix: ${REDIS_KEY_PREFIX:gw:}
+
+  # Used with the kafka profile (KAFKA_BOOTSTRAP_SERVERS).
+  kafka:
+    usage-topic: ${KAFKA_USAGE_TOPIC:gateway.usage}
+    dead-letter-topic: ${KAFKA_USAGE_DLT:gateway.usage.DLT}
+    partitions: 3
+    replication-factor: 1
+    publisher-enabled: ${GATEWAY_PUBLISHER_ENABLED:true}
+    billing-consumer-enabled: ${GATEWAY_BILLING_CONSUMER_ENABLED:true}
+    billing-group: ${KAFKA_BILLING_GROUP:gateway-billing}
+    consumer-concurrency: 3
+    max-retries: 3
+    retry-initial-interval: 200ms
+    retry-max-interval: 2s
 
   tenants:
     - id: alpha

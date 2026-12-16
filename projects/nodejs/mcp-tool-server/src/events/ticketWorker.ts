@@ -14,6 +14,7 @@ import { dirname } from 'node:path';
 import type { KafkaTopics } from '../kafka/config.js';
 import type { ConsumerClient, IncomingMessage } from '../kafka/types.js';
 import type { Metrics } from '../metrics.js';
+import type { RequestDedupe } from '../redis/dedupe.js';
 import { deadLetter, startConsumer, withRetries } from './consumer.js';
 import type { SharedProducer } from './publisher.js';
 import {
@@ -40,9 +41,15 @@ export interface TrackedTicket {
   created_at: string;
 }
 
+type MaybePromise<T> = T | Promise<T>;
+
+/** The tracker the worker writes to: a JSON Lines file (default) or Postgres (src/db/tickets.ts). */
 export interface TicketTracker {
-  findByRequest(requestId: string): TrackedTicket | undefined;
-  create(cmd: IncidentRequested): TrackedTicket;
+  findByRequest(requestId: string): MaybePromise<TrackedTicket | undefined>;
+  /** Creates the ticket, or returns the existing one for this request id. */
+  create(cmd: IncidentRequested): MaybePromise<TrackedTicket>;
+  /** Records a request that failed after every attempt (Postgres keeps it in ticket_requests). */
+  recordFailed?(cmd: IncidentRequested, attempts: number, error: string): MaybePromise<void>;
 }
 
 /**
@@ -106,6 +113,8 @@ export interface TicketWorkerDeps {
   metrics: Metrics;
   maxAttempts: number;
   backoffBaseMs: number;
+  /** Redis fast path for request ids already handled (optional; the tracker stays the authority). */
+  dedupe?: RequestDedupe;
   sleep?: (ms: number) => Promise<void>;
   clock?: () => Date;
 }
@@ -143,12 +152,16 @@ export class TicketWorker {
       return;
     }
 
-    const existing = tracker.findByRequest(cmd.request_id);
+    const { dedupe } = this.deps;
+    const cached = await dedupe?.lookup(cmd.request_id);
+    const existing = cached ?? (await tracker.findByRequest(cmd.request_id));
     if (existing) {
-      // Redelivered command: the ticket exists. Publish its outcome again in case the first
-      // publish was lost, but never create a second ticket.
+      // Redelivered or duplicated command: the ticket exists. Publish its outcome again in case the
+      // first publish was lost, but never create a second ticket.
+      if (!cached) await dedupe?.remember(existing);
       await this.publishCreated(cmd, existing, 0);
       metrics.inc('mcp_ticket_worker_commands_total', RESULT_HELP, { result: 'duplicate' });
+      metrics.inc('mcp_ticket_worker_dedupe_total', 'Duplicate commands by where they were recognised', { source: cached ? 'redis' : 'tracker' });
       return;
     }
 
@@ -158,11 +171,14 @@ export class TicketWorker {
       ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
     });
     if (created.ok) {
+      await dedupe?.remember(created.value);
       await this.publishCreated(cmd, created.value, created.attempts);
       metrics.inc('mcp_ticket_worker_commands_total', RESULT_HELP, { result: 'created' });
       return;
     }
 
+    // Record the failure first: if that throws, nothing was dead-lettered yet and the command comes back.
+    await tracker.recordFailed?.(cmd, created.attempts, created.error.message.slice(0, 500));
     await deadLetter(producer, topics.incidentCommandsDlq, message, {
       group,
       reason: 'processing_failed',

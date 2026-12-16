@@ -1,10 +1,10 @@
 package dev.frauddecisioning.api;
 
 import dev.frauddecisioning.events.DecisionEvent;
-import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.events.ReplayService;
 import dev.frauddecisioning.features.AccountView;
 import dev.frauddecisioning.features.FeatureStore;
+import dev.frauddecisioning.store.DecisionStore;
 import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,12 +22,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminController {
 
     private final ReplayService replayService;
-    private final EventLog eventLog;
+    private final DecisionStore store;
     private final FeatureStore featureStore;
 
-    public AdminController(ReplayService replayService, EventLog eventLog, FeatureStore featureStore) {
+    public AdminController(ReplayService replayService, DecisionStore store, FeatureStore featureStore) {
         this.replayService = replayService;
-        this.eventLog = eventLog;
+        this.store = store;
         this.featureStore = featureStore;
     }
 
@@ -38,7 +38,7 @@ public class AdminController {
 
     @GetMapping("/events")
     public List<DecisionEvent> events(@RequestParam(defaultValue = "20") int limit) {
-        return eventLog.tail(Math.max(1, Math.min(limit, 1000)));
+        return store.recentEvents(Math.max(1, Math.min(limit, 1000)));
     }
 
     @GetMapping("/features/{accountId}")

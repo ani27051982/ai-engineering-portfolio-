@@ -14,12 +14,13 @@ from .answer import (
     refusal,
     support_score,
 )
+from .cache import CachedEmbedder, RedisCache, build_cache
 from .config import Settings
 from .embeddings import Embedder, build_embedder
 from .ingest import IngestError, chunk_page, iter_files, parse_document
 from .llm import ChatClient, LLMError, build_chat_client
 from .retrieval import Hit, Retriever
-from .store import IngestResult, Store
+from .store import IngestResult, Store, open_store
 
 
 @dataclass(frozen=True)
@@ -37,24 +38,38 @@ class DocQA:
         embedder: Embedder | None = None,
         chat: ChatClient | None = None,
         answerer: Answerer | None = None,
+        cache: RedisCache | None = None,
     ) -> None:
         self.settings = settings or Settings.from_env()
-        self.store = store or Store(self.settings.db_path)
+        self.store = store or open_store(self.settings)
         self.embedder = embedder or build_embedder(self.settings)
         if answerer is None:
             chat = chat if chat is not None else build_chat_client(self.settings)
             answerer = LLMAnswerer(chat) if chat is not None else ExtractiveAnswerer()
         self.answerer = answerer
-        self.retriever = Retriever(self.store, self.embedder, self.settings)
-        self.retriever.ensure_embeddings()
+        self.cache = cache if cache is not None else build_cache(self.settings)
+        self.ask_mode = self.settings.resolved_ask_mode()
+        query_embedder = CachedEmbedder(self.embedder, self.cache) if self.cache else None
+        self.retriever = Retriever(self.store, self.embedder, self.settings, query_embedder)
+        if self.retriever.ensure_embeddings():
+            self._corpus_changed()
+
+    def _corpus_changed(self) -> None:
+        """Called after a write that changes what retrieval sees: cached answers keyed by
+        the previous revision become unreachable."""
+        if self.cache is not None:
+            self.cache.bump_revision()
+
+    def close(self) -> None:
+        self.store.close()
 
     # ingestion --------------------------------------------------------------------------
 
     def ingest_bytes(self, data: bytes, filename: str) -> IngestResult:
         doc = parse_document(data, filename)
-        existing = [d for d in self.store.list_documents() if d.sha256 == doc.sha256]
-        if existing:  # skip chunking and embedding for a file we already have
-            return IngestResult(existing[0], created=False)
+        existing = self.store.get_document(doc.sha256[:16])
+        if existing and existing.sha256 == doc.sha256:
+            return IngestResult(existing, created=False)  # no chunking or embedding again
         chunks = [
             chunk
             for number, text in enumerate(doc.pages, start=1)
@@ -64,7 +79,10 @@ class DocQA:
         if not chunks:
             raise IngestError("document produced no chunks")
         vectors = self.embedder.embed([c.text for c in chunks])
-        return self.store.add_document(doc, chunks, vectors, self.embedder.name)
+        result = self.store.add_document(doc, chunks, vectors, self.embedder.name)
+        if result.created:
+            self._corpus_changed()
+        return result
 
     def ingest_paths(self, paths: list[Path], recursive: bool = False) -> list[PathResult]:
         results = []
@@ -80,15 +98,21 @@ class DocQA:
     def search(self, query: str, mode: str = "hybrid", k: int = 5) -> list[Hit]:
         return self.retriever.search(query, mode, k)
 
-    def ask(self, question: str, k: int | None = None) -> AnswerResult:
-        k = k or self.settings.answer_k
+    def ask(self, question: str, k: int | None = None, mode: str | None = None) -> AnswerResult:
+        mode = mode or self.ask_mode
+        result = self._ask(question, k or self.settings.answer_k, mode)
+        result.mode = mode
+        return result
+
+    def _ask(self, question: str, k: int, mode: str) -> AnswerResult:
         name = self.answerer.name
-        hits = self.retriever.search(question, "hybrid", k)
+        hits = self.retriever.search(question, mode, k)
         if not hits:
             reason = "no documents ingested" if not self.store.counts()["chunks"] else \
                 "no passage matched the question"
             return refusal(question, reason, 0.0, name, [])
-        support = support_score(question, hits, self.retriever.idf)
+        idf = self.retriever.idf_for(question, mode)
+        support = support_score(question, hits, idf)
         if support < self.settings.min_support:
             return refusal(
                 question,
@@ -96,16 +120,38 @@ class DocQA:
                 support, name, hits,
             )
         try:
-            raw = self.answerer.answer(question, hits, self.retriever.idf)
+            raw = self.answerer.answer(question, hits, idf)
         except LLMError as exc:
             return refusal(question, f"generator error: {exc}", support, name, hits)
         return postprocess(question, raw, hits, support=support, generator=name,
                            policy=self.settings.citation_policy)
 
+    def ask_cached(self, question: str, k: int | None = None,
+                   mode: str | None = None) -> tuple[dict, bool]:
+        """The /ask response body, from Redis when the same question was answered with the
+        same k, mode and corpus revision; returns (body, cache_hit)."""
+        k = k or self.settings.answer_k
+        mode = mode or self.ask_mode
+        revision = self.cache.corpus_revision() if self.cache is not None else None
+        if revision is None:  # no Redis, or Redis unreachable: answer directly
+            return self.ask(question, k, mode).to_dict(), False
+        context = (f"{self.answerer.name}|{self.embedder.name}|{self.settings.min_support}|"
+                   f"{self.settings.citation_policy}")
+        key = self.cache.answer_key(question, k, mode, revision, context)
+        cached = self.cache.get_answer(key)
+        if cached is not None:
+            return cached, True
+        body = self.ask(question, k, mode).to_dict()
+        if not (body["reason"] or "").startswith("generator error"):  # do not cache outages
+            self.cache.set_answer(key, body)
+        return body, False
+
     def health(self) -> dict:
         return {
             "status": "ok",
             **self.store.counts(),
+            "store": self.store.kind,
+            "ask_mode": self.ask_mode,
             "embedder": self.embedder.name,
             "generator": self.answerer.name,
         }

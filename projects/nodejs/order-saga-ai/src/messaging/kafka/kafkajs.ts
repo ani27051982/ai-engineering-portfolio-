@@ -125,6 +125,27 @@ class KafkaJsAdmin implements AdminPort {
     return result.flatMap((t) => t.partitions.map((p) => ({ topic: t.topic, partition: p.partition, offset: p.offset })));
   }
 
+  listTopics(): Promise<string[]> {
+    return this.admin.listTopics();
+  }
+
+  async deleteTopics(topics: string[]): Promise<void> {
+    const existing = new Set(await this.admin.listTopics());
+    const present = topics.filter((t) => existing.has(t));
+    if (present.length > 0) await this.admin.deleteTopics({ topics: present, timeout: 10_000 });
+  }
+
+  async listGroups(): Promise<string[]> {
+    const { groups } = await this.admin.listGroups();
+    return groups.map((g) => g.groupId);
+  }
+
+  async deleteGroups(groupIds: string[]): Promise<void> {
+    const known = new Set(await this.listGroups());
+    const present = groupIds.filter((g) => known.has(g));
+    if (present.length > 0) await this.admin.deleteGroups(present);
+  }
+
   disconnect(): Promise<void> {
     return this.admin.disconnect();
   }

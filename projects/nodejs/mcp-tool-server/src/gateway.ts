@@ -10,23 +10,23 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { CallToolResult, Tool as McpToolDefinition } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { redactArgs, type AuditLog, type Outcome } from './audit.js';
+import { redactArgs, type AuditStore, type Outcome } from './audit.js';
 import type { Principal } from './clients.js';
 import type { IncidentRequests } from './events/incidents.js';
 import type { ToolCallSink } from './events/toolCalls.js';
 import type { LlmClient } from './llm/adapter.js';
 import type { Metrics } from './metrics.js';
-import type { RateLimiter } from './rateLimit.js';
-import type { TicketStore } from './tools/tickets.js';
+import type { RateLimit } from './rateLimit.js';
+import type { TicketSink } from './tools/tickets.js';
 import { ToolError, type Tool } from './tools/types.js';
 
 export interface GatewayDeps {
   tools: readonly Tool[];
-  limiter: RateLimiter;
-  audit: AuditLog;
+  limiter: RateLimit;
+  audit: AuditStore;
   metrics: Metrics;
   llm: LlmClient;
-  tickets: TicketStore;
+  tickets: TicketSink;
   maxOutputBytes: number;
   /** Kafka mode: receives every audit entry after it is written (never blocks the call). */
   toolCalls?: ToolCallSink;
@@ -78,17 +78,29 @@ export class ToolGateway {
     const started = performance.now();
     const requestId = randomUUID();
     const tool = this.byName.get(name);
-    const finish = (outcome: Outcome, result: CallToolResult, reason?: string): CallToolResult => {
+    const finish = async (outcome: Outcome, result: CallToolResult, reason?: string): Promise<CallToolResult> => {
       const latency = Math.round((performance.now() - started) * 1000) / 1000;
-      const { entry, link } = this.deps.audit.appendLinked({
-        client_id: principal.clientId,
-        transport,
-        tool: name.slice(0, 100),
-        args: redactArgs(rawArgs ?? {}, tool?.sensitiveFields),
-        outcome,
-        ...(reason ? { reason } : {}),
-        latency_ms: latency,
-      });
+      let appended;
+      try {
+        appended = await this.deps.audit.appendLinked({
+          client_id: principal.clientId,
+          transport,
+          tool: name.slice(0, 100),
+          args: redactArgs(rawArgs ?? {}, tool?.sensitiveFields),
+          outcome,
+          ...(reason ? { reason } : {}),
+          latency_ms: latency,
+        });
+      } catch (err) {
+        // No result leaves the server unaudited. The tool may have run; the write tool is a dry run
+        // by default and the queued ticket path is idempotent by request id.
+        console.error(`audit write failed (${this.deps.audit.backend}):`, err);
+        this.deps.metrics.inc('mcp_audit_write_failures_total', 'Tool calls answered with audit_unavailable because the audit entry could not be written', {
+          backend: this.deps.audit.backend,
+        });
+        return errorResult('audit_unavailable', 'The call could not be audited, so its result is withheld; retry later');
+      }
+      const { entry, link } = appended;
       // The file above is the source of truth; the Kafka event is best effort and never fails the call.
       try {
         this.deps.toolCalls?.toolCalled(entry, link, requestId);
@@ -111,7 +123,16 @@ export class ToolGateway {
       return finish('denied', errorResult('tool_not_available', `Tool not available: ${name.slice(0, 100)}`), tool ? 'missing_scope' : 'unknown_tool');
     }
 
-    const rate = this.deps.limiter.check(principal, tool.name);
+    const rate = await this.deps.limiter.check(principal, tool.name);
+    if (!rate.allowed && rate.unavailable) {
+      return finish(
+        'rate_limited',
+        errorResult('rate_limiter_unavailable', 'The shared rate limiter is unavailable and this server refuses calls without it; retry later', {
+          retry_after_ms: rate.retryAfterMs,
+        }),
+        'limiter_unavailable',
+      );
+    }
     if (!rate.allowed) {
       const message = `Rate limit exceeded for ${rate.scope === 'tool' ? `tool ${tool.name}` : `client ${principal.clientId}`}; retry in ${rate.retryAfterMs} ms`;
       return finish(

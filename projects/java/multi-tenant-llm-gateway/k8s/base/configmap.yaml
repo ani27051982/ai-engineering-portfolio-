@@ -1,0 +1,14 @@
+# Non-secret settings shared by both processes. Spring reads them as environment variables.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-gateway-config
+data:
+  REDIS_URL: redis://redis:6379/1
+  REDIS_KEY_PREFIX: "gw:"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_USAGE_TOPIC: gateway.usage
+  KAFKA_USAGE_DLT: gateway.usage.DLT
+  KAFKA_BILLING_GROUP: gateway-billing
+  # Used only if the gateway has to create the topics itself (gateway.kafka.replication-factor).
+  GATEWAY_KAFKA_REPLICATIONFACTOR: "3"

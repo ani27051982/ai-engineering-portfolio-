@@ -67,14 +67,15 @@ class EventClients:
         }, correlation_id=correlation_id, producer=f"{self.settings.kafka_client_id}-api")
         return self.uploads.publish(record)
 
-    def publish_question(self, result: AnswerResult, latency_ms: float,
-                         correlation_id: str | None = None) -> bool:
+    def publish_question(self, result: AnswerResult | dict, latency_ms: float,
+                         correlation_id: str | None = None,
+                         cache_hit: bool | None = None) -> bool:
         """Non-blocking and never raises: analytics must not affect the answer."""
         if self.analytics is None:
             return False
         try:
             payload = question_event(result, latency_ms,
-                                     self.settings.analytics_include_question)
+                                     self.settings.analytics_include_question, cache_hit)
             record = encode(QUESTION_ANSWERED, self.settings.topic_questions,
                             payload["question_sha256"], payload,
                             correlation_id=correlation_id,

@@ -1,9 +1,12 @@
-# Feature state in Redis instead of process memory.
+# Feature state (velocity windows, last device and country) in Redis instead of process memory, and, with the
+# postgres profile, the SET NX EX idempotency fast path. Switched on by REDIS_URL (redis://host:6379/N), which
+# overrides host, port and database below.
 spring:
   data:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      database: ${REDIS_DATABASE:0}
       timeout: 200ms
 
 management:

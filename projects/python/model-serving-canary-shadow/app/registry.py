@@ -7,6 +7,9 @@ The gateway only talks to the ``ModelRegistry`` protocol. Two implementations sh
   and the history of earlier production versions (used for one step rollback).
 * ``MlflowRegistry``: an adapter over the MLflow Model Registry. It is selected only
   when ``mlflow`` is importable and ``MLFLOW_TRACKING_URI`` is set.
+
+A third, ``PostgresRegistry`` (``app/pg_registry.py``), is used when ``DATABASE_URL``
+is set, so several gateway replicas share one registry.
 """
 
 from __future__ import annotations
@@ -312,18 +315,42 @@ class MlflowRegistry:
 
 
 def build_registry(
-    registry_dir: Path | str, model_name: str, mlflow_tracking_uri: str | None = None
+    registry_dir: Path | str,
+    model_name: str,
+    mlflow_tracking_uri: str | None = None,
+    *,
+    database_url: str | None = None,
+    backend: str = "auto",
+    pool: Any = None,
+    artifact_dir: Path | str | None = None,
+    actor: str | None = None,
 ) -> ModelRegistry:
-    """Use MLflow when it is installed and configured, otherwise the local registry."""
-    if mlflow_tracking_uri:
+    """Pick the registry.
+
+    ``backend="auto"`` keeps the original order and adds Postgres: MLflow when it is
+    installed and configured, else Postgres when a database URL (or pool) is given,
+    else the local file registry. ``local``, ``postgres`` and ``mlflow`` force one.
+    """
+    if backend in ("auto", "mlflow") and mlflow_tracking_uri:
         try:
             import mlflow  # noqa: F401
         except ImportError:
             logger.warning(
                 "MLFLOW_TRACKING_URI is set but mlflow is not installed; "
-                "falling back to the local file registry"
+                "falling back to the next registry option"
             )
         else:
             logger.info("using MLflow registry at %s", mlflow_tracking_uri)
             return MlflowRegistry(mlflow_tracking_uri, model_name)
+    if backend == "postgres" or (backend == "auto" and (database_url or pool is not None)):
+        from .pg_registry import PostgresRegistry
+
+        if pool is None:
+            if not database_url:
+                raise RegistryError("the Postgres registry needs DATABASE_URL")
+            from .db import make_pool
+
+            pool = make_pool(database_url, max_size=4, application_name="model-serving-registry")
+        logger.info("using Postgres registry for %s", model_name)
+        return PostgresRegistry(pool, model_name, artifact_dir=artifact_dir, actor=actor)
     return LocalFileRegistry(registry_dir, model_name)

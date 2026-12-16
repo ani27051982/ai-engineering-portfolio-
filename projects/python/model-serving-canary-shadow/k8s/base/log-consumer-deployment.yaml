@@ -1,0 +1,82 @@
+# Kafka consumer group writing prediction.logged into Postgres. Replicas share the
+# 6 partitions of model-serving.predictions; more than 6 would sit idle.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-consumer
+  labels:
+    app.kubernetes.io/name: log-consumer
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: log-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: log-consumer
+        app.kubernetes.io/component: worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9102"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 30   # SIGTERM: finish the batch, commit, leave the group
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: log-consumer
+          image: model-serving-canary-shadow
+          command: ["python", "-m", "app.log_consumer"]
+          ports:
+            - name: metrics
+              containerPort: 9102
+          envFrom:
+            - configMapRef:
+                name: model-serving-config
+            - secretRef:
+                name: model-serving-secrets
+          env:
+            - name: LOG_CONSUMER_METRICS_PORT
+              value: "9102"
+            - name: REPLICA_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 10
+          livenessProbe:           # 503 when the poll loop has not run for 60 s
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

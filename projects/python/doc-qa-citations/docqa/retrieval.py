@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,8 +15,13 @@ from .embeddings import Embedder
 from .store import ChunkRow, Store
 from .text import tokenize
 
-Mode = Literal["bm25", "vector", "hybrid"]
-MODES: tuple[str, ...] = ("bm25", "vector", "hybrid")
+Mode = Literal["bm25", "vector", "hybrid", "pg", "pg-fts", "pg-vector"]
+# In process: BM25 and numpy over chunks loaded from the store (SQLite or Postgres).
+IN_PROCESS_MODES: tuple[str, ...] = ("bm25", "vector", "hybrid")
+# In Postgres: full-text search (ts_rank_cd) and pgvector (HNSW, cosine), fused by the
+# same RRF in Python as "hybrid". Only with a PgStore (DATABASE_URL).
+PG_MODES: tuple[str, ...] = ("pg", "pg-fts", "pg-vector")
+MODES: tuple[str, ...] = IN_PROCESS_MODES + PG_MODES
 
 
 @dataclass(frozen=True)
@@ -27,15 +33,17 @@ class RankScore:
 @dataclass(frozen=True)
 class Hit:
     chunk: ChunkRow
-    score: float  # BM25 score, cosine similarity or fused RRF score, depending on mode
+    # BM25 score, ts_rank_cd, cosine similarity or fused RRF score, depending on mode
+    score: float
     bm25: RankScore | None = None
     vector: RankScore | None = None
+    fts: RankScore | None = None  # Postgres full-text rank (pg modes only)
 
     def to_dict(self) -> dict:
         def rs(value: RankScore | None) -> dict | None:
             return None if value is None else {"rank": value.rank, "score": round(value.score, 4)}
 
-        return {
+        body = {
             "chunk_id": self.chunk.id,
             "doc_id": self.chunk.doc_id,
             "title": self.chunk.title,
@@ -47,6 +55,9 @@ class Hit:
             "vector": rs(self.vector),
             "text": self.chunk.text,
         }
+        if self.fts is not None:
+            body["fts"] = rs(self.fts)
+        return body
 
 
 def rrf_fuse(
@@ -76,12 +87,32 @@ class _Index:
 
 
 class Retriever:
-    def __init__(self, store: Store, embedder: Embedder, settings: Settings) -> None:
+    def __init__(self, store: Store, embedder: Embedder, settings: Settings,
+                 query_embedder: Embedder | None = None) -> None:
         self.store = store
         self.embedder = embedder
+        # Embeds questions; with Redis this is a CachedEmbedder around ``embedder``.
+        self.query_embedder = query_embedder or embedder
         self.settings = settings
         self._index: _Index | None = None
         self._lock = threading.Lock()
+
+    @property
+    def has_pg(self) -> bool:
+        return getattr(self.store, "kind", None) == "postgres"
+
+    def modes(self) -> tuple[str, ...]:
+        return MODES if self.has_pg else IN_PROCESS_MODES
+
+    def idf_for(self, question: str, mode: str) -> Callable[[str], float]:
+        """The support gate's idf. In pg modes it is counted in SQL for the question's
+        terms only (the gate and the extractive answerer only ask about those), so an
+        answer never loads the corpus into memory; the numbers equal the BM25 index's."""
+        if mode not in PG_MODES:
+            return self.idf
+        table = self.store.term_idf(tokenize(question))  # type: ignore[attr-defined]
+        fallback = max(table.values(), default=0.0)
+        return lambda term: table.get(term, fallback)
 
     def ensure_embeddings(self) -> int:
         """Re-embed every chunk if the store was built with a different embedder."""
@@ -116,14 +147,43 @@ class Retriever:
     def _vector_ranking(self, idx: _Index, query: str, n: int) -> list[tuple[int, float]]:
         if idx.matrix is None:
             return []
-        q = self.embedder.embed([query])[0]
+        q = self.query_embedder.embed([query])[0]
         sims = idx.matrix @ q
         order = np.argsort(-sims, kind="stable")[:n]
         return [(int(i), float(sims[i])) for i in order]
 
+    def _pg_search(self, query: str, mode: str, k: int) -> list[Hit]:
+        if not self.has_pg:
+            raise ValueError(f"mode {mode} needs PostgreSQL: set DATABASE_URL")
+        if not query.strip():
+            return []
+        depth = max(k, self.settings.candidates)
+        fts = self.store.search_fts(query, depth) if mode in ("pg", "pg-fts") else []  # type: ignore[attr-defined]
+        vector = []
+        if mode in ("pg", "pg-vector"):
+            q = self.query_embedder.embed([query])[0]
+            vector = self.store.search_vector(q, depth)  # type: ignore[attr-defined]
+        rows = {c.id: c for c, _ in fts} | {c.id: c for c, _ in vector}
+        fts_info = {c.id: RankScore(r, s) for r, (c, s) in enumerate(fts, start=1)}
+        vector_info = {c.id: RankScore(r, s) for r, (c, s) in enumerate(vector, start=1)}
+        if mode == "pg-fts":
+            ranked = [(c.id, s) for c, s in fts]
+        elif mode == "pg-vector":
+            ranked = [(c.id, s) for c, s in vector]
+        else:
+            ranked = rrf_fuse(
+                {"fts": [c.id for c, _ in fts], "vector": [c.id for c, _ in vector]},
+                {"fts": self.settings.bm25_weight, "vector": self.settings.vector_weight},
+                k=self.settings.rrf_k,
+            )
+        return [Hit(rows[i], score, None, vector_info.get(i), fts_info.get(i))
+                for i, score in ranked[:k]]
+
     def search(self, query: str, mode: str = "hybrid", k: int = 5) -> list[Hit]:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
+        if mode in PG_MODES:
+            return self._pg_search(query, mode, k)
         idx = self.index()
         if not idx.chunks or not query.strip():
             return []

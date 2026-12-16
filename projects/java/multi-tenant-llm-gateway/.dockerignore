@@ -1,0 +1,16 @@
+# Only pom.xml, schemas/ and src/ go into the image.
+target/
+.git
+.github
+.gitignore
+.idea/
+.vscode/
+*.iml
+*.md
+LICENSE
+docs/
+k8s/
+docker-compose.yml
+Dockerfile
+.dockerignore
+.env

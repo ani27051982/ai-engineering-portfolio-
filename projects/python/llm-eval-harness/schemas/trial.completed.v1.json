@@ -4,56 +4,212 @@
   "title": "trial.completed",
   "description": "A scored trial. Topic evalh.results, key '<run_id>'. The outcome has the same shape as one entry of trial_results in results.json.",
   "type": "object",
-  "required": ["schema_version", "type", "run_id", "trial_id", "case_id", "trial", "worker_id", "attempts",
-               "agent_llm", "judge", "outcome", "completed_at"],
+  "required": [
+    "schema_version",
+    "type",
+    "run_id",
+    "trial_id",
+    "case_id",
+    "trial",
+    "worker_id",
+    "attempts",
+    "agent_llm",
+    "judge",
+    "outcome",
+    "completed_at"
+  ],
   "properties": {
-    "schema_version": {"const": 1},
-    "type": {"const": "trial.completed"},
-    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
-    "trial_id": {"type": "string", "minLength": 1},
-    "case_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
-    "trial": {"type": "integer", "minimum": 1},
-    "worker_id": {"type": "string", "minLength": 1},
-    "attempts": {"type": "integer", "minimum": 1},
-    "agent_llm": {"type": "string", "description": "label of the model or stand-in that drove the agent"},
-    "judge": {"type": "string", "description": "label of the judge that scored the trial"},
+    "schema_version": {
+      "const": 1
+    },
+    "type": {
+      "const": "trial.completed"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
+    "trial_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "suite": {
+      "type": "string",
+      "minLength": 1,
+      "description": "optional (added in v1): suite name, so the results sink can create the run row"
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "description": "optional (added in v1): target name"
+    },
+    "case_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "trial": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "worker_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "agent_llm": {
+      "type": "string",
+      "description": "label of the model or stand-in that drove the agent"
+    },
+    "judge": {
+      "type": "string",
+      "description": "label of the judge that scored the trial"
+    },
     "outcome": {
       "type": "object",
-      "required": ["trial", "seed", "passed", "failures", "checks", "judge", "trace"],
+      "required": [
+        "trial",
+        "seed",
+        "passed",
+        "failures",
+        "checks",
+        "judge",
+        "trace"
+      ],
       "properties": {
-        "trial": {"type": "integer", "minimum": 1},
-        "seed": {"type": "integer", "minimum": 0},
-        "passed": {"type": "boolean"},
-        "failures": {"type": "array", "items": {"type": "string"}},
-        "checks": {"type": "array", "items": {"type": "object"}},
+        "trial": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
         "judge": {
-          "type": ["object", "null"],
-          "required": ["score", "reason", "error", "attempts"],
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "score",
+            "reason",
+            "error",
+            "attempts"
+          ],
           "properties": {
-            "score": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
-            "reason": {"type": "string"},
-            "error": {"type": ["string", "null"]},
-            "attempts": {"type": "integer", "minimum": 1}
+            "score": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 5
+            },
+            "reason": {
+              "type": "string"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "attempts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cache": {
+              "enum": [
+                "hit",
+                "miss",
+                "unavailable"
+              ],
+              "description": "optional: present when the worker used the Redis judge cache"
+            }
           }
         },
         "trace": {
           "type": "object",
-          "required": ["output", "messages", "tool_calls", "latency_ms", "input_tokens", "output_tokens",
-                       "tokens_estimated", "error", "total_tokens"],
+          "required": [
+            "output",
+            "messages",
+            "tool_calls",
+            "latency_ms",
+            "input_tokens",
+            "output_tokens",
+            "tokens_estimated",
+            "error",
+            "total_tokens"
+          ],
           "properties": {
-            "output": {"type": "string"},
-            "messages": {"type": "array", "items": {"type": "object"}},
-            "tool_calls": {"type": "array", "items": {"type": "object", "required": ["name", "args"]}},
-            "latency_ms": {"type": "number", "minimum": 0},
-            "input_tokens": {"type": "integer", "minimum": 0},
-            "output_tokens": {"type": "integer", "minimum": 0},
-            "tokens_estimated": {"type": "boolean"},
-            "error": {"type": ["string", "null"]},
-            "total_tokens": {"type": "integer", "minimum": 0}
+            "output": {
+              "type": "string"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "tool_calls": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "args"
+                ]
+              }
+            },
+            "latency_ms": {
+              "type": "number",
+              "minimum": 0
+            },
+            "input_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "output_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokens_estimated": {
+              "type": "boolean"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "total_tokens": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         }
       }
     },
-    "completed_at": {"type": "string", "format": "date-time"}
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
   }
 }

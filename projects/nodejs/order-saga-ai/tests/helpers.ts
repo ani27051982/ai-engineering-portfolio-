@@ -1,24 +1,31 @@
 import { ROOT_CONTEXT } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { LlmProvider } from "../src/agent/providers.js";
-import { loadSettings, type AgentPolicy, type BrokerSettings } from "../src/config.js";
+import { loadSettings, type AgentPolicy, type BrokerSettings, type KafkaSettings } from "../src/config.js";
 import type { Address, IssueContext } from "../src/contracts.js";
-import { ManualClock, openDb, systemClock, type Db } from "../src/db.js";
+import type { Cache } from "../src/cache.js";
+import { ManualClock, systemClock } from "../src/db.js";
 import type { FaultInjection } from "../src/messaging/broker.js";
 import type { IncomingRecord, KafkaPort } from "../src/messaging/kafka/client.js";
+import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
 import { InMemoryKafka } from "../src/messaging/kafka/memory.js";
 import type { CreateOrderInput } from "../src/services/orders.js";
+import { SqliteStore } from "../src/store/sqlite.js";
+import type { Store } from "../src/store/types.js";
 import { OrderSystem } from "../src/system.js";
 
 export const ADDRESS: Address = { name: "Robin Vale", street: "12 Alder Way", city: "Portland", postalCode: "97201", country: "US" };
 
-export function makeSystem(
+/** A system on the database queue with a manual clock; SQLite in memory unless a store is passed. */
+export async function makeSystem(
   options: {
     policy?: Partial<AgentPolicy>;
     broker?: Partial<BrokerSettings>;
     provider?: LlmProvider;
     faults?: FaultInjection;
     stockOverrides?: Record<string, number>;
+    store?: Store;
+    cache?: Cache;
   } = {},
 ) {
   const settings = loadSettings({});
@@ -27,9 +34,10 @@ export function makeSystem(
   settings.broker = { ...settings.broker, ...options.broker };
   const exporter = new InMemorySpanExporter();
   const clock = new ManualClock();
-  const system = new OrderSystem({
+  const system = await OrderSystem.create({
     settings,
-    db: openDb(":memory:"),
+    store: options.store ?? SqliteStore.open(":memory:"),
+    cache: options.cache,
     clock,
     exporter,
     provider: options.provider,
@@ -43,10 +51,11 @@ export function makeSystem(
  * A system on the Kafka transport. Uses the in-memory client unless one is passed, the real clock
  * (consumers run concurrently) and short backoffs so retries finish in milliseconds.
  */
-export function makeKafkaSystem(
+export async function makeKafkaSystem(
   options: {
     client?: KafkaPort;
-    db?: Db;
+    store?: Store;
+    cache?: Cache;
     broker?: Partial<BrokerSettings>;
     kafka?: Partial<ReturnType<typeof loadSettings>["kafka"]>;
     provider?: LlmProvider;
@@ -64,9 +73,10 @@ export function makeKafkaSystem(
   const client = options.client ?? new InMemoryKafka();
   const exporter = new InMemorySpanExporter();
   const logs: string[] = [];
-  const system = new OrderSystem({
+  const system = await OrderSystem.create({
     settings,
-    db: options.db ?? openDb(":memory:"),
+    store: options.store ?? SqliteStore.open(":memory:"),
+    cache: options.cache,
     clock: systemClock,
     exporter,
     provider: options.provider,
@@ -91,17 +101,25 @@ export function orderInput(overrides: Partial<CreateOrderInput> = {}): CreateOrd
 }
 
 /** Places an order straight through the orders service and returns its id. */
-export function place(system: OrderSystem, overrides: Partial<CreateOrderInput> = {}, key = `key-${++keySeq}`): string {
-  const result = system.orders.createOrder(orderInput(overrides), key, ROOT_CONTEXT);
-  if (result.kind === "conflict") throw new Error("unexpected idempotency conflict");
+export async function place(system: OrderSystem, overrides: Partial<CreateOrderInput> = {}, key = `key-${++keySeq}`): Promise<string> {
+  const result = await system.orders.createOrder(orderInput(overrides), key, ROOT_CONTEXT);
+  if (result.kind === "conflict" || result.kind === "in_progress") throw new Error(`unexpected idempotency result ${result.kind}`);
   return result.orderId;
 }
 
-export function timelineTypes(system: OrderSystem, orderId: string, direction?: "in" | "out" | "ignored"): string[] {
-  return system.orders
-    .getOrder(orderId)!
-    .timeline.filter((t) => !direction || t.direction === direction)
-    .map((t) => t.type);
+/** The order view; fails the test if the order does not exist. */
+export async function view(system: OrderSystem, orderId: string) {
+  const order = await system.orders.getOrder(orderId);
+  if (!order) throw new Error(`order ${orderId} not found`);
+  return order;
+}
+
+export async function sagaState(system: OrderSystem, orderId: string) {
+  return (await view(system, orderId)).saga.state;
+}
+
+export async function timelineTypes(system: OrderSystem, orderId: string, direction?: "in" | "out" | "ignored"): Promise<string[]> {
+  return (await view(system, orderId)).timeline.filter((t) => !direction || t.direction === direction).map((t) => t.type);
 }
 
 /** Provider that returns scripted output and counts calls. */
@@ -118,4 +136,28 @@ export class ScriptedProvider implements LlmProvider {
 
 export function decisionJson(fields: Record<string, unknown>): string {
   return JSON.stringify({ rationale: "test rationale", confidence: 0.9, customer_message: "Hello from the shop.", ...fields });
+}
+
+/**
+ * Deletes every topic and consumer group whose name starts with the run prefix, so integration
+ * runs against a shared broker leave nothing behind. Groups are deleted first, after their members
+ * have left; a group that still has a member is reported and skipped.
+ */
+export async function deleteKafkaRun(settings: KafkaSettings, runPrefix: string): Promise<{ topics: number; groups: number }> {
+  const client = await createKafkaJsClient(settings);
+  const admin = client.admin();
+  await admin.connect();
+  try {
+    const groups = (await admin.listGroups()).filter((g) => g.startsWith(runPrefix));
+    try {
+      await admin.deleteGroups(groups);
+    } catch (err) {
+      console.warn(`could not delete consumer groups for ${runPrefix}: ${(err as Error).message}`);
+    }
+    const topics = (await admin.listTopics()).filter((t) => t.startsWith(runPrefix));
+    await admin.deleteTopics(topics);
+    return { topics: topics.length, groups: groups.length };
+  } finally {
+    await admin.disconnect();
+  }
 }

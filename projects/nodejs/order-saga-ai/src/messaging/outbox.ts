@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Tracer } from "@opentelemetry/api";
-import { json, type Clock, type Db } from "../db.js";
+import type { Clock } from "../db.js";
+import type { Repositories, Store } from "../store/types.js";
 import { SpanKind, extractTraceparent, injectTraceparent, startSpan } from "../tracing.js";
 import type { Broker, MessageHeaders } from "./broker.js";
 
@@ -12,20 +13,13 @@ export interface OutgoingMessage {
 }
 
 /**
- * Appends a message to the outbox. Must run inside the same transaction as the state change it
- * describes, so both are committed together or not at all.
+ * Appends a message to the outbox. Called with the repositories of the transaction that makes the
+ * state change it describes, so both are committed together or not at all.
  */
-export function writeOutbox(db: Db, clock: Clock, message: OutgoingMessage): string {
-  if (!db.isTransaction) throw new Error("writeOutbox must be called inside a transaction");
+export async function writeOutbox(tx: Repositories, clock: Clock, message: OutgoingMessage): Promise<string> {
   const messageId = randomUUID();
-  db.prepare(
-    `INSERT INTO outbox (message_id, topic, type, payload, headers, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(
-    messageId,
-    message.topic,
-    message.type,
-    JSON.stringify(message.payload),
-    JSON.stringify(message.headers ?? {}),
+  await tx.outbox.append(
+    { messageId, topic: message.topic, type: message.type, payload: message.payload, headers: message.headers ?? {} },
     clock.now(),
   );
   return messageId;
@@ -39,53 +33,43 @@ export class SimulatedCrash extends Error {
 }
 
 /**
- * Polls unpublished outbox rows and hands them to the broker. The broker is treated as an external
- * system: the relay publishes first and marks the row second, so a crash in between publishes the
- * same message id again on the next run. Consumers deduplicate by message id.
+ * Relay for the database queue transport: hands unpublished outbox rows to the queue broker. The
+ * broker is treated as an external system: rows are published first and marked second, so a crash
+ * in between publishes the same message id again on the next run. Consumers deduplicate by
+ * message id. (The Kafka transport has its own relay, see kafka/transport.ts.)
  */
 export class OutboxRelay {
   constructor(
-    private readonly db: Db,
+    private readonly store: Store,
     private readonly broker: Broker,
     private readonly tracer: Tracer,
     private readonly clock: Clock,
   ) {}
 
-  pending(): number {
-    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM outbox WHERE published_at IS NULL`).get();
-    return Number(row?.n ?? 0);
+  pending(): Promise<number> {
+    return this.store.outbox.pending();
   }
 
-  runOnce(options: { limit?: number; crashAfterPublish?: boolean } = {}): number {
-    const rows = this.db
-      .prepare(`SELECT * FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT ?`)
-      .all(options.limit ?? 100);
-    let published = 0;
-    for (const row of rows) {
-      const headers = json<MessageHeaders>(row.headers);
-      const type = String(row.type);
-      const { span, ctx } = startSpan(
-        this.tracer,
-        `publish ${type}`,
-        extractTraceparent(headers.traceparent),
-        SpanKind.PRODUCER,
-        { "messaging.destination.name": String(row.topic), "messaging.message.id": String(row.message_id) },
-      );
-      try {
-        this.broker.publish({
-          messageId: String(row.message_id),
-          topic: String(row.topic),
-          type,
-          payload: json(row.payload),
-          headers: { ...headers, traceparent: injectTraceparent(ctx) },
+  runOnce(options: { limit?: number; crashAfterPublish?: boolean } = {}): Promise<number> {
+    return this.store.relayOutbox(options.limit ?? 100, this.clock, async (rows) => {
+      for (const row of rows) {
+        const { span, ctx } = startSpan(this.tracer, `publish ${row.type}`, extractTraceparent(row.headers.traceparent), SpanKind.PRODUCER, {
+          "messaging.destination.name": row.topic,
+          "messaging.message.id": row.messageId,
         });
-        if (options.crashAfterPublish) throw new SimulatedCrash("relay published but did not mark the outbox row");
-        this.db.prepare(`UPDATE outbox SET published_at = ? WHERE id = ?`).run(this.clock.now(), Number(row.id));
-        published++;
-      } finally {
-        span.end();
+        try {
+          await this.broker.publish({
+            messageId: row.messageId,
+            topic: row.topic,
+            type: row.type,
+            payload: row.payload,
+            headers: { ...row.headers, traceparent: injectTraceparent(ctx) },
+          });
+          if (options.crashAfterPublish) throw new SimulatedCrash("relay published but did not mark the outbox row");
+        } finally {
+          span.end();
+        }
       }
-    }
-    return published;
+    });
   }
 }

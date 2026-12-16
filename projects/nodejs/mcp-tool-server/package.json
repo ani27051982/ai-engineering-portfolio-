@@ -1,7 +1,7 @@
 {
   "name": "mcp-tool-server",
   "version": "1.0.0",
-  "description": "MCP server with safe engineering-operations tools: per-client API keys and scopes, rate limits, input validation, a hash-chained audit log, and Kafka events with a chain-verifying consumer and an asynchronous ticket worker.",
+  "description": "MCP server with safe engineering-operations tools: per-client API keys and scopes, rate limits, input validation and a hash-chained audit log, with Postgres as the system of record, Redis for shared rate limits and caching, and Kafka events with a chain-verifying consumer and an asynchronous ticket worker.",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -19,8 +19,13 @@
     "dev:stdio": "tsx src/stdio.ts",
     "verifier": "tsx src/workers/verifier.ts",
     "ticket-worker": "tsx src/workers/ticketWorker.ts",
+    "db:migrate": "tsx src/db/cli.ts migrate",
+    "db:seed-clients": "tsx src/db/cli.ts seed-clients",
+    "clients": "tsx src/db/cli.ts",
     "test": "vitest run",
     "test:kafka": "vitest run test/kafka.integration.test.ts",
+    "test:integration": "vitest run test/postgres.integration.test.ts test/redis.integration.test.ts",
+    "test:platform": "vitest run test/platform.integration.test.ts",
     "hash-key": "tsx scripts/hash-key.ts",
     "verify-audit": "tsx scripts/verify-audit.ts",
     "schemas": "tsx scripts/gen-schemas.ts",
@@ -30,12 +35,16 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "express": "^5.3.0",
+    "ioredis": "^6.2.0",
     "kafkajs": "^2.2.4",
+    "node-pg-migrate": "^9.0.1",
+    "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

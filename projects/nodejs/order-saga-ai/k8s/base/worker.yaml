@@ -1,0 +1,108 @@
+# The worker runs the outbox relay (FOR UPDATE SKIP LOCKED, so replicas never publish the same
+# row) and the Kafka consumer groups (partitions are shared between replicas). It serves only
+# /health and /live. More replicas than partitions (3 per topic) leave the extra consumers idle.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-saga-worker
+  labels:
+    app.kubernetes.io/name: order-saga-worker
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-saga-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-saga-worker
+        app.kubernetes.io/component: worker
+    spec:
+      automountServiceAccountToken: false
+      # Long enough for the graceful stop: finish the record in hand, commit, last relay pass (10 s).
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: order-saga-ai
+          command: ["node_modules/.bin/node-pg-migrate", "up", "--migrations-dir", "migrations", "--migrations-table", "pgmigrations"]
+          envFrom:
+            - secretRef:
+                name: order-saga-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: worker
+          image: order-saga-ai
+          env:
+            - name: PROCESS_ROLE
+              value: worker
+          envFrom:
+            - configMapRef:
+                name: order-saga-config
+            - secretRef:
+                name: order-saga-secrets
+          ports:
+            - name: probes
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: probes
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: probes
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 4
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 448Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-saga-worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-saga-worker

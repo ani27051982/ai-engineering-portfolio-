@@ -17,6 +17,23 @@ _HELP = {
     "gateway_rollbacks_total": ("counter", "Rollbacks to an earlier production version."),
     "gateway_router_mode": ("gauge", "1 for the active router mode."),
     "gateway_canary_percent": ("gauge", "Configured canary traffic percentage."),
+    "gateway_router_invalidations_total": (
+        "counter",
+        "Router changes made by another replica, received over Redis pub/sub.",
+    ),
+    "gateway_release_lock_busy_total": (
+        "counter",
+        "Admin calls refused because another replica held the release lock.",
+    ),
+    "gateway_kafka_events": (
+        "gauge",
+        "Kafka producer counters since start, by outcome (enqueued, delivered, dropped...).",
+    ),
+    "gateway_pg_log_writer": (
+        "gauge",
+        "Direct Postgres prediction log writer counters since start, by outcome.",
+    ),
+    "gateway_router_store": ("gauge", "Redis router store counters since start."),
 }
 
 

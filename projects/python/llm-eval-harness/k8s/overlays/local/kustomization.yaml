@@ -1,0 +1,70 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster:
+#   docker build -t llm-eval-harness:local .
+#   kind load docker-image llm-eval-harness:local
+#   kubectl apply -k k8s/overlays/local
+# Postgres, Redis and Kafka run here as single-replica StatefulSets; production would use managed services.
+resources:
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+images:
+  - name: llm-eval-harness
+    newTag: local
+secretGenerator:
+  # Local-only values. Production provides evalh-secrets from its secret store.
+  - name: evalh-secrets
+    literals:
+      - DATABASE_URL=postgresql://evalh:evalh-local@postgres:5432/eval_harness
+      - REDIS_URL=redis://redis:6379/0
+  - name: postgres-credentials
+    literals:
+      - POSTGRES_USER=evalh
+      - POSTGRES_PASSWORD=evalh-local
+      - POSTGRES_DB=eval_harness
+patches:
+  # One broker: replication factor 1 for the topics `evalh topics` creates.
+  - target:
+      kind: ConfigMap
+      name: evalh-config
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_REPLICATION_FACTOR
+        value: "1"
+  # Images loaded with `kind load` are never pulled.
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Job
+      name: evalh-eval-demo
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: add
+        path: /spec/template/spec/initContainers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: add
+        path: /spec/template/spec/initContainers/1/imagePullPolicy
+        value: IfNotPresent
+  # One worker is enough on a laptop; the HPA may still add up to 6.
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: evalh-worker
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: evalh-worker
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1

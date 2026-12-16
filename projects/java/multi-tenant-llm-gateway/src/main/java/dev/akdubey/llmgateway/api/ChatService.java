@@ -8,6 +8,7 @@ import dev.akdubey.llmgateway.api.dto.ChatResponse.RouteAttempt;
 import dev.akdubey.llmgateway.api.dto.ChatResponse.ToolCallResult;
 import dev.akdubey.llmgateway.api.error.BadRequestException;
 import dev.akdubey.llmgateway.audit.AuditContext;
+import dev.akdubey.llmgateway.cache.CacheKey;
 import dev.akdubey.llmgateway.cache.ResponseCache;
 import dev.akdubey.llmgateway.config.GatewayProperties;
 import dev.akdubey.llmgateway.provider.EchoProvider;
@@ -19,11 +20,14 @@ import dev.akdubey.llmgateway.routing.ModelRouter;
 import dev.akdubey.llmgateway.routing.RoutedResponse;
 import dev.akdubey.llmgateway.tenant.Tenant;
 import dev.akdubey.llmgateway.tenant.TenantPolicyService;
+import dev.akdubey.llmgateway.tenant.TokenBudget;
 import dev.akdubey.llmgateway.tenant.UsageTracker;
 import dev.akdubey.llmgateway.tools.Tool;
 import dev.akdubey.llmgateway.tools.ToolCallParser;
 import dev.akdubey.llmgateway.tools.ToolCallParser.ToolCall;
 import dev.akdubey.llmgateway.tools.ToolRegistry;
+import dev.akdubey.llmgateway.usage.Pricing;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -42,16 +46,19 @@ public class ChatService {
     private final ModelRouter router;
     private final ToolRegistry toolRegistry;
     private final UsageTracker usageTracker;
+    private final Pricing pricing;
     private final int maxToolRounds;
 
     public ChatService(TenantPolicyService policy, ResponseCache cache, RagService ragService, ModelRouter router,
-                       ToolRegistry toolRegistry, UsageTracker usageTracker, GatewayProperties properties) {
+                       ToolRegistry toolRegistry, UsageTracker usageTracker, Pricing pricing,
+                       GatewayProperties properties) {
         this.policy = policy;
         this.cache = cache;
         this.ragService = ragService;
         this.router = router;
         this.toolRegistry = toolRegistry;
         this.usageTracker = usageTracker;
+        this.pricing = pricing;
         this.maxToolRounds = properties.routing().maxToolRounds();
     }
 
@@ -66,12 +73,14 @@ public class ChatService {
         policy.checkTools(tenant, request.tools());
         policy.checkRateLimit(tenant);
 
-        String cacheKey = ResponseCache.key(tenant.id(), request);
+        CacheKey cacheKey = ResponseCache.key(tenant.id(), request);
         Optional<ChatResponse> cached = cache.get(cacheKey);
         if (cached.isPresent()) {
             ChatResponse hit = cached.get().asCacheHit(audit.requestId());
             audit.cacheHit(true);
             audit.provider(hit.provider());
+            audit.providerModel(hit.providerModel());
+            audit.usage(0, 0, BigDecimal.ZERO);
             usageTracker.recordRequest(tenant.id(), true, 0, 0);
             return hit;
         }
@@ -79,12 +88,23 @@ public class ChatService {
         List<ChatMessage> messages = new ArrayList<>(request.messages());
         List<RagSource> ragSources = request.useRag() ? augmentWithContext(tenant, messages) : List.of();
 
-        policy.checkTokenBudget(tenant, TokenEstimator.estimate(messages));
+        TokenBudget.Reservation reservation = policy.reserveTokens(tenant, TokenEstimator.estimate(messages));
+        try {
+            return complete(tenant, request, audit, cacheKey, messages, ragSources, reservation);
+        } catch (RuntimeException e) {
+            policy.releaseTokens(reservation);
+            throw e;
+        }
+    }
 
+    private ChatResponse complete(Tenant tenant, ChatRequest request, AuditContext audit, CacheKey cacheKey,
+                                  List<ChatMessage> messages, List<RagSource> ragSources,
+                                  TokenBudget.Reservation reservation) {
         List<ToolCallResult> toolCalls = new ArrayList<>();
         List<RouteAttempt> attempts = new ArrayList<>();
         long promptTokens = 0;
         long completionTokens = 0;
+        BigDecimal cost = BigDecimal.ZERO;
         RoutedResponse routed;
         int round = 0;
         while (true) {
@@ -92,7 +112,10 @@ public class ChatService {
             attempts.addAll(routed.attempts());
             promptTokens += routed.response().promptTokens();
             completionTokens += routed.response().completionTokens();
+            cost = cost.add(pricing.cost(routed.providerModel(), routed.response().promptTokens(),
+                    routed.response().completionTokens()));
             audit.provider(routed.provider());
+            audit.providerModel(routed.providerModel());
 
             Optional<ToolCall> call = request.tools().isEmpty()
                     ? Optional.empty()
@@ -106,8 +129,10 @@ public class ChatService {
             messages.add(ChatMessage.tool(call.get().name() + " returned: " + result));
         }
 
-        usageTracker.recordRequest(tenant.id(), false, promptTokens, completionTokens);
+        usageTracker.recordRequest(tenant.id(), false, promptTokens, completionTokens, cost);
+        policy.settleTokens(reservation, promptTokens + completionTokens);
         audit.tokenEstimate(promptTokens + completionTokens);
+        audit.usage(promptTokens, completionTokens, cost);
 
         ChatResponse response = new ChatResponse(audit.requestId(), request.model(), routed.provider(),
                 routed.providerModel(), routed.response().content(), false, toolCalls, ragSources, attempts,

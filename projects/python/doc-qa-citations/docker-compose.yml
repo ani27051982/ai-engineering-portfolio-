@@ -1,12 +1,44 @@
-# Kafka mode: a single node Kafka (KRaft), a one-shot topic setup, the API and the
-# ingestion worker. The API and the worker share the SQLite file and the blob folder
-# through the docqa-var volume (seeded from the image, which holds the sample corpus).
+# The full stack: PostgreSQL with pgvector (system of record), Redis (answer and
+# embedding cache, upload rate limit), Kafka in KRaft mode (ingestion events and
+# analytics), a one-shot topic setup, a one-shot migration and sample seed, the API,
+# the ingestion worker and, with the analytics profile, the analytics consumer.
 #
 #   docker compose up --build
 #   docker compose --profile analytics up --build    # also the analytics consumer
 #
-# Without Docker, the default `make run` keeps synchronous ingestion and needs no broker.
+# The API and the worker share Postgres (documents, chunks, ingest jobs and the
+# uploaded bytes), so no volume is shared between them.
+# Without Docker, `make run` keeps SQLite, synchronous ingestion and no cache.
 services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: docqa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docqa-local}
+      POSTGRES_DB: docqa
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docqa -d docqa"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # a cache: bounded memory, least recently used keys go first, no persistence needed
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru",
+              "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   kafka:
     image: apache/kafka:3.9.0
     hostname: kafka
@@ -53,32 +85,45 @@ services:
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
     restart: "no"
 
-  api:
+  # Applies the SQL migrations, then ingests the sample corpus (a no-op when it is there).
+  db-init:
     build: .
+    image: doc-qa-citations:local
+    command: ["sh", "-c", "python -m docqa migrate && python -m docqa ingest data/sample"]
+    environment: &docqa-env
+      DATABASE_URL: postgresql://docqa:${POSTGRES_PASSWORD:-docqa-local}@postgres:5432/docqa
+      DB_AUTO_MIGRATE: "false"        # db-init owns the schema
+      REDIS_URL: redis://redis:6379/0
+      INGEST_MODE: kafka
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      DOCQA_API_KEY: ${DOCQA_API_KEY:-dev-api-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  api:
     image: doc-qa-citations:local
     ports:
       - "8000:8000"
-    environment: &docqa-env
-      INGEST_MODE: kafka
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
-      DOCQA_DB: /app/var/docqa.db
-      DOCQA_BLOB_DIR: /app/var/blobs
-      DOCQA_API_KEY: ${DOCQA_API_KEY:-dev-api-key}
-    volumes:
-      - docqa-var:/app/var
+    environment: *docqa-env
     depends_on:
+      db-init:
+        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
 
   worker:
     image: doc-qa-citations:local
     command: ["python", "-m", "docqa", "worker"]
     environment: *docqa-env
-    volumes:
-      - docqa-var:/app/var
     depends_on:
-      api:
-        condition: service_started   # the api service builds the shared image
+      db-init:
+        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
     healthcheck:
@@ -92,8 +137,8 @@ services:
     command: ["python", "-m", "docqa", "analytics", "--interval", "30"]
     environment: *docqa-env
     depends_on:
-      api:
-        condition: service_started
+      db-init:
+        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
     healthcheck:
@@ -101,4 +146,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  docqa-var:
+  postgres-data:

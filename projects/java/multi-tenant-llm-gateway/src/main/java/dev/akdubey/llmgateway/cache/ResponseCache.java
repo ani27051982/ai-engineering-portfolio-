@@ -1,11 +1,8 @@
 package dev.akdubey.llmgateway.cache;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import dev.akdubey.llmgateway.api.dto.ChatMessage;
 import dev.akdubey.llmgateway.api.dto.ChatRequest;
 import dev.akdubey.llmgateway.api.dto.ChatResponse;
-import dev.akdubey.llmgateway.config.GatewayProperties;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -13,40 +10,29 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.TreeSet;
-import org.springframework.stereotype.Component;
 
 /**
- * Exact-match response cache with a TTL. The key always starts with the tenant
- * id, so one tenant can never be served another tenant's cached answer.
+ * Exact-match response cache with a TTL. The key always starts with the tenant id, so one
+ * tenant can never be served another tenant's cached answer. {@link CaffeineResponseCache}
+ * keeps entries in this process; {@link RedisResponseCache} shares them across replicas.
  */
-@Component
-public class ResponseCache {
+public interface ResponseCache {
 
-    private final Cache<String, ChatResponse> cache;
+    Optional<ChatResponse> get(CacheKey key);
 
-    public ResponseCache(GatewayProperties properties) {
-        this.cache = Caffeine.newBuilder()
-                .expireAfterWrite(properties.cache().ttl())
-                .maximumSize(properties.cache().maxSize())
-                .build();
-    }
+    void put(CacheKey key, ChatResponse response);
 
-    public Optional<ChatResponse> get(String key) {
-        return Optional.ofNullable(cache.getIfPresent(key));
-    }
+    /** Drops every cached answer of the tenant, for example after it ingests a document. */
+    void invalidateTenant(String tenantId);
 
-    public void put(String key, ChatResponse response) {
-        cache.put(key, response);
-    }
-
-    public static String key(String tenantId, ChatRequest request) {
+    static CacheKey key(String tenantId, ChatRequest request) {
         StringBuilder prompt = new StringBuilder();
         for (ChatMessage m : request.messages()) {
             prompt.append(m.role()).append(':').append(normalize(m.content())).append('\n');
         }
         prompt.append("rag:").append(request.useRag()).append('\n');
         prompt.append("tools:").append(new TreeSet<>(request.tools()));
-        return tenantId + "|" + request.model() + "|" + sha256(prompt.toString());
+        return new CacheKey(tenantId, request.model(), sha256(prompt.toString()));
     }
 
     /** Case and whitespace differences do not produce a different cache entry. */

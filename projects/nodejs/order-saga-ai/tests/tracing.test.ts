@@ -31,7 +31,7 @@ describe("trace context", () => {
   });
 
   it("links one order's spans across the API, outbox relay, consumers and the agent call in a single trace", async () => {
-    const { system, exporter } = makeSystem();
+    const { system, exporter } = await makeSystem();
     const app = buildServer(system);
     const res = await app.inject({
       method: "POST",

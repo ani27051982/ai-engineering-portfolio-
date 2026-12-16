@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from .retrieval import MODES, Hit
+from .retrieval import Hit
 from .service import DocQA
 
 PageId = tuple[str, int]  # (document slug, page number)
@@ -72,13 +72,18 @@ MRR_K = 10
 NDCG_K = 5
 
 
-def evaluate(qa: DocQA, queries: list[EvalQuery], answer_k: int | None = None) -> dict:
+def evaluate(qa: DocQA, queries: list[EvalQuery], answer_k: int | None = None,
+             modes: tuple[str, ...] | None = None, ask_mode: str | None = None) -> dict:
+    """Retrieval metrics for every mode the store supports (the pg modes only with
+    PostgreSQL), then answer metrics with ``ask_mode`` (default: the service's)."""
+    modes = modes or qa.retriever.modes()
+    ask_mode = ask_mode or qa.ask_mode
     answerable = [q for q in queries if q.answerable]
     unanswerable = [q for q in queries if not q.answerable]
     depth = max(MRR_K, NDCG_K, *RECALL_KS) * 5  # chunks, enough to fill the page ranking
 
     retrieval: dict[str, dict[str, float]] = {}
-    for mode in MODES:
+    for mode in modes:
         sums = {f"recall@{k}": 0.0 for k in RECALL_KS} | {f"mrr@{MRR_K}": 0.0,
                                                           f"ndcg@{NDCG_K}": 0.0}
         for q in answerable:
@@ -96,7 +101,7 @@ def evaluate(qa: DocQA, queries: list[EvalQuery], answer_k: int | None = None) -
     citations_total = citations_relevant = 0
     refused_correctly = 0
     for q in queries:
-        result = qa.ask(q.query, answer_k)
+        result = qa.ask(q.query, answer_k, ask_mode)
         cited = [(slug_of.get(c.doc_id, c.doc_id), c.page) for c in result.citations]
         details.append({
             "id": q.id, "query": q.query, "answerable": q.answerable,
@@ -123,8 +128,10 @@ def evaluate(qa: DocQA, queries: list[EvalQuery], answer_k: int | None = None) -
         "queries": len(queries),
         "answerable": len(answerable),
         "unanswerable": len(unanswerable),
+        "store": qa.store.kind,
         "embedder": qa.embedder.name,
         "generator": qa.answerer.name,
+        "ask_mode": ask_mode,
         "retrieval": retrieval,
         "answers": {
             "answered": answered,
@@ -166,8 +173,9 @@ def format_report(report: dict) -> str:
     header = "| Mode | " + " | ".join(keys) + " |"
     lines = [
         f"{report['queries']} queries ({report['answerable']} answerable, "
-        f"{report['unanswerable']} unanswerable); embedder {report['embedder']}, "
-        f"generator {report['generator']}",
+        f"{report['unanswerable']} unanswerable); store {report['store']}, "
+        f"embedder {report['embedder']}, generator {report['generator']}, "
+        f"answers from mode {report['ask_mode']}",
         "",
         header,
         "|" + "---|" * (len(keys) + 1),

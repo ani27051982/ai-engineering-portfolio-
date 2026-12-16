@@ -14,28 +14,35 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 /**
  * Redis backed feature store, active with the {@code redis} profile.
  *
- * <p>Per account it keeps a sorted set of {@code transactionId|amount} scored by event time in
+ * <p>Keys live under a configurable prefix ({@code fraud:} by default, so {@code fraud:acct:<id>:txns} and
+ * {@code fraud:acct:<id>:profile}); both keys of an account expire 7 days after its last transaction.
+ * Per account it keeps a sorted set of {@code transactionId|amount} scored by event time in
  * millis, and a hash with the last device, country and timestamp. Snapshot and record are two
  * round trips and are not atomic across them; a Lua script would close that gap and is left as
  * a documented next step.
  */
 public class RedisFeatureStore implements FeatureStore {
 
-    private static final String PREFIX = "fraud:acct:";
     private static final Duration KEY_TTL = Duration.ofDays(7);
 
     private final StringRedisTemplate redis;
+    private final String accountPrefix;
 
     public RedisFeatureStore(StringRedisTemplate redis) {
+        this(redis, "fraud:");
+    }
+
+    public RedisFeatureStore(StringRedisTemplate redis, String keyPrefix) {
         this.redis = redis;
+        this.accountPrefix = keyPrefix + "acct:";
     }
 
-    private static String txKey(String accountId) {
-        return PREFIX + accountId + ":txns";
+    private String txKey(String accountId) {
+        return accountPrefix + accountId + ":txns";
     }
 
-    private static String profileKey(String accountId) {
-        return PREFIX + accountId + ":profile";
+    private String profileKey(String accountId) {
+        return accountPrefix + accountId + ":profile";
     }
 
     @Override
@@ -111,7 +118,7 @@ public class RedisFeatureStore implements FeatureStore {
 
     @Override
     public void clear() {
-        try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(PREFIX + "*").count(500).build())) {
+        try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(accountPrefix + "*").count(500).build())) {
             keys.forEachRemaining(redis::delete);
         }
     }
@@ -119,7 +126,7 @@ public class RedisFeatureStore implements FeatureStore {
     @Override
     public long accountCount() {
         long count = 0;
-        try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(PREFIX + "*:profile").count(500).build())) {
+        try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(accountPrefix + "*:profile").count(500).build())) {
             while (keys.hasNext()) {
                 keys.next();
                 count++;

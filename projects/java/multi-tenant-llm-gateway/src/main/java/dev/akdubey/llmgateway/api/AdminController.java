@@ -1,24 +1,57 @@
 package dev.akdubey.llmgateway.api;
 
+import dev.akdubey.llmgateway.api.error.GatewayException;
 import dev.akdubey.llmgateway.audit.AuditEntry;
-import dev.akdubey.llmgateway.audit.AuditLog;
+import dev.akdubey.llmgateway.audit.AuditReader;
+import dev.akdubey.llmgateway.tenant.IssuedKey;
+import dev.akdubey.llmgateway.tenant.TenantRegistry;
+import dev.akdubey.llmgateway.usage.PipelineStatus;
 import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 public class AdminController {
 
-    private final AuditLog auditLog;
+    private final AuditReader auditReader;
+    private final TenantRegistry tenantRegistry;
+    private final PipelineStatus pipelineStatus;
 
-    public AdminController(AuditLog auditLog) {
-        this.auditLog = auditLog;
+    public AdminController(AuditReader auditReader, TenantRegistry tenantRegistry, PipelineStatus pipelineStatus) {
+        this.auditReader = auditReader;
+        this.tenantRegistry = tenantRegistry;
+        this.pipelineStatus = pipelineStatus;
     }
 
     @GetMapping("/v1/admin/audit")
     public List<AuditEntry> audit(@RequestParam(required = false) String tenantId,
                                   @RequestParam(defaultValue = "50") int limit) {
-        return auditLog.recent(tenantId, Math.clamp(limit, 1, 1000));
+        return auditReader.recent(tenantId, Math.clamp(limit, 1, 1000));
+    }
+
+    /** Issues a new API key. The plaintext is in this response only; the gateway keeps its hash. */
+    @PostMapping("/v1/admin/tenants/{tenantId}/api-keys")
+    @ResponseStatus(HttpStatus.CREATED)
+    public IssuedKey issueKey(@PathVariable String tenantId, @RequestBody(required = false) Map<String, String> body) {
+        String label = body != null ? body.getOrDefault("label", "admin-api") : "admin-api";
+        try {
+            return tenantRegistry.issueKey(tenantId, label);
+        } catch (NoSuchElementException e) {
+            throw new GatewayException(HttpStatus.NOT_FOUND, "unknown_tenant", "No tenant '" + tenantId + "'");
+        }
+    }
+
+    /** Usage pipeline counters and, with Kafka, the billing consumer group's lag. */
+    @GetMapping("/v1/admin/pipeline")
+    public Map<String, Object> pipeline() {
+        return pipelineStatus.snapshot();
     }
 }

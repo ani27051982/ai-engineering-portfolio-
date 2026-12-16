@@ -1,6 +1,7 @@
 package dev.frauddecisioning.config;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -14,7 +15,9 @@ public record FraudProperties(
         @DefaultValue Thresholds thresholds,
         @DefaultValue Rules rules,
         @DefaultValue Admin admin,
-        @DefaultValue Kafka kafka) {
+        @DefaultValue Kafka kafka,
+        @DefaultValue Redis redis,
+        @DefaultValue Idempotency idempotency) {
 
     /**
      * @param path      Spring resource location of the exported model JSON
@@ -52,6 +55,64 @@ public record FraudProperties(
     public record Admin(@DefaultValue("false") boolean faultInjectionEnabled) {
     }
 
-    public record Kafka(@DefaultValue("fraud.decisions") String topic) {
+    /**
+     * @param topics            topic names
+     * @param partitions        partitions per topic (and per dead-letter topic) when the service creates them
+     * @param replicationFactor replication factor for topics the service creates (1 for a single broker)
+     * @param relay             outbox relay settings
+     * @param notifier          the fraud-review-notifier consumer of the decisions topic
+     * @param resolutions       the consumer of the review resolutions topic
+     * @param retry             consumer retry backoff before a message is dead-lettered
+     */
+    public record Kafka(
+            @DefaultValue Topics topics,
+            @DefaultValue("3") int partitions,
+            @DefaultValue("1") short replicationFactor,
+            @DefaultValue Relay relay,
+            @DefaultValue Listener notifier,
+            @DefaultValue Listener resolutions,
+            @DefaultValue Retry retry) {
+    }
+
+    public record Topics(
+            @DefaultValue("fraud.decisions") String decisions,
+            @DefaultValue("fraud.review-resolutions") String resolutions) {
+    }
+
+    /**
+     * @param enabled    run the relay in this process
+     * @param batchSize  outbox rows per publish batch
+     * @param interval   wait between passes when the outbox is empty or the broker is failing
+     * @param ackTimeout how long a batch waits for broker acknowledgements
+     * @param retention  published outbox rows older than this are deleted
+     */
+    public record Relay(
+            @DefaultValue("true") boolean enabled,
+            @DefaultValue("200") int batchSize,
+            @DefaultValue("200ms") Duration interval,
+            @DefaultValue("12s") Duration ackTimeout,
+            @DefaultValue("7d") Duration retention) {
+    }
+
+    /** @param groupId consumer group id; also the listener container id */
+    public record Listener(@DefaultValue("true") boolean enabled, String groupId) {
+    }
+
+    public record Retry(
+            @DefaultValue("3") int maxRetries,
+            @DefaultValue("200ms") Duration initialInterval,
+            @DefaultValue("2.0") double multiplier,
+            @DefaultValue("2s") Duration maxInterval) {
+    }
+
+    /** @param keyPrefix prefix of every Redis key this service writes (feature store and idempotency) */
+    public record Redis(@DefaultValue("fraud:") String keyPrefix) {
+    }
+
+    /**
+     * @param ttl          how long the Redis idempotency key for a transaction id lives
+     * @param inFlightWait how long a duplicate waits for another replica's decision before deciding itself
+     */
+    public record Idempotency(@DefaultValue("24h") Duration ttl, @DefaultValue("2s") Duration inFlightWait) {
     }
 }

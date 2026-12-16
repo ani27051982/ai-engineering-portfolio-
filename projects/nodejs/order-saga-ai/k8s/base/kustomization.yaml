@@ -1,0 +1,14 @@
+# Base manifests for order-saga-ai: the API and the worker as separate Deployments, both reading
+# the ConfigMap below and the Secret "order-saga-secrets", which the base names but does not
+# define. An overlay (or a secret manager) provides it with DATABASE_URL and REDIS_URL, and
+# optionally ANTHROPIC_API_KEY or OPENAI_API_KEY.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: order-saga-ai
+    includeSelectors: false
+resources:
+  - configmap.yaml
+  - api.yaml
+  - worker.yaml

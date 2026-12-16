@@ -37,9 +37,25 @@ export class TokenBucket {
 
 export type RateDecision =
   | { allowed: true }
-  | { allowed: false; scope: 'client' | 'tool'; retryAfterMs: number; limit: RateLimitConfig };
+  | {
+      allowed: false;
+      scope: 'client' | 'tool';
+      retryAfterMs: number;
+      limit: RateLimitConfig;
+      /** Set when the shared limiter could not be asked and the fallback mode is "closed". */
+      unavailable?: true;
+      detail?: string;
+    };
 
-export class RateLimiter {
+/** In-memory buckets (default, one process) or Redis buckets shared by every replica. */
+export interface RateLimit {
+  readonly backend: 'memory' | 'redis';
+  check(principal: Principal, tool: string): RateDecision | Promise<RateDecision>;
+}
+
+export class RateLimiter implements RateLimit {
+  readonly backend = 'memory' as const;
+
   private readonly buckets = new Map<string, TokenBucket>();
 
   constructor(

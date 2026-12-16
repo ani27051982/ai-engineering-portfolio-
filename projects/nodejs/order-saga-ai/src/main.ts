@@ -1,23 +1,26 @@
 import { loadSettings } from "./config.js";
-import { buildServer } from "./server.js";
+import { buildProbeServer, buildServer } from "./server.js";
 import { OrderSystem } from "./system.js";
 
 const settings = loadSettings();
-const system = new OrderSystem({ settings });
-const app = buildServer(system, { logger: true });
+const system = await OrderSystem.create({ settings });
 
-await system.start();
+// "api" serves the order API only; "worker" runs the relay and consumers behind a probe-only
+// server; "all" does both in one process (the default, and what `npm start` runs).
+const app = settings.role === "worker" ? buildProbeServer(system, { logger: true }) : buildServer(system, { logger: true });
+if (settings.role !== "api") await system.start();
 await app.listen({ port: settings.port, host: settings.host });
 app.log.info(
-  `agent provider: ${system.agent.provider.name} (${system.agent.provider.model}), database: ${settings.dbPath}, transport: ${settings.transport}`,
+  `role: ${settings.role}, agent provider: ${system.agent.provider.name} (${system.agent.provider.model}), database: ${
+    system.store.kind === "postgres" ? "postgres (DATABASE_URL)" : settings.dbPath
+  }, redis: ${settings.redis.url ? "on" : "off"}, transport: ${settings.transport}`,
 );
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     void (async () => {
       await app.close();
-      await system.stop();
-      system.db.close();
+      await system.close();
       process.exit(0);
     })();
   });

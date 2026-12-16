@@ -1,0 +1,54 @@
+# Base for the model serving gateway: two Deployments (the gateway API and the Kafka log
+# consumer), a seed Job, a Service, an HPA and PodDisruptionBudgets. Postgres, Redis and
+# Kafka are not part of the base: production would use managed services, and the local
+# overlay adds single-replica StatefulSets for kind.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: model-serving
+    includeSelectors: false
+
+resources:
+  - gateway-deployment.yaml
+  - gateway-service.yaml
+  - gateway-hpa.yaml
+  - gateway-pdb.yaml
+  - log-consumer-deployment.yaml
+  - log-consumer-pdb.yaml
+  - seed-job.yaml
+
+configMapGenerator:
+  - name: model-serving-config
+    literals:
+      - MODEL_NAME=breast-cancer-classifier
+      - REGISTRY_BACKEND=postgres
+      - PREDICTION_LOG=postgres
+      - DB_MIGRATE_ON_START=false          # the gateway's init container migrates
+      - DB_POOL_MAX=10
+      - REDIS_KEY_PREFIX=msg:
+      - ROUTER_CACHE_TTL_S=2
+      - RELEASE_LOCK_TTL_S=30
+      - ROUTER_STATE_FILE=/tmp/router_state.json
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - KAFKA_TOPIC_PREDICTIONS=model-serving.predictions
+      - KAFKA_TOPIC_PREDICTIONS_DLQ=model-serving.predictions.dlq
+      - KAFKA_TOPIC_RELEASES=model-serving.releases
+      - KAFKA_LOG_CONSUMER_GROUP=model-serving-log-writer
+      - CANARY_MIRROR=true
+      - GATE_MIN_SAMPLES=100
+      - GATE_MIN_AGREEMENT=0.90
+      - GATE_MAX_ERROR_RATE=0.01
+      - GATE_MAX_MEAN_PROB_DELTA=0.15
+      - GATE_MAX_OFFLINE_AUC_DROP=0.01
+
+# Named here so every Deployment can reference it; the values are placeholders. An
+# overlay replaces them (secretGenerator behavior: replace) or a secret manager provides
+# a Secret with these keys.
+secretGenerator:
+  - name: model-serving-secrets
+    literals:
+      - ADMIN_TOKEN=replace-me
+      - DATABASE_URL=postgresql://replace-me@replace-me:5432/model_serving
+      - REDIS_URL=redis://replace-me:6379/3

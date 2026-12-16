@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fraud.decisions event, schema version 1",
+  "description": "Published by the outbox relay to topic fraud.decisions, keyed by accountId. One DECISION event per scored transaction and one REVIEW_RESOLVED event per resolved review case. Additive optional fields keep schemaVersion 1; removing or retyping a field needs schemaVersion 2 and a new schema file.",
+  "type": "object",
+  "required": ["schemaVersion", "eventId", "eventType", "occurredAt", "transactionId", "accountId", "decision", "reasons"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "eventId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Deterministic per (eventType, transactionId), so a re-sent event keeps its id and consumers can deduplicate."
+    },
+    "eventType": { "enum": ["DECISION", "REVIEW_RESOLVED"] },
+    "occurredAt": { "type": "string", "minLength": 20 },
+    "transactionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "accountId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "decision": {
+      "enum": ["APPROVE", "REVIEW", "DECLINE"],
+      "description": "For REVIEW_RESOLVED, the analyst's outcome (APPROVE or DECLINE)."
+    },
+    "score": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "fallbackUsed": { "type": "boolean" },
+    "modelVersion": { "type": ["string", "null"] },
+    "transaction": {
+      "description": "The scored transaction; present on DECISION events (what a downstream feature rebuild needs), null on REVIEW_RESOLVED.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["amount", "currency", "merchantCategory", "country", "deviceId", "timestamp"],
+          "properties": {
+            "amount": { "type": "string", "pattern": "^[0-9]{1,12}(\\.[0-9]{1,2})?$" },
+            "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+            "merchantCategory": { "type": "string", "minLength": 1, "maxLength": 32 },
+            "country": { "type": "string", "pattern": "^[A-Z]{2}$" },
+            "deviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "timestamp": { "type": "string", "minLength": 20 }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "eventType": { "const": "DECISION" } } },
+      "then": { "required": ["transaction", "fallbackUsed", "modelVersion"], "properties": { "transaction": { "type": "object" } } }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "REVIEW_RESOLVED" } } },
+      "then": { "properties": { "decision": { "enum": ["APPROVE", "DECLINE"] } } }
+    }
+  ]
+}

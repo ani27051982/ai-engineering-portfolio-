@@ -75,7 +75,23 @@ export function entryHash(entry: Omit<AuditEntry, 'hash'>): string {
   return createHash('sha256').update(canonicalJson(entry)).digest('hex');
 }
 
-export class AuditLog {
+export type MaybePromise<T> = T | Promise<T>;
+
+/**
+ * Where audit entries go: the JSON Lines file (default) or the Postgres audit_log table
+ * (DATABASE_URL set). Both keep one hash chain and give each entry its place in its client's chain.
+ */
+export interface AuditStore {
+  readonly backend: 'file' | 'postgres';
+  appendLinked(record: AuditRecord): MaybePromise<{ entry: AuditEntry; link: ClientLink }>;
+  /** Chain length and head hash, read from the store (for /health). */
+  status(): MaybePromise<{ entries: number; head_hash: string }>;
+  /** Chain length as last seen by this process (for the metrics gauge). */
+  readonly entries: number;
+}
+
+export class AuditLog implements AuditStore {
+  readonly backend = 'file' as const;
   private seq = 0;
   private head = GENESIS_HASH;
   private readonly clientHeads = new Map<string, { count: number; hash: string }>();
@@ -112,6 +128,10 @@ export class AuditLog {
 
   get headHash(): string {
     return this.head;
+  }
+
+  status(): { entries: number; head_hash: string } {
+    return { entries: this.seq, head_hash: this.head };
   }
 
   /** Appends synchronously, so entries from concurrent requests are chained in a single order. */
@@ -152,29 +172,64 @@ export interface VerifyResult {
   error?: { line: number; reason: string };
 }
 
+/**
+ * Follows one chain entry by entry: the global chain (seq, prev_hash, hash) and, when the entries
+ * carry it, each client's own chain (client_seq, client_prev_hash). Used for the file and for rows
+ * read from Postgres, so both are checked by the same code.
+ */
+export class ChainChecker {
+  private prev = GENESIS_HASH;
+  private count = 0;
+  private readonly clients = new Map<string, { seq: number; hash: string }>();
+
+  get entries(): number {
+    return this.count;
+  }
+
+  get headHash(): string {
+    return this.prev;
+  }
+
+  /** Returns why the entry does not fit, or undefined when it does (and advances the chain). */
+  push(entry: AuditEntry, clientLink?: { client_seq: number; client_prev_hash: string }): string | undefined {
+    if (entry.seq !== this.count + 1) return `expected seq ${this.count + 1}, found ${String(entry.seq)}`;
+    if (entry.prev_hash !== this.prev) return 'prev_hash does not match the previous entry';
+    const { hash, ...rest } = entry;
+    if (entryHash(rest) !== hash) return 'hash does not match the entry contents';
+    if (clientLink) {
+      const cur = this.clients.get(entry.client_id) ?? { seq: 0, hash: GENESIS_HASH };
+      if (clientLink.client_seq !== cur.seq + 1) return `client ${entry.client_id}: expected client_seq ${cur.seq + 1}, found ${clientLink.client_seq}`;
+      if (clientLink.client_prev_hash !== cur.hash) return `client ${entry.client_id}: client_prev_hash does not match its previous entry`;
+      this.clients.set(entry.client_id, { seq: clientLink.client_seq, hash });
+    }
+    this.prev = hash;
+    this.count += 1;
+    return undefined;
+  }
+}
+
 /** Re-computes the chain over the whole file and reports the first line that does not fit. */
 export function verifyAuditText(text: string): VerifyResult {
   const lines = text.split('\n');
   if (lines.at(-1) === '') lines.pop();
-  let prev = GENESIS_HASH;
-  let count = 0;
+  const checker = new ChainChecker();
   for (const [i, line] of lines.entries()) {
-    const lineNo = i + 1;
-    const fail = (reason: string): VerifyResult => ({ ok: false, entries: count, headHash: prev, error: { line: lineNo, reason } });
+    const fail = (reason: string): VerifyResult => ({
+      ok: false,
+      entries: checker.entries,
+      headHash: checker.headHash,
+      error: { line: i + 1, reason },
+    });
     let entry: AuditEntry;
     try {
       entry = JSON.parse(line) as AuditEntry;
     } catch {
       return fail('line is not valid JSON');
     }
-    if (entry.seq !== count + 1) return fail(`expected seq ${count + 1}, found ${String(entry.seq)}`);
-    if (entry.prev_hash !== prev) return fail('prev_hash does not match the previous entry');
-    const { hash, ...rest } = entry;
-    if (entryHash(rest) !== hash) return fail('hash does not match the entry contents');
-    prev = hash;
-    count += 1;
+    const problem = checker.push(entry);
+    if (problem) return fail(problem);
   }
-  return { ok: true, entries: count, headHash: prev };
+  return { ok: true, entries: checker.entries, headHash: checker.headHash };
 }
 
 export function verifyAuditFile(path: string): VerifyResult {

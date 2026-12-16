@@ -86,6 +86,21 @@ export class InMemoryKafka implements KafkaPort {
     return [...this.logs.keys()].sort();
   }
 
+  deleteTopic(topic: string): void {
+    this.logs.delete(topic);
+    for (const offsets of this.committed.values()) {
+      for (const key of [...offsets.keys()]) if (key.startsWith(`${topic}:`)) offsets.delete(key);
+    }
+  }
+
+  groupIds(): string[] {
+    return [...new Set([...this.committed.keys(), ...this.members.keys()])].sort();
+  }
+
+  deleteGroup(groupId: string): void {
+    this.committed.delete(groupId);
+  }
+
   partitions(topic: string): StoredRecord[][] {
     this.createTopic(topic); // like a broker with auto.create.topics.enable
     return this.logs.get(topic)!;
@@ -198,6 +213,26 @@ class MemoryProducer implements ProducerPort {
     return [...acks.values()];
   }
 
+  async listTopics(): Promise<string[]> {
+    this.kafka.check();
+    return this.kafka.topicNames();
+  }
+
+  async deleteTopics(topics: string[]): Promise<void> {
+    this.kafka.check();
+    for (const t of topics) this.kafka.deleteTopic(t);
+  }
+
+  async listGroups(): Promise<string[]> {
+    this.kafka.check();
+    return this.kafka.groupIds();
+  }
+
+  async deleteGroups(groupIds: string[]): Promise<void> {
+    this.kafka.check();
+    for (const g of groupIds) this.kafka.deleteGroup(g);
+  }
+
   async disconnect(): Promise<void> {}
 }
 
@@ -307,6 +342,26 @@ class MemoryAdmin implements AdminPort {
         offset: String(this.kafka.committedOffset(groupId, topic, partition) ?? -1),
       })),
     );
+  }
+
+  async listTopics(): Promise<string[]> {
+    this.kafka.check();
+    return this.kafka.topicNames();
+  }
+
+  async deleteTopics(topics: string[]): Promise<void> {
+    this.kafka.check();
+    for (const t of topics) this.kafka.deleteTopic(t);
+  }
+
+  async listGroups(): Promise<string[]> {
+    this.kafka.check();
+    return this.kafka.groupIds();
+  }
+
+  async deleteGroups(groupIds: string[]): Promise<void> {
+    this.kafka.check();
+    for (const g of groupIds) this.kafka.deleteGroup(g);
   }
 
   async disconnect(): Promise<void> {}

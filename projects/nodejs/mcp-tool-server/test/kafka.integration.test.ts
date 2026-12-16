@@ -22,18 +22,9 @@ import { createKafkajsClients } from '../src/kafka/kafkajs.js';
 import type { IncomingMessage, KafkaClients } from '../src/kafka/types.js';
 import { Metrics } from '../src/metrics.js';
 import { connectHttp, makeServices, OPS_KEY, READER_KEY, resultJson, startHttp, tempDir } from './helpers.js';
+import { runCleanups, waitFor } from './integration.js';
 
 const BROKERS = process.env.KAFKA_BOOTSTRAP_SERVERS;
-
-async function waitFor<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await fn();
-    if (value !== undefined && value !== false) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await new Promise((r) => setTimeout(r, 200));
-  }
-}
 
 describe.skipIf(!BROKERS)('Kafka integration (real broker)', { timeout: 90_000 }, () => {
   const run = `it-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -66,13 +57,18 @@ describe.skipIf(!BROKERS)('Kafka integration (real broker)', { timeout: 90_000 }
     clients = await createKafkajsClients(settings);
   }, 30_000);
 
+  // Teardown: every consumer leaves its group, the producers, HTTP servers and MCP clients close, all
+  // at the same time (one kafkajs consumer can take a few seconds to stop its fetch loop), each with
+  // its own limit. Topics are deleted only after the clients are gone, then the admin disconnects.
   afterAll(async () => {
-    for (const c of cleanups.reverse()) await c().catch(() => undefined);
+    const started = Date.now();
+    await runCleanups(cleanups, 20_000);
     if (admin) {
-      await admin.deleteTopics({ topics: Object.values(settings.topics) }).catch(() => undefined);
-      await admin.disconnect();
+      await admin.deleteTopics({ topics: Object.values(settings.topics), timeout: 10_000 }).catch(() => undefined);
+      await admin.disconnect().catch(() => undefined);
     }
-  });
+    if (process.env.KAFKA_TEST_TIMING) console.log(`kafka integration teardown took ${Date.now() - started} ms`);
+  }, 60_000);
 
   /** Reads a topic from the beginning with a throwaway group and collects what arrives. */
   async function collect(topic: string): Promise<IncomingMessage[]> {

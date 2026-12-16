@@ -178,6 +178,7 @@ class AnswerResult:
     dropped: list[AnswerSentence] = field(default_factory=list)
     citations: list[Citation] = field(default_factory=list)
     sources: list[Hit] = field(default_factory=list)
+    mode: str | None = None  # retrieval mode that found the sources
 
     def to_dict(self) -> dict:
         return {
@@ -187,6 +188,7 @@ class AnswerResult:
             "reason": self.reason,
             "support": round(self.support, 4),
             "generator": self.generator,
+            "mode": self.mode,
             "sentences": [s.to_dict() for s in self.sentences],
             "dropped_sentences": [s.to_dict() for s in self.dropped],
             "citations": [c.to_dict() for c in self.citations],

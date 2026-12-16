@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -39,7 +38,7 @@ from ..blobs import BlobCorrupt, BlobStore
 from ..config import Settings
 from ..ingest import IngestError
 from ..service import DocQA
-from ..store import IngestResult
+from ..store import IngestResult, open_blob_store, store_errors
 from . import INGESTED, UPLOADED
 from .codec import (
     DecodedEvent,
@@ -88,17 +87,32 @@ def backoff_ms(attempt: int, base_ms: int, max_ms: int) -> int:
 class IngestWorker:
     def __init__(self, settings: Settings, qa: DocQA, consumer: Any, producer: Any, *,
                  blobs: BlobStore | None = None,
-                 sleep: Callable[[float], object] | None = None) -> None:
+                 sleep: Callable[[float], object] | None = None,
+                 heartbeat_file: str | None = None) -> None:
         self.settings = settings
         self.qa = qa
         self.consumer = consumer
         self.publisher = SyncPublisher(producer, settings.publish_timeout_s)
-        self.blobs = blobs or BlobStore(settings.blob_dir)
+        # Postgres rows when the store is Postgres, else the shared folder.
+        self.blobs = blobs or open_blob_store(settings, qa.store)
         self.stats = WorkerStats()
         self._stop = threading.Event()
         # Backoff waits on the stop event, so SIGTERM ends a wait at once.
         self.sleep = sleep or self._stop.wait
         self._client = f"{settings.kafka_client_id}-worker"
+        # Touched on every poll loop pass: a Kubernetes exec probe checks its age.
+        self.heartbeat_file = heartbeat_file
+        self._last_beat = float("-inf")
+
+    def _heartbeat(self, now: float) -> None:
+        if self.heartbeat_file is None or now - self._last_beat < 5.0:
+            return
+        self._last_beat = now
+        try:
+            with open(self.heartbeat_file, "w", encoding="utf-8") as handle:
+                handle.write(f"{time.time():.0f}\n")
+        except OSError as exc:
+            logger.warning("heartbeat file %s not written: %s", self.heartbeat_file, exc)
 
     # lifecycle --------------------------------------------------------------------------
 
@@ -123,6 +137,7 @@ class IngestWorker:
             while not self._stop.is_set():
                 msg = self.consumer.poll(1.0)
                 now = time.monotonic()
+                self._heartbeat(now)
                 if now - last_stats >= stats_interval_s:
                     self.log_stats()
                     last_stats = now
@@ -261,7 +276,7 @@ class IngestWorker:
                                      payload["filename"], "failed", attempts,
                                      error=f"{type(exc).__name__}: {exc}"[:1000],
                                      correlation_id=event.correlation_id)
-        except sqlite3.Error:
+        except store_errors():
             logger.exception("could not record the failed status")
         self._dead_letter(msg, exc, attempts, reason)
         self._commit(msg)

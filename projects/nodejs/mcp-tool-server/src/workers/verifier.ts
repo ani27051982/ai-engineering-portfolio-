@@ -1,7 +1,13 @@
 /**
  * Audit verifier process: `npm run verifier`.
  * Consumer group mcp-audit-verifier on mcp.tool-calls; alerts to mcp.alerts; bad records to mcp.tool-calls.dlq.
+ * With DATABASE_URL its chain heads and usage counts are kept in Postgres (verifier_client_state,
+ * verifier_usage) instead of VERIFIER_STATE_FILE.
  */
+import { loadDatabaseSettings } from '../db/config.js';
+import { migrate } from '../db/migrate.js';
+import { createPool } from '../db/pool.js';
+import { PgVerifierState } from '../db/verifierState.js';
 import { AuditChainVerifier, AuditVerifierService } from '../events/verifier.js';
 import { SharedProducer } from '../events/publisher.js';
 import { loadKafkaSettings } from '../kafka/config.js';
@@ -19,6 +25,9 @@ const verifier = new AuditChainVerifier({
   denialWindowMs: positiveIntEnv('VERIFIER_DENIAL_WINDOW_SECONDS', 60) * 1000,
 });
 const stateFile = process.env.VERIFIER_STATE_FILE || undefined;
+const db = loadDatabaseSettings();
+if (db?.migrateOnStart) await migrate(db);
+const pool = db ? createPool(db) : undefined;
 const service = new AuditVerifierService({
   consumer,
   producer,
@@ -26,7 +35,7 @@ const service = new AuditVerifierService({
   group: settings.verifierGroup,
   metrics,
   verifier,
-  ...(stateFile ? { stateFile } : {}),
+  ...(pool ? { stateStore: new PgVerifierState(pool, settings.verifierGroup) } : stateFile ? { stateFile } : {}),
 });
 
 let consuming = false;
@@ -37,6 +46,7 @@ const http = startOpsServer(process.env.HOST ?? '127.0.0.1', port, metrics, () =
   role: 'audit-verifier',
   group: settings.verifierGroup,
   topic: settings.topics.toolCalls,
+  state: pool ? 'postgres' : stateFile ? 'file' : 'memory',
   clients: verifier.snapshot().usage,
 }));
 
@@ -45,6 +55,7 @@ onShutdown(async () => {
   // disconnect() waits for the message in progress; its offset was committed after processing.
   await consumer.disconnect();
   await producer.disconnect();
+  await pool?.end();
 });
 
 await startWithRetry('audit verifier', () => service.start());

@@ -1,40 +1,41 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_BROKER } from "../src/config.js";
-import { ManualClock, openDb } from "../src/db.js";
+import { ManualClock } from "../src/db.js";
 import { Broker, seededRandom, type Message } from "../src/messaging/broker.js";
+import { SqliteStore } from "../src/store/sqlite.js";
 
 function setup(settings = {}, faults = {}) {
   const clock = new ManualClock();
-  const broker = new Broker(openDb(":memory:"), clock, { ...DEFAULT_BROKER, ...settings }, faults);
+  const broker = new Broker(SqliteStore.open(":memory:"), clock, { ...DEFAULT_BROKER, ...settings }, faults);
   return { clock, broker };
 }
 
 const msg = (id = "m-1"): Message => ({ messageId: id, topic: "t", type: "Ping", payload: { n: 1 }, headers: { orderId: "o-1" } });
 
 describe("broker", () => {
-  it("delivers a published message once it is received and removes it on ack", () => {
+  it("delivers a published message once it is received and removes it on ack", async () => {
     const { broker } = setup();
-    broker.publish(msg());
-    const d = broker.receive("t")!;
+    await broker.publish(msg());
+    const d = (await broker.receive("t"))!;
     expect(d).toMatchObject({ messageId: "m-1", type: "Ping", payload: { n: 1 }, attempts: 1 });
-    expect(broker.receive("t")).toBeNull(); // leased
-    broker.ack(d);
-    expect(broker.depth()).toBe(0);
+    expect(await broker.receive("t")).toBeNull(); // leased
+    await broker.ack(d);
+    expect(await broker.depth()).toBe(0);
   });
 
-  it("redelivers an unacked message after the visibility timeout, not before", () => {
+  it("redelivers an unacked message after the visibility timeout, not before", async () => {
     const { broker, clock } = setup({ visibilityTimeoutMs: 1000 });
-    broker.publish(msg());
-    broker.receive("t");
+    await broker.publish(msg());
+    await broker.receive("t");
     clock.advance(999);
-    expect(broker.receive("t")).toBeNull();
+    expect(await broker.receive("t")).toBeNull();
     clock.advance(1);
-    const again = broker.receive("t")!;
+    const again = (await broker.receive("t"))!;
     expect(again.messageId).toBe("m-1");
     expect(again.attempts).toBe(2);
   });
 
-  it("uses exponential backoff with jitter between half and the full delay, capped", () => {
+  it("uses exponential backoff with jitter between half and the full delay, capped", async () => {
     const { broker } = setup({ backoffBaseMs: 100, backoffMaxMs: 1000 }, { random: seededRandom(7) });
     for (let attempt = 1; attempt <= 6; attempt++) {
       const full = Math.min(1000, 100 * 2 ** (attempt - 1));
@@ -46,17 +47,17 @@ describe("broker", () => {
     }
   });
 
-  it("schedules a nacked message for retry after its backoff", () => {
+  it("schedules a nacked message for retry after its backoff", async () => {
     const { broker, clock } = setup({ backoffBaseMs: 100 }, { random: () => 0 });
-    broker.publish(msg());
-    const d = broker.receive("t")!;
-    expect(broker.nack(d, "boom")).toBe("retry");
-    expect(broker.receive("t")).toBeNull();
+    await broker.publish(msg());
+    const d = (await broker.receive("t"))!;
+    expect(await broker.nack(d, "boom")).toBe("retry");
+    expect(await broker.receive("t")).toBeNull();
     clock.advance(50); // attempt 1: delay 100, equal jitter with random 0 gives 50
-    expect(broker.receive("t")?.attempts).toBe(2);
+    expect((await broker.receive("t"))?.attempts).toBe(2);
   });
 
-  it("moves a message to dead letters after max attempts and runs the dead-letter hook in the same transaction", () => {
+  it("moves a message to dead letters after max attempts and runs the dead-letter hook in the same transaction", async () => {
     const { broker, clock } = setup({ maxAttempts: 3 });
     broker.onDeadLetter((delivery, error) => ({
       messageId: `dl-${delivery.messageId}`,
@@ -65,34 +66,34 @@ describe("broker", () => {
       payload: { error },
       headers: {},
     }));
-    broker.publish(msg());
+    await broker.publish(msg());
     for (let i = 1; i <= 3; i++) {
-      const d = broker.receive("t")!;
+      const d = (await broker.receive("t"))!;
       expect(d.attempts).toBe(i);
-      expect(broker.nack(d, `failure ${i}`)).toBe(i < 3 ? "retry" : "dead");
+      expect(await broker.nack(d, `failure ${i}`)).toBe(i < 3 ? "retry" : "dead");
       clock.advance(60_000);
     }
-    expect(broker.depth("t")).toBe(0);
-    const [letter] = broker.deadLetters();
+    expect(await broker.depth("t")).toBe(0);
+    const [letter] = await broker.deadLetters();
     expect(letter).toMatchObject({ messageId: "m-1", attempts: 3, lastError: "failure 3", replayedAt: null });
-    expect(broker.receive("saga")?.type).toBe("StepDeadLettered");
+    expect((await broker.receive("saga"))?.type).toBe("StepDeadLettered");
   });
 
-  it("replays a dead letter once with a fresh attempt count", () => {
+  it("replays a dead letter once with a fresh attempt count", async () => {
     const { broker } = setup({ maxAttempts: 1 });
-    broker.publish(msg());
-    broker.nack(broker.receive("t")!, "boom");
-    const id = broker.deadLetters()[0]!.id;
-    expect(broker.replayDeadLetter(id)).toBe(true);
-    expect(broker.replayDeadLetter(id)).toBe(false);
-    expect(broker.receive("t")).toMatchObject({ messageId: "m-1", attempts: 1 });
+    await broker.publish(msg());
+    await broker.nack((await broker.receive("t"))!, "boom");
+    const id = (await broker.deadLetters())[0]!.id;
+    expect(await broker.replayDeadLetter(id)).toBe(true);
+    expect(await broker.replayDeadLetter(id)).toBe(false);
+    expect(await broker.receive("t")).toMatchObject({ messageId: "m-1", attempts: 1 });
   });
 
-  it("duplicate injection enqueues the same message id twice", () => {
+  it("duplicate injection enqueues the same message id twice", async () => {
     const { broker } = setup({}, { duplicateRate: 1 });
-    broker.publish(msg());
-    const a = broker.receive("t")!;
-    const b = broker.receive("t")!;
+    await broker.publish(msg());
+    const a = (await broker.receive("t"))!;
+    const b = (await broker.receive("t"))!;
     expect(a.messageId).toBe(b.messageId);
     expect(a.deliveryId).not.toBe(b.deliveryId);
   });

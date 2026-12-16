@@ -1,0 +1,21 @@
+# Non-secret settings. DATABASE_URL and DOCQA_API_KEY come from the Secret
+# "docqa-secrets", which this base names but does not contain (overlays or a secret
+# manager create it).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: docqa-config
+data:
+  INGEST_MODE: kafka
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  REDIS_URL: redis://redis:6379/0
+  REDIS_PREFIX: "docqa:"
+  DB_SCHEMA: public
+  DB_POOL_MIN: "1"
+  DB_POOL_MAX: "5"
+  DB_AUTO_MIGRATE: "false"          # the migrate init container owns the schema
+  CACHE_ANSWER_TTL_S: "300"
+  CACHE_EMBEDDING_TTL_S: "86400"
+  UPLOAD_RATE_LIMIT: "30"
+  UPLOAD_RATE_WINDOW_S: "60"
+  WORKER_HEARTBEAT_FILE: /tmp/docqa-worker.heartbeat

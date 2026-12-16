@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/model-serving/model.promoted.v1.json",
+  "title": "model.promoted v1",
+  "description": "A candidate passed every promotion gate and became production. Kafka key: model_name. Header schema-version: 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "occurred_at", "model_name", "from_version", "to_version", "window_id", "evidence", "replica"],
+  "properties": {
+    "event_id": {"type": "string", "pattern": "^[0-9a-f-]{36}$"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "model_name": {"type": "string", "minLength": 1, "maxLength": 200},
+    "from_version": {"type": ["string", "null"], "pattern": "^v[0-9]+$"},
+    "to_version": {"type": "string", "pattern": "^v[0-9]+$"},
+    "window_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paired_samples", "agreement_rate", "mean_probability_delta", "candidate_error_rate"],
+      "properties": {
+        "paired_samples": {"type": "integer", "minimum": 0},
+        "agreement_rate": {"type": ["number", "null"]},
+        "mean_probability_delta": {"type": ["number", "null"]},
+        "candidate_error_rate": {"type": ["number", "null"]}
+      }
+    },
+    "replica": {"type": ["string", "null"], "maxLength": 200}
+  }
+}

@@ -1,7 +1,7 @@
 {
   "name": "order-saga-ai",
   "version": "1.0.0",
-  "description": "Event-driven order saga with a transactional outbox, idempotent consumers, a dead-letter queue, trace propagation and a guarded LLM order issue agent",
+  "description": "Event-driven order saga on Postgres, Redis and Kafka with a transactional outbox, idempotent consumers, a dead-letter queue, trace propagation and a guarded LLM order issue agent",
   "type": "module",
   "main": "dist/src/main.js",
   "private": true,
@@ -14,7 +14,11 @@
     "start": "node dist/src/main.js",
     "dev": "tsx src/main.ts",
     "test": "vitest run",
+    "test:integration": "vitest run --no-file-parallelism tests/postgres.integration.test.ts tests/redis.integration.test.ts tests/kafka.integration.test.ts tests/e2e.integration.test.ts",
     "test:kafka": "vitest run tests/kafka.integration.test.ts",
+    "test:e2e": "vitest run tests/e2e.integration.test.ts",
+    "migrate": "node-pg-migrate up --migrations-dir migrations --migrations-table pgmigrations --check-order",
+    "migrate:down": "node-pg-migrate down --migrations-dir migrations --migrations-table pgmigrations",
     "demo": "tsx scripts/demo.ts",
     "schemas": "tsx scripts/gen-schemas.ts"
   },
@@ -23,6 +27,7 @@
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
@@ -31,7 +36,10 @@
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "fastify": "^5.12.10",
+    "ioredis": "^6.2.0",
     "kafkajs": "^2.2.4",
+    "node-pg-migrate": "^9.0.1",
+    "pg": "^8.23.1",
     "zod": "^4.6.7"
   }
 }

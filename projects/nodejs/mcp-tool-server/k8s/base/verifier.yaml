@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-verifier
+  labels:
+    app.kubernetes.io/name: audit-verifier
+spec:
+  # One consumer per group member; more replicas share the partitions (3 per topic).
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: audit-verifier
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: audit-verifier
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: audit-verifier
+          image: mcp-tool-server
+          command: ["node", "dist/src/workers/verifier.js"]
+          ports:
+            - name: metrics
+              containerPort: 3001
+          envFrom:
+            - configMapRef:
+                name: mcp-tool-server-config
+            - secretRef:
+                name: mcp-tool-server-secrets
+          # /health says "starting" (still 200) until the consumer runs; the probes check the process.
+          readinessProbe:
+            httpGet: { path: /health, port: metrics }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health, port: metrics }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: audit-verifier
+  labels:
+    app.kubernetes.io/name: audit-verifier
+spec:
+  selector:
+    app.kubernetes.io/name: audit-verifier
+  ports:
+    - name: metrics
+      port: 3001
+      targetPort: metrics

@@ -6,8 +6,10 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * One entry of the append only event log.
+ * One entry of the decision event stream: the in-memory event log by default, the outbox table with Postgres.
  *
+ * @param sequence    position in the stream (log index in memory, outbox id in Postgres)
+ * @param accountId   the account; also the Kafka partition key, so one account's events stay in order
  * @param transaction the full transaction for DECISION events (what replay needs); null for REVIEW_RESOLVED
  */
 public record DecisionEvent(
@@ -15,6 +17,7 @@ public record DecisionEvent(
         Type type,
         Instant recordedAt,
         String transactionId,
+        String accountId,
         Transaction transaction,
         Decision decision,
         Double score,

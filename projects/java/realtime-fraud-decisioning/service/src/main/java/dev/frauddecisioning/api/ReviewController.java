@@ -1,9 +1,8 @@
 package dev.frauddecisioning.api;
 
 import dev.frauddecisioning.decision.Decision;
-import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.review.ReviewCase;
-import dev.frauddecisioning.review.ReviewQueue;
+import dev.frauddecisioning.store.DecisionStore;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -24,23 +23,20 @@ public class ReviewController {
     public record ResolveRequest(@NotNull Decision outcome, @Size(max = 500) String note) {
     }
 
-    private final ReviewQueue reviewQueue;
-    private final EventLog eventLog;
+    private final DecisionStore store;
 
-    public ReviewController(ReviewQueue reviewQueue, EventLog eventLog) {
-        this.reviewQueue = reviewQueue;
-        this.eventLog = eventLog;
+    public ReviewController(DecisionStore store) {
+        this.store = store;
     }
 
     @GetMapping
     public List<ReviewCase> list(@RequestParam(required = false) ReviewCase.Status status) {
-        return reviewQueue.list(Optional.ofNullable(status));
+        return store.reviews(Optional.ofNullable(status));
     }
 
+    /** Resolves the case and records its REVIEW_RESOLVED event in one write (one transaction with Postgres). */
     @PostMapping("/{id}/resolve")
     public ReviewCase resolve(@PathVariable String id, @Valid @RequestBody ResolveRequest request) {
-        ReviewCase resolved = reviewQueue.resolve(id, request.outcome(), request.note());
-        eventLog.appendReviewResolved(id, request.outcome());
-        return resolved;
+        return store.resolveReview(id, request.outcome(), request.note());
     }
 }

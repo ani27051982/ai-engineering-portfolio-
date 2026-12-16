@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/model-serving/prediction.logged.v1.json",
+  "title": "prediction.logged v1",
+  "description": "One version scoring one request: the served prediction or its shadow or canary mirror copy. Kafka key: request_id. Header schema-version: 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "occurred_at", "model_name", "window_id", "request_id", "version",
+               "role", "route", "prediction", "probability", "latency_ms", "error", "replica"],
+  "properties": {
+    "event_id": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f-]{36}$"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "model_name": {"type": "string", "minLength": 1, "maxLength": 200},
+    "window_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "request_id": {"type": "string", "minLength": 1, "maxLength": 200},
+    "version": {"type": "string", "pattern": "^v[0-9]+$"},
+    "role": {"enum": ["served", "mirror"]},
+    "route": {"enum": ["production", "shadow", "canary"]},
+    "prediction": {"type": ["integer", "null"]},
+    "probability": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "latency_ms": {"type": "number", "minimum": 0},
+    "error": {"type": ["string", "null"], "maxLength": 1000},
+    "replica": {"type": ["string", "null"], "maxLength": 200}
+  },
+  "oneOf": [
+    {"properties": {"error": {"type": "null"}, "prediction": {"type": "integer"}, "probability": {"type": "number"}}},
+    {"properties": {"error": {"type": "string"}, "prediction": {"type": "null"}, "probability": {"type": "null"}}}
+  ]
+}

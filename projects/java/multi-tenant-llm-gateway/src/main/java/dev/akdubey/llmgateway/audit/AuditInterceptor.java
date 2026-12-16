@@ -2,6 +2,8 @@ package dev.akdubey.llmgateway.audit;
 
 import dev.akdubey.llmgateway.tenant.Tenant;
 import dev.akdubey.llmgateway.tenant.TenantAuthInterceptor;
+import dev.akdubey.llmgateway.usage.UsageEvent;
+import dev.akdubey.llmgateway.usage.UsageEventSink;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Clock;
@@ -14,6 +16,8 @@ import org.springframework.web.servlet.HandlerInterceptor;
 /**
  * Records one audit entry per API request, including requests rejected by
  * authentication, policy or validation. Runs before the auth interceptor.
+ * Each entry also becomes a {@link UsageEvent} handed to the usage sink
+ * (Kafka or Postgres when those profiles are on; nothing by default).
  */
 @Component
 public class AuditInterceptor implements HandlerInterceptor {
@@ -21,10 +25,12 @@ public class AuditInterceptor implements HandlerInterceptor {
     public static final String REQUEST_ID_HEADER = "X-Request-Id";
 
     private final AuditLog auditLog;
+    private final UsageEventSink usageSink;
     private final Clock clock;
 
-    public AuditInterceptor(AuditLog auditLog, Clock clock) {
+    public AuditInterceptor(AuditLog auditLog, UsageEventSink usageSink, Clock clock) {
         this.auditLog = auditLog;
+        this.usageSink = usageSink;
         this.clock = clock;
     }
 
@@ -44,9 +50,14 @@ public class AuditInterceptor implements HandlerInterceptor {
             return;
         }
         String tenantId = request.getAttribute(TenantAuthInterceptor.TENANT_ATTRIBUTE) instanceof Tenant t
-                ? t.id() : "unauthenticated";
+                ? t.id() : UsageEvent.UNAUTHENTICATED;
         long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - ctx.startNanos);
-        auditLog.record(new AuditEntry(ctx.requestId, Instant.now(clock), request.getMethod(), request.getRequestURI(),
+        Instant now = Instant.now(clock);
+        auditLog.record(new AuditEntry(ctx.requestId, now, request.getMethod(), request.getRequestURI(),
                 tenantId, ctx.model, ctx.provider, latencyMs, ctx.cacheHit, response.getStatus(), ctx.tokenEstimate));
+        usageSink.accept(new UsageEvent(UsageEvent.SCHEMA_VERSION, ctx.requestId, now, tenantId,
+                request.getMethod(), request.getRequestURI(), response.getStatus(), latencyMs,
+                ctx.model, ctx.provider, ctx.providerModel, ctx.cacheHit, ctx.billable,
+                ctx.promptTokens, ctx.completionTokens, ctx.promptTokens + ctx.completionTokens, ctx.costUsd));
     }
 }

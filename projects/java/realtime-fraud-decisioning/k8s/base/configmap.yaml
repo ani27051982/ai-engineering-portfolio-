@@ -1,0 +1,19 @@
+# Non-secret settings. Environment names follow Spring's relaxed binding: dots become underscores, dashes are
+# dropped (fraud.kafka.replication-factor is FRAUD_KAFKA_REPLICATIONFACTOR). The hosts below are the in-cluster
+# Services of overlays/local; a production overlay points them at the managed endpoints.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fraud-decisioning-config
+data:
+  # Redis logical DB 2, every key under fraud:
+  REDIS_URL: redis://redis:6379/2
+  FRAUD_REDIS_KEYPREFIX: "fraud:"
+  FRAUD_IDEMPOTENCY_TTL: 24h
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  FRAUD_KAFKA_TOPICS_DECISIONS: fraud.decisions
+  FRAUD_KAFKA_TOPICS_RESOLUTIONS: fraud.review-resolutions
+  FRAUD_KAFKA_PARTITIONS: "3"
+  # Production brokers keep 3 copies of each partition; overlays/local sets 1.
+  FRAUD_KAFKA_REPLICATIONFACTOR: "3"
+  DB_POOL_SIZE: "10"

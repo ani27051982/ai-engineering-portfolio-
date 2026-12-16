@@ -82,6 +82,22 @@ class Settings:
     analytics_buffer_messages: int = 10000
     analytics_include_question: bool = False
 
+    # PostgreSQL (system of record when set) and Redis (cache, rate limit)
+    database_url: str | None = None
+    db_schema: str = "public"
+    db_pool_min: int = 1
+    db_pool_max: int = 5
+    db_auto_migrate: bool = True
+    hnsw_ef_search: int = 100
+    ask_mode: str | None = None  # None: pg when DATABASE_URL is set, else hybrid
+    redis_url: str | None = None
+    redis_prefix: str = "docqa:"
+    cache_answer_ttl_s: int = 300
+    cache_embedding_ttl_s: int = 86400
+    upload_rate_limit: int = 30
+    upload_rate_window_s: int = 60
+    worker_heartbeat_file: str | None = None
+
     @classmethod
     def from_env(cls) -> "Settings":
         d = cls()
@@ -128,7 +144,36 @@ class Settings:
                                                d.analytics_buffer_messages),
             analytics_include_question=_env_bool("ANALYTICS_INCLUDE_QUESTION",
                                                  d.analytics_include_question),
+            database_url=_env_str("DATABASE_URL"),
+            db_schema=_env_str("DB_SCHEMA", d.db_schema),
+            db_pool_min=_env_int("DB_POOL_MIN", d.db_pool_min),
+            db_pool_max=_env_int("DB_POOL_MAX", d.db_pool_max),
+            db_auto_migrate=_env_bool("DB_AUTO_MIGRATE", d.db_auto_migrate),
+            hnsw_ef_search=_env_int("HNSW_EF_SEARCH", d.hnsw_ef_search),
+            ask_mode=_env_str("ASK_MODE"),
+            redis_url=_env_str("REDIS_URL"),
+            redis_prefix=_env_str("REDIS_PREFIX", d.redis_prefix),
+            cache_answer_ttl_s=_env_int("CACHE_ANSWER_TTL_S", d.cache_answer_ttl_s),
+            cache_embedding_ttl_s=_env_int("CACHE_EMBEDDING_TTL_S", d.cache_embedding_ttl_s),
+            upload_rate_limit=_env_int("UPLOAD_RATE_LIMIT", d.upload_rate_limit),
+            upload_rate_window_s=_env_int("UPLOAD_RATE_WINDOW_S", d.upload_rate_window_s),
+            worker_heartbeat_file=_env_str("WORKER_HEARTBEAT_FILE"),
         )
+
+    def api_keys(self) -> list[str]:
+        """DOCQA_API_KEY may hold several keys separated by commas (one per client)."""
+        return [k.strip() for k in (self.api_key or "").split(",") if k.strip()]
+
+    def resolved_ask_mode(self) -> str:
+        """Retrieval mode used by POST /ask and `ask` when the request names none."""
+        from .retrieval import IN_PROCESS_MODES, PG_MODES
+
+        mode = (self.ask_mode or ("pg" if self.database_url else "hybrid")).lower()
+        if mode not in IN_PROCESS_MODES + PG_MODES:
+            raise ValueError(f"ASK_MODE must be one of {', '.join(IN_PROCESS_MODES + PG_MODES)}")
+        if mode in PG_MODES and not self.database_url:
+            raise ValueError(f"ASK_MODE={mode} needs DATABASE_URL")
+        return mode
 
     def resolved_llm_provider(self) -> str:
         if self.llm_provider:

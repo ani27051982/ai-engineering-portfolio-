@@ -1,0 +1,112 @@
+# One coordinator run of the demo suite over Kafka. Init containers apply the migrations and create the
+# topics (both idempotent), then the coordinator publishes the trials, collects the results and gates.
+# The Job's exit status is the gate result. To run it again: kubectl delete job evalh-eval-demo, re-apply.
+# Pods that fail because a dependency is still starting (exit 3 Kafka, 5 Postgres, or an init container)
+# are retried; a failed gate, a bad suite or a held run lock fails the Job at once.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: evalh-eval-demo
+  labels:
+    app.kubernetes.io/name: evalh-coordinator
+    app.kubernetes.io/component: coordinator
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: coordinator
+          operator: In
+          values: [1, 2, 4]
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: evalh-coordinator
+        app.kubernetes.io/component: coordinator
+    spec:
+      serviceAccountName: evalh
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: llm-eval-harness:0.1.0
+          args: ["migrate"]
+          envFrom:
+            - configMapRef:
+                name: evalh-config
+            - secretRef:
+                name: evalh-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+        - name: topics
+          image: llm-eval-harness:0.1.0
+          args: ["topics"]
+          envFrom:
+            - configMapRef:
+                name: evalh-config
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: coordinator
+          image: llm-eval-harness:0.1.0
+          args: ["run", "suites/support_agent.yaml", "--target", "demo", "--transport", "kafka",
+                 "--baseline", "baselines/support_agent.json", "--out", "/app/reports", "--timeout", "600"]
+          envFrom:
+            - configMapRef:
+                name: evalh-config
+            - secretRef:
+                name: evalh-secrets
+          env:
+            - name: GIT_BRANCH
+              value: main
+            # Set GIT_SHA per run (for example from CI) to take the Redis run lock for that commit.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: reports
+              mountPath: /app/reports
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: reports
+          emptyDir: {}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { TOPICS, type AuthorizePayment, type VoidPayment } from "../contracts.js";
-import type { Clock, Db } from "../db.js";
+import type { Clock } from "../db.js";
 import type { Handler } from "../messaging/consumer.js";
+import type { Store } from "../store/types.js";
 
 /**
  * Simulated card processor keyed by payment token, so demos and tests are deterministic:
@@ -26,37 +27,30 @@ export function simulateProcessor(token: string, attempt: number): string | null
   }
 }
 
-/** Payments service. Owns pay_authorizations and pay_attempts. */
+/** Payments service. Owns the authorization and attempt tables. */
 export class PaymentsService {
   constructor(
-    private readonly db: Db,
+    private readonly store: Store,
     private readonly clock: Clock,
   ) {}
 
-  authorizations(orderId: string): { id: string; amountCents: number; status: string }[] {
-    return this.db
-      .prepare(`SELECT id, amount_cents, status FROM pay_authorizations WHERE order_id = ? ORDER BY created_at, id`)
-      .all(orderId)
-      .map((r) => ({ id: String(r.id), amountCents: Number(r.amount_cents), status: String(r.status) }));
+  authorizations(orderId: string): Promise<{ id: string; amountCents: number; status: string }[]> {
+    return this.store.payments.authorizations(orderId);
   }
 
-  readonly handler: Handler = (delivery, hc) => {
+  readonly handler: Handler = async (delivery, hc) => {
     if (delivery.type === "AuthorizePayment") {
       const cmd = delivery.payload as AuthorizePayment;
-      hc.transact((tx) => {
+      await hc.transact(async ({ repos, emit }) => {
         const declineCode = simulateProcessor(cmd.paymentToken, cmd.attempt);
-        this.db
-          .prepare(`INSERT INTO pay_attempts (order_id, attempt, outcome, decline_code) VALUES (?, ?, ?, ?)`)
-          .run(cmd.orderId, cmd.attempt, declineCode ? "declined" : "authorized", declineCode);
+        await repos.payments.recordAttempt(cmd.orderId, cmd.attempt, declineCode ? "declined" : "authorized", declineCode);
         if (declineCode) {
-          tx.emit({ topic: TOPICS.saga, type: "PaymentDeclined", payload: { orderId: cmd.orderId, attempt: cmd.attempt, declineCode } });
+          await emit({ topic: TOPICS.saga, type: "PaymentDeclined", payload: { orderId: cmd.orderId, attempt: cmd.attempt, declineCode } });
           return;
         }
         const authorizationId = `auth-${randomUUID().slice(0, 8)}`;
-        this.db
-          .prepare(`INSERT INTO pay_authorizations (id, order_id, amount_cents, status, created_at) VALUES (?, ?, ?, 'authorized', ?)`)
-          .run(authorizationId, cmd.orderId, cmd.amountCents, this.clock.now());
-        tx.emit({
+        await repos.payments.insertAuthorization(authorizationId, cmd.orderId, cmd.amountCents, this.clock.now());
+        await emit({
           topic: TOPICS.saga,
           type: "PaymentAuthorized",
           payload: { orderId: cmd.orderId, authorizationId, amountCents: cmd.amountCents },
@@ -64,9 +58,9 @@ export class PaymentsService {
       });
     } else if (delivery.type === "VoidPayment") {
       const cmd = delivery.payload as VoidPayment;
-      hc.transact((tx) => {
-        this.db.prepare(`UPDATE pay_authorizations SET status = 'voided' WHERE id = ?`).run(cmd.authorizationId);
-        tx.emit({ topic: TOPICS.saga, type: "PaymentVoided", payload: { orderId: cmd.orderId, authorizationId: cmd.authorizationId } });
+      await hc.transact(async ({ repos, emit }) => {
+        await repos.payments.voidAuthorization(cmd.authorizationId);
+        await emit({ topic: TOPICS.saga, type: "PaymentVoided", payload: { orderId: cmd.orderId, authorizationId: cmd.authorizationId } });
       });
     } else {
       throw new Error(`payments cannot handle ${delivery.type}`);
