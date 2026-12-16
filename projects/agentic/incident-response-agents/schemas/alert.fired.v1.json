@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/agentops/alert.fired.v1.json",
+  "title": "ops.alert.fired v1",
+  "description": "An alert from monitoring. Key: the service name, so alerts of one service stay in order.",
+  "type": "object",
+  "required": ["event_id", "event_type", "occurred_at", "alert"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 8, "maxLength": 64},
+    "event_type": {"const": "alert.fired"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "alert": {
+      "type": "object",
+      "required": ["alert_id", "service", "signal", "summary", "scenario"],
+      "properties": {
+        "alert_id": {"type": "string", "minLength": 4, "maxLength": 64},
+        "service": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"},
+        "signal": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 500},
+        "value": {"type": ["number", "null"]},
+        "scenario": {"type": "string", "pattern": "^[a-z0-9-]{1,80}$"},
+        "fired_at": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true
+}

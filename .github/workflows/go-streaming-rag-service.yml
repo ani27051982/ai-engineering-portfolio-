@@ -1,0 +1,132 @@
+name: go / streaming-rag-service
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "projects/go/streaming-rag-service/**"
+      - ".github/workflows/go-streaming-rag-service.yml"
+  pull_request:
+    paths:
+      - "projects/go/streaming-rag-service/**"
+      - ".github/workflows/go-streaming-rag-service.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: projects/go/streaming-rag-service
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: projects/go/streaming-rag-service/go.mod
+          cache-dependency-path: projects/go/streaming-rag-service/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags integration ./...
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          "$(go env GOPATH)/bin/staticcheck" ./...
+          "$(go env GOPATH)/bin/staticcheck" -tags integration ./...
+      - name: Unit tests with the race detector
+        run: go test -race -count=1 ./...
+      - name: Build
+        run: go build -trimpath -o bin/ragsvc ./cmd/ragsvc
+      - name: Ingest, ask and evaluate on the sample corpus (in memory)
+        run: |
+          bin/ragsvc version
+          RAG_SNAPSHOT_FILE=/tmp/ci.snapshot.json bin/ragsvc ingest --corpus data/corpus --tenant demo
+          RAG_SNAPSHOT_FILE=/tmp/ci.snapshot.json bin/ragsvc ask --tenant demo "How many approvals does a tier 1 change need?"
+          bin/ragsvc eval --out /tmp/eval.json
+      - name: Quality floors on the evaluation report
+        run: |
+          jq -e '.retrieval[] | select(.name == "hybrid") | .recall_at_5 >= 0.95' /tmp/eval.json
+          jq -e '.answers.citation_validity == 1' /tmp/eval.json
+          jq -e '.answers.refusal_accuracy == 1' /tmp/eval.json
+          jq -e '.answers.answer_rate >= 0.9' /tmp/eval.json
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: portfolio
+          POSTGRES_PASSWORD: portfolio
+          POSTGRES_DB: ragsearch
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U portfolio -d ragsearch"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      kafka:
+        image: apache/kafka:3.9.0
+        ports: ["9092:9092"]
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+          KAFKA_NUM_PARTITIONS: "3"
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 10s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/ragsearch?sslmode=disable
+      REDIS_URL: redis://localhost:6379/8
+      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: projects/go/streaming-rag-service/go.mod
+          cache-dependency-path: projects/go/streaming-rag-service/go.sum
+      - name: Apply migrations and create topics
+        run: |
+          go run ./cmd/ragsvc migrate
+          go run ./cmd/ragsvc topics
+      - name: Integration tests against Postgres, Redis and Kafka
+        run: go test -race -tags integration -count=1 -timeout 10m ./...
+      - name: Evaluate on PostgreSQL + pgvector
+        run: go run ./cmd/ragsvc eval --out /tmp/eval-postgres.json
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the container image
+        run: docker build --build-arg VERSION=${{ github.sha }} -t streaming-rag-service:ci .
+      - name: Check the compose file
+        run: docker compose config --quiet
+      - name: Render the Kubernetes manifests
+        run: |
+          kubectl kustomize k8s/base > /dev/null
+          kubectl kustomize k8s/overlays/local > /dev/null
+          kubectl kustomize k8s/overlays/aws > /dev/null
+          kubectl kustomize k8s/overlays/azure > /dev/null
+          kubectl kustomize k8s/overlays/gcp > /dev/null

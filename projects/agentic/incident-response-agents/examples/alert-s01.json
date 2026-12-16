@@ -1,0 +1,7 @@
+{
+  "service": "checkout",
+  "signal": "error_rate",
+  "summary": "checkout 5xx ratio above 5% for 3 minutes",
+  "value": 0.19,
+  "scenario": "s01-bad-deploy-checkout"
+}

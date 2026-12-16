@@ -1,0 +1,21 @@
+# AKS application routing add-on (managed NGINX).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: agentops-api
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: agentops-api-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: agentops-api
+                port:
+                  name: http

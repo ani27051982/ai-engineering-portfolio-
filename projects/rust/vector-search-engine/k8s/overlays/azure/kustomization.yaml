@@ -1,0 +1,50 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector allow-listed through
+# azure.extensions), Azure Cache for Redis (TLS on 6380) and Event Hubs through its Kafka
+# endpoint (9093). Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
+#
+# Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
+# connection string; both come from the runtime secret. Each topic is an event hub. With
+# the Terraform default (a SAS rule with the Manage right) the service creates its three
+# topics through the Kafka admin API; otherwise list them in Terraform's kafka_topics and
+# set KAFKA_CREATE_TOPICS=false.
+namespace: vector-search-engine
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: vector-search-engine
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/vector-search-engine
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: vse-config
+    behavior: merge
+    literals:
+      - KAFKA_CREATE_TOPICS=true
+      - KAFKA_REPLICATION_FACTOR=1        # Event Hubs manages replication itself
+      # Event Hubs closes idle connections after 240 s; keep the client below that.
+      - "KAFKA_EXTRA_PROPERTIES=socket.keepalive.enable=true;metadata.max.age.ms=180000;connections.max.idle.ms=180000"
+patches:
+  - target:
+      kind: ServiceAccount
+      name: vector-search-engine
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: REPLACE_WITH_WORKLOAD_CLIENT_ID
+          azure.workload.identity/tenant-id: REPLACE_WITH_TENANT_ID
+  # Workload identity webhook: inject the federated token into the application pods.
+  - target:
+      kind: Deployment
+      name: vse-api
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

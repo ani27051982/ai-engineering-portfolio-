@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# EKS with RDS for PostgreSQL (pgvector), ElastiCache for Redis (TLS) and MSK.
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads
+# (role_arn, secret_name, image) before applying. The runtime secret that Terraform writes
+# holds DATABASE_URL, REDIS_URL and the KAFKA_* client settings; External Secrets Operator
+# syncs it into the Secret graphrag-secrets that the Deployments read.
+namespace: graphrag-knowledge-assistant
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: graphrag-knowledge-assistant
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/graphrag-knowledge-assistant
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: graphrag-config
+    behavior: merge
+    literals:
+      # MSK with SASL/SCRAM over TLS (port 9096), the default of infra/terraform/aws. The
+      # secret's KAFKA_* values take precedence over these. Other MSK listeners:
+      #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
+      #   IAM, port 9098: needs the MSK IAM OAUTHBEARER signer, which this client does not ship
+      - KAFKA_BOOTSTRAP_SERVERS=b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
+      - KAFKA_REPLICATION_FACTOR=3
+      - KAFKA_CREATE_TOPICS=true          # MSK has auto-creation off; the workers create the topics
+patches:
+  - target:
+      kind: ServiceAccount
+      name: graphrag-knowledge-assistant
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/REPLACE_WITH_WORKLOAD_ROLE_NAME

@@ -1,0 +1,55 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica PostgreSQL
+# (pgvector), Redis and Kafka (KRaft), a topic Job and a seed Job. The cloud
+# overlays use managed services and a secret manager instead.
+#
+#   docker build -t streaming-rag-service:local .
+#   kind load docker-image streaming-rag-service:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n streaming-rag-service port-forward svc/rag-api 8080:80
+namespace: streaming-rag-service
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+  - seed-job.yaml
+images:
+  - name: streaming-rag-service
+    newName: streaming-rag-service
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: rag-secrets
+    literals:
+      - DATABASE_URL=postgresql://rag:rag-local@postgres:5432/ragsearch?sslmode=disable
+      - REDIS_URL=redis://redis:6379/0
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - RAG_API_KEYS=dev-key-0001=demo,dev-key-0002=other
+      - POSTGRES_PASSWORD=rag-local
+configMapGenerator:
+  - name: rag-config
+    behavior: merge
+    literals:
+      - KAFKA_REPLICATION_FACTOR=1
+      - STANDIN_TOKEN_DELAY=15ms
+replicas:
+  - name: rag-api
+    count: 1
+  - name: rag-worker
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: rag-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

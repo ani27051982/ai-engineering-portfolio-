@@ -1,0 +1,7 @@
+{
+  "id": "pol-desk-booking",
+  "title": "Desk booking",
+  "source": "examples/submit-document.json",
+  "metadata": {"category": "policies", "tags": "office, desks"},
+  "text": "Larkspur offices use shared desks.\n\n## Booking a desk\n\nBook a desk in the office app at least one working day ahead. A booking is released if nobody checks in by 10:00 local time.\n\n## Quiet zones\n\nThe third floor of each office is a quiet zone. Calls and meetings are not allowed there; use a phone booth instead."
+}

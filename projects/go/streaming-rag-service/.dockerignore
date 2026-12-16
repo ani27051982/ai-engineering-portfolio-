@@ -1,0 +1,15 @@
+# Only go.mod, go.sum, cmd/, internal/, migrations/, schemas/ and data/ are needed.
+.git
+bin/
+dist/
+reports/
+*.snapshot.json
+*.test
+*.out
+k8s/
+docs/
+examples/
+Dockerfile
+docker-compose.yml
+Makefile
+README.md

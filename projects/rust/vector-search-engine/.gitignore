@@ -1,0 +1,7 @@
+# Cargo build output (or set CARGO_TARGET_DIR outside the repository)
+/target/
+# Local benchmark and evaluation reports (make bench / make eval write here)
+/results/
+# Local environment files; examples/.env.example is the template
+.env
+*.env.local

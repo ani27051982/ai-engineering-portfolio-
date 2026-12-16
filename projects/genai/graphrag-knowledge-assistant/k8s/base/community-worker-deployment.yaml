@@ -1,0 +1,56 @@
+# Consumer group kg-communities on kg.graph.updated (1 partition): one replica debounces bursts of graph updates into one community re-detection.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: graphrag-community-worker
+  labels:
+    app.kubernetes.io/name: graphrag-community-worker
+    app.kubernetes.io/component: community-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: graphrag-community-worker
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: graphrag-community-worker
+        app.kubernetes.io/component: community-worker
+    spec:
+      serviceAccountName: graphrag-knowledge-assistant
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # SIGTERM: finish the current record, commit its offset, leave the group
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: graphrag-knowledge-assistant
+          command: ["python", "-m", "graphrag_kb", "worker", "--role", "communities"]
+          envFrom:
+            - configMapRef:
+                name: graphrag-config
+            - secretRef:
+                name: graphrag-secrets
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

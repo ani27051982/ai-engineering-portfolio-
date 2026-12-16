@@ -1,0 +1,84 @@
+output "project_id" {
+  description = "Google Cloud project ID."
+  value       = var.project_id
+}
+
+output "region" {
+  description = "Region."
+  value       = var.region
+}
+
+output "cluster_name" {
+  description = "GKE Autopilot cluster name."
+  value       = google_container_cluster.main.name
+}
+
+output "kubeconfig_command" {
+  description = "Writes a kubeconfig entry for the cluster."
+  value       = "gcloud container clusters get-credentials ${google_container_cluster.main.name} --region ${var.region} --project ${var.project_id}"
+}
+
+output "artifact_registry_host" {
+  description = "Artifact Registry host for gcloud auth configure-docker."
+  value       = "${var.region}-docker.pkg.dev"
+}
+
+output "artifact_registry_repositories" {
+  description = "Image path prefix per project."
+  value       = { for slug, r in google_artifact_registry_repository.project : slug => "${var.region}-docker.pkg.dev/${var.project_id}/${r.repository_id}/${slug}" }
+}
+
+output "postgres_private_ip" {
+  description = "Cloud SQL private IP."
+  value       = google_sql_database_instance.main.private_ip_address
+}
+
+output "postgres_connection_name" {
+  description = "Cloud SQL connection name (for the Cloud SQL Auth Proxy, if preferred over the private IP)."
+  value       = google_sql_database_instance.main.connection_name
+}
+
+output "redis_host" {
+  description = "Memorystore private IP and TLS port."
+  value       = "${google_redis_instance.main.host}:${google_redis_instance.main.port}"
+}
+
+output "kafka_bootstrap_servers" {
+  description = "Managed Kafka bootstrap address (Private Service Connect, TLS)."
+  value       = local.kafka_bootstrap
+}
+
+output "workloads" {
+  description = "Per project: namespace, service account, Google service account for the iam.gke.io/gcp-service-account annotation, Secret Manager secret ID and image path."
+  value = {
+    for slug, p in local.projects : slug => {
+      namespace       = p.namespace
+      service_account = p.service_account
+      gsa_email       = google_service_account.workload[slug].email
+      secret_id       = google_secret_manager_secret.runtime[slug].secret_id
+      image           = "${var.region}-docker.pkg.dev/${var.project_id}/${slug}/${slug}"
+      redis_db        = p.redis_db
+    }
+  }
+}
+
+output "db_bootstrap" {
+  description = "Values for infra/k8s/db-bootstrap/overlays/gcp."
+  value = {
+    namespace       = var.bootstrap_namespace
+    service_account = "db-bootstrap"
+    gsa_email       = google_service_account.workload["db-bootstrap"].email
+    secret_id       = google_secret_manager_secret.db_bootstrap.secret_id
+  }
+}
+
+output "llm" {
+  description = "LLM endpoint settings for the projects' ConfigMaps (non-secret)."
+  value = {
+    provider = var.enable_vertex_ai ? "vertex-ai" : "none"
+    project  = var.project_id
+    location = var.vertex_ai_location
+    models   = var.vertex_ai_models
+    auth     = "Application Default Credentials from GKE Workload Identity"
+  }
+}

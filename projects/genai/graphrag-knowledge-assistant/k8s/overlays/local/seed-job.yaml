@@ -1,0 +1,38 @@
+# Migrates the schema and indexes the bundled corpus (incremental, so re-running it is a
+# no-op); retried by the Job until Postgres is ready.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: graphrag-seed
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: graphrag-knowledge-assistant
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: graphrag-knowledge-assistant
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "python -m graphrag_kb migrate && python -m graphrag_kb index --corpus data/corpus"]
+          envFrom:
+            - configMapRef:
+                name: graphrag-config
+            - secretRef:
+                name: graphrag-secrets
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

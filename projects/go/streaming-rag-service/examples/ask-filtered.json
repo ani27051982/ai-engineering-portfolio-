@@ -1,0 +1,6 @@
+{
+  "question": "When is a desk booking released?",
+  "k": 3,
+  "filter": {"metadata": {"category": "policies"}},
+  "no_cache": true
+}

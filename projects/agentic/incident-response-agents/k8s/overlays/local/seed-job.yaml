@@ -1,0 +1,44 @@
+# Applies the migrations and embeds the runbooks and incident history into pgvector, so the
+# agents can search them right after `kubectl apply -k`.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agentops-seed
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: incident-response-agents
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "python -m incident_agents migrate && python -m incident_agents index-runbooks"]
+          envFrom:
+            - configMapRef:
+                name: agentops-config
+            - secretRef:
+                name: agentops-secrets
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

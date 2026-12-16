@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Worked example for one project, doc-qa-citations in namespace docqa: the service account Terraform bound
+# to a cloud identity, and an ExternalSecret that turns the project's runtime secret (DATABASE_URL,
+# REDIS_URL, KAFKA_*) into the Kubernetes Secret its Deployments already read (docqa-secrets).
+# A project's own k8s/overlays/<cloud> carries the same three objects with its own names.
+namespace: docqa
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: doc-qa-citations
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - externalsecret.yaml

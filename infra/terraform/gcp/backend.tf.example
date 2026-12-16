@@ -1,0 +1,11 @@
+# Remote state in Cloud Storage (locking is built in). Copy to backend.tf, create the bucket first (uniform
+# bucket-level access, object versioning, public access prevention), then run `terraform init -migrate-state`.
+# Backend blocks cannot use variables.
+
+terraform {
+  backend "gcs" {
+    bucket = "example-org-terraform-state"
+    prefix = "ai-engineering-portfolio/gcp/dev"
+    # kms_encryption_key = "projects/example-org/locations/us/keyRings/terraform/cryptoKeys/state"
+  }
+}

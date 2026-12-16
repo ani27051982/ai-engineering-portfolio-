@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/agentops/action.executed.v1.json",
+  "title": "ops.action.executed v1",
+  "description": "The outcome of a remediation action (executed, dry run, denied, rejected, failed). Key: incident id.",
+  "type": "object",
+  "required": ["event_id", "event_type", "occurred_at", "incident_id", "run_id", "action", "outcome", "idempotency_key"],
+  "properties": {
+    "event_id": {"type": "string"},
+    "event_type": {"const": "action.executed"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "incident_id": {"type": "string"},
+    "run_id": {"type": "string"},
+    "idempotency_key": {"type": "string"},
+    "action": {
+      "type": "object",
+      "required": ["action", "params"],
+      "properties": {
+        "action": {"type": "string"},
+        "target": {"type": ["string", "null"]},
+        "params": {"type": "object"}
+      }
+    },
+    "outcome": {"enum": ["executed", "dry_run", "denied", "rejected", "failed"]},
+    "message": {"type": "string"},
+    "sim_minute": {"type": "integer"}
+  },
+  "additionalProperties": true
+}

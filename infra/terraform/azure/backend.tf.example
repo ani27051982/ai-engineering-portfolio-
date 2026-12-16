@@ -1,0 +1,13 @@
+# Remote state in Azure Blob Storage (state locking through blob leases). Copy to backend.tf, create the
+# storage account and container first (no public blob access, soft delete and versioning on), then run
+# `terraform init -migrate-state`. Backend blocks cannot use variables.
+
+terraform {
+  backend "azurerm" {
+    resource_group_name  = "rg-terraform-state"
+    storage_account_name = "exampleorgtfstate"
+    container_name       = "tfstate"
+    key                  = "ai-engineering-portfolio/azure/dev.tfstate"
+    use_azuread_auth     = true
+  }
+}

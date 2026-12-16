@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the API, the extraction worker and the community worker.
+# PostgreSQL (pgvector), Redis and Kafka are external (managed services in the cloud
+# overlays); overlays/local adds single replica instances of them for kind.
+#
+# Connection settings and keys (DATABASE_URL, REDIS_URL, KAFKA_* security, KG_API_KEYS,
+# provider API keys) come from the Secret "graphrag-secrets", which this base names but
+# does not contain: overlays/local generates it, the cloud overlays sync it from the
+# cloud's secret service with External Secrets Operator.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: graphrag-knowledge-assistant
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - extract-worker-deployment.yaml
+  - community-worker-deployment.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: graphrag-config
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - "KAFKA_TOPIC_PREFIX=kg."
+      - KAFKA_SECURITY_PROTOCOL=PLAINTEXT
+      - KAFKA_CREATE_TOPICS=false          # topics come from a Job (local) or Terraform / an admin
+      - KAFKA_MAX_ATTEMPTS=3
+      - "REDIS_KEY_PREFIX=kg:"
+      - DB_SCHEMA=public
+      - DB_POOL_SIZE=4
+      - KG_SNAPSHOT=
+      - LLM_PROVIDER=standin               # openai or anthropic once a key is in graphrag-secrets
+      - EMBEDDINGS_PROVIDER=hashing        # openai: text-embedding-3 with dimensions=EMBEDDING_DIM
+      - EMBEDDING_DIM=384
+      - OPENAI_MODEL=gpt-4o-mini
+      - OPENAI_EMBED_MODEL=text-embedding-3-small
+      - ANTHROPIC_MODEL=claude-sonnet-5-5
+      - ROUTER_USE_LLM=false
+      - COMMUNITY_DEBOUNCE_S=5
+      - COMMUNITY_MAX_WAIT_S=60
+      - ANSWER_CACHE_TTL_S=600
+      - RATE_LIMIT_PER_MINUTE=120
+      - LOG_LEVEL=INFO
+images:
+  - name: graphrag-knowledge-assistant
+    newName: graphrag-knowledge-assistant
+    newTag: latest

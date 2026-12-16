@@ -1,0 +1,24 @@
+# Terraform working files and state never belong in git: state holds generated passwords.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+
+# Real variable values and backend settings are environment specific.
+terraform.tfvars
+*.auto.tfvars
+backend.tf
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Provider lock files are not committed: CI and every operator resolve providers from the public registry
+# within the pinned ~> constraints in versions.tf. Generate and commit them per environment if you need
+# byte-for-byte reproducible provider installs.
+.terraform.lock.hcl
+
+# TFLint plugin cache
+.tflint.d/

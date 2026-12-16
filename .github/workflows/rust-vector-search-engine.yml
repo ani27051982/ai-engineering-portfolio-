@@ -1,0 +1,133 @@
+name: rust / vector-search-engine
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "projects/rust/vector-search-engine/**"
+      - ".github/workflows/rust-vector-search-engine.yml"
+  pull_request:
+    paths:
+      - "projects/rust/vector-search-engine/**"
+      - ".github/workflows/rust-vector-search-engine.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: projects/rust/vector-search-engine
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: projects/rust/vector-search-engine
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (all targets, integration tests included)
+        run: cargo clippy --locked --all-targets --features integration -- -D warnings
+      - name: Offline tests (unit, API, mocked model providers)
+        run: cargo test --locked
+      - name: Build the release binary
+        run: cargo build --locked --release
+      - name: Benchmark smoke run (recall and latency over ef_search)
+        run: ./target/release/vse bench --quick --json /tmp/bench-quick.json
+      - name: Ingest and ask in memory mode
+        run: |
+          ./target/release/vse ingest
+          ./target/release/vse ask "How long are automatic snapshots kept?"
+          ./target/release/vse ask --json "What is the carbon footprint of a c4 instance?"
+      - name: Retrieval and citation evaluation
+        run: ./target/release/vse eval --json /tmp/eval.json
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: portfolio
+          POSTGRES_PASSWORD: portfolio
+          POSTGRES_DB: vectorsearch
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U portfolio -d vectorsearch"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      kafka:
+        image: apache/kafka:3.9.0
+        ports: ["9092:9092"]
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+          KAFKA_NUM_PARTITIONS: "3"
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 10s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/vectorsearch
+      TEST_REDIS_URL: redis://localhost:6379/9
+      TEST_KAFKA_BROKERS: localhost:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: projects/rust/vector-search-engine
+          key: integration
+      - name: Integration tests against Postgres, Redis and Kafka
+        run: cargo test --locked --features integration
+      - name: Migrations, then ask and evaluate against Postgres (pgvector row included)
+        env:
+          DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/vectorsearch
+          REDIS_URL: redis://localhost:6379/9
+        run: |
+          cargo build --locked --release
+          ./target/release/vse migrate
+          ./target/release/vse ask "Which region do new projects use by default?"
+          ./target/release/vse eval
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the container image
+        run: docker build -t vector-search-engine:ci .
+      - name: The image runs the CLI as a non-root user
+        run: |
+          test "$(docker run --rm --entrypoint id vector-search-engine:ci -u)" = "10001"
+          docker run --rm vector-search-engine:ci ask "How long are automatic snapshots kept?"
+      - name: Check the compose file
+        run: docker compose config --quiet
+      - name: Render the Kubernetes manifests
+        run: |
+          for dir in k8s/base k8s/overlays/local k8s/overlays/aws k8s/overlays/azure k8s/overlays/gcp; do
+            echo "rendering $dir"
+            kubectl kustomize "$dir" > /dev/null
+          done

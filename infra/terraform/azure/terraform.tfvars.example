@@ -1,0 +1,32 @@
+# Copy to terraform.tfvars (git-ignored) and adjust. Every variable has a default except what your
+# environment provides (ARM_SUBSCRIPTION_ID can replace subscription_id).
+
+# subscription_id = "00000000-0000-0000-0000-000000000000"
+location    = "eastus2"
+name_prefix = "aiport"
+environment = "dev"
+
+# Production posture: zone-redundant PostgreSQL HA (needs a GP_ or MO_ SKU), Standard Redis, AKS Standard
+# tier with nodes in three zones.
+high_availability   = false
+deletion_protection = true
+# postgres_sku_name = "GP_Standard_D2ds_v5"
+
+# Public egress CIDRs of whoever runs Terraform and kubectl: AKS API authorized ranges and Key Vault firewall.
+management_cidrs         = ["203.0.113.0/24"]
+cluster_admin_object_ids = ["00000000-0000-0000-0000-000000000000"] # an Entra ID group of platform admins
+
+# projects = ["doc-qa-citations", "streaming-rag-service", "incident-response-agents"]
+
+# Azure OpenAI with Entra ID auth and a private endpoint. Check model and quota availability per region.
+enable_azure_openai   = false
+azure_openai_location = "eastus2"
+azure_openai_deployments = {
+  # "chat"       = { model = "gpt-4o-mini", version = "2024-07-18", sku = "GlobalStandard", capacity = 10 }
+  # "embeddings" = { model = "text-embedding-3-small", version = "1", sku = "Standard", capacity = 10 }
+}
+
+tags = {
+  owner       = "platform-team"
+  cost-center = "ai-portfolio"
+}

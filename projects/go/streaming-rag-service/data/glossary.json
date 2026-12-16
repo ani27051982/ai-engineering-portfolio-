@@ -1,0 +1,21 @@
+{
+  "pto": "paid time off annual leave",
+  "vacation": "annual leave",
+  "holiday": "annual leave",
+  "wfh": "remote work home office",
+  "work from home": "remote work home office",
+  "cve": "vulnerability",
+  "sso": "single sign-on SAML",
+  "dlq": "dead-letter sink",
+  "dead letter queue": "dead-letter sink",
+  "rate limit": "API rate limits requests per minute",
+  "on call": "on-call rotation",
+  "pager": "paging on-call",
+  "pr": "pull request",
+  "prs": "pull requests",
+  "slo": "service level objectives",
+  "p99": "latency",
+  "gdpr": "deletion requests data subject",
+  "laptop": "laptops devices",
+  "per diem": "meals reimbursed per day"
+}

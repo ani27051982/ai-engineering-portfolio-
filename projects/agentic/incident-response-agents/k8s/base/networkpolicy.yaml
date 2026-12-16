@@ -1,0 +1,25 @@
+# The API accepts traffic on its HTTP port only; the worker accepts none (it only connects
+# out to Postgres, Redis, Kafka and, if configured, a model provider).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentops-api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentops-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8000
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentops-worker-no-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentops-worker
+  policyTypes: ["Ingress"]

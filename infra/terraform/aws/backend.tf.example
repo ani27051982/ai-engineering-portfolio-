@@ -1,0 +1,15 @@
+# Remote state in S3 with native S3 locking (Terraform 1.10+) or a DynamoDB lock table (1.9).
+# Copy to backend.tf, create the bucket first (versioning and default encryption on, public access blocked),
+# then run `terraform init -migrate-state`. Backend blocks cannot use variables.
+
+terraform {
+  backend "s3" {
+    bucket  = "example-org-terraform-state"
+    key     = "ai-engineering-portfolio/aws/dev.tfstate"
+    region  = "us-east-1"
+    encrypt = true
+    # kms_key_id   = "arn:aws:kms:us-east-1:111122223333:key/..."
+    # use_lockfile = true                     # Terraform 1.10+
+    dynamodb_table = "terraform-state-locks" # Terraform 1.9
+  }
+}

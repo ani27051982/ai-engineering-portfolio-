@@ -1,0 +1,33 @@
+# Copy to terraform.tfvars (git-ignored) and adjust. Every variable has a default; these are the ones most
+# deployments change.
+
+region      = "us-east-1"
+name_prefix = "aiport"
+environment = "dev"
+
+# Production posture: Multi-AZ RDS, Redis replica with failover, NAT gateway per AZ, three-node floor.
+high_availability   = false
+deletion_protection = true
+
+# Restrict the public EKS API endpoint to your office or CI egress ranges, or turn it off and use a VPN.
+cluster_endpoint_public_access       = true
+cluster_endpoint_public_access_cidrs = ["203.0.113.0/24"]
+cluster_admin_principal_arns         = ["arn:aws:iam::111122223333:role/platform-admins"]
+
+# Deploy a subset while trying things out.
+# projects = ["doc-qa-citations", "streaming-rag-service", "incident-response-agents"]
+
+# scram works with every Kafka client; iam needs the MSK IAM signer in the client.
+kafka_auth_mode = "scram"
+
+# Amazon Bedrock (enable model access in the Bedrock console first).
+enable_bedrock = false
+bedrock_model_ids = [
+  # "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  # "amazon.titan-embed-text-v2:0",
+]
+
+tags = {
+  owner       = "platform-team"
+  cost-center = "ai-portfolio"
+}

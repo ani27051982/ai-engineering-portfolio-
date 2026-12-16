@@ -1,0 +1,40 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate.
+# The BackendConfig points the health check at /readyz and keeps streamed answers (SSE)
+# open for up to 120 seconds.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rag-api
+  annotations:
+    networking.gke.io/managed-certificates: rag-api
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rag-api
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: rag-api
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: rag-api
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8080

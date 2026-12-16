@@ -1,0 +1,9 @@
+# Build and test artifacts
+bin/
+dist/
+*.test
+*.out
+coverage.*
+# Local runs: in-memory store snapshots and eval reports
+*.snapshot.json
+reports/

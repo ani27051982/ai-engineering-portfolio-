@@ -1,0 +1,74 @@
+[package]
+name = "vector-search-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Vector search engine with its own HNSW index and RAG answering, backed by Postgres (pgvector), Redis and Kafka"
+publish = false
+default-run = "vse"
+
+[lib]
+name = "vse"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vse"
+path = "src/main.rs"
+
+[features]
+default = []
+# Integration tests against real Postgres, Redis and Kafka (see tests/integration_*.rs).
+integration = []
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+crc32fast = "1"
+deadpool-postgres = "0.14"
+futures = "0.3"
+hex = "0.4"
+jsonschema = { version = "0.30", default-features = false }
+parking_lot = "0.12"
+pgvector = { version = "0.4", features = ["postgres"] }
+prometheus = { version = "0.14", default-features = false }
+rdkafka = { version = "0.37", default-features = false, features = ["tokio", "cmake-build", "ssl-vendored", "libz-static"] }
+redis = { version = "0.32", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "connection-manager", "script", "tls-rustls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-chrono-0_4"] }
+tokio-postgres-rustls = "0.13"
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+proptest = "1"
+tempfile = "3"
+wiremock = "0.6"
+
+[[bench]]
+name = "hnsw"
+harness = false
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 4
+
+[profile.dev.package."*"]
+opt-level = 2

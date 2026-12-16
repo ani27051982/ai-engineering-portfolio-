@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Cloud-neutral part of the database bootstrap: namespace, the service account External Secrets Operator
+# uses to read the bootstrap secret, the ExternalSecret and the Job. overlays/<cloud> adds the SecretStore,
+# the identity annotation and the secret name from `terraform output db_bootstrap`.
+namespace: platform-bootstrap
+labels:
+  - pairs:
+      app.kubernetes.io/name: db-bootstrap
+      app.kubernetes.io/part-of: ai-engineering-portfolio
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - externalsecret.yaml
+  - job.yaml
+configMapGenerator:
+  - name: db-bootstrap-script
+    files:
+      - bootstrap.sh

@@ -1,0 +1,88 @@
+# Kafka consumer group ops-agents on ops.alert.fired (3 partitions, keyed by service). More
+# replicas than partitions would sit idle, so it is not autoscaled on CPU. Two workers never
+# run the same incident: the Redis lock carries a fencing token that Postgres checks on every
+# checkpoint. A worker that starts resumes runs left in status running by a dead one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentops-worker
+  labels:
+    app.kubernetes.io/name: agentops-worker
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agentops-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agentops-worker
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: incident-response-agents
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # SIGTERM: the current node finishes and is checkpointed; the next owner resumes
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: incident-response-agents
+          command: ["python", "-m", "incident_agents", "migrate"]
+          envFrom:
+            - configMapRef:
+                name: agentops-config
+            - secretRef:
+                name: agentops-secrets
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: worker
+          image: incident-response-agents
+          command: ["python", "-m", "incident_agents", "worker", "--stale-after", "180"]
+          envFrom:
+            - configMapRef:
+                name: agentops-config
+            - secretRef:
+                name: agentops-secrets
+          # The poll loop touches WORKER_HEARTBEAT_FILE at most every 5 seconds; a file older
+          # than two minutes means the loop is stuck (a long agent run included).
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/agent-worker.heartbeat -mmin -2 2>/dev/null)\""]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/agent-worker.heartbeat -mmin -5 2>/dev/null)\""]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

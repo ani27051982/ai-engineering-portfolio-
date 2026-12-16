@@ -1,0 +1,114 @@
+# Resolved incidents of the fictional Corvid Market estate (synthetic), used as episodic memory by
+# find_similar_incidents. Resolved runs are added to this memory at run time.
+- id: INC-2025-0412
+  title: Checkout errors after release 2.27.0
+  service: checkout
+  fault_type: bad_deploy
+  symptoms: checkout 5xx ratio jumped to 15% four minutes after a release; NullPointerException in the new build
+  root_cause: a bad release of checkout (missing null check in the address mapper)
+  resolution: rollback_deploy of checkout to the previous version; errors stopped within three minutes
+- id: INC-2025-0519
+  title: Search errors after query parser release
+  service: search
+  fault_type: bad_deploy
+  symptoms: search error ratio 20% right after a deploy; gateway 5xx rose as a symptom
+  root_cause: bad deploy of search
+  resolution: rollback_deploy of search
+- id: INC-2025-0603
+  title: Recommendations OOM kills
+  service: recommendations
+  fault_type: memory_leak
+  symptoms: memory climbing 3% a minute, GC pauses, containers OOMKilled every few minutes
+  root_cause: memory leak in the model feature cache
+  resolution: restart_pods as a rolling restart bought six hours; the leak was fixed in the next release
+- id: INC-2025-0711
+  title: Accounts sign in slow, connection pool exhausted
+  service: accounts
+  fault_type: db_pool_exhaustion
+  symptoms: accounts p99 latency 2.5 s, pool utilisation 100%, timed out acquiring connection
+  root_cause: transactions left open by the password reset path leaked pool connections
+  resolution: restart_pods of accounts released the connections; leak fixed afterwards
+- id: INC-2025-0802
+  title: Payment provider outage
+  service: payment-provider
+  fault_type: upstream_outage
+  symptoms: payments errors 60%, upstream payment-provider returned 503, checkout 5xx as a symptom
+  root_cause: outage at the primary payment provider region
+  resolution: failover_dependency of payments to payment-provider-b with approval
+- id: INC-2025-0815
+  title: E-mail provider certificate expired
+  service: email-provider
+  fault_type: expired_certificate
+  symptoms: notifications failing, x509 certificate has expired in TLS handshakes to email-provider
+  root_cause: the provider let the certificate of its primary endpoint expire
+  resolution: failover_dependency of notifications to email-provider-b
+- id: INC-2025-0901
+  title: Internal certificate of inventory expired
+  service: inventory
+  fault_type: expired_certificate
+  symptoms: checkout calls to inventory failing with x509 certificate has expired
+  root_cause: the internal mTLS certificate of inventory was not renewed
+  resolution: escalated to security on call, who issued a new certificate; no automated action applied
+- id: INC-2025-0918
+  title: Pricing experiment broke catalog
+  service: catalog
+  fault_type: bad_feature_flag
+  symptoms: catalog errors right after catalog.new-pricing-engine was enabled; division by zero
+  root_cause: the experiment's price calculation divided by a zero pack size
+  resolution: toggle_feature_flag catalog.new-pricing-engine to false
+- id: INC-2025-1002
+  title: Search slow during reindex job
+  service: search
+  fault_type: cpu_throttling
+  symptoms: search p99 latency tripled, cpu throttling 60%, no errors, batch job on the same node pool
+  root_cause: noisy neighbour batch-reindex on the shared node pool
+  resolution: scale_service search from 4 to 8 replicas; job moved to its own pool afterwards
+- id: INC-2025-1019
+  title: Catalog stampede after cache maintenance
+  service: catalog
+  fault_type: cache_stampede
+  symptoms: product-cache restarted empty, hit ratio 5%, catalog-db CPU 95%, cache miss storm
+  root_cause: no request coalescing when the cache was cold; a flush made it worse
+  resolution: toggle_feature_flag catalog.request-coalescing to true
+- id: INC-2025-1104
+  title: Catalog cannot read cached prices
+  service: catalog
+  fault_type: cache_poisoning
+  symptoms: failed to deserialize cached value, unknown field, after a cache format migration
+  root_cause: mixed entry formats in product-cache
+  resolution: flush_cache product-cache for the product key prefix
+- id: INC-2025-1121
+  title: Gateway latency blip
+  service: api-gateway
+  fault_type: transient_spike
+  symptoms: p99 latency spike for three minutes, recovered before anyone acted
+  root_cause: a long garbage collection pause on two pods
+  resolution: none; monitored and closed as transient
+- id: INC-2025-1203
+  title: Inventory pool exhausted by slow report query
+  service: inventory
+  fault_type: db_pool_exhaustion
+  symptoms: inventory latency high, pool at 100%, connection held for 30 s by a report
+  root_cause: a reporting endpoint held pool connections
+  resolution: restart_pods of inventory, report moved to a read replica
+- id: INC-2025-1210
+  title: One-click checkout experiment errors
+  service: checkout
+  fault_type: bad_feature_flag
+  symptoms: checkout errors after checkout.one-click-v2 enabled; no default payment method
+  root_cause: the experiment assumed every profile has a default payment method
+  resolution: toggle_feature_flag checkout.one-click-v2 to false
+- id: INC-2025-1222
+  title: Notifications leak after HTTP client change
+  service: notifications
+  fault_type: memory_leak
+  symptoms: memory growth after a release enabled response caching in the HTTP client
+  root_cause: unbounded response cache
+  resolution: restart_pods, then rollback_deploy of the release
+- id: INC-2026-0107
+  title: Recommendations errors reading cached embeddings
+  service: recommendations
+  fault_type: cache_poisoning
+  symptoms: deserialize errors for cached embeddings after an entry format migration
+  root_cause: new entry format written to product-cache before readers were updated
+  resolution: flush_cache product-cache

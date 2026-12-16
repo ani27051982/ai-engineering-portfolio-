@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ragsvc/document.submitted.v1.json",
+  "title": "document.submitted v1",
+  "description": "A tenant submitted a document for indexing. Key: <tenant_id>/<doc_id>. The body is in the system of record (PostgreSQL); the event carries only identifiers and the content hash that must be indexed.",
+  "type": "object",
+  "required": ["event_id", "event_type", "tenant_id", "doc_id", "content_hash", "submitted_at"],
+  "properties": {
+    "event_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+    "event_type": {"const": "document.submitted"},
+    "tenant_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "doc_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "submitted_at": {"type": "string", "format": "date-time"},
+    "request_id": {"type": "string", "maxLength": 128}
+  },
+  "additionalProperties": true
+}

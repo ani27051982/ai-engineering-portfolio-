@@ -1,0 +1,32 @@
+# Copy to terraform.tfvars (git-ignored) and adjust. project_id is the only required variable.
+
+project_id  = "example-project-123"
+region      = "us-central1"
+name_prefix = "aiport"
+environment = "dev"
+
+# Production posture: regional Cloud SQL with point-in-time recovery, Memorystore Standard HA.
+high_availability   = false
+deletion_protection = true
+
+# Public egress CIDRs of whoever runs kubectl; or set private_endpoint = true and use a bastion or VPN.
+master_authorized_cidrs = ["203.0.113.0/24"]
+private_endpoint        = false
+
+# projects = ["doc-qa-citations", "streaming-rag-service", "incident-response-agents"]
+
+# Customer managed encryption (grant the service agents roles/cloudkms.cryptoKeyEncrypterDecrypter first).
+# kms_key_name = "projects/example-project-123/locations/us-central1/keyRings/platform/cryptoKeys/data"
+
+# Vertex AI (enable partner models such as Claude in Model Garden first).
+enable_vertex_ai   = false
+vertex_ai_location = "us-central1"
+vertex_ai_models = [
+  # "gemini-2.5-flash",
+  # "text-embedding-005",
+]
+
+labels = {
+  owner       = "platform-team"
+  cost-center = "ai-portfolio"
+}

@@ -1,0 +1,83 @@
+name: infra / terraform and manifests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra-terraform.yml"
+  pull_request:
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra-terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  CHECKPOINT_DISABLE: "1"
+
+jobs:
+  terraform:
+    name: terraform (${{ matrix.cloud }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cloud: [aws, azure, gcp]
+    defaults:
+      run:
+        working-directory: infra/terraform/${{ matrix.cloud }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+      - name: Init (no backend, no credentials)
+        run: terraform init -backend=false
+      - name: Validate
+        run: terraform validate
+      # Plan-time tests against mocked providers: no cloud account or credentials are used.
+      - name: Test (mocked providers)
+        run: terraform test
+
+  tflint:
+    name: tflint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.55.1
+      - name: Lint each root module
+        run: |
+          for cloud in aws azure gcp; do
+            echo "::group::tflint ${cloud}"
+            tflint --chdir="infra/terraform/${cloud}" --config="${GITHUB_WORKSPACE}/infra/terraform/.tflint.hcl" --format compact
+            echo "::endgroup::"
+          done
+
+  manifests:
+    name: kustomize render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render every overlay under infra/k8s
+        run: |
+          set -euo pipefail
+          kubectl version --client
+          find infra/k8s -path '*/overlays/*' -name kustomization.yaml -print0 | sort -z |
+            while IFS= read -r -d '' file; do
+              dir="$(dirname "$file")"
+              echo "::group::${dir}"
+              kubectl kustomize "$dir"
+              echo "::endgroup::"
+            done
+      - name: Shell syntax of the bootstrap script
+        run: sh -n infra/k8s/db-bootstrap/base/bootstrap.sh

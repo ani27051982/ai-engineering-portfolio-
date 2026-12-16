@@ -1,0 +1,38 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate; the
+# load balancer's health check uses /readyz through the BackendConfig.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: graphrag-api
+  annotations:
+    networking.gke.io/managed-certificates: graphrag-api
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: graphrag-api
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: graphrag-api
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: graphrag-api
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8000

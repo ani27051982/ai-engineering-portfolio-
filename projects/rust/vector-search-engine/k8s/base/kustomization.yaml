@@ -1,0 +1,55 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the vector search API (which also runs the Kafka ingestion
+# consumer and the change-event listener). PostgreSQL (pgvector), Redis and Kafka are
+# external (managed services in the cloud overlays); overlays/local adds single replica
+# instances of them for kind.
+#
+# Connection settings and keys (DATABASE_URL, REDIS_URL, KAFKA_* security, VSE_API_KEYS,
+# provider API keys) come from the Secret "vse-secrets", which this base names but does
+# not contain: overlays/local generates it, the cloud overlays sync it from the cloud's
+# secret service with External Secrets Operator.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: vector-search-engine
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: vse-config
+    literals:
+      - HTTP_ADDR=0.0.0.0:8080
+      - LOG_FORMAT=json
+      - RUST_LOG=info
+      # KAFKA_BROKERS (or KAFKA_BOOTSTRAP_SERVERS) comes from overlays/local or the runtime secret.
+      - KAFKA_SECURITY_PROTOCOL=PLAINTEXT
+      - "KAFKA_TOPIC_PREFIX=vse."
+      - KAFKA_INGEST_GROUP=vse-ingest
+      - KAFKA_CREATE_TOPICS=false          # topics come from a Job (local), Terraform or the app (cloud)
+      - KAFKA_PARTITIONS=3
+      - "REDIS_KEY_PREFIX=vse:"
+      - DB_POOL_MAX=8
+      - EMBEDDINGS_PROVIDER=hashing        # openai: text-embedding-3-small, OPENAI_EMBED_DIM dimensions
+      - LLM_PROVIDER=extractive            # openai or anthropic once a key is in vse-secrets
+      - HASHING_DIM=384
+      - OPENAI_MODEL=gpt-4o-mini
+      - OPENAI_EMBED_MODEL=text-embedding-3-small
+      - ANTHROPIC_MODEL=claude-sonnet-5-5
+      - HNSW_M=16
+      - HNSW_EF_CONSTRUCTION=200
+      - HNSW_EF_SEARCH=64
+      - MIN_SUPPORT=0.5
+      - CACHE_TTL_SECS=300
+      - RATE_LIMIT_RPS=20
+      - RATE_LIMIT_BURST=40
+      - SNAPSHOT_INTERVAL_SECS=60
+      - RECONCILE_INTERVAL_SECS=30
+images:
+  - name: vector-search-engine
+    newName: vector-search-engine
+    newTag: latest

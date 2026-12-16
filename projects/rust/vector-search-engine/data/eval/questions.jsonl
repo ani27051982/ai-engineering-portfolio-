@@ -1,0 +1,48 @@
+{"id": "q01", "question": "How many regions does Larkspur run in?", "relevant": ["regions-and-zones"], "answerable": true, "expected": "five regions"}
+{"id": "q02", "question": "Which region do new projects use by default?", "relevant": ["regions-and-zones"], "answerable": true, "expected": "central-1"}
+{"id": "q03", "question": "How much notice is given before an instance is restarted for maintenance?", "relevant": ["compute-instances"], "answerable": true, "expected": "72 hours"}
+{"id": "q04", "question": "Is a stopped instance billed for compute time?", "relevant": ["compute-instances"], "answerable": true, "expected": "not billed"}
+{"id": "q05", "question": "How much memory per vCPU does the m4 family have?", "relevant": ["instance-types"], "answerable": true, "expected": "8 GB"}
+{"id": "q06", "question": "What happens to a b2 instance that runs out of CPU credits?", "relevant": ["instance-types"], "answerable": true, "expected": "20 percent"}
+{"id": "q07", "question": "What is the default cooldown after an autoscaling group scales in?", "relevant": ["autoscaling-groups"], "answerable": true, "expected": "300 seconds"}
+{"id": "q08", "question": "What is the maximum IOPS of a provisioned volume?", "relevant": ["block-volumes"], "answerable": true, "expected": "64,000"}
+{"id": "q09", "question": "Can a block volume be shrunk?", "relevant": ["block-volumes"], "answerable": true, "expected": "cannot be shrunk"}
+{"id": "q10", "question": "How long are automatic volume snapshots kept?", "relevant": ["volume-snapshots"], "answerable": true, "expected": "35 days"}
+{"id": "q11", "question": "How long does it take to restore a 500 GB volume from a snapshot?", "relevant": ["volume-snapshots"], "answerable": true, "expected": "four minutes"}
+{"id": "q12", "question": "What is the largest object that object storage accepts?", "relevant": ["object-storage"], "answerable": true, "expected": "5 TB"}
+{"id": "q13", "question": "When do presigned URLs expire?", "relevant": ["object-storage"], "answerable": true, "expected": "seven days"}
+{"id": "q14", "question": "How long does restoring an archived object take?", "relevant": ["object-lifecycle"], "answerable": true, "expected": "12 hours"}
+{"id": "q15", "question": "How long does a managed Postgres failover take?", "relevant": ["managed-postgres"], "answerable": true, "expected": "30 and 60 seconds"}
+{"id": "q16", "question": "Which Postgres extensions are supported?", "relevant": ["managed-postgres"], "answerable": true, "expected": "pgvector"}
+{"id": "q17", "question": "What is the default retention of database backups?", "relevant": ["database-backups"], "answerable": true, "expected": "7 days"}
+{"id": "q18", "question": "Does point in time recovery overwrite the source cluster?", "relevant": ["database-backups"], "answerable": true, "expected": "new cluster"}
+{"id": "q19", "question": "Which port do cache TLS connections use?", "relevant": ["cache-service"], "answerable": true, "expected": "6380"}
+{"id": "q20", "question": "How fast does a replicated cache fail over?", "relevant": ["cache-service"], "answerable": true, "expected": "20 seconds"}
+{"id": "q21", "question": "What is the default visibility timeout of a message queue?", "relevant": ["message-queues"], "answerable": true, "expected": "30 seconds"}
+{"id": "q22", "question": "After how many receives does a message move to the dead letter queue?", "relevant": ["message-queues"], "answerable": true, "expected": "5"}
+{"id": "q23", "question": "How long are event stream records retained by default?", "relevant": ["event-streams"], "answerable": true, "expected": "7 days"}
+{"id": "q24", "question": "What write throughput does one event stream partition accept?", "relevant": ["event-streams"], "answerable": true, "expected": "5 MB"}
+{"id": "q25", "question": "Which inbound traffic do firewall rules allow by default?", "relevant": ["virtual-networks"], "answerable": true, "expected": "denied"}
+{"id": "q26", "question": "After how many failed health checks is a load balancer target unhealthy?", "relevant": ["load-balancers"], "answerable": true, "expected": "3 failed"}
+{"id": "q27", "question": "What is the minimum DNS TTL?", "relevant": ["dns"], "answerable": true, "expected": "30 seconds"}
+{"id": "q28", "question": "When are certificates renewed?", "relevant": ["certificates"], "answerable": true, "expected": "30 days"}
+{"id": "q29", "question": "How often must API keys be rotated?", "relevant": ["api-keys"], "answerable": true, "expected": "90 days"}
+{"id": "q30", "question": "How long does an old API key keep working after rotation?", "relevant": ["api-keys"], "answerable": true, "expected": "24 hours"}
+{"id": "q31", "question": "How long are audit logs kept?", "relevant": ["audit-logs"], "answerable": true, "expected": "400 days"}
+{"id": "q32", "question": "How many versions can a secret keep?", "relevant": ["secrets-vault"], "answerable": true, "expected": "100 versions"}
+{"id": "q33", "question": "How many nodes can a Kubernetes cluster hold?", "relevant": ["kubernetes-service"], "answerable": true, "expected": "5,000"}
+{"id": "q34", "question": "How often are container images scanned for vulnerabilities?", "relevant": ["container-registry"], "answerable": true, "expected": "24 hours"}
+{"id": "q35", "question": "How long can a serverless function invocation run?", "relevant": ["serverless-functions"], "answerable": true, "expected": "15 minutes"}
+{"id": "q36", "question": "How long is one minute resolution metric data kept?", "relevant": ["monitoring-metrics"], "answerable": true, "expected": "15 days"}
+{"id": "q37", "question": "What discount does a three year compute commitment give?", "relevant": ["billing"], "answerable": true, "expected": "45 percent"}
+{"id": "q38", "question": "How many vCPUs can a new project run per region?", "relevant": ["quotas-and-limits"], "answerable": true, "expected": "24 vCPUs"}
+{"id": "q39", "question": "How fast does enterprise support respond to critical cases?", "relevant": ["support-and-sla"], "answerable": true, "expected": "15 minutes"}
+{"id": "q40", "question": "When is a post-incident review published?", "relevant": ["status-and-incidents"], "answerable": true, "expected": "5 business days"}
+{"id": "u01", "question": "What is the price of one GPU hour in north-1?", "relevant": [], "answerable": false}
+{"id": "u02", "question": "Does Larkspur offer a managed MongoDB service?", "relevant": [], "answerable": false}
+{"id": "u03", "question": "Who is the chief executive of Larkspur?", "relevant": [], "answerable": false}
+{"id": "u04", "question": "How do I configure BGP sessions with on-premises routers?", "relevant": [], "answerable": false}
+{"id": "u05", "question": "What programming language is the console written in?", "relevant": [], "answerable": false}
+{"id": "u06", "question": "Which football team sponsors the Larkspur conference?", "relevant": [], "answerable": false}
+{"id": "u07", "question": "How many employees work at the south-1 data centre?", "relevant": [], "answerable": false}
+{"id": "u08", "question": "What is the carbon footprint of a c4 instance?", "relevant": [], "answerable": false}

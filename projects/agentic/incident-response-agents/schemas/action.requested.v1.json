@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/agentops/action.requested.v1.json",
+  "title": "ops.action.requested v1",
+  "description": "A remediation action passed the policy engine and needs a human approval, or is about to run. Key: incident id.",
+  "type": "object",
+  "required": ["event_id", "event_type", "occurred_at", "incident_id", "run_id", "action", "risk", "needs_approval"],
+  "properties": {
+    "event_id": {"type": "string"},
+    "event_type": {"const": "action.requested"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "incident_id": {"type": "string"},
+    "run_id": {"type": "string"},
+    "approval_id": {"type": ["string", "null"]},
+    "action": {
+      "type": "object",
+      "required": ["action", "params"],
+      "properties": {
+        "action": {"type": "string"},
+        "target": {"type": ["string", "null"]},
+        "params": {"type": "object"}
+      }
+    },
+    "risk": {"enum": ["low", "medium", "high"]},
+    "needs_approval": {"type": "boolean"},
+    "reasons": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": true
+}

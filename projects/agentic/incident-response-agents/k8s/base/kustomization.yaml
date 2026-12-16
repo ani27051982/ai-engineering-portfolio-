@@ -1,0 +1,57 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The application only: the API and the alert worker (Kafka consumer group ops-agents).
+# PostgreSQL (pgvector), Redis and Kafka are external (managed services in the cloud overlays);
+# overlays/local adds single replica instances of them for kind.
+#
+# Connection settings and keys (DATABASE_URL, REDIS_URL, KAFKA_* security, APPROVER_API_KEYS,
+# provider API keys) come from the Secret "agentops-secrets", which this base names but does
+# not contain: overlays/local generates it, the cloud overlays sync it from the cloud's secret
+# service with External Secrets Operator. envFrom lists the Secret after the ConfigMap, so a
+# key present in both takes the Secret's value.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: incident-response-agents
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - worker-deployment.yaml
+  - worker-pdb.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: agentops-config
+    literals:
+      - INGEST_MODE=kafka                  # POST /alerts publishes; the worker runs the agents
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - "KAFKA_TOPIC_PREFIX=ops."
+      - KAFKA_GROUP=ops-agents
+      - KAFKA_SECURITY_PROTOCOL=PLAINTEXT
+      - KAFKA_MAX_ATTEMPTS=3
+      - "REDIS_KEY_PREFIX=agent:"
+      - DB_SCHEMA=public
+      - DB_POOL_MAX=5
+      - LLM_PROVIDER=standin               # openai or anthropic once a key is in agentops-secrets
+      - OPENAI_MODEL=gpt-4o-mini
+      - OPENAI_EMBED_MODEL=text-embedding-3-small
+      - ANTHROPIC_MODEL=claude-sonnet-5-5
+      - EMBEDDINGS_PROVIDER=hashing
+      - LLM_RATE_LIMIT_PER_MIN=120
+      - AUTO_APPROVE_MAX_RISK=medium       # high and critical actions wait for a human
+      - BLAST_RADIUS_MAX=5
+      - MAX_ACTIONS_PER_INCIDENT=3
+      - ACTION_RATE_LIMIT=10
+      - ACTION_RATE_WINDOW_S=600
+      - DRY_RUN=false
+      - MAX_STEPS=40
+      - MAX_TOOL_CALLS=30
+      - LOCK_TTL_MS=60000
+      - DEDUP_WINDOW_S=900
+      - WORKER_HEARTBEAT_FILE=/tmp/agent-worker.heartbeat
+images:
+  - name: incident-response-agents
+    newName: incident-response-agents
+    newTag: latest

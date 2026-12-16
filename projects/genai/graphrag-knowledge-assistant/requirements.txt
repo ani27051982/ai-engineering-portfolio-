@@ -1,0 +1,11 @@
+fastapi==0.168.1
+uvicorn==0.57.0
+pydantic==2.14.4
+numpy==2.5.5
+httpx==0.29.0
+psycopg[binary]==3.3.10
+pgvector==0.5.1
+redis==8.2.1
+confluent-kafka==2.16.2
+jsonschema==4.26.0
+PyYAML==6.0.5

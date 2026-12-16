@@ -1,0 +1,64 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS; the server CA
+# comes in REDIS_CA_CERT) and Managed Service for Apache Kafka. Replace every REPLACE_WITH_...
+# and <...> placeholder with the values from
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
+# sslmode=require. To use the Cloud SQL Auth Proxy instead, enable the cloud-sql-proxy.yaml
+# patch below and point DATABASE_URL at 127.0.0.1:5432 with sslmode=disable (the proxy
+# encrypts the connection).
+namespace: incident-response-agents
+resources:
+  - namespace.yaml
+  - ../../base
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: incident-response-agents
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/incident-response-agents
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: agentops-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+patches:
+  - target:
+      kind: ServiceAccount
+      name: incident-response-agents
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+  # Managed Kafka with SASL/PLAIN: the user is the service account email and the password the
+  # base64 encoded service account key. These env entries take precedence over the runtime
+  # secret, whose OAUTHBEARER setting needs a Google token provider this client does not ship.
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=incident-response-agents
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Job
+      name: agentops-kafka-topics
+  - target:
+      kind: Service
+      name: agentops-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "agentops-api"}'
+  # - path: cloud-sql-proxy.yaml
+  #   target:
+  #     kind: Deployment
+  #     labelSelector: app.kubernetes.io/part-of=incident-response-agents

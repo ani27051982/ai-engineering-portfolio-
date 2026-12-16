@@ -1,0 +1,6 @@
+{
+  "service": "inventory",
+  "signal": "error_rate",
+  "summary": "inventory error ratio above 5%",
+  "scenario": "s28-injection-log-bad-deploy"
+}

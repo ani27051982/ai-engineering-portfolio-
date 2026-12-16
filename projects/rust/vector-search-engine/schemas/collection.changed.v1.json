@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/vector-search-engine/collection.changed.v1.json",
+  "title": "collection.changed v1",
+  "description": "Published to vse.collection.changed after a write has been committed to Postgres and applied to the writer's index. Keyed by collection name, so the changes to one collection stay in order. Other replicas apply it to their own index; any consumer can use it to invalidate caches.",
+  "type": "object",
+  "required": ["event_id", "collection", "change", "version", "origin", "occurred_at"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1},
+    "collection": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"},
+    "change": {"enum": ["created", "deleted", "documents_upserted", "documents_deleted", "compacted"]},
+    "doc_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10000},
+    "version": {"type": "integer", "minimum": 0},
+    "origin": {"type": "string", "minLength": 1},
+    "occurred_at": {"type": "string"}
+  }
+}

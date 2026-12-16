@@ -1,0 +1,61 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Everything on a kind cluster: the application plus single replica Postgres (pgvector),
+# Redis and Kafka (KRaft) and a Job that creates the topics. The first replica loads the
+# bundled corpus into the collection "larkspur" (SEED_COLLECTION).
+#
+#   docker build -t vector-search-engine:local .
+#   kind load docker-image vector-search-engine:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n vector-search-engine port-forward svc/vse-api 8080:80
+namespace: vector-search-engine
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: vector-search-engine
+    newName: vector-search-engine
+    newTag: local
+configMapGenerator:
+  - name: vse-config
+    behavior: merge
+    literals:
+      - KAFKA_BROKERS=kafka:9092
+      - "REDIS_KEY_PREFIX=vse:"
+      - SEED_COLLECTION=larkspur
+      - LOG_FORMAT=json
+secretGenerator:
+  # Development values only; real deployments sync this Secret from a secret manager.
+  - name: vse-secrets
+    literals:
+      - DATABASE_URL=postgresql://vse:vse-local@postgres:5432/vectorsearch?sslmode=disable
+      - REDIS_URL=redis://redis:6379/9
+      - VSE_API_KEYS=local-dev-key-change-me
+  - name: postgres-credentials
+    literals:
+      - POSTGRES_USER=vse
+      - POSTGRES_PASSWORD=vse-local
+      - POSTGRES_DB=vectorsearch
+patches:
+  - path: pull-policy.yaml
+    target:
+      kind: Deployment
+      name: vse-api
+  - target:
+      kind: Deployment
+      name: vse-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: vse-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1

@@ -1,0 +1,40 @@
+### Health and readiness (store, cache, extractor, generator, graph revision)
+GET http://localhost:8000/readyz
+
+### Multi-hop question: routed to local search, answer with entity path and citations
+POST http://localhost:8000/query
+Content-Type: application/json
+
+{"question": "Who leads the team that owns the service affected by INC-2041?"}
+
+### Thematic question: routed to global search over community reports
+POST http://localhost:8000/query
+Content-Type: application/json
+
+{"question": "What are the recurring root causes across incidents?"}
+
+### Force a mode
+POST http://localhost:8000/query
+Content-Type: application/json
+
+{"question": "Which vendor does Beacon Notifications use for SMS delivery?", "mode": "naive"}
+
+### Add a document (201 indexed in process; 202 queued when Kafka is configured)
+POST http://localhost:8000/documents
+Content-Type: application/json
+X-API-Key: dev-api-key
+
+{"doc_id": "team-reliability", "content": "---\nid: team-reliability\ntitle: Reliability Engineering team\ntype: team\nentity: Reliability Engineering\n---\n\n# Reliability Engineering team\n\nThe Reliability Engineering team is led by Priya Raman.\n"}
+
+### Re-index stored documents (incremental by content hash)
+POST http://localhost:8000/index
+Content-Type: application/json
+X-API-Key: dev-api-key
+
+{"mode": "incremental"}
+
+### Level 0 communities with their report titles
+GET http://localhost:8000/communities?level=0
+
+### Prometheus metrics
+GET http://localhost:8000/metrics

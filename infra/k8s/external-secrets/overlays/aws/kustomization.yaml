@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Values from `terraform -chdir=infra/terraform/aws output -json workloads` for doc-qa-citations.
+namespace: docqa
+resources:
+  - ../../base
+  - secretstore.yaml
+patches:
+  - target:
+      kind: ServiceAccount
+      name: doc-qa-citations
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/aiport-dev-doc-qa-citations
+  - target:
+      kind: ExternalSecret
+      name: docqa-runtime
+    patch: |-
+      - op: replace
+        path: /spec/dataFrom/0/extract/key
+        value: aiport-dev/doc-qa-citations/runtime

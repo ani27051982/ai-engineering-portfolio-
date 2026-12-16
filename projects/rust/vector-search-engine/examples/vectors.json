@@ -1,0 +1,7 @@
+{
+  "vectors": [
+    {"id": "p1", "vector": [0.0, 0.0, 1.0], "metadata": {"shape": "circle"}},
+    {"id": "p2", "vector": [0.0, 1.0, 0.0], "metadata": {"shape": "square"}},
+    {"id": "p3", "vector": [1.0, 0.0, 0.0], "metadata": {"shape": "circle"}, "text": "a point on the x axis"}
+  ]
+}

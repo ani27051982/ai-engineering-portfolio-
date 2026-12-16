@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Replace the example values with `terraform -chdir=infra/terraform/gcp output db_bootstrap`, project_id,
+# region and cluster_name.
+namespace: platform-bootstrap
+resources:
+  - ../../base
+  - secretstore.yaml
+patches:
+  - target:
+      kind: ServiceAccount
+      name: db-bootstrap
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          iam.gke.io/gcp-service-account: dev-db-bootstrap@example-project.iam.gserviceaccount.com
+  - target:
+      kind: ExternalSecret
+      name: db-bootstrap
+    patch: |-
+      - op: replace
+        path: /spec/dataFrom/0/extract/key
+        value: aiport-dev-platform-db-bootstrap

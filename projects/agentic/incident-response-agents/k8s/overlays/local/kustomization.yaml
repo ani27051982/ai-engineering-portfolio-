@@ -1,0 +1,47 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector),
+# Redis and Kafka, a topic setup Job and a seed Job. The cloud overlays use managed services
+# and a secret manager instead.
+#
+#   docker build -t incident-response-agents:local .
+#   kind load docker-image incident-response-agents:local
+#   kubectl apply -k k8s/overlays/local
+namespace: agentops
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+  - seed-job.yaml
+images:
+  - name: incident-response-agents
+    newName: incident-response-agents
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: agentops-secrets
+    literals:
+      - DATABASE_URL=postgresql://agentops:agentops-local@postgres:5432/agentops
+      - REDIS_URL=redis://redis:6379/0
+      - APPROVER_API_KEYS=dev-approver-key
+      - POSTGRES_PASSWORD=agentops-local
+replicas:
+  - name: agentops-api
+    count: 1
+  - name: agentops-worker
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: agentops-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

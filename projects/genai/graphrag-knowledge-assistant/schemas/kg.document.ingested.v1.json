@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schemas/kg.document.ingested.v1.json",
+  "title": "kg.document.ingested v1",
+  "description": "A document was stored and needs entity and relation extraction. Key: doc_id.",
+  "type": "object",
+  "required": ["event_id", "event_type", "occurred_at", "doc_id", "content_hash"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 8, "maxLength": 64},
+    "event_type": {"const": "kg.document.ingested"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "doc_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,99}$"},
+    "content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "title": {"type": "string", "maxLength": 300},
+    "source": {"type": "string", "maxLength": 200}
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,41 @@
+# Indexes the synthetic corpus into tenant "demo" synchronously (a no-op when the
+# same documents are stored), so the API answers right after `kubectl apply -k`.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rag-seed
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: streaming-rag-service
+          imagePullPolicy: IfNotPresent
+          args: ["ingest", "--corpus", "data/corpus", "--tenant", "demo"]
+          envFrom:
+            - configMapRef:
+                name: rag-config
+            - secretRef:
+                name: rag-secrets
+          env:
+            - {name: INGEST_MODE, value: sync}
+            - {name: DB_AUTO_MIGRATE, value: "true"}   # may run before the API's init container
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

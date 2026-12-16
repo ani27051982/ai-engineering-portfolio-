@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Values from `terraform -chdir=infra/terraform/azure output -json workloads` (client_id, secret_name),
+# tenant_id and key_vault_uri.
+namespace: docqa
+resources:
+  - ../../base
+  - secretstore.yaml
+patches:
+  - target:
+      kind: ServiceAccount
+      name: doc-qa-citations
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+          azure.workload.identity/tenant-id: 00000000-0000-0000-0000-000000000000
+  - target:
+      kind: ExternalSecret
+      name: docqa-runtime
+    patch: |-
+      - op: replace
+        path: /spec/dataFrom/0/extract/key
+        value: doc-qa-citations-runtime

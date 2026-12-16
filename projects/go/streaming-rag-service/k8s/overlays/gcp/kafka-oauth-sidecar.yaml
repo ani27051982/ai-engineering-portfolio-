@@ -1,0 +1,70 @@
+# A native sidecar (restartable init container, first in the pod) that refreshes the
+# Managed Kafka OAUTHBEARER token every 5 minutes from the GKE metadata server (the
+# Workload Identity access token of the pod's Google service account). The token is
+# header.payload.signature in base64url: {"typ":"JWT","alg":"GOOG_OAUTH2_TOKEN"},
+# {"exp","iat","iss":"Google","scope":"kafka","sub":<service account email>} and the
+# access token itself. Its startupProbe holds the other containers until the file exists.
+- op: add
+  path: /spec/template/spec/volumes/-
+  value:
+    name: kafka-oauth
+    emptyDir:
+      medium: Memory
+      sizeLimit: 1Mi
+- op: add
+  path: /spec/template/spec/initContainers/0
+  value:
+    name: kafka-oauth
+    image: python:3.13-alpine
+    restartPolicy: Always
+    command: ["python3", "-u", "-c"]
+    args:
+      - |
+        import base64, json, os, time, urllib.request
+        MD = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/"
+        def get(path):
+            req = urllib.request.Request(MD + path, headers={"Metadata-Flavor": "Google"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.read().decode()
+        def b64(b):
+            return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+        path = "/var/run/kafka-oauth/token"
+        while True:
+            try:
+                tok = json.loads(get("token"))
+                now = int(time.time())
+                claims = {"exp": now + int(tok["expires_in"]), "iat": now, "iss": "Google",
+                          "scope": "kafka", "sub": get("email")}
+                header = {"typ": "JWT", "alg": "GOOG_OAUTH2_TOKEN"}
+                token = ".".join([b64(json.dumps(header).encode()), b64(json.dumps(claims).encode()),
+                                  b64(tok["access_token"].encode())])
+                with open(path + ".tmp", "w") as f:
+                    f.write(token)
+                os.replace(path + ".tmp", path)
+                time.sleep(300)
+            except Exception as e:
+                print("kafka-oauth: refresh failed:", e, flush=True)
+                time.sleep(10)
+    startupProbe:
+      exec:
+        command: ["test", "-s", "/var/run/kafka-oauth/token"]
+      periodSeconds: 2
+      failureThreshold: 60
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    volumeMounts:
+      - name: kafka-oauth
+        mountPath: /var/run/kafka-oauth
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts/-
+  value:
+    name: kafka-oauth
+    mountPath: /var/run/kafka-oauth
+    readOnly: true

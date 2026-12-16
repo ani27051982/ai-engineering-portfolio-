@@ -1,0 +1,10 @@
+target
+results
+.env
+*.env.local
+k8s
+docs
+examples
+Makefile
+README.md
+docker-compose.yml

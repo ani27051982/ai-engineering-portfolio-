@@ -1,0 +1,15 @@
+# The API accepts traffic on its HTTP port only. Egress (Postgres, Redis, Kafka and, if
+# configured, a model provider) is left to the cluster's default policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vse-api-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: vse-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP

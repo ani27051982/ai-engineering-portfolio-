@@ -1,0 +1,16 @@
+{
+  "documents": [
+    {
+      "id": "backups",
+      "title": "Backups",
+      "text": "Database backups run every night. Backups are kept for 14 days and can be restored to any point in that window.",
+      "metadata": {"team": "storage", "year": 2026}
+    },
+    {
+      "id": "oncall",
+      "title": "On-call",
+      "text": "The on-call rotation changes every Monday at 09:00. Pages are acknowledged within 15 minutes.",
+      "metadata": {"team": "platform", "year": 2026}
+    }
+  ]
+}

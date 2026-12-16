@@ -1,0 +1,40 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate; the
+# load balancer's health check uses /readyz through the BackendConfig, whose timeout also
+# covers streamed answers (SSE).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vse-api
+  annotations:
+    networking.gke.io/managed-certificates: vse-api
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vse-api
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: vse-api
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: vse-api
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8080

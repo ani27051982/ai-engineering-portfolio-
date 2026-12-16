@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/agentops/incident.updated.v1.json",
+  "title": "ops.incident.updated v1",
+  "description": "An incident changed status. Key: incident id.",
+  "type": "object",
+  "required": ["event_id", "event_type", "occurred_at", "incident_id", "run_id", "status"],
+  "properties": {
+    "event_id": {"type": "string"},
+    "event_type": {"const": "incident.updated"},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "incident_id": {"type": "string"},
+    "run_id": {"type": "string"},
+    "status": {"enum": ["running", "awaiting_approval", "mitigated", "resolved", "escalated", "duplicate", "failed"]},
+    "severity": {"type": ["string", "null"]},
+    "service": {"type": "string"},
+    "hypothesis": {"type": ["object", "null"]},
+    "duplicate_of": {"type": ["string", "null"]},
+    "escalation_reason": {"type": ["string", "null"]}
+  },
+  "additionalProperties": true
+}
