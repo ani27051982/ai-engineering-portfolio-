@@ -1,0 +1,79 @@
+/** Token bucket rate limiting per client, with optional tighter buckets per (client, tool). */
+import type { Principal, RateLimitConfig } from './clients.js';
+
+export type Clock = () => number;
+
+export class TokenBucket {
+  private tokens: number;
+  private updatedAt: number;
+
+  constructor(
+    readonly capacity: number,
+    readonly refillPerSecond: number,
+    private readonly clock: Clock,
+  ) {
+    this.tokens = capacity;
+    this.updatedAt = clock();
+  }
+
+  private refill(): void {
+    const now = this.clock();
+    const elapsed = Math.max(0, now - this.updatedAt) / 1000;
+    this.tokens = Math.min(this.capacity, this.tokens + elapsed * this.refillPerSecond);
+    this.updatedAt = now;
+  }
+
+  /** Milliseconds until one token is available; 0 when one is available now. */
+  waitMs(): number {
+    this.refill();
+    return this.tokens >= 1 ? 0 : Math.ceil(((1 - this.tokens) / this.refillPerSecond) * 1000);
+  }
+
+  take(): void {
+    this.refill();
+    this.tokens -= 1;
+  }
+}
+
+export type RateDecision =
+  | { allowed: true }
+  | { allowed: false; scope: 'client' | 'tool'; retryAfterMs: number; limit: RateLimitConfig };
+
+export class RateLimiter {
+  private readonly buckets = new Map<string, TokenBucket>();
+
+  constructor(
+    private readonly defaults: RateLimitConfig,
+    private readonly clock: Clock = Date.now,
+  ) {}
+
+  private bucket(key: string, cfg: RateLimitConfig): TokenBucket {
+    let b = this.buckets.get(key);
+    if (!b) {
+      b = new TokenBucket(cfg.capacity, cfg.refillPerSecond, this.clock);
+      this.buckets.set(key, b);
+    }
+    return b;
+  }
+
+  /**
+   * Checks the client bucket and, if configured, the tool bucket. A token is taken from both
+   * only when both have one, so a call refused by the tool bucket does not drain the client bucket.
+   */
+  check(principal: Principal, tool: string): RateDecision {
+    const clientCfg = principal.rateLimit ?? this.defaults;
+    const checks: { scope: 'client' | 'tool'; bucket: TokenBucket; cfg: RateLimitConfig }[] = [
+      { scope: 'client', bucket: this.bucket(`c:${principal.clientId}`, clientCfg), cfg: clientCfg },
+    ];
+    const toolCfg = principal.toolRateLimits[tool];
+    if (toolCfg) {
+      checks.push({ scope: 'tool', bucket: this.bucket(`t:${principal.clientId}:${tool}`, toolCfg), cfg: toolCfg });
+    }
+    for (const c of checks) {
+      const wait = c.bucket.waitMs();
+      if (wait > 0) return { allowed: false, scope: c.scope, retryAfterMs: wait, limit: c.cfg };
+    }
+    for (const c of checks) c.bucket.take();
+    return { allowed: true };
+  }
+}

@@ -1,0 +1,15 @@
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+
+# Local runtime data (audit log, scratch files)
+data/
+*.jsonl
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

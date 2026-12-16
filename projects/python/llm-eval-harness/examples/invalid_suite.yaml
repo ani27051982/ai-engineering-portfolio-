@@ -1,0 +1,9 @@
+# Deliberately broken suite, used to show validation errors: python -m evalh validate examples/invalid_suite.yaml
+suite: demo
+cases:
+  - id: refund-late
+    input: Refund QM-1003
+    checks:
+      - {type: regex, pattern: "(unclosed"}
+      - {type: tool_caled, tool: create_ticket}
+    judge: {rubric: ok, min_score: 7}

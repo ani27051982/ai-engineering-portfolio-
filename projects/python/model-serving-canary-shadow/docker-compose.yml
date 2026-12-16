@@ -1,0 +1,29 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      REGISTRY_DIR: /app/model_registry
+      GATE_MIN_SAMPLES: "100"
+      GATE_MIN_AGREEMENT: "0.90"
+      GATE_MAX_ERROR_RATE: "0.01"
+      # MLFLOW_TRACKING_URI: http://mlflow:5000   # needs mlflow added to requirements.txt
+    volumes:
+      # Named volume: seeded from the image on first start, then keeps promotions and rollbacks.
+      - registry:/app/model_registry
+
+  # Optional MLflow tracking server and model registry. Uncomment, then set
+  # MLFLOW_TRACKING_URI above and add "mlflow" to requirements.txt.
+  # mlflow:
+  #   image: ghcr.io/mlflow/mlflow:latest
+  #   command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow/mlflow.db --default-artifact-root /mlflow/artifacts
+  #   ports:
+  #     - "5000:5000"
+  #   volumes:
+  #     - mlflow:/mlflow
+
+volumes:
+  registry:
+  # mlflow:

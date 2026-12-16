@@ -1,0 +1,16 @@
+[project]
+name = "doc-qa-citations"
+version = "0.1.0"
+description = "Document question answering with hybrid BM25 plus vector retrieval, sentence level page citations, refusals and retrieval evaluation."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = [
+  "ignore::DeprecationWarning",
+  "ignore:Using `httpx` with `starlette.testclient`",
+]

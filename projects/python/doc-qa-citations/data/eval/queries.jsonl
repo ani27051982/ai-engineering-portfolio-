@@ -1,0 +1,40 @@
+{"id": "q01", "query": "What are the core hours when everyone must be available?", "relevant": [["employee-handbook", 1]], "answerable": true}
+{"id": "q02", "query": "How long is the probation period for new hires?", "relevant": [["employee-handbook", 1]], "answerable": true}
+{"id": "q03", "query": "How many days a week can I work from home?", "relevant": [["employee-handbook", 2]], "answerable": true}
+{"id": "q04", "query": "How much is the home office allowance?", "relevant": [["employee-handbook", 2]], "answerable": true}
+{"id": "q05", "query": "Can I work remotely from another country, and for how long?", "relevant": [["employee-handbook", 2]], "answerable": true}
+{"id": "q06", "query": "How many vacation days do full-time staff get per year?", "relevant": [["employee-handbook", 3]], "answerable": true}
+{"id": "q07", "query": "When do I need a doctor's note when I am sick?", "relevant": [["employee-handbook", 3]], "answerable": true}
+{"id": "q08", "query": "How long is parental leave for the primary caregiver?", "relevant": [["employee-handbook", 3]], "answerable": true}
+{"id": "q09", "query": "What is the yearly training budget per employee?", "relevant": [["employee-handbook", 4]], "answerable": true}
+{"id": "q10", "query": "Do I have to declare gifts from suppliers?", "relevant": [["employee-handbook", 4]], "answerable": true}
+{"id": "q11", "query": "How quickly must I return my laptop after leaving the company?", "relevant": [["employee-handbook", 4]], "answerable": true}
+{"id": "q12", "query": "What is the minimum password length?", "relevant": [["it-security-policy", 2]], "answerable": true}
+{"id": "q13", "query": "Are SMS codes accepted for multi-factor authentication?", "relevant": [["it-security-policy", 2]], "answerable": true}
+{"id": "q14", "query": "How fast must critical security updates be installed?", "relevant": [["it-security-policy", 3]], "answerable": true}
+{"id": "q15", "query": "Can I use a USB stick on my work laptop?", "relevant": [["it-security-policy", 3]], "answerable": true}
+{"id": "q16", "query": "How soon must a lost phone be reported?", "relevant": [["it-security-policy", 3], ["employee-handbook", 2]], "answerable": true}
+{"id": "q17", "query": "How do I report a suspected security incident?", "relevant": [["it-security-policy", 4]], "answerable": true}
+{"id": "q18", "query": "Which data class do firmware signing keys belong to?", "relevant": [["it-security-policy", 1]], "answerable": true}
+{"id": "q19", "query": "How long is an approved policy exception valid?", "relevant": [["it-security-policy", 4]], "answerable": true}
+{"id": "q20", "query": "Can I fly business class on a long flight?", "relevant": [["travel-expense-policy", 2]], "answerable": true}
+{"id": "q21", "query": "What is the mileage rate for using my own car?", "relevant": [["travel-expense-policy", 2]], "answerable": true}
+{"id": "q22", "query": "How much is the per diem for international trips?", "relevant": [["travel-expense-policy", 3]], "answerable": true}
+{"id": "q23", "query": "How much is reimbursed for a client dinner per person?", "relevant": [["travel-expense-policy", 3]], "answerable": true}
+{"id": "q24", "query": "Which expenses need a receipt?", "relevant": [["travel-expense-policy", 4]], "answerable": true}
+{"id": "q25", "query": "What is the deadline for submitting an expense report?", "relevant": [["travel-expense-policy", 4]], "answerable": true}
+{"id": "q26", "query": "Who must approve a trip outside the European Union?", "relevant": [["travel-expense-policy", 1]], "answerable": true}
+{"id": "q27", "query": "How long is the warranty on the LF-610 water level logger?", "relevant": [["product-warranty-guide", 1]], "answerable": true}
+{"id": "q28", "query": "Is lightning damage covered by the warranty?", "relevant": [["product-warranty-guide", 2]], "answerable": true}
+{"id": "q29", "query": "What is an RMA number and how do I get one?", "relevant": [["product-warranty-guide", 3]], "answerable": true}
+{"id": "q30", "query": "Who pays shipping for a warranty repair inside the EU?", "relevant": [["product-warranty-guide", 3]], "answerable": true}
+{"id": "q31", "query": "How much does the Care Plus extended warranty cost?", "relevant": [["product-warranty-guide", 4]], "answerable": true}
+{"id": "q32", "query": "When must visitors to the office be registered?", "relevant": [["office-guide", 1]], "answerable": true}
+{"id": "u01", "query": "How many parking spaces does the Denver office have?", "relevant": [], "answerable": false}
+{"id": "u02", "query": "Who is the chief executive officer of Larkspur?", "relevant": [], "answerable": false}
+{"id": "u03", "query": "Is there a stock option plan for employees?", "relevant": [], "answerable": false}
+{"id": "u04", "query": "Can employees bring their dogs to the office?", "relevant": [], "answerable": false}
+{"id": "u05", "query": "What is the warranty period for the LF-900 drone?", "relevant": [], "answerable": false}
+{"id": "u06", "query": "Which airline gives the company a corporate discount?", "relevant": [], "answerable": false}
+{"id": "u07", "query": "How much is the annual Christmas bonus?", "relevant": [], "answerable": false}
+{"id": "u08", "query": "Which VPN client must be used when working from a cafe?", "relevant": [], "answerable": false}

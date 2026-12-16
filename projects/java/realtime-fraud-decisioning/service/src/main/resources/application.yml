@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: fraud-decisioning-service
+  threads:
+    virtual:
+      enabled: true
+  jackson:
+    default-property-inclusion: always
+
+server:
+  port: ${PORT:8080}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-components: always
+      show-details: never
+  health:
+    # Redis is optional; its health check is switched on by the redis profile.
+    redis:
+      enabled: false
+
+fraud:
+  model:
+    path: classpath:model/fraud_model.json
+    timeout-ms: 50
+  thresholds:
+    # review: unset means use the threshold exported with the model
+    decline: 0.80
+  rules:
+    blocked-countries: [KP, IR, SY]
+    max-amount: 10000
+    fallback-review-amount: 2000
+    fallback-velocity-1h-limit: 5
+  admin:
+    fault-injection-enabled: false

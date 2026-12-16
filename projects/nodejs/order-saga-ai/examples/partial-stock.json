@@ -1,0 +1,6 @@
+{
+  "customerId": "cust-043",
+  "lines": [{"sku": "STOVE-MINI", "quantity": 3}],
+  "paymentToken": "tok_ok",
+  "shippingAddress": {"name": "Robin Vale", "street": "12 Alder Way", "city": "Portland", "postalCode": "97201", "country": "US"}
+}

@@ -1,0 +1,4 @@
+# Local demo profile: enables the fault injection endpoint used to show the fallback path.
+fraud:
+  admin:
+    fault-injection-enabled: true

@@ -1,0 +1,62 @@
+Title: IT Security Policy
+Subtitle: Larkspur Field Instruments, policy owner: Head of Information Security, revision 7
+Footer: Larkspur Field Instruments | IT Security Policy | Page {page} of {pages}
+
+# Purpose and scope
+This policy sets the minimum security rules for everyone who uses Larkspur systems or data, including employees, contractors and interns. It covers company laptops and phones, cloud services, the product firmware build systems and any personal device that is used to access company email.
+
+# Data classification
+All company information falls into one of four classes. The class decides how the information may be stored and shared.
+
+- Public: information approved for release, such as product brochures and published firmware release notes.
+- Internal: day to day business information, such as meeting notes and internal procedures. It may be shared with colleagues but not outside the company.
+- Confidential: customer contracts, pricing, personal data of employees and unreleased product designs. It may only be shared with people who need it for their work.
+- Restricted: encryption keys, firmware signing keys, payroll data and security incident reports. Access is limited to named people and every access is logged.
+
+Confidential and Restricted information must never be stored on personal cloud storage or sent to personal email addresses. Restricted information must be encrypted at rest and in transit.
+
+=== PAGE ===
+# Accounts and passwords
+Every person has one named account. Shared accounts are not allowed, except for service accounts that are owned by a named engineer and registered with the security team.
+
+Passwords must be at least 14 characters long. A passphrase of several unrelated words is recommended. Passwords must be unique to each system and stored in the company password manager. Passwords are not changed on a fixed schedule, but must be changed immediately if there is any sign that they have been exposed.
+
+# Multi-factor authentication
+Multi-factor authentication is required for all company accounts, including email, the source code platform and the HR system. Authenticator apps or hardware security keys are accepted. Text message codes are not accepted because they can be intercepted.
+
+Administrators of production systems and the firmware signing service must use a hardware security key. The security team issues two keys to each administrator, one for daily use and one kept as a backup.
+
+# Account lockout
+An account is locked for 15 minutes after 10 failed sign-in attempts. Repeated lockouts are reported to the security team for review.
+
+=== PAGE ===
+# Company devices
+All company laptops use full-disk encryption and are managed by the IT service desk. The screen must lock automatically after five minutes of inactivity. Employees must not disable the endpoint protection agent or the device management profile.
+
+# Updates and patching
+Operating system and application updates must be installed within 14 days of release. Updates rated critical by the vendor must be installed within 72 hours. Devices that fall behind are blocked from the company network until they are updated.
+
+# Removable media
+USB storage devices are blocked on company laptops. The only exception is encrypted USB drives issued by the IT service desk, which are needed to update field devices at customer sites without network access.
+
+# Personal devices
+Personal phones and tablets may be used for company email and chat only through the managed work app, which keeps company data in a separate encrypted container. Company data must not be copied from the managed app into personal apps. Personal laptops must not be used to access company systems.
+
+# Lost or stolen devices
+A lost or stolen company device, or a personal device with the managed work app, must be reported to the IT service desk within one hour of noticing the loss. The service desk can lock and erase the device remotely.
+
+=== PAGE ===
+# Reporting security incidents
+Anyone who suspects a security incident must report it to the security team within one hour. Examples are a lost device, malware warnings, unexpected password reset emails or data sent to the wrong recipient. Report by calling the security hotline on extension 4400 or by posting in the sec-incidents chat channel. Do not try to investigate the incident yourself.
+
+# Phishing
+Suspicious emails must be reported with the Report Phishing button in the email client. Do not forward suspicious emails to colleagues and do not open their attachments. The security team runs phishing simulations every quarter. Employees who click a simulated phishing link are asked to complete a short training module.
+
+# Access reviews
+Managers review the access rights of their team members every quarter. Access that is no longer needed is removed within five working days. Access for people leaving the company is removed on their last working day.
+
+# Exceptions
+Exceptions to this policy must be requested in writing and approved by the Head of Information Security. An approved exception is valid for six months and must then be renewed or closed.
+
+# Breaches of this policy
+Breaches of this policy may lead to disciplinary action. Deliberate attempts to bypass security controls are treated as serious misconduct.

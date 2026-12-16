@@ -1,0 +1,60 @@
+Title: Employee Handbook
+Subtitle: Larkspur Field Instruments, version 3.2, effective 1 March 2026
+Footer: Larkspur Field Instruments | Employee Handbook | Page {page} of {pages}
+
+# About this handbook
+This handbook describes how we work at Larkspur Field Instruments, a fictional maker of weather stations, soil probes and water level loggers. It applies to all permanent and fixed-term employees in the Alder Falls and Rennick offices. Contractors follow the terms of their own service agreements and are not covered by this handbook.
+
+Where a local employment contract gives an employee better terms than this handbook, the contract applies. People Operations reviews the handbook once a year and announces changes at least four weeks before they take effect.
+
+# Working hours
+The standard working week is 38 hours, spread over Monday to Friday. Larkspur uses flexitime: employees choose their start and finish times, but everyone is expected to be available during the core hours from 10:00 to 15:00. Time worked beyond the standard week is recorded in the time tracking tool and can be taken as time off within three months.
+
+Overtime above 10 hours in a single month needs written approval from the line manager in advance. Employees should not work more than 10 hours on any single day, and there must be a rest period of at least 11 hours between two working days.
+
+# Probation
+New employees serve a probation period of six months. The line manager holds a structured check-in after three months and a final probation review in the sixth month. During probation either side can end the employment with two weeks of notice.
+
+=== PAGE ===
+# Remote work
+Employees may work remotely for up to three days per week, subject to the needs of their team. Some roles, such as calibration technicians and warehouse staff, need to be on site every working day and are not eligible for remote work.
+
+Remote work is agreed with the line manager and recorded in the HR system. A manager can ask a team to be in the office on specific days, for example for planning sessions, and should give at least one week of notice.
+
+Employees must work from the country in which they are employed. Working from another country is limited to 20 working days per calendar year and needs approval from People Operations before travel, because it can create tax and social security obligations.
+
+# Home office allowance
+Employees who work remotely at least one day per week receive a one-time home office allowance of 400 EUR for a desk, chair or similar equipment. The allowance is paid with the next payroll after the remote work agreement is recorded. Receipts are not required for the allowance.
+
+# Equipment
+Every employee receives a company laptop, a headset and a mobile phone if the role requires one. Equipment remains company property. Employees must report a lost or stolen device to the IT service desk immediately and follow the IT Security Policy for handling company data on any device.
+
+=== PAGE ===
+# Annual leave
+Full-time employees receive 27 days of paid annual leave per calendar year, in addition to public holidays. Part-time employees receive leave in proportion to their contracted hours. Leave requests are submitted in the HR system and should be made at least two weeks in advance for absences longer than three days.
+
+Up to five unused leave days can be carried over into the next year. Carried over days must be taken by 31 March, after which they expire.
+
+# Sick leave
+Employees who are ill must tell their line manager before 10:00 on the first day of absence. A doctor's note is required from the fourth calendar day of sickness. Sick days do not count against annual leave, including days of illness that fall during a period of booked leave if a doctor's note is provided.
+
+# Parental leave
+The primary caregiver of a new child, including through adoption, receives 16 weeks of parental leave at full pay. The secondary caregiver receives six weeks at full pay, which can be taken in up to three blocks within the first year. Employees must have completed their probation period to receive full pay during parental leave.
+
+# Other leave
+Employees receive five days of paid bereavement leave for the death of a close family member and two days for other relatives. Up to three days of paid leave per year are available for volunteering with a registered charity.
+
+=== PAGE ===
+# Conduct and conflicts of interest
+Employees must declare any gift or hospitality from a supplier or customer with a value above 50 EUR. Declarations are made in the compliance register within five working days. Cash gifts must always be refused, whatever the amount.
+
+Employees who want to take on a second job or a paid board position must ask People Operations for approval first. Approval is refused if the activity competes with Larkspur or affects working hours.
+
+# Learning and development
+Each employee has a learning budget of 1,200 EUR per calendar year for courses, conferences and certifications. Unused budget does not carry over. Requests above the annual budget can be approved by the department head when the training is required for the role.
+
+# Performance reviews
+Performance reviews take place twice a year, in June and in December. Salary adjustments are decided once a year after the December review and take effect from 1 February.
+
+# Leaving the company
+After probation, the notice period is one month for the employee and follows the statutory rules for the company. Departing employees must return all company equipment within five working days of their last day. Final pay includes payment for any unused annual leave.

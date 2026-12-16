@@ -1,0 +1,51 @@
+# Example only: the same release pattern expressed with KServe instead of this gateway.
+# Not applied or tested by CI. It assumes a cluster with KServe installed and model
+# artifacts exported to object storage (KServe's sklearn runtime expects model.joblib
+# in the storageUri folder).
+#
+# Canary: KServe keeps the previous revision and splits traffic by canaryTrafficPercent.
+#   1. Deploy with storageUri pointing at v1.
+#   2. Change storageUri to v2 and set canaryTrafficPercent: 10 to send 10% to v2.
+#   3. Promote by removing canaryTrafficPercent (100% to the latest revision), or roll
+#      back by setting canaryTrafficPercent: 0.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: breast-cancer-classifier
+  annotations:
+    serving.kserve.io/enable-prometheus-scraping: "true"
+spec:
+  predictor:
+    canaryTrafficPercent: 10
+    minReplicas: 1
+    maxReplicas: 3
+    model:
+      modelFormat:
+        name: sklearn
+      storageUri: s3://example-models/breast-cancer-classifier/v2
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: "1"
+          memory: 512Mi
+---
+# Shadow testing with KServe is usually done with an InferenceGraph or a service mesh
+# mirror. With Istio, a VirtualService can mirror a copy of every request to the
+# candidate while only the primary's response is returned:
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: breast-cancer-classifier-shadow
+spec:
+  hosts:
+    - breast-cancer-classifier.models.example.com
+  http:
+    - route:
+        - destination:
+            host: breast-cancer-classifier-predictor.models.svc.cluster.local
+      mirror:
+        host: breast-cancer-classifier-candidate-predictor.models.svc.cluster.local
+      mirrorPercentage:
+        value: 100.0

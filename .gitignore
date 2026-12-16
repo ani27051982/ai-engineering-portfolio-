@@ -1,0 +1,28 @@
+# Shared ignores for every project; each project also has its own .gitignore.
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+coverage/
+
+# Java
+target/
+*.class
+*.iml
+
+# Local data and logs
+*.log
+.env
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

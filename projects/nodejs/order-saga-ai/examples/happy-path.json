@@ -1,0 +1,6 @@
+{
+  "customerId": "cust-042",
+  "lines": [{"sku": "TENT-2P", "quantity": 1}, {"sku": "BOTTLE-1L", "quantity": 2}],
+  "paymentToken": "tok_ok",
+  "shippingAddress": {"name": "Robin Vale", "street": "12 Alder Way", "city": "Portland", "postalCode": "97201", "country": "US"}
+}

@@ -1,0 +1,47 @@
+name: python / llm-eval-harness
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "projects/python/llm-eval-harness/**"
+      - ".github/workflows/python-llm-eval-harness.yml"
+  pull_request:
+    paths:
+      - "projects/python/llm-eval-harness/**"
+      - ".github/workflows/python-llm-eval-harness.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: projects/python/llm-eval-harness
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: projects/python/llm-eval-harness/requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Compile check
+        run: python -m compileall -q evalh tests examples
+      - name: Run tests
+        run: python -m pytest
+      - name: Validate the example suite
+        run: python -m evalh validate suites/support_agent.yaml
+      - name: Evaluate the demo agent (the gate must pass)
+        run: make eval PYTHON=python
+      - name: Evaluate the degraded agent (the gate must fail)
+        run: "! make eval-regressed PYTHON=python"

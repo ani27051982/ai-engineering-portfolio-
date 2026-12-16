@@ -1,0 +1,44 @@
+package dev.akdubey.llmgateway.audit;
+
+import jakarta.servlet.http.HttpServletRequest;
+
+/**
+ * Mutable per-request holder that services fill in as a request progresses.
+ * Stored as a request attribute and read by {@link AuditInterceptor} at the end.
+ */
+public final class AuditContext {
+
+    static final String ATTRIBUTE = "gateway.audit";
+
+    String requestId;
+    long startNanos;
+    String model;
+    String provider;
+    boolean cacheHit;
+    long tokenEstimate;
+
+    public static AuditContext of(HttpServletRequest request) {
+        Object value = request.getAttribute(ATTRIBUTE);
+        return value instanceof AuditContext ctx ? ctx : new AuditContext();
+    }
+
+    public String requestId() {
+        return requestId;
+    }
+
+    public void model(String model) {
+        this.model = model;
+    }
+
+    public void provider(String provider) {
+        this.provider = provider;
+    }
+
+    public void cacheHit(boolean cacheHit) {
+        this.cacheHit = cacheHit;
+    }
+
+    public void tokenEstimate(long tokenEstimate) {
+        this.tokenEstimate = tokenEstimate;
+    }
+}

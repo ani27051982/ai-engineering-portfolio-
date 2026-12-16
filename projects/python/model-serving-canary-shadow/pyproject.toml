@@ -1,0 +1,16 @@
+[project]
+name = "model-serving-canary-shadow"
+version = "0.1.0"
+description = "Model serving gateway with shadow testing, canary releases, guarded promotion and one step rollback."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = [
+  "ignore::DeprecationWarning",
+  "ignore:Using `httpx` with `starlette.testclient`",
+]

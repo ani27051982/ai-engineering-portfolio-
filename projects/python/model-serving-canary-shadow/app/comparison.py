@@ -1,0 +1,106 @@
+"""In-memory prediction log and the production vs candidate comparison report."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class PredictionRecord:
+    request_id: str
+    version: str
+    role: str  # "served" or "mirror"
+    route: str
+    prediction: int | None
+    probability: float | None
+    latency_ms: float
+    error: str | None = None
+    ts: float = field(default_factory=time.time)
+
+
+class PredictionLog:
+    """Bounded, thread safe ring buffer of prediction records."""
+
+    def __init__(self, capacity: int = 10_000) -> None:
+        self._records: deque[PredictionRecord] = deque(maxlen=capacity)
+        self._lock = threading.Lock()
+
+    def add(self, record: PredictionRecord) -> None:
+        with self._lock:
+            self._records.append(record)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._records.clear()
+
+    def snapshot(self) -> list[PredictionRecord]:
+        with self._lock:
+            return list(self._records)
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    return round(float(np.percentile(values, q)), 3)
+
+
+def _version_stats(records: list[PredictionRecord]) -> dict[str, Any]:
+    latencies = [r.latency_ms for r in records if r.error is None]
+    errors = sum(1 for r in records if r.error is not None)
+    total = len(records)
+    return {
+        "requests": total,
+        "served": sum(1 for r in records if r.role == "served"),
+        "mirrored": sum(1 for r in records if r.role == "mirror"),
+        "errors": errors,
+        "error_rate": round(errors / total, 4) if total else 0.0,
+        "latency_ms": {"p50": _percentile(latencies, 50), "p95": _percentile(latencies, 95)},
+    }
+
+
+def build_report(
+    records: list[PredictionRecord], production: str | None, candidate: str | None
+) -> dict[str, Any]:
+    """Compare production and candidate over requests that both versions scored."""
+    by_version: dict[str, list[PredictionRecord]] = {}
+    for rec in records:
+        by_version.setdefault(rec.version, []).append(rec)
+
+    versions = {v: _version_stats(by_version.get(v, [])) for v in (production, candidate) if v}
+
+    agreement_rate = None
+    mean_delta = None
+    paired = 0
+    if production and candidate:
+        prod_ok = {
+            r.request_id: r for r in by_version.get(production, []) if r.error is None
+        }
+        cand_ok = {
+            r.request_id: r for r in by_version.get(candidate, []) if r.error is None
+        }
+        common = prod_ok.keys() & cand_ok.keys()
+        paired = len(common)
+        if paired:
+            agree = sum(1 for k in common if prod_ok[k].prediction == cand_ok[k].prediction)
+            deltas = [abs(prod_ok[k].probability - cand_ok[k].probability) for k in common]
+            agreement_rate = round(agree / paired, 4)
+            mean_delta = round(float(np.mean(deltas)), 4)
+
+    return {
+        "production_version": production,
+        "candidate_version": candidate,
+        "logged_records": len(records),
+        "paired_samples": paired,
+        "agreement_rate": agreement_rate,
+        "mean_probability_delta": mean_delta,
+        "versions": versions,
+    }

@@ -1,0 +1,11 @@
+services:
+  gateway:
+    build: .
+    image: multi-tenant-llm-gateway:local
+    ports:
+      - "8080:8080"
+    environment:
+      # Leave the provider keys empty to run fully offline with the echo provider.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GATEWAY_ADMIN_KEY: ${GATEWAY_ADMIN_KEY:-admin-local-key}

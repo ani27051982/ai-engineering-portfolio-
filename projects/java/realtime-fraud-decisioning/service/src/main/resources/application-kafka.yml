@@ -1,0 +1,18 @@
+# Publish every decision event to a Kafka topic (in addition to the in-memory event log).
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        # Bound how long send() may block on metadata so a broker outage cannot stall decisions.
+        max.block.ms: 500
+    admin:
+      # Start even when the broker is down; topic creation is retried by the broker on first use.
+      fail-fast: false
+      operation-timeout: 5
+
+fraud:
+  kafka:
+    topic: fraud.decisions

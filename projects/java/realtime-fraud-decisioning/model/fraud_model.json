@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "model_version": "fraud-lr-1.0.0",
+  "model_type": "logistic_regression",
+  "feature_names": [
+    "log_amount",
+    "is_night",
+    "device_change",
+    "country_mismatch",
+    "txn_count_1h",
+    "txn_count_24h",
+    "log_amount_sum_1h",
+    "mcc_grocery",
+    "mcc_restaurant",
+    "mcc_fuel",
+    "mcc_travel",
+    "mcc_electronics",
+    "mcc_digital_goods",
+    "mcc_gift_cards"
+  ],
+  "means": [
+    3.6402180051397517,
+    0.2508888888888889,
+    0.06116666666666667,
+    0.03986111111111111,
+    0.4429444444444444,
+    2.9239722222222224,
+    1.2048656487025038,
+    0.29605555555555557,
+    0.21863888888888888,
+    0.14258333333333334,
+    0.10197222222222223,
+    0.10041666666666667,
+    0.08972222222222222,
+    0.050611111111111114
+  ],
+  "stds": [
+    0.9628306211942879,
+    0.4335246870950069,
+    0.23963577686899745,
+    0.1956328268263747,
+    0.8063430461192446,
+    1.7720430140583798,
+    1.786701283474114,
+    0.45651578678117277,
+    0.41332302761193684,
+    0.3496474315489987,
+    0.3026117778893546,
+    0.30055475328494874,
+    0.28578338835866157,
+    0.21920225031506665
+  ],
+  "coefficients": [
+    0.4983545447531087,
+    0.4006699362357891,
+    0.41755894184350584,
+    0.30105850614718443,
+    1.064423869648121,
+    0.09719452966616897,
+    -0.11046056830470294,
+    -0.26151603284961233,
+    -0.1872267608147159,
+    -0.09111339299474647,
+    0.06436463523037121,
+    0.22516673435745427,
+    0.2390214061635916,
+    0.33379272576156926
+  ],
+  "intercept": -4.634340542646626,
+  "threshold": 0.29737448075813194,
+  "parity_samples": [
+    {
+      "features": {
+        "log_amount": 3.5530597309714014,
+        "is_night": 0.0,
+        "device_change": 0.0,
+        "country_mismatch": 0.0,
+        "txn_count_1h": 0.0,
+        "txn_count_24h": 4.0,
+        "log_amount_sum_1h": 0.0,
+        "mcc_grocery": 0.0,
+        "mcc_restaurant": 1.0,
+        "mcc_fuel": 0.0,
+        "mcc_travel": 0.0,
+        "mcc_electronics": 0.0,
+        "mcc_digital_goods": 0.0,
+        "mcc_gift_cards": 0.0
+      },
+      "expected_score": 0.0026602391571539643
+    },
+    {
+      "features": {
+        "log_amount": 6.7908730874438215,
+        "is_night": 0.0,
+        "device_change": 0.0,
+        "country_mismatch": 0.0,
+        "txn_count_1h": 1.0,
+        "txn_count_24h": 3.0,
+        "log_amount_sum_1h": 3.6211358020274167,
+        "mcc_grocery": 0.0,
+        "mcc_restaurant": 0.0,
+        "mcc_fuel": 1.0,
+        "mcc_travel": 0.0,
+        "mcc_electronics": 0.0,
+        "mcc_digital_goods": 0.0,
+        "mcc_gift_cards": 0.0
+      },
+      "expected_score": 0.04666062184532335
+    },
+    {
+      "features": {
+        "log_amount": 5.140903033460182,
+        "is_night": 0.0,
+        "device_change": 0.0,
+        "country_mismatch": 0.0,
+        "txn_count_1h": 2.0,
+        "txn_count_24h": 3.0,
+        "log_amount_sum_1h": 5.335564980574703,
+        "mcc_grocery": 0.0,
+        "mcc_restaurant": 0.0,
+        "mcc_fuel": 1.0,
+        "mcc_travel": 0.0,
+        "mcc_electronics": 0.0,
+        "mcc_digital_goods": 0.0,
+        "mcc_gift_cards": 0.0
+      },
+      "expected_score": 0.0655580984883712
+    },
+    {
+      "features": {
+        "log_amount": 2.7298116928837226,
+        "is_night": 0.0,
+        "device_change": 0.0,
+        "country_mismatch": 0.0,
+        "txn_count_1h": 0.0,
+        "txn_count_24h": 2.0,
+        "log_amount_sum_1h": 0.0,
+        "mcc_grocery": 0.0,
+        "mcc_restaurant": 0.0,
+        "mcc_fuel": 0.0,
+        "mcc_travel": 0.0,
+        "mcc_electronics": 0.0,
+        "mcc_digital_goods": 0.0,
+        "mcc_gift_cards": 1.0
+      },
+      "expected_score": 0.011131966364473292
+    },
+    {
+      "features": {
+        "log_amount": 5.062151896881963,
+        "is_night": 0.0,
+        "device_change": 0.0,
+        "country_mismatch": 0.0,
+        "txn_count_1h": 0.0,
+        "txn_count_24h": 2.0,
+        "log_amount_sum_1h": 0.0,
+        "mcc_grocery": 0.0,
+        "mcc_restaurant": 0.0,
+        "mcc_fuel": 0.0,
+        "mcc_travel": 1.0,
+        "mcc_electronics": 0.0,
+        "mcc_digital_goods": 0.0,
+        "mcc_gift_cards": 0.0
+      },
+      "expected_score": 0.010054783937579812
+    },
+    {
+      "features": {
+        "log_amount": 4.32280727501391,
+        "is_night": 0.0,
+        "device_change": 1.0,
+        "country_mismatch": 0.0,
+        "txn_count_1h": 0.0,
+        "txn_count_24h": 1.0,
+        "log_amount_sum_1h": 0.0,
+        "mcc_grocery": 0.0,
+        "mcc_restaurant": 1.0,
+        "mcc_fuel": 0.0,
+        "mcc_travel": 0.0,
+        "mcc_electronics": 0.0,
+        "mcc_digital_goods": 0.0,
+        "mcc_gift_cards": 0.0
+      },
+      "expected_score": 0.018884797159183137
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+Title: Travel and Expense Policy
+Subtitle: Larkspur Field Instruments, owned by Finance, effective 1 January 2026
+Footer: Larkspur Field Instruments | Travel and Expense Policy | Page {page} of {pages}
+
+# Scope
+This policy covers business travel and work related expenses for all employees of Larkspur Field Instruments. It explains what is reimbursed, how trips are approved and how expenses are claimed. All amounts are in euros and include taxes.
+
+# Approval before travel
+Every business trip needs approval from the line manager before anything is booked. Trips outside the European Union also need approval from the department director. Trips to customer sites for installation or repair work are approved through the service ticket instead of a separate travel request.
+
+# Booking
+Flights, rail tickets and hotels are booked through the company travel portal. Bookings should be made at least 14 days before departure when possible, because late bookings are usually more expensive. Bookings made outside the travel portal are only reimbursed when the portal had no suitable option, and the reason must be stated in the expense report.
+
+Travel insurance is provided by the company for all approved business trips. Employees do not need to buy their own insurance.
+
+=== PAGE ===
+# Flights and rail
+Economy class is used for flights with a scheduled flight time under six hours. Premium economy may be booked for flights of six hours or more. Business class requires approval from a vice president in advance. Rail travel is preferred over flying for journeys that take less than four hours by train, and first class rail tickets may be booked for journeys over two hours.
+
+# Hotels
+Hotel costs are reimbursed up to 160 EUR per night in most cities. In high cost cities, such as London, Paris, Zurich and New York, the limit is 230 EUR per night. Breakfast is included in the nightly limit when the hotel charges it separately. Employees may stay with friends or family instead of a hotel, but no allowance is paid for this.
+
+# Cars and mileage
+Rental cars should be in the compact class unless more space is needed for equipment. Fuel for rental cars is reimbursed against receipts. Employees who use their private car for business travel receive a mileage allowance of 0.30 EUR per kilometre. Commuting between home and the usual office does not count as business travel.
+
+# Taxis and local transport
+Public transport should be used where it is practical. Taxis and ride hailing services are reimbursed when public transport is not available, when carrying equipment, or for travel between 22:00 and 06:00.
+
+=== PAGE ===
+# Daily allowance
+Employees receive a daily meal allowance, also called a per diem, for each day of a business trip that lasts longer than eight hours. The allowance is 28 EUR per day for trips within the country of employment and 45 EUR per day for international trips. On the day of departure and the day of return, half of the daily allowance is paid.
+
+When meals are provided, for example by a conference or a customer, the allowance is reduced. A provided breakfast reduces the allowance by 20 percent, and a provided lunch or dinner reduces it by 40 percent each.
+
+# Client entertainment
+Meals with customers or partners are reimbursed up to 75 EUR per person, including the employee. The expense report must list the names and companies of all attendees and the business purpose of the meal. Alcohol is only reimbursed as part of client entertainment and must be moderate.
+
+# What is not reimbursed
+The company does not reimburse personal items, fines for traffic or parking offences, upgrades that were not approved, in-flight purchases, minibar items or costs for family members who travel with the employee.
+
+=== PAGE ===
+# Receipts
+An itemised receipt is required for every expense above 25 EUR. Credit card slips alone are not accepted as receipts. If a receipt is lost, the employee completes a lost receipt declaration, which must be signed by the line manager. More than three lost receipt declarations in a year are reviewed by Finance.
+
+# Submitting expense reports
+Expense reports are submitted in the expense tool within 30 days of the end of the trip. Reports submitted more than 90 days after the end of the trip are not reimbursed. Each report must include the approved travel request or the service ticket number.
+
+# Review and payment
+Finance reviews expense reports within five working days of submission. Approved expenses are paid with the next monthly payroll. If an expense is rejected, Finance explains the reason in the expense tool and the employee can correct and resubmit the report once.
+
+# Corporate cards
+Employees who travel more than six times a year may apply for a corporate card. The card may only be used for business expenses. Any personal expense charged to the card by mistake must be reported and repaid within 10 days.

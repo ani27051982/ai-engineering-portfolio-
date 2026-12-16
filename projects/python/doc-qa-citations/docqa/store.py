@@ -1,0 +1,226 @@
+"""SQLite storage for documents, page text, chunks and their embeddings."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from .ingest import Chunk, ParsedDocument
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE,
+    pages INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pages (
+    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (doc_id, page)
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    end INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    embedding BLOB
+);
+CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+@dataclass(frozen=True)
+class DocumentRow:
+    id: str
+    slug: str
+    title: str
+    source: str
+    content_type: str
+    sha256: str
+    pages: int
+    chunks: int
+    created_at: str
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+
+@dataclass(frozen=True)
+class ChunkRow:
+    id: int
+    doc_id: str
+    slug: str
+    title: str
+    page: int
+    start: int
+    end: int
+    text: str
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    document: DocumentRow
+    created: bool
+    replaced: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"created": self.created, "replaced": self.replaced, **self.document.to_dict()}
+
+
+class Store:
+    """One SQLite connection guarded by a lock; safe for FastAPI's thread pool."""
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.executescript(SCHEMA)
+        self._lock = threading.Lock()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # meta -------------------------------------------------------------------------------
+
+    def _get_meta(self, key: str) -> str | None:
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def _set_meta(self, key: str, value: str) -> None:
+        self._conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def _bump_revision(self) -> None:
+        self._set_meta("revision", str(int(self._get_meta("revision") or 0) + 1))
+
+    def revision(self) -> int:
+        with self._lock:
+            return int(self._get_meta("revision") or 0)
+
+    def embedder_name(self) -> str | None:
+        with self._lock:
+            return self._get_meta("embedder")
+
+    # documents --------------------------------------------------------------------------
+
+    def _document(self, where: str, args: tuple) -> DocumentRow | None:
+        row = self._conn.execute(
+            "SELECT d.id, d.slug, d.title, d.source, d.content_type, d.sha256, d.pages, "
+            "(SELECT COUNT(*) FROM chunks c WHERE c.doc_id = d.id), d.created_at "
+            f"FROM documents d WHERE {where}",
+            args,
+        ).fetchone()
+        return DocumentRow(*row) if row else None
+
+    def get_document(self, doc_id: str) -> DocumentRow | None:
+        with self._lock:
+            return self._document("d.id = ?", (doc_id,))
+
+    def list_documents(self) -> list[DocumentRow]:
+        with self._lock:
+            ids = [r[0] for r in self._conn.execute("SELECT id FROM documents ORDER BY slug, id")]
+            return [self._document("d.id = ?", (i,)) for i in ids]  # type: ignore[misc]
+
+    def add_document(
+        self, doc: ParsedDocument, chunks: list[Chunk], embeddings: np.ndarray, embedder: str
+    ) -> IngestResult:
+        """Insert a parsed document. Same content again is a no-op; a changed file with the
+        same source name replaces the previous version."""
+        with self._lock:
+            existing = self._document("d.sha256 = ?", (doc.sha256,))
+            if existing:
+                return IngestResult(existing, created=False)
+            previous = self._conn.execute(
+                "SELECT id FROM documents WHERE source = ?", (doc.source,)
+            ).fetchone()
+            doc_id = doc.sha256[:16]
+            with self._conn:
+                if previous:
+                    self._conn.execute("DELETE FROM documents WHERE id = ?", (previous[0],))
+                self._conn.execute(
+                    "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (doc_id, doc.slug, doc.title, doc.source, doc.content_type, doc.sha256,
+                     len(doc.pages), datetime.now(timezone.utc).isoformat(timespec="seconds")),
+                )
+                self._conn.executemany(
+                    "INSERT INTO pages VALUES (?, ?, ?)",
+                    [(doc_id, n, text) for n, text in enumerate(doc.pages, start=1)],
+                )
+                self._conn.executemany(
+                    "INSERT INTO chunks(doc_id, page, ord, start, end, text, embedding) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (doc_id, c.page, c.ord, c.start, c.end, c.text,
+                         embeddings[i].astype(np.float32).tobytes())
+                        for i, c in enumerate(chunks)
+                    ],
+                )
+                self._set_meta("embedder", embedder)
+                self._bump_revision()
+            row = self._document("d.id = ?", (doc_id,))
+            assert row is not None
+            return IngestResult(row, created=True, replaced=previous[0] if previous else None)
+
+    def delete_document(self, doc_id: str) -> bool:
+        with self._lock, self._conn:
+            deleted = self._conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,)).rowcount
+            if deleted:
+                self._bump_revision()
+            return bool(deleted)
+
+    def page_text(self, doc_id: str, page: int) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text FROM pages WHERE doc_id = ? AND page = ?", (doc_id, page)
+            ).fetchone()
+            return row[0] if row else None
+
+    # chunks -----------------------------------------------------------------------------
+
+    def load_chunks(self) -> tuple[list[ChunkRow], np.ndarray | None]:
+        """All chunks in a stable order plus their embedding matrix (None if empty)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.id, c.doc_id, d.slug, d.title, c.page, c.start, c.end, c.text, "
+                "c.embedding FROM chunks c JOIN documents d ON d.id = c.doc_id ORDER BY c.id"
+            ).fetchall()
+        chunks = [ChunkRow(*r[:8]) for r in rows]
+        if not rows:
+            return chunks, None
+        matrix = np.stack([np.frombuffer(r[8], dtype=np.float32) for r in rows])
+        return chunks, matrix
+
+    def replace_embeddings(self, ids: list[int], embeddings: np.ndarray, embedder: str) -> None:
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE chunks SET embedding = ? WHERE id = ?",
+                [(embeddings[i].astype(np.float32).tobytes(), cid) for i, cid in enumerate(ids)],
+            )
+            self._set_meta("embedder", embedder)
+            self._bump_revision()
+
+    def counts(self) -> dict[str, int]:
+        with self._lock:
+            docs = self._conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            chunks = self._conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        return {"documents": docs, "chunks": chunks}

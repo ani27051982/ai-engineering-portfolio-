@@ -1,0 +1,11 @@
+service/target/
+__pycache__/
+*.pyc
+.pytest_cache/
+training/data/
+*.log
+.idea/
+.vscode/
+*.iml
+.DS_Store
+.venv/

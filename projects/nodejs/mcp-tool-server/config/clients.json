@@ -1,0 +1,28 @@
+{
+  "clients": [
+    {
+      "id": "assistant-readonly",
+      "description": "Chat assistant for engineers: read-only runbooks, status and metrics",
+      "keySha256": "4de1035a772371a64839bb0bf56d0bf2c7f220fc5b4301f65ca5450c681ae405",
+      "scopes": ["runbooks:read", "status:read", "metrics:read"],
+      "rateLimit": { "capacity": 10, "refillPerSecond": 1 }
+    },
+    {
+      "id": "ops-assistant",
+      "description": "On-call assistant: everything, including incident summaries and tickets",
+      "keySha256": "9b12c3579365de23ca6c16f90f37e5c49f849a4ed6e1f1ef8fd480f3af0bccdc",
+      "scopes": ["runbooks:read", "status:read", "metrics:read", "incidents:read", "incidents:write"],
+      "rateLimit": { "capacity": 20, "refillPerSecond": 2 },
+      "toolRateLimits": {
+        "summarize_incident": { "capacity": 3, "refillPerSecond": 0.05 }
+      }
+    },
+    {
+      "id": "retired-bot",
+      "description": "Example of a revoked client: its key is rejected with 401",
+      "keySha256": "710304fc6d3bb4f9c980d7fdc6e44bc5184352df1ec598cba5021a044051f9b5",
+      "scopes": ["status:read"],
+      "disabled": true
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "name": "mcp-tool-server",
+  "version": "1.0.0",
+  "description": "MCP server with safe engineering-operations tools: per-client API keys and scopes, rate limits, input validation and a hash-chained audit log.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/main.js",
+    "start:stdio": "node dist/src/stdio.js",
+    "dev": "tsx src/main.ts",
+    "dev:stdio": "tsx src/stdio.ts",
+    "test": "vitest run",
+    "hash-key": "tsx scripts/hash-key.ts",
+    "verify-audit": "tsx scripts/verify-audit.ts",
+    "example": "tsx examples/client.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "author": "Animesh Kumar Dubey"
+}

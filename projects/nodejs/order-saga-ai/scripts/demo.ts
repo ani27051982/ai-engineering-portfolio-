@@ -1,0 +1,146 @@
+/**
+ * Places synthetic orders through the HTTP API (in process, via fastify inject), runs the workers
+ * until the system is idle, and prints each order's timeline. Uses the offline stand-in agent unless
+ * an LLM provider is configured. Pass --chaos to inject duplicate deliveries and transient failures.
+ */
+import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
+import type { GuardedDecision } from "../src/agent/policy.js";
+import { loadSettings } from "../src/config.js";
+import { openDb } from "../src/db.js";
+import { seededRandom } from "../src/messaging/broker.js";
+import { buildServer } from "../src/server.js";
+import type { OrderView } from "../src/services/orders.js";
+import { OrderSystem } from "../src/system.js";
+
+const chaos = process.argv.includes("--chaos");
+const settings = loadSettings();
+settings.dbPath = process.env.DEMO_DB_PATH ?? ":memory:";
+settings.broker.maxAttempts = 4;
+const exporter = new InMemorySpanExporter();
+const system = new OrderSystem({
+  settings,
+  db: openDb(settings.dbPath),
+  exporter,
+  faults: chaos ? { duplicateRate: 0.25, transientFailureRate: 0.25, random: seededRandom(2026) } : undefined,
+});
+const app = buildServer(system);
+
+const address = { name: "Robin Vale", street: "12 Alder Way", city: "Portland", postalCode: "97201", country: "US" };
+const scenarios = [
+  { label: "Happy path", body: { lines: [{ sku: "TENT-2P", quantity: 1 }, { sku: "BOTTLE-1L", quantity: 2 }] } },
+  { label: "Payment declined, processor down", body: { lines: [{ sku: "BAG-20F", quantity: 1 }], paymentToken: "tok_processor_down" } },
+  { label: "Partial stock", body: { lines: [{ sku: "STOVE-MINI", quantity: 3 }] } },
+  { label: "Out of stock with an approved substitute", body: { lines: [{ sku: "LAMP-150", quantity: 2 }] } },
+  { label: "Address problem", body: { lines: [{ sku: "JACKET-M", quantity: 1 }], shippingAddress: { ...address, postalCode: "9720" } } },
+  { label: "Customer note", body: { lines: [{ sku: "BOTTLE-1L", quantity: 1 }], note: "Please leave the parcel at the side door" } },
+  { label: "Substitution over the value limit (human review)", body: { lines: [{ sku: "PACK-45", quantity: 1 }] } },
+  { label: "Carrier outage (dead letter)", body: { lines: [{ sku: "TENT-2P", quantity: 1 }], shippingAddress: { ...address, postalCode: "00000" } } },
+];
+
+const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+function describe(type: string, detail: Record<string, unknown>): string {
+  switch (type) {
+    case "AuthorizePayment":
+      return `attempt ${detail.attempt}, ${usd(Number(detail.amountCents))}`;
+    case "PaymentDeclined":
+      return String(detail.declineCode);
+    case "ReserveInventory":
+      return (detail.lines as { sku: string; quantity: number }[]).map((l) => `${l.quantity} x ${l.sku}`).join(", ");
+    case "StockShortage":
+      return (detail.shortages as { sku: string; requested: number; available: number }[])
+        .map((s) => `${s.sku} requested ${s.requested}, available ${s.available}`)
+        .join("; ");
+    case "AddressRejected":
+      return (detail.problems as string[]).join("; ");
+    case "ResolveIssue":
+      return String(detail.trigger);
+    case "IssueDecided": {
+      const d = detail as unknown as GuardedDecision & { proposedAction: string | null };
+      const proposed = d.proposedAction && d.proposedAction !== d.action ? `, proposed ${d.proposedAction}` : "";
+      const reasons = d.reasons.length ? `, ${d.reasons.join(", ")}` : "";
+      return `${d.action} (${d.outcome}${proposed}${reasons}, confidence ${d.confidence ?? "n/a"})`;
+    }
+    case "ReviewResolved":
+      return `${detail.action} by ${detail.reviewer}`;
+    case "ShipmentCreated":
+      return `tracking ${detail.trackingNumber}`;
+    case "StepDeadLettered":
+      return `${detail.commandType}: ${detail.error}`;
+    default:
+      return "";
+  }
+}
+
+function printOrder(label: string, order: OrderView): void {
+  console.log(`\n== ${label} ==`);
+  console.log(`order ${order.id}  status ${order.status}  saga ${order.saga.state}  total ${usd(order.totalCents)}`);
+  for (const t of order.timeline) {
+    const arrow = t.direction === "out" ? ">" : t.direction === "in" ? "<" : "x";
+    console.log(`  ${arrow} ${t.type.padEnd(18)} ${describe(t.type, t.detail as Record<string, unknown>)}`.trimEnd());
+  }
+  const decisions = order.timeline.filter((t) => t.type === "IssueDecided" && t.direction === "in");
+  const last = decisions.at(-1)?.detail as { customerMessage?: string } | undefined;
+  if (last?.customerMessage) console.log(`  customer message draft: "${last.customerMessage}"`);
+  if (order.saga.cancelReason) console.log(`  cancel reason: ${order.saga.cancelReason}`);
+}
+
+console.log(`Agent: ${system.agent.provider.name} (${system.agent.provider.model})${chaos ? "  [chaos: 25% duplicates, 25% transient failures]" : ""}`);
+
+const ids: string[] = [];
+for (const [i, s] of scenarios.entries()) {
+  const res = await app.inject({
+    method: "POST",
+    url: "/orders",
+    headers: { "idempotency-key": `demo-${i + 1}` },
+    payload: { customerId: `cust-${String(i + 1).padStart(3, "0")}`, paymentToken: "tok_ok", shippingAddress: address, ...s.body },
+  });
+  ids.push(res.json().orderId);
+}
+// Retrying the first request with the same key returns the same order instead of a new one.
+const replay = await app.inject({
+  method: "POST",
+  url: "/orders",
+  headers: { "idempotency-key": "demo-1" },
+  payload: { customerId: "cust-001", paymentToken: "tok_ok", shippingAddress: address, ...scenarios[0]!.body },
+});
+
+const started = performance.now();
+await system.drain();
+
+// A reviewer approves the over-limit substitution that the guardrails held back.
+const reviews = (await app.inject({ method: "GET", url: "/reviews" })).json().reviews as { id: string; orderId: string; reasons: string[] }[];
+for (const review of reviews.filter((r) => r.reasons.includes("substitution_over_limit"))) {
+  await app.inject({
+    method: "POST",
+    url: `/reviews/${review.id}/resolve`,
+    payload: { action: "substitute_item", substituteSku: "PACK-55", reviewer: "ops-sam", note: "approved one-off upgrade" },
+  });
+}
+await system.drain();
+const elapsed = performance.now() - started;
+
+for (const [i, id] of ids.entries()) printOrder(`${i + 1}. ${scenarios[i]!.label}`, system.orders.getOrder(id)!);
+
+const views = ids.map((id) => system.orders.getOrder(id)!);
+const spans = exporter.getFinishedSpans();
+const tracesPerOrder = ids.map((id) => {
+  const traceId = system.orders.getOrder(id)!.traceId;
+  return spans.filter((s) => s.spanContext().traceId === traceId).length;
+});
+const deadLetters = system.broker.deadLetters();
+const duplicates = spans.filter((s) => s.attributes["messaging.duplicate"] === true).length;
+const failedDeliveries = spans.filter((s) => s.attributes["messaging.outcome"] !== undefined).length;
+
+console.log("\n== Summary ==");
+console.log(`idempotent replay of demo-1: HTTP ${replay.statusCode}, same order: ${replay.json().orderId === ids[0]}`);
+console.log(`final states: ${Object.entries(views.reduce<Record<string, number>>((acc, o) => ({ ...acc, [o.saga.state]: (acc[o.saga.state] ?? 0) + 1 }), {})).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+console.log(`reviews opened: ${reviews.length} (${reviews.map((r) => r.reasons.join("+")).join(", ")}), resolved by a reviewer: ${system.agent.listReviews("resolved").length}`);
+console.log(`agent model calls: ${system.agent.calls}, decisions: ${system.db.prepare("SELECT COUNT(*) AS n FROM agent_decisions").get()?.n}`);
+console.log(`dead letters: ${deadLetters.map((d) => `${d.type} after ${d.attempts} attempts`).join(", ") || "none"}`);
+console.log(`duplicate deliveries skipped: ${duplicates}, failed deliveries retried or dead-lettered: ${failedDeliveries}`);
+console.log(`spans recorded: ${spans.length}; spans in each order's trace: ${tracesPerOrder.join(", ")}`);
+console.log(`time to drain (includes retry backoff waits): ${Math.round(elapsed)} ms`);
+
+await app.close();
+await system.stop();

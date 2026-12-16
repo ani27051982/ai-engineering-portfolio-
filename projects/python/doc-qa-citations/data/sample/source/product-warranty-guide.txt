@@ -1,0 +1,55 @@
+Title: Product Warranty Guide
+Subtitle: Larkspur Field Instruments, for customers and support staff, edition 2026
+Footer: Larkspur Field Instruments | Product Warranty Guide | Page {page} of {pages}
+
+# Products covered
+This guide explains the warranty for the following Larkspur Field Instruments products:
+
+- LF-200 weather station, which measures wind, rain, temperature, humidity and air pressure.
+- LF-450 soil moisture probe, which measures moisture and temperature at four depths.
+- LF-610 water level logger, which records water level and temperature in wells and rivers.
+
+# Warranty periods
+The standard warranty for the LF-200 weather station and the LF-450 soil moisture probe is 24 months from the date of delivery to the customer. The LF-610 water level logger has a warranty of 36 months from the date of delivery.
+
+Batteries, solar panels and consumable parts such as rain gauge filters and desiccant packs have a warranty of six months. The warranty is provided by Larkspur Field Instruments and applies in addition to any statutory rights of the customer.
+
+=== PAGE ===
+# What the warranty covers
+The warranty covers defects in materials and workmanship that appear during normal use. Larkspur will repair or replace a defective product, or a defective part of it, at no cost for parts or labour.
+
+If a sensor drifts outside its stated accuracy within the first 12 months, Larkspur recalibrates it free of charge, even if no part is defective. After the first 12 months, recalibration is a paid service unless the customer has the Care Plus extended warranty.
+
+# What the warranty does not cover
+The warranty does not cover:
+
+- Damage caused by lightning strikes or power surges.
+- Damage from submersion beyond the rated ingress protection. The LF-200 is rated IP65 and must not be submerged. The LF-610 is rated IP68 for use under water.
+- Damage caused by animals, such as birds nesting in the rain gauge or rodents chewing cables.
+- Products that were opened, modified or repaired by anyone other than Larkspur or an authorised service partner.
+- Products running firmware that was not published by Larkspur.
+- Normal wear of the anemometer bearings on the LF-200 after the first 12 months.
+
+=== PAGE ===
+# Making a warranty claim
+To make a claim, the customer opens a return request in the Larkspur support portal and receives a return merchandise authorisation number, called an RMA number. The request must include the serial number of the product, a description of the fault and proof of purchase.
+
+The product must be shipped to the Larkspur service centre within 30 days after the RMA number is issued, with the RMA number written on the outside of the package. Returns without an RMA number are refused.
+
+# Shipping costs
+For valid claims within the European Union, Larkspur pays the shipping costs in both directions. For customers outside the European Union, the customer pays the shipping to the service centre and Larkspur pays the return shipping. If no fault is found, the customer is charged a test fee of 60 EUR plus return shipping.
+
+# Repair or replacement
+The service centre decides within 10 business days after receiving the product whether it will be repaired or replaced. A repaired or replacement product is covered for the remaining original warranty period or for six months, whichever is longer. Replaced parts and products become the property of Larkspur.
+
+=== PAGE ===
+# Care Plus extended warranty
+Care Plus extends the warranty of an LF-200, LF-450 or LF-610 to a total of five years from the date of delivery. Care Plus must be purchased within 90 days of delivery and costs 15 percent of the list price of the product.
+
+Care Plus includes a yearly recalibration with a calibration certificate and priority handling of warranty claims. Care Plus can be transferred once to a new owner when the product is sold, by sending the new owner's details to support.
+
+# Firmware updates
+Firmware updates for all supported products are free for the lifetime of the product. Updates are published in the support portal and can be installed over the network or with a USB service drive. Installing an update does not affect the warranty.
+
+# Contacting support
+The support team is available from Monday to Friday, 08:00 to 17:00 Central European Time, except public holidays. Requests made through the support portal are answered within one business day. Customers with Care Plus can also use the priority phone line.

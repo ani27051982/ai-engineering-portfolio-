@@ -1,0 +1,49 @@
+gateway:
+  admin-api-key: test-admin-key
+  routing:
+    provider-timeout: 500ms
+    models:
+      fast:
+        - provider: openai
+          model: gpt-4o-mini
+        - provider: echo
+          model: echo-fast
+      slow-then-echo:
+        - provider: slow
+          model: slow-model
+        - provider: echo
+          model: echo-after-timeout
+      all-fail:
+        - provider: failing
+          model: broken-model
+  providers:
+    openai:
+      api-key: ""
+    anthropic:
+      api-key: ""
+    failing:
+      enabled: true
+      slow-enabled: true
+  tenants:
+    - id: alpha
+      api-key: alpha-test-key
+      allowed-models: [fast, smart, resilient, slow-then-echo, all-fail]
+      requests-per-minute: 10000
+      monthly-token-budget: 10000000
+      allowed-tools: [current_time, calculator]
+    - id: beta
+      api-key: beta-test-key
+      allowed-models: [fast]
+      requests-per-minute: 10000
+      monthly-token-budget: 10000000
+      allowed-tools: [calculator]
+    - id: limited
+      api-key: limited-test-key
+      allowed-models: [fast]
+      requests-per-minute: 2
+      monthly-token-budget: 10000000
+    - id: tiny
+      api-key: tiny-test-key
+      allowed-models: [fast]
+      requests-per-minute: 10000
+      monthly-token-budget: 40

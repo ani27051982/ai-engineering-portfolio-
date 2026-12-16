@@ -1,0 +1,6 @@
+{
+  "customerId": "cust-045",
+  "lines": [{"sku": "BOTTLE-1L", "quantity": 1}],
+  "paymentToken": "tok_ok",
+  "shippingAddress": {"name": "Robin Vale", "street": "12 Alder Way", "city": "Portland", "postalCode": "00000", "country": "US"}
+}

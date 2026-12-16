@@ -1,0 +1,83 @@
+# Example only: plain Deployment + Service for the gateway image built from the Dockerfile.
+# Not applied or tested by CI. Router state and the prediction log are per pod and in
+# memory, so this example runs a single replica (see "Design decisions" in the README).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: model-gateway-admin
+type: Opaque
+stringData:
+  ADMIN_TOKEN: replace-me
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-gateway
+  labels:
+    app: model-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: model-gateway
+  template:
+    metadata:
+      labels:
+        app: model-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: gateway
+          image: model-serving-canary-shadow:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              name: http
+          env:
+            - name: REGISTRY_DIR
+              value: /app/model_registry
+            - name: GATE_MIN_SAMPLES
+              value: "100"
+            - name: GATE_MIN_AGREEMENT
+              value: "0.90"
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: model-gateway-admin
+                  key: ADMIN_TOKEN
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-gateway
+spec:
+  selector:
+    app: model-gateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

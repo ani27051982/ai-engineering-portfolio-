@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Local model registry and router state produced by `make train` / `make pipeline`
+model_registry/
+mlruns/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

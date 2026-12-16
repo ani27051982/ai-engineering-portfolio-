@@ -1,0 +1,152 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R 13 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Title (IT Security Policy) /Author (Larkspur Field Instruments \(fictional\)) /Producer (docqa scripts/pdfwriter.py) >>
+endobj
+6 0 obj
+<< /Length 2133 >>
+stream
+BT /F2 18 Tf 72 696.00 Td (IT Security Policy) Tj ET
+BT /F1 11 Tf 72 681.00 Td (Larkspur Field Instruments, policy owner: Head of Information Security, revision 7) Tj ET
+BT /F2 12.5 Tf 72 654.00 Td (Purpose and scope) Tj ET
+BT /F1 10.5 Tf 72 635.50 Td (This policy sets the minimum security rules for everyone who uses Larkspur systems or data,) Tj ET
+BT /F1 10.5 Tf 72 621.00 Td (including employees, contractors and interns. It covers company laptops and phones, cloud) Tj ET
+BT /F1 10.5 Tf 72 606.50 Td (services, the product firmware build systems and any personal device that is used to access) Tj ET
+BT /F1 10.5 Tf 72 592.00 Td (company email.) Tj ET
+BT /F2 12.5 Tf 72 565.00 Td (Data classification) Tj ET
+BT /F1 10.5 Tf 72 546.50 Td (All company information falls into one of four classes. The class decides how the information may be) Tj ET
+BT /F1 10.5 Tf 72 532.00 Td (stored and shared.) Tj ET
+BT /F1 10.5 Tf 72 516.50 Td (- Public: information approved for release, such as product brochures and published firmware) Tj ET
+BT /F1 10.5 Tf 86 502.00 Td (release notes.) Tj ET
+BT /F1 10.5 Tf 72 486.50 Td (- Internal: day to day business information, such as meeting notes and internal procedures. It may) Tj ET
+BT /F1 10.5 Tf 86 472.00 Td (be shared with colleagues but not outside the company.) Tj ET
+BT /F1 10.5 Tf 72 456.50 Td (- Confidential: customer contracts, pricing, personal data of employees and unreleased product) Tj ET
+BT /F1 10.5 Tf 86 442.00 Td (designs. It may only be shared with people who need it for their work.) Tj ET
+BT /F1 10.5 Tf 72 426.50 Td (- Restricted: encryption keys, firmware signing keys, payroll data and security incident reports.) Tj ET
+BT /F1 10.5 Tf 86 412.00 Td (Access is limited to named people and every access is logged.) Tj ET
+BT /F1 10.5 Tf 72 393.50 Td (Confidential and Restricted information must never be stored on personal cloud storage or sent to) Tj ET
+BT /F1 10.5 Tf 72 379.00 Td (personal email addresses. Restricted information must be encrypted at rest and in transit.) Tj ET
+BT /F1 9 Tf 72 40 Td (Larkspur Field Instruments | IT Security Policy | Page 1 of 4) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 1851 >>
+stream
+BT /F2 12.5 Tf 72 693.00 Td (Accounts and passwords) Tj ET
+BT /F1 10.5 Tf 72 674.50 Td (Every person has one named account. Shared accounts are not allowed, except for service) Tj ET
+BT /F1 10.5 Tf 72 660.00 Td (accounts that are owned by a named engineer and registered with the security team.) Tj ET
+BT /F1 10.5 Tf 72 641.50 Td (Passwords must be at least 14 characters long. A passphrase of several unrelated words is) Tj ET
+BT /F1 10.5 Tf 72 627.00 Td (recommended. Passwords must be unique to each system and stored in the company password) Tj ET
+BT /F1 10.5 Tf 72 612.50 Td (manager. Passwords are not changed on a fixed schedule, but must be changed immediately if) Tj ET
+BT /F1 10.5 Tf 72 598.00 Td (there is any sign that they have been exposed.) Tj ET
+BT /F2 12.5 Tf 72 571.00 Td (Multi-factor authentication) Tj ET
+BT /F1 10.5 Tf 72 552.50 Td (Multi-factor authentication is required for all company accounts, including email, the source code) Tj ET
+BT /F1 10.5 Tf 72 538.00 Td (platform and the HR system. Authenticator apps or hardware security keys are accepted. Text) Tj ET
+BT /F1 10.5 Tf 72 523.50 Td (message codes are not accepted because they can be intercepted.) Tj ET
+BT /F1 10.5 Tf 72 505.00 Td (Administrators of production systems and the firmware signing service must use a hardware security) Tj ET
+BT /F1 10.5 Tf 72 490.50 Td (key. The security team issues two keys to each administrator, one for daily use and one kept as a) Tj ET
+BT /F1 10.5 Tf 72 476.00 Td (backup.) Tj ET
+BT /F2 12.5 Tf 72 449.00 Td (Account lockout) Tj ET
+BT /F1 10.5 Tf 72 430.50 Td (An account is locked for 15 minutes after 10 failed sign-in attempts. Repeated lockouts are reported) Tj ET
+BT /F1 10.5 Tf 72 416.00 Td (to the security team for review.) Tj ET
+BT /F1 9 Tf 72 40 Td (Larkspur Field Instruments | IT Security Policy | Page 2 of 4) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 2150 >>
+stream
+BT /F2 12.5 Tf 72 693.00 Td (Company devices) Tj ET
+BT /F1 10.5 Tf 72 674.50 Td (All company laptops use full-disk encryption and are managed by the IT service desk. The screen) Tj ET
+BT /F1 10.5 Tf 72 660.00 Td (must lock automatically after five minutes of inactivity. Employees must not disable the endpoint) Tj ET
+BT /F1 10.5 Tf 72 645.50 Td (protection agent or the device management profile.) Tj ET
+BT /F2 12.5 Tf 72 618.50 Td (Updates and patching) Tj ET
+BT /F1 10.5 Tf 72 600.00 Td (Operating system and application updates must be installed within 14 days of release. Updates) Tj ET
+BT /F1 10.5 Tf 72 585.50 Td (rated critical by the vendor must be installed within 72 hours. Devices that fall behind are blocked) Tj ET
+BT /F1 10.5 Tf 72 571.00 Td (from the company network until they are updated.) Tj ET
+BT /F2 12.5 Tf 72 544.00 Td (Removable media) Tj ET
+BT /F1 10.5 Tf 72 525.50 Td (USB storage devices are blocked on company laptops. The only exception is encrypted USB drives) Tj ET
+BT /F1 10.5 Tf 72 511.00 Td (issued by the IT service desk, which are needed to update field devices at customer sites without) Tj ET
+BT /F1 10.5 Tf 72 496.50 Td (network access.) Tj ET
+BT /F2 12.5 Tf 72 469.50 Td (Personal devices) Tj ET
+BT /F1 10.5 Tf 72 451.00 Td (Personal phones and tablets may be used for company email and chat only through the managed) Tj ET
+BT /F1 10.5 Tf 72 436.50 Td (work app, which keeps company data in a separate encrypted container. Company data must not be) Tj ET
+BT /F1 10.5 Tf 72 422.00 Td (copied from the managed app into personal apps. Personal laptops must not be used to access) Tj ET
+BT /F1 10.5 Tf 72 407.50 Td (company systems.) Tj ET
+BT /F2 12.5 Tf 72 380.50 Td (Lost or stolen devices) Tj ET
+BT /F1 10.5 Tf 72 362.00 Td (A lost or stolen company device, or a personal device with the managed work app, must be reported) Tj ET
+BT /F1 10.5 Tf 72 347.50 Td (to the IT service desk within one hour of noticing the loss. The service desk can lock and erase the) Tj ET
+BT /F1 10.5 Tf 72 333.00 Td (device remotely.) Tj ET
+BT /F1 9 Tf 72 40 Td (Larkspur Field Instruments | IT Security Policy | Page 3 of 4) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>
+endobj
+12 0 obj
+<< /Length 2128 >>
+stream
+BT /F2 12.5 Tf 72 693.00 Td (Reporting security incidents) Tj ET
+BT /F1 10.5 Tf 72 674.50 Td (Anyone who suspects a security incident must report it to the security team within one hour.) Tj ET
+BT /F1 10.5 Tf 72 660.00 Td (Examples are a lost device, malware warnings, unexpected password reset emails or data sent to) Tj ET
+BT /F1 10.5 Tf 72 645.50 Td (the wrong recipient. Report by calling the security hotline on extension 4400 or by posting in the) Tj ET
+BT /F1 10.5 Tf 72 631.00 Td (sec-incidents chat channel. Do not try to investigate the incident yourself.) Tj ET
+BT /F2 12.5 Tf 72 604.00 Td (Phishing) Tj ET
+BT /F1 10.5 Tf 72 585.50 Td (Suspicious emails must be reported with the Report Phishing button in the email client. Do not) Tj ET
+BT /F1 10.5 Tf 72 571.00 Td (forward suspicious emails to colleagues and do not open their attachments. The security team runs) Tj ET
+BT /F1 10.5 Tf 72 556.50 Td (phishing simulations every quarter. Employees who click a simulated phishing link are asked to) Tj ET
+BT /F1 10.5 Tf 72 542.00 Td (complete a short training module.) Tj ET
+BT /F2 12.5 Tf 72 515.00 Td (Access reviews) Tj ET
+BT /F1 10.5 Tf 72 496.50 Td (Managers review the access rights of their team members every quarter. Access that is no longer) Tj ET
+BT /F1 10.5 Tf 72 482.00 Td (needed is removed within five working days. Access for people leaving the company is removed on) Tj ET
+BT /F1 10.5 Tf 72 467.50 Td (their last working day.) Tj ET
+BT /F2 12.5 Tf 72 440.50 Td (Exceptions) Tj ET
+BT /F1 10.5 Tf 72 422.00 Td (Exceptions to this policy must be requested in writing and approved by the Head of Information) Tj ET
+BT /F1 10.5 Tf 72 407.50 Td (Security. An approved exception is valid for six months and must then be renewed or closed.) Tj ET
+BT /F2 12.5 Tf 72 380.50 Td (Breaches of this policy) Tj ET
+BT /F1 10.5 Tf 72 362.00 Td (Breaches of this policy may lead to disciplinary action. Deliberate attempts to bypass security) Tj ET
+BT /F1 10.5 Tf 72 347.50 Td (controls are treated as serious misconduct.) Tj ET
+BT /F1 9 Tf 72 40 Td (Larkspur Field Instruments | IT Security Policy | Page 4 of 4) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 12 0 R >>
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000141 00000 n 
+0000000238 00000 n 
+0000000340 00000 n 
+0000000479 00000 n 
+0000002663 00000 n 
+0000002799 00000 n 
+0000004701 00000 n 
+0000004837 00000 n 
+0000007039 00000 n 
+0000007177 00000 n 
+0000009357 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R /Info 5 0 R >>
+startxref
+9495
+%%EOF
