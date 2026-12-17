@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Generate the synthetic Corvane corpus and the labelled question set.
 
 Corvane is a fictional logistics software company. Everything here (teams, people,

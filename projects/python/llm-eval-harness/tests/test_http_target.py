@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """HTTP target over a mocked transport."""
 
 import json

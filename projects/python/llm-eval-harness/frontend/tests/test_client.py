@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """EvalClient against a mocked API: paths, query parameters, the token header and error mapping."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """LLM adapters over mocked HTTP: request shape, tool call parsing, provider selection."""
 
 import json

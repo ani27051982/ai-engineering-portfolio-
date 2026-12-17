@@ -1,3 +1,8 @@
+// Tests for the connect page: checking keys against the gateway before keeping
+// them.
+//
+// Author: Animesh Kumar Dubey
+
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { CredentialsStore } from '../../core/credentials.store';

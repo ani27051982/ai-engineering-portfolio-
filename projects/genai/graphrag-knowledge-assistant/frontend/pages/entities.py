@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Entities: search by name or alias, then an entity's neighbourhood graph, relations, claims and communities."""
 
 from __future__ import annotations

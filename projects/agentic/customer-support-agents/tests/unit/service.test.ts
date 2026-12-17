@@ -1,3 +1,8 @@
+// Tests for the support service: deduplication, rate limits, approvals and the
+// customer view.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { nullSink } from "../../src/agents/events.js";
 import { ConflictError, NotFoundError, RateLimitedError } from "../../src/service.js";

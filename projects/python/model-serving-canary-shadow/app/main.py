@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """FastAPI application: public prediction API plus token protected admin API."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Detectors: personal data and secrets ([`pii`]), prompt injection ([`injection`]) and
 //! denied topics ([`topics`]). Detectors only find things; what happens to a finding
 //! (redact, mask, block, allow) is the policy's decision, see [`crate::guard`].

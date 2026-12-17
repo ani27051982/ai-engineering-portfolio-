@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """watermark_offsets retries while a new topic's partition has no leader yet."""
 import pytest
 

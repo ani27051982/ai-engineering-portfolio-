@@ -3,7 +3,10 @@ package dev.akdubey.llmgateway.rag;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Splits text on paragraph and sentence boundaries into chunks of at most {@code maxChars}. */
+/** Splits text on paragraph and sentence boundaries into chunks of at most {@code maxChars}.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public final class TextChunker {
 
     private TextChunker() {

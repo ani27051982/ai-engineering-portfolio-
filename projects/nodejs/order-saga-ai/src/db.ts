@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Time sources and small helpers shared by both store implementations (see src/store/). */
 
 /** Injectable time source so tests can move time forward without sleeping. */

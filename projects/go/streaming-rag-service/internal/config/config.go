@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package config reads the service configuration from environment variables and
 // validates it. Every setting has a default that runs offline; DATABASE_URL,
 // REDIS_URL and KAFKA_BOOTSTRAP_SERVERS switch on PostgreSQL, Redis and Kafka.

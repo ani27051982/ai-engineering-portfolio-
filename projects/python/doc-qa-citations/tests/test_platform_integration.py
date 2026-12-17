@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The whole platform for real: PostgreSQL (pgvector), Redis and a Kafka broker.
 
     DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/docqa \\

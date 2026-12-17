@@ -1,3 +1,8 @@
+// JSON POST helper for model APIs with per-attempt timeouts, retries, backoff
+// and Retry-After support.
+//
+// Author: Animesh Kumar Dubey
+
 import type { FetchLike } from "./types.js";
 import { sleep } from "../util/clock.js";
 

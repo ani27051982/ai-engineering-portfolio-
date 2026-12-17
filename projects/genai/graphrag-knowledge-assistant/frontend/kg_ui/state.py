@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Settings, cached reads and the sidebar shared by every page.
 
 The API key (needed only to add documents or re-index) lives in this browser session's

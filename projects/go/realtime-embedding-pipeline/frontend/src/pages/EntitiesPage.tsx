@@ -1,3 +1,8 @@
+// React page that lists indexed tickets and articles with kind and deleted
+// filters and paging.
+//
+// Author: Animesh Kumar Dubey
+
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';

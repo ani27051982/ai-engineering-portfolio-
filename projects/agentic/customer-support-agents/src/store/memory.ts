@@ -1,3 +1,8 @@
+// In-memory support store for conversations, messages, checkpoints, actions,
+// approvals and audit log.
+//
+// Author: Animesh Kumar Dubey
+
 import { auditHash, GENESIS_HASH, prepareAudit, verifyChain } from "./audit.js";
 import type {
   ActionRecord,

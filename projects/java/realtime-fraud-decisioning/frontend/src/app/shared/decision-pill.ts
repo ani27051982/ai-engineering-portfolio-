@@ -1,3 +1,8 @@
+// Angular component that shows an APPROVE, REVIEW or DECLINE decision as a
+// coloured label.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { Decision } from '../core/api.models';
 

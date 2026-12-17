@@ -1,3 +1,8 @@
+// Tests for the orders page: listing with links, status filter tabs, empty and
+// error states.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';

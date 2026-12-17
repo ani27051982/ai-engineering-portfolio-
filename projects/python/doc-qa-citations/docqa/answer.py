@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Answer generation with sentence level citations, citation checking and refusals."""
 
 from __future__ import annotations

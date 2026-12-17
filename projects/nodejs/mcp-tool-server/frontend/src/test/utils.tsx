@@ -1,3 +1,8 @@
+// Test helpers that replace fetch with a table of mocked API routes and render
+// a page.
+//
+// Author: Animesh Kumar Dubey
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';

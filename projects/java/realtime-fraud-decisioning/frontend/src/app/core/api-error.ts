@@ -1,3 +1,8 @@
+// Maps HTTP failures to an ApiProblem, reading problem details bodies or
+// reporting an unreachable API.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpErrorResponse } from '@angular/common/http';
 import { ProblemBody } from './api.models';
 

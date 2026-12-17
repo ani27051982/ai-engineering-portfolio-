@@ -1,3 +1,8 @@
+// Test helpers that build services, test clients and keys, and connect MCP
+// clients in memory or over HTTP.
+//
+// Author: Animesh Kumar Dubey
+
 import { mkdtempSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';

@@ -4,6 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for parsing tool calls with and without arguments and ignoring ordinary
+ * text.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ToolCallParserTest {
 
     @Test

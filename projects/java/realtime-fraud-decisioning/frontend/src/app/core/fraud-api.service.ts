@@ -1,3 +1,8 @@
+// Angular service for the fraud API: signal resources for page reads and
+// observables for scoring and reviews.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpClient, HttpResourceRef, httpResource } from '@angular/common/http';
 import { Injectable, Signal, computed, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';

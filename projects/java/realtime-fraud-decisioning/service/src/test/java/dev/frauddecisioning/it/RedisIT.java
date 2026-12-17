@@ -20,7 +20,10 @@ import org.springframework.data.redis.connection.lettuce.LettuceClientConfigurat
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-/** Redis idempotency guard and feature store against a real Redis (REDIS_URL), under the prefix fraud:it-<run>:. */
+/** Redis idempotency guard and feature store against a real Redis (REDIS_URL), under the prefix fraud:it-<run>:.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "REDIS_URL", matches = ".+")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)

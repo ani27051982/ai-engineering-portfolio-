@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Entity, relation and claim extraction for one chunk.
 
 ``LLMExtractor`` renders the versioned prompt, asks for strict JSON and validates it

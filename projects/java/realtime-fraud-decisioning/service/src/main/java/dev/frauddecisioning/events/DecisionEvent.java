@@ -11,6 +11,8 @@ import java.util.List;
  * @param sequence    position in the stream (log index in memory, outbox id in Postgres)
  * @param accountId   the account; also the Kafka partition key, so one account's events stay in order
  * @param transaction the full transaction for DECISION events (what replay needs); null for REVIEW_RESOLVED
+ *
+ * @author Animesh Kumar Dubey
  */
 public record DecisionEvent(
         long sequence,

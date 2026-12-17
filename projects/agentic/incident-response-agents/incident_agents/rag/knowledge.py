@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Runbook search and episodic memory behind one small interface, in memory or in Postgres."""
 
 from __future__ import annotations

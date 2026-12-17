@@ -1,3 +1,8 @@
+// Typed fetch calls to the FastAPI service: health, documents, upload, ask and
+// search, with ApiError.
+//
+// Author: Animesh Kumar Dubey
+
 import type {
   Answer,
   AskResponse,

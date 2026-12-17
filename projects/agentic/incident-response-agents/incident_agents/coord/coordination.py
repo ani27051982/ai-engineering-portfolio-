@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Shared coordination state: incident locks with fencing tokens, the alert dedup window, a short
 term scratchpad per run and fixed window rate limits. In Redis when ``REDIS_URL`` is set (database
 index and key prefix of this project only), in process otherwise.

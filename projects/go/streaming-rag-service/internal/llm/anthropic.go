@@ -1,3 +1,7 @@
+// Generator that streams text deltas from the Anthropic Messages API.
+//
+// Author: Animesh Kumar Dubey
+
 package llm
 
 import (

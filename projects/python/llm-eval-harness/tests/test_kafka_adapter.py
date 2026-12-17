@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka adapter: settings from the environment, produce helpers against fake clients, real librdkafka
 accepting our client configs, fast failure when no broker answers, and the CLI's Kafka paths."""
 

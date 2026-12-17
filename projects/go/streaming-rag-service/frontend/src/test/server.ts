@@ -1,3 +1,8 @@
+// Mock Service Worker handlers that fake the API, including a chunked server-
+// sent events stream.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 

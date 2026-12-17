@@ -1,3 +1,8 @@
+// Tests for publishing tool.called events to Kafka: buffering, drops, schemas
+// and health wiring.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AuditEntry } from '../src/audit.js';

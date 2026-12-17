@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """confluent-kafka client configuration and topic setup.
 
 Producers: acks=all and enable.idempotence=true, so a record counts as written only

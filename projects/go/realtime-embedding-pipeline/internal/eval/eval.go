@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package eval measures retrieval quality on the labelled synthetic stream:
 // every ticket is about one known issue, and every issue has one knowledge
 // article. Two tasks are scored with hit rate at k (the share of queries with

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package domain holds the types shared by every layer of the service: documents,
 // chunks, retrieval hits and filters. It has no dependencies on storage or transport.
 package domain

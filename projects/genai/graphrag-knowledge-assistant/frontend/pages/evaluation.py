@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Evaluation: the report `graphrag_kb eval` wrote, served by GET /evaluation (KG_EVAL_REPORT)."""
 
 from __future__ import annotations

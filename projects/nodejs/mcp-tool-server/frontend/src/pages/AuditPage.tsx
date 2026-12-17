@@ -1,3 +1,8 @@
+// React page listing audit log entries with filters, hash links and whole-chain
+// verification.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { Fragment, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';

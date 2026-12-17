@@ -1,3 +1,8 @@
+# Tests for evaluation scoring, unsafe execution detection and the CLI simulate,
+# replay and gate commands.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

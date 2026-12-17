@@ -1,3 +1,7 @@
+// Route guard that sends visitors without an API key to the connect page.
+//
+// Author: Animesh Kumar Dubey
+
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { CredentialsStore } from './credentials.store';

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Azure Cache for Redis reachable only through a private endpoint, TLS 1.2+ on port 6380, non-TLS port
 # off. Basic is a single node for dev; Standard and Premium are replicated.
 #

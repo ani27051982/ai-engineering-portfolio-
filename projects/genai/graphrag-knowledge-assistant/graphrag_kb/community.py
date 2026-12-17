@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Hierarchical community detection: Louvain modularity optimisation, written out.
 
 Each pass has two phases. Local moving visits the nodes in a seeded random order and

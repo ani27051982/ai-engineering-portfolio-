@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the LLM eval harness: suites, judges,
+# regression gate and Kafka mode.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f
 g=D(1800,2330,"LLM Eval Harness: agents, judges and a CI regression gate","Python • pydantic • httpx • confluent-kafka • psycopg 3 (Postgres) • redis-py • thread pool, or coordinator and workers over Kafka")
 g.band("Run a suite",140,320,0); g.band("Agent under test (target)",340,560,1); g.band("Score each trial",580,780,0); g.band("Report and gate",800,1005,1)

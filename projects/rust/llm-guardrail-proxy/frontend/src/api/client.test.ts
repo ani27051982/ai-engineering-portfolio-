@@ -1,3 +1,8 @@
+// Tests for the API client: bearer admin key, error body shapes, 401, 429 and
+// network errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 

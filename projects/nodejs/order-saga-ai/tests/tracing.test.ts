@@ -1,3 +1,8 @@
+// Tests for trace context: traceparent round trips and one trace across API,
+// relay and consumers.
+//
+// Author: Animesh Kumar Dubey
+
 import { ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { describe, expect, it } from "vitest";

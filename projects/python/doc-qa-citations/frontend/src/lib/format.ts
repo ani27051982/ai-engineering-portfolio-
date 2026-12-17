@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** A piece of an answer: plain text, or a citation marker such as [2]. */
 export type AnswerPart = { kind: 'text'; text: string } | { kind: 'cite'; n: number };
 

@@ -1,3 +1,7 @@
+// Tests for the in-memory per-tenant rate limiter's token bucket refill.
+//
+// Author: Animesh Kumar Dubey
+
 package ratelimit
 
 import (

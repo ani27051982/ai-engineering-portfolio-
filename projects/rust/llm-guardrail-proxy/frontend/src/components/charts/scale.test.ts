@@ -1,3 +1,8 @@
+// Tests for the chart scale helpers: axis ticks and bar paths rounded at the
+// data end.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { niceTicks, roundedRight, roundedTop } from './scale';

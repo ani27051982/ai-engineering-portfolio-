@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Payloads recorded from the Rust API (`vse serve` with SEED_COLLECTION=larkspur and the
 // offline stand-ins), trimmed to what the screens use. Synthetic corpus, no real data.
 import type {

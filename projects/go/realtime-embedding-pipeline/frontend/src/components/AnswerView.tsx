@@ -1,3 +1,8 @@
+// React component that shows a suggested answer with its citation markers
+// linked to the cited articles.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link } from 'react-router';
 
 import type { Answer } from '../api/types';

@@ -1,3 +1,8 @@
+# Tests for the synthetic warehouse generator, fiscal calendar, semantic layer
+# and verified examples.
+#
+# Author: Animesh Kumar Dubey
+
 from sqlagent.semantic import load_examples, load_semantic_layer
 from sqlagent.warehouse.generator import fiscal_parts, generate
 from sqlagent.warehouse.schema import TABLE_NAMES

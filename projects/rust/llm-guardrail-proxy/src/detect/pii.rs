@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Personal data and secrets. Every rule is a pattern plus a check: card numbers must
 //! carry a network prefix and a valid Luhn digit, IBANs their country's length and a
 //! mod-97 remainder of 1, Aadhaar numbers a Verhoeff digit, SSNs the issuance rules,

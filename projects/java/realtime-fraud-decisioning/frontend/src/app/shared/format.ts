@@ -1,3 +1,8 @@
+// Formatting helpers for counts, money, model scores, latencies, percentages
+// and timestamps.
+//
+// Author: Animesh Kumar Dubey
+
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 
 /** 12345 -> "12,345" */

@@ -11,6 +11,8 @@ import java.util.Map;
  * Builds the model's named features from a transaction and its online feature snapshot.
  * Mirrors training/fraud_training/features.py; the parity test guards the arithmetic, and the
  * names here must match the exported feature_names.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class FeatureVectorizer {
 

@@ -1,3 +1,8 @@
+// React page that fills a simulated alert from a scenario, posts it to the API
+// and opens the incident.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { Link, useNavigate } from 'react-router';

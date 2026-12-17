@@ -9,6 +9,12 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for API key auth, model and tool allow lists, rate limits, token
+ * budgets and body validation.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class AuthAndPolicyTest extends AbstractApiTest {
 
     @Test

@@ -1,3 +1,8 @@
+// Tests for LLM provider selection, the OpenAI and Anthropic adapters and
+// summary parsing.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it, vi } from 'vitest';
 import { createLlmClient, LlmError, type FetchFn } from '../src/llm/adapter.js';
 import { ANTHROPIC_FALLBACK_BETA, ANTHROPIC_URL } from '../src/llm/anthropic.js';

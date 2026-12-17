@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Storage interfaces: the schema index (RAG documents and their vectors) and the
 application store (query log, feedback, example candidates, evaluation runs).
 

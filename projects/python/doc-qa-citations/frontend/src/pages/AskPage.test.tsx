@@ -1,3 +1,8 @@
+// Tests for the ask page: cited answers, refusals, mode and k options, API
+// errors and offline API.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

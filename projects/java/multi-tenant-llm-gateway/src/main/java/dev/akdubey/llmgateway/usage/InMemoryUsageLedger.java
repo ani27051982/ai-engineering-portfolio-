@@ -19,6 +19,8 @@ import org.springframework.stereotype.Component;
  * Per-instance usage ledger kept in memory: the most recent billable requests of each tenant (bounded) and running
  * month totals per model and provider. The audit interceptor feeds it with every usage event; non-billable and
  * unauthenticated events are ignored, as in the Postgres ledger. This is the read side when Postgres is off.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class InMemoryUsageLedger implements UsageLedgerReader {

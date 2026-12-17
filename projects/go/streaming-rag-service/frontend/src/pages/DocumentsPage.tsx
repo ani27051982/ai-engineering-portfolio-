@@ -1,3 +1,8 @@
+// Page that lists and filters documents, adds a document from a file or form,
+// and deletes documents.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState, type ChangeEvent, type SubmitEvent } from 'react';
 import { Link } from 'react-router';

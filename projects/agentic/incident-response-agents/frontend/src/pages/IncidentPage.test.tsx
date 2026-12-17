@@ -1,3 +1,8 @@
+// Tests for the incident page: trace replay, approvals, refused keys, audit
+// chain, injection flags and 404.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

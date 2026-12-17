@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # EKS control plane, one managed node group in the private subnets, core add-ons, access entries and the
 # IAM OIDC provider used by IRSA (IAM roles for service accounts).
 

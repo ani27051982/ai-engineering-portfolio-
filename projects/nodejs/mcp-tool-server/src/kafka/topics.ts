@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Topic creation for brokers that do not create topics on first use (MSK, Event Hubs without
  * auto-create, Google Managed Kafka). Run once per deployment by the cloud overlays' kafka-topics

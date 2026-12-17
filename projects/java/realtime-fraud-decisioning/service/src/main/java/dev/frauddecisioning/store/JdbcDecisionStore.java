@@ -40,6 +40,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Idempotency: {@code decisions.transaction_id} is the primary key and the insert is
  * {@code ON CONFLICT DO NOTHING}; the loser of a race between replicas reads back and returns the winner's row.
  * All SQL is parameterized.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class JdbcDecisionStore implements DecisionStore, Outbox {
 

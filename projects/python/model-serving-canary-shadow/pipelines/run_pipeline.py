@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Run the retraining pipeline locally without Airflow: train, register, start shadow.
 
 Usage:

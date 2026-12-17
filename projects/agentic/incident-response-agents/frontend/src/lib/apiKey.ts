@@ -1,3 +1,8 @@
+// Keeps the approver API key in session storage and exposes it to React through
+// a subscribable hook.
+//
+// Author: Animesh Kumar Dubey
+
 import { useSyncExternalStore } from 'react';
 
 // The approver API key (APPROVER_API_KEYS on the server) is kept in sessionStorage only (cleared when the tab

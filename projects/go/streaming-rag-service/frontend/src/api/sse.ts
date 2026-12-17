@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** One Server-Sent Event as parsed from a text/event-stream body. */
 export interface SseMessage {
   event: string;

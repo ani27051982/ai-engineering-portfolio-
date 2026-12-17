@@ -1,3 +1,8 @@
+// Page listing dead-lettered messages with their errors and a button to replay
+// each one once.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api, keys } from '../api/orders';

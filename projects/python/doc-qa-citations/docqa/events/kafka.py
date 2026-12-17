@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """confluent-kafka clients built from Settings. The library is imported lazily, so the
 default synchronous path and the unit tests never need it or a broker."""
 

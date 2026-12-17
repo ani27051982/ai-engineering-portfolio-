@@ -1,3 +1,8 @@
+// Retrieval page that runs a search with k, MMR and category options and lists
+// ranked chunks.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 

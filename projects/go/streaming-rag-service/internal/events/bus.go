@@ -1,3 +1,8 @@
+// Producer and consumer interfaces for Kafka records, with an in-process memory
+// bus stand-in.
+//
+// Author: Animesh Kumar Dubey
+
 package events
 
 import (

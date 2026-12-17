@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Token bucket rate limiting per client, with optional tighter buckets per (client, tool). */
 import type { Principal, RateLimitConfig } from './clients.js';
 

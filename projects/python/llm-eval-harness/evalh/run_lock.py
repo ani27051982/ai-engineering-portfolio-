@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Run lock in Redis: two coordinators must not run the same suite on the same git sha at once.
 
     SET <prefix>lock:run:<suite>:<git_sha> <owner token> NX EX <ttl>

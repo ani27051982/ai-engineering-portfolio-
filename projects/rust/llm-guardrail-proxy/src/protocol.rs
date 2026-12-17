@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The two wire protocols the proxy speaks: OpenAI chat completions and Anthropic
 //! messages. Request and response bodies are kept as JSON values so that fields this
 //! proxy does not know about (tools, response formats, metadata) pass through

@@ -1,3 +1,8 @@
+// Tests for the audit log: redaction, canonical hashing, chaining and tamper
+// detection.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';

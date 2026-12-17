@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Builds one MCP server for one authenticated principal.
  *

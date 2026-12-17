@@ -1,3 +1,8 @@
+// Tests for the overview page: readiness, totals, missing key, anonymous access
+// and a store outage.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

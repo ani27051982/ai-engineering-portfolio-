@@ -1,3 +1,8 @@
+// Keeps the console key in sessionStorage and exposes it to React through a
+// subscribable hook.
+//
+// Author: Animesh Kumar Dubey
+
 import { useSyncExternalStore } from 'react';
 
 /**

@@ -1,3 +1,8 @@
+// OpenAI Chat Completions chat model with function tools, over fetch, including
+// message conversion.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ChatMessage, ChatModel, FetchLike, ModelRequest, ModelResponse, ToolCall } from "./types.js";
 import { LlmHttpError, postJson } from "./http.js";
 

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The server's Kafka parts: shared producer, tool-call publisher, incident queue, status read model. */
 import { randomUUID } from 'node:crypto';
 import type { KafkaSettings } from '../kafka/config.js';

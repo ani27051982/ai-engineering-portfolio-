@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka events: versioned JSON Schemas, record encoding, producer and consumer helpers.
 
 Event types and their topics (names configurable, see ``app.config.Settings``):

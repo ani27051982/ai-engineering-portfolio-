@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """In-memory graph store with an optional JSON snapshot file.
 
 The default store: no server needed. Every write is applied under a lock and, when a

@@ -1,3 +1,8 @@
+// Documents page that lists and ingests tenant documents and runs a RAG
+// retrieval check.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';

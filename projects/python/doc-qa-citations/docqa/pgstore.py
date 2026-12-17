@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL storage (system of record when DATABASE_URL is set).
 
 Same interface as the SQLite ``Store``, plus what only Postgres does here: keyword

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL (with pgvector) as the system of record.
 
 Same methods as ``MemoryStore``. Every write is one transaction with parameterised SQL. A

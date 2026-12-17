@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Synthetic data for "Tidewell Freight", a fictional parcel carrier. Nothing here describes a real
  * company or system. Values are fixed or derived from a seeded generator so outputs are reproducible.

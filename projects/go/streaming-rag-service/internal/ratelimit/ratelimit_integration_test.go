@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration tests for the Redis token bucket: sharing between clients,
+// atomicity and refill.
+//
+// Author: Animesh Kumar Dubey
+
 package ratelimit
 
 import (

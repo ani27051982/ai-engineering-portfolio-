@@ -1,3 +1,8 @@
+// Decision log page with filters kept in the URL and paging through older
+// decisions.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link, useSearchParams } from 'react-router';
 
 import { describeError } from '../api/client';

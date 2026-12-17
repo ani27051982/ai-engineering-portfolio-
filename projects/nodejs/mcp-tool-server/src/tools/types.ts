@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Shared shape of a tool: schemas, required scope, sensitive fields and the handler. */
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';

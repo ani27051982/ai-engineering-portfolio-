@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Offline checks of the PostgreSQL and Redis code paths that need neither service."""
 
 import pytest

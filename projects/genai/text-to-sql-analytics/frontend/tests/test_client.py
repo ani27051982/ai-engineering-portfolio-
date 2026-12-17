@@ -1,3 +1,8 @@
+# Tests for the UI's AnalyticsClient: identity headers, reads, feedback and
+# error mapping.
+#
+# Author: Animesh Kumar Dubey
+
 import httpx
 import pytest
 import respx

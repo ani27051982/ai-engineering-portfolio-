@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Short-lived cache of authenticated client records, keyed by key digest:
  *   <prefix>client:<sha256 of the key>  ->  the client record as JSON, EX CLIENT_CACHE_TTL_SECONDS

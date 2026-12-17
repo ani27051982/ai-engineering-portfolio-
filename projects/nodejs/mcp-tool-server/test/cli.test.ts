@@ -1,3 +1,7 @@
+// Tests for the CLI scripts: hash-key, verify-audit and the stdio entrypoint.
+//
+// Author: Animesh Kumar Dubey
+
 import { execFile } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';

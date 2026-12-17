@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Settings read from environment variables, with defaults that work offline. */
 import { loadDatabaseSettings, type DatabaseSettings } from './db/config.js';
 import { loadKafkaSettings, type KafkaSettings } from './kafka/config.js';

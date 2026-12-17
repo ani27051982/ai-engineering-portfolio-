@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Warehouse executors: DuckDB (offline file) and PostgreSQL.
 
 Both enforce, independently of the SQL guard:

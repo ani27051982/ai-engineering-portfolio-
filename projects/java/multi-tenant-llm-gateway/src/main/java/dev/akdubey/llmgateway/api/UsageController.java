@@ -17,6 +17,12 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Endpoints for the calling tenant's profile, usage summary, breakdown and
+ * recent records.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 public class UsageController {
 

@@ -1,3 +1,7 @@
+// Tests for the app shell: navigation rendering and forgetting stored keys.
+//
+// Author: Animesh Kumar Dubey
+
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { App } from './app';

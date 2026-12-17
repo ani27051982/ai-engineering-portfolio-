@@ -1,3 +1,8 @@
+// Tests for the broker: delivery, visibility timeout, backoff, dead letters,
+// replay and duplicates.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { DEFAULT_BROKER } from "../src/config.js";
 import { ManualClock } from "../src/db.js";

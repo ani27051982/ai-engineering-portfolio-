@@ -1,3 +1,8 @@
+// Tests for the kafkajs adapter, Kafka settings and the consumer loop's offset
+// commits.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 import { startConsumer } from '../src/events/consumer.js';
 import { DEFAULT_TOPICS, loadKafkaSettings } from '../src/kafka/config.js';

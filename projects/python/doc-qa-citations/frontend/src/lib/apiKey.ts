@@ -1,3 +1,8 @@
+// Keeps the upload API key in session storage and exposes it to React through a
+// subscribable hook.
+//
+// Author: Animesh Kumar Dubey
+
 import { useSyncExternalStore } from 'react';
 
 // The upload key (X-API-Key) is kept in sessionStorage only: it is gone when the tab closes

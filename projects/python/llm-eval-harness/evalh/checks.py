@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Rule checks. Each takes a check spec and a trace and returns pass or fail with a reason."""
 
 from __future__ import annotations

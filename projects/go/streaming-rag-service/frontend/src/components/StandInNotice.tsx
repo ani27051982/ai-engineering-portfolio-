@@ -1,3 +1,8 @@
+// Notice shown when answers come from the offline stand-ins rather than a
+// language model.
+//
+// Author: Animesh Kumar Dubey
+
 import { isStandIn } from '../lib/format';
 
 /** Says plainly when answers come from the offline stand-ins rather than a language model. */

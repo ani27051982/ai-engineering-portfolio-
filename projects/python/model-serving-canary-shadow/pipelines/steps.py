@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Pipeline steps: train, register, start shadow.
 
 Each step takes and returns plain JSON-serialisable dicts so the same functions run

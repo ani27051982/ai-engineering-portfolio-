@@ -1,3 +1,8 @@
+// Angular page header component with a heading, optional subtitle and a slot
+// for action buttons.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 
 @Component({

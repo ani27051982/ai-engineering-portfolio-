@@ -1,3 +1,8 @@
+# Pytest fixtures: offline settings, an indexed in-memory runtime, API test
+# clients and Postgres schemas.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import os

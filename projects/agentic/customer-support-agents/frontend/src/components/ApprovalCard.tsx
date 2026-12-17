@@ -1,3 +1,8 @@
+// React card for one approval: the action the agent wants, why it needs a
+// person, and decision buttons.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';

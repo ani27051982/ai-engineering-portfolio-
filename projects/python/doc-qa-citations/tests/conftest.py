@@ -1,3 +1,8 @@
+# Pytest fixtures: offline settings, an ingested sample corpus, API clients,
+# Postgres schemas and Redis.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import os

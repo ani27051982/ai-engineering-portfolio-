@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Small test doubles shared by several test files."""
 
 from __future__ import annotations

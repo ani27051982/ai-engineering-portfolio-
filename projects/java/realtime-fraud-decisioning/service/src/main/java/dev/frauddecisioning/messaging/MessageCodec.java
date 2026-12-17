@@ -26,6 +26,8 @@ import java.util.stream.Collectors;
 /**
  * Encodes and decodes Kafka messages and validates every one against its JSON Schema, on produce and on consume.
  * The schemas are the files under schemas/ at the repository root, packaged into the jar under /schemas.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class MessageCodec {
 

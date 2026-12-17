@@ -3,6 +3,8 @@ package dev.akdubey.llmgateway.usage;
 /**
  * Where the request path hands off each {@link UsageEvent}. Implementations must never block or
  * throw: the request has already been answered.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface UsageEventSink {
 

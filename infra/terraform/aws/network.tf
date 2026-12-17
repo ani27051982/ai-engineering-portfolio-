@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # VPC across three AZs: public subnets for load balancers and NAT, private subnets for nodes, MSK and
 # interface endpoints, and isolated database subnets (no route to the internet) for RDS and ElastiCache.
 

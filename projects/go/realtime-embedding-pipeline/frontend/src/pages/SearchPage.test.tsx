@@ -1,3 +1,8 @@
+// Tests for the search page: query and filters sent, hit list, empty results
+// and API error messages.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

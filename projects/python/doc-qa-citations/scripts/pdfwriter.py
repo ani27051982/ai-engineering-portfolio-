@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small, dependency free PDF 1.4 writer for the sample corpus.
 
 It lays out plain text with the built in Helvetica fonts (no embedding needed),

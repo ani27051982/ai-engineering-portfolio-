@@ -1,3 +1,8 @@
+// Tests for the trigger page: scenario fill and submit, Kafka queued mode and
+// validation errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

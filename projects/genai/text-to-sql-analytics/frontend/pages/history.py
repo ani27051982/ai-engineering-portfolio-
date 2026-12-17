@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Query history: this user's questions from the query log, newest first."""
 
 from __future__ import annotations

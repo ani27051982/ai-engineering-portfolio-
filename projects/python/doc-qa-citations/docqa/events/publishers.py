@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Two ways to publish through a confluent-style producer.
 
 ``SyncPublisher`` waits for the broker's acknowledgement (acks=all) and raises if it does

@@ -1,3 +1,8 @@
+# Terraform AWS provider configuration with the region and default tags for
+# every resource.
+#
+# Author: Animesh Kumar Dubey
+
 provider "aws" {
   region = var.region
 

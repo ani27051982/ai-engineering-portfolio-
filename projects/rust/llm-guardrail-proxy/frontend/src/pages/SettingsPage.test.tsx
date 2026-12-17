@@ -1,3 +1,8 @@
+// Tests for the settings page: storing and clearing the admin key and the not-
+// found route.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 

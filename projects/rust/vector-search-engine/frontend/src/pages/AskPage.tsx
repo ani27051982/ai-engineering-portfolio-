@@ -1,3 +1,8 @@
+// React RAG page that streams a cited answer from one collection and shows
+// support and retrieved chunks.
+//
+// Author: Animesh Kumar Dubey
+
 import { useRef, useState, type SubmitEvent } from 'react';
 import { useSearchParams } from 'react-router';
 

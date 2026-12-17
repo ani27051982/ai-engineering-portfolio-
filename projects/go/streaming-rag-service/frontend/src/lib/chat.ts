@@ -1,3 +1,8 @@
+// Chat state reducer that folds the streamed ask events into conversation
+// turns, plus cited sources.
+//
+// Author: Animesh Kumar Dubey
+
 import type { AskEvent, AskRequest, CitationsEvent, DoneEvent, RetrievalEvent } from '../api/types';
 
 export type TurnStatus = 'streaming' | 'done' | 'error' | 'cancelled';

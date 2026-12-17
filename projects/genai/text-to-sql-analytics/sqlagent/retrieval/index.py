@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Hybrid retrieval over schema documents: Okapi BM25 and cosine similarity over
 embeddings, fused with reciprocal rank fusion (RRF, k = 60).
 

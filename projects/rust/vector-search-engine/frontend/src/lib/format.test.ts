@@ -1,3 +1,8 @@
+// Tests for the formatting helpers: sizes, durations, stand-in detection and
+// collection names.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { formatBytes, formatMicros, isStandIn, NAME_PATTERN, tombstoneRatio } from './format';

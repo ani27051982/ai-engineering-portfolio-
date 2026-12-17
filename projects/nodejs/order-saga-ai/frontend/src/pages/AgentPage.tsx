@@ -1,3 +1,8 @@
+// Page listing the issue agent's cases with an outcome filter and a count of
+// overruled proposals.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { api, keys } from '../api/orders';

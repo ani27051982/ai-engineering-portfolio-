@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Aggregation and report rendering: results JSON, Markdown summary, JUnit XML, console table."""
 
 from __future__ import annotations

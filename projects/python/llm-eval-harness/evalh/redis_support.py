@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Redis settings shared by the judge cache and the run lock.
 
 REDIS_URL selects the server and the logical database (redis://host:6379/N); every key starts with

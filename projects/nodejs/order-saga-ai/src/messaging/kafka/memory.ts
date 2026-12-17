@@ -1,3 +1,8 @@
+// In-memory Kafka stand-in with keyed partitions, consumer groups and committed
+// offsets for tests.
+//
+// Author: Animesh Kumar Dubey
+
 import type {
   AdminPort,
   CommittedOffset,

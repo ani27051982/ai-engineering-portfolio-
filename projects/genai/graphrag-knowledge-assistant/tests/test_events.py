@@ -1,3 +1,8 @@
+# Tests for event schemas, Kafka configs, publishers and the extract and
+# community workers.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

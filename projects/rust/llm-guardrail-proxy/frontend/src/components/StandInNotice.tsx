@@ -1,3 +1,8 @@
+// Notice saying that replies come from the offline stand-in upstream, not from
+// a model.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 
 /** Says plainly that replies come from the offline stand-in, not from a language model. */

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Runs and cases: one run's summary, gate and cases, then one case's trials with rule checks and judge."""
 
 from __future__ import annotations

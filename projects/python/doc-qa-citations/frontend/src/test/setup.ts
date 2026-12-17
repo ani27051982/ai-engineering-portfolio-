@@ -1,3 +1,8 @@
+// Vitest setup: jest-dom matchers, the mock API server, a FormData fetch shim
+// and cleanup.
+//
+// Author: Animesh Kumar Dubey
+
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';

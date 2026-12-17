@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Runs the scenarios: each on a fresh in-memory store and dataset, with a fixed clock and sequential
  * ids, so a run with the stand-in model is reproducible to the byte. Afterwards an oracle that does

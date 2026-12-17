@@ -1,5 +1,7 @@
 //go:build integration
 
+// Author: Animesh Kumar Dubey
+
 // Package integration runs the service as production wires it (app.New) against
 // real PostgreSQL + pgvector, Redis and Kafka, each test isolated in its own
 // schema, key prefix, topics and consumer group.

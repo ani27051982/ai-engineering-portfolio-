@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # IRSA: one IAM role per project, assumable only by the project's Kubernetes service account
 # (system:serviceaccount:<namespace>:<project>). External Secrets Operator uses the same service account to
 # read the project's secret, and the pods use it for Bedrock and, with kafka_auth_mode = "iam", for MSK.

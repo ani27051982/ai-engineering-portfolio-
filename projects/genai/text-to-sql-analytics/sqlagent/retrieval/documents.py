@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Retrieval documents: one per table, column, metric, business definition and verified
 example. Column documents carry the column's distinct values when they are few (read
 from the warehouse at start-up), so a question that names "Electronics" or "West" finds

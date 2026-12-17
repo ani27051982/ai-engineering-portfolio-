@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! A small migration runner for the numbered SQL files in `migrations/`.
 //!
 //! Files are compiled into the binary, applied in order, each in its own transaction,

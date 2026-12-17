@@ -1,4 +1,7 @@
 #!/usr/bin/env sh
+
+# Author: Animesh Kumar Dubey
+
 # Produces one upsert to vse.vectors.upsert with the key the consumer expects
 # ("<collection>/<id>"), using the Kafka console producer. KAFKA_BIN points at the
 # Kafka distribution's bin/ directory.

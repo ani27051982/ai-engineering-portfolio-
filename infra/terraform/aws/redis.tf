@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # ElastiCache (Redis OSS or Valkey) replication group with TLS in transit, encryption at rest and an
 # AUTH token. Cluster mode is off so each project keeps its own database index (0-15).
 

@@ -26,7 +26,10 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.support.Acknowledgment;
 
-/** Both consumers called the way the listener container calls them, with a mocked Acknowledgment. */
+/** Both consumers called the way the listener container calls them, with a mocked Acknowledgment.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ConsumerListenersTest {
 
     private static final Instant AT = Instant.parse("2026-12-16T09:00:00Z");

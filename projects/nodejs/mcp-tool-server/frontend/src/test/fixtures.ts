@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Response bodies copied from a local run of the server (file stores, stand-in summariser) and cut
  * down. Synthetic data only: the clients and tools of the fictional Tidewell Freight demo.

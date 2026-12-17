@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The whole platform at once: real Postgres, Redis and Kafka. Skipped unless all three are set:
  *

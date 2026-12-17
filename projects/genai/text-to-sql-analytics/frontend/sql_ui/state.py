@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Settings, cached reads and the sidebar shared by every page.
 
 The API key, user id and store region live in this browser session's ``st.session_state``: they

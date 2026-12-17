@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
 /**
  * Fails fast at startup when tenants reference models or tools that do not exist,
  * or routes reference providers that are not registered.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class ConfigValidator implements InitializingBean {

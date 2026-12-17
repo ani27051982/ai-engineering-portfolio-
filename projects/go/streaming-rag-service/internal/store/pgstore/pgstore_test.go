@@ -1,3 +1,8 @@
+// Tests for Postgres store helpers: safe tsquery building, identifiers, pool
+// config and filter SQL.
+//
+// Author: Animesh Kumar Dubey
+
 package pgstore
 
 import (

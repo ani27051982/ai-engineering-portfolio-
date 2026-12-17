@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package dedup remembers the event ids the pipeline has applied, for a time
 // window, so a redelivered or re-sent event is skipped before it costs an
 // enrichment call. An id is marked only after the index write, so a crash

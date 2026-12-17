@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Events: the messages exchanged over Kafka, their JSON Schemas, and the sinks the
 //! engine publishes `collection.changed` through.
 

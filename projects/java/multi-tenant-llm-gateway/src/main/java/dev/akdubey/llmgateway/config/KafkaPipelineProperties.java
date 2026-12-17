@@ -17,6 +17,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param maxRetries             redeliveries after the first failure before dead-lettering
  * @param retryInitialInterval   first backoff, doubled on each retry
  * @param retryMaxInterval       cap on the backoff
+ *
+ * @author Animesh Kumar Dubey
  */
 @ConfigurationProperties(prefix = "gateway.kafka")
 public record KafkaPipelineProperties(

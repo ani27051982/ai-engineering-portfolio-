@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Deterministic synthetic data for training and evaluating the detectors.
 //!
 //! Nothing here is real: names come from small made-up lists, e-mail domains are

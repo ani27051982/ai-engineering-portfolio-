@@ -1,4 +1,7 @@
 #!/usr/bin/env sh
+
+# Author: Animesh Kumar Dubey
+
 # Walks through the HTTP API against a local service (make run, or docker compose up).
 #   BASE=http://localhost:8080 KEY=local-dev-key-change-me sh examples/requests.sh
 set -eu

@@ -1,3 +1,8 @@
+// Shared UI pieces: card, badge, error panel, spinner, form field and button
+// and input styles.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 
 import { ApiError } from '../api/client';

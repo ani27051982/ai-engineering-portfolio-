@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * LLM adapter: one small interface, three implementations.
  *

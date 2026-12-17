@@ -1,6 +1,9 @@
 package dev.akdubey.llmgateway.provider;
 
-/** A backend that can complete a chat prompt. Implementations must be thread safe. */
+/** A backend that can complete a chat prompt. Implementations must be thread safe.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public interface LlmProvider {
 
     /** Name used in routing configuration, e.g. "openai". */

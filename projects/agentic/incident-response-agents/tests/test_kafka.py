@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Integration tests against Kafka (KAFKA_BOOTSTRAP_SERVERS).
 
 Every test run creates its own topics (unique prefix) through the admin API, waits for partition

@@ -1,3 +1,8 @@
+// Tests for the order detail page: saga timeline, compensations, agent
+// decisions and missing orders.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { cancelledOrder, escalatedDecision } from '../test/fixtures';

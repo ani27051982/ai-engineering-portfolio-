@@ -1,3 +1,8 @@
+// Settings page for entering or clearing the admin key and viewing the proxy
+// info.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 

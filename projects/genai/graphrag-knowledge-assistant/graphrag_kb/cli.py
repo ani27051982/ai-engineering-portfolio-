@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Command line: python -m graphrag_kb {migrate, index, query, eval, worker, export-graph, stats}."""
 
 from __future__ import annotations

@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the real-time fraud decisioning
+# project.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f; Q=(75,85,99)
 g=D(1800,1880,"Real-time Fraud Decisioning: transaction to decision to Kafka","Java 21 • Spring Boot 3.4 • PostgreSQL 16 • Redis 7 • Kafka (KRaft) • Angular UI • Python training • Kubernetes")

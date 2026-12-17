@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! `vse eval`: retrieval quality (recall@k and MRR at document level) of the HNSW
 //! index, of exact search over the same vectors, and of pgvector exact search when
 //! Postgres is the store; and answer quality (answered, expected text found, citation

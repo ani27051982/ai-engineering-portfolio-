@@ -1,3 +1,8 @@
+# Pytest fixtures: offline environment, trained models, a seeded model registry
+# and API test clients.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import os

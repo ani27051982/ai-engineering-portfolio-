@@ -1,3 +1,8 @@
+# Tests for the incident workflow: approvals, escalation, injections, crash
+# resume and verifier rules.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import pytest

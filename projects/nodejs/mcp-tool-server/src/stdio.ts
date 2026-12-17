@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * stdio entrypoint for desktop MCP clients that launch the server as a child process.
  * The client is identified by MCP_API_KEY, checked against the same clients file as HTTP,

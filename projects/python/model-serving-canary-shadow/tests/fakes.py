@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Deliberately bad models used to exercise the gates. Module level so they pickle."""
 
 from __future__ import annotations

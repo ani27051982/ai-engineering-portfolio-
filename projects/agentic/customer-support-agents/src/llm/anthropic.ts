@@ -1,3 +1,8 @@
+// Anthropic Messages API chat model with tool use, over fetch, including
+// message format conversion.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ChatMessage, ChatModel, FetchLike, ModelRequest, ModelResponse, ToolCall } from "./types.js";
 import { LlmHttpError, postJson } from "./http.js";
 

@@ -1,3 +1,8 @@
+// React list of search hits with links, kind, category and sentiment badges,
+// scores and snippets.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link } from 'react-router';
 
 import type { Hit } from '../api/types';

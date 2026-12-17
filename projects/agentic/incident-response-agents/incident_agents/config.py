@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Settings from environment variables.
 
 Everything has an offline default: without DATABASE_URL, REDIS_URL or KAFKA_BOOTSTRAP_SERVERS the

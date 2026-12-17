@@ -12,6 +12,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Idempotent by request id: the audit insert is {@code ON CONFLICT (request_id) DO NOTHING},
  * and when it inserts nothing the event was already recorded, so the ledger and the totals are
  * left alone. A redelivered Kafka record therefore changes nothing.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class UsageRecorder {
 

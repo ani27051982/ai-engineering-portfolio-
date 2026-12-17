@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Deterministic, rule-based stand-ins for the language model, so the project, its tests, CI and the
  * evaluation run offline and reproducibly. They are labelled as stand-ins everywhere (provider

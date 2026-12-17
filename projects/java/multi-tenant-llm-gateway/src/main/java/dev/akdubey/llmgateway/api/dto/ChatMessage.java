@@ -6,6 +6,8 @@ import jakarta.validation.constraints.Pattern;
 /**
  * One conversation turn. Clients may send system, user and assistant roles;
  * the gateway itself adds "tool" turns while running tool calls.
+ *
+ * @author Animesh Kumar Dubey
  */
 public record ChatMessage(
         @NotBlank @Pattern(regexp = "system|user|assistant", message = "must be system, user or assistant") String role,

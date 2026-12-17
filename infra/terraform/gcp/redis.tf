@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Memorystore for Redis on private services access, AUTH on and TLS (server authentication, port 6378).
 # Clients verify the server against the instance CA, which is included in each runtime secret as
 # REDIS_CA_CERT.

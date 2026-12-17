@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """An in-memory stand-in for a Kafka cluster, for tests and the offline demo.
 
 ``FakeProducer`` and ``FakeConsumer`` implement the subset of ``confluent_kafka.Producer``

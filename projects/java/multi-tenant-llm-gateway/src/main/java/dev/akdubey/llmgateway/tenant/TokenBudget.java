@@ -6,6 +6,8 @@ import java.time.YearMonth;
  * Monthly token budget per tenant. A request reserves its estimated prompt tokens before the
  * provider is called, then settles the reservation with the real total (or releases it on
  * failure).
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface TokenBudget {
 

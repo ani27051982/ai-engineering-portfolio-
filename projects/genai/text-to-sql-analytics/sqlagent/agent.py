@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The question -> SQL -> answer loop.
 
     retrieve schema context -> generate a draft -> (refusal?) -> SQL guard -> EXPLAIN cost

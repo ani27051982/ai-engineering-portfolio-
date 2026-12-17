@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The SQL guard: every rule, the rewrites, and injection attempts carried in literals."""
 
 from pathlib import Path

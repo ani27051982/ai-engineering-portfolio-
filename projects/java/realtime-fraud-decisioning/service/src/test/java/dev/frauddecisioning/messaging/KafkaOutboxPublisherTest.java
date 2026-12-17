@@ -19,6 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 
+/**
+ * Tests for the Kafka outbox publisher: record keys and headers, failed sends
+ * and acknowledgement timeouts.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class KafkaOutboxPublisherTest {
 
     private static OutboxMessage message(long id, String tx, String account) {

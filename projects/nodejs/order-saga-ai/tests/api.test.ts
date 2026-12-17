@@ -1,3 +1,8 @@
+// Tests for the HTTP API: idempotent order creation, reviews, dead letters,
+// health and listings.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { loadSettings } from "../src/config.js";

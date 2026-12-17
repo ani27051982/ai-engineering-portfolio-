@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Deterministic synthetic data for Kestrel Electronics. Every name, email, address and order is
  * invented. The first customers are fixtures that the evaluation scenarios refer to by id; the

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Producer side: one shared connection, and a bounded buffer that sends tool-call events in the
  * background so a slow or absent broker never delays or fails a tool call.

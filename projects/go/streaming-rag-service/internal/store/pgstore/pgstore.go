@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package pgstore is the PostgreSQL + pgvector Store. Keyword search runs as
 // Postgres full-text search (tsvector, ts_rank_cd); vector search is a pgvector
 // nearest neighbour query served by an HNSW index with cosine distance. Writes are

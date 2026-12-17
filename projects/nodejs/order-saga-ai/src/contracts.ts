@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Topics and message payloads exchanged between services. Services share these types, never tables. */
 
 export const TOPICS = {

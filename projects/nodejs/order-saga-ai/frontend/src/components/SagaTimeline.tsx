@@ -1,3 +1,8 @@
+// Vertical timeline of a saga log, marking commands sent, replies received and
+// compensations.
+//
+// Author: Animesh Kumar Dubey
+
 import type { TimelineEntry } from '../api/types';
 import { formatTime } from '../lib/format';
 import { isCompensation, isFailure } from '../lib/saga';

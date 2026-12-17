@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Judge-result cache in Redis.
 
 A judge verdict depends only on the judge (provider, model and prompt version), the rubric and reference,

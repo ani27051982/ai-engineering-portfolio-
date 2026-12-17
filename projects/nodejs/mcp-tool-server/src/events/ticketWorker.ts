@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The ticket worker: consumer group mcp-ticket-worker on the incident command topic.
  *

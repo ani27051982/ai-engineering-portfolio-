@@ -1,3 +1,8 @@
+// Dashboard with decision totals, latency, cost, outcomes over time, tenants
+// and block reasons.
+//
+// Author: Animesh Kumar Dubey
+
 import { useState } from 'react';
 import { Link } from 'react-router';
 

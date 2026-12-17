@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration test that the Redis rate limiter bucket is shared across clients
+// and kept per tenant.
+//
+// Author: Animesh Kumar Dubey
+
 package ratelimit
 
 import (

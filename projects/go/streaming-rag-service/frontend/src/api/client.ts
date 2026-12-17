@@ -1,3 +1,8 @@
+// Fetch wrapper for the /api backend that adds the API key and turns error
+// bodies into ApiError.
+//
+// Author: Animesh Kumar Dubey
+
 import { getApiKey } from '../lib/apiKey';
 
 /** Every request goes to the same origin under /api (Vite proxy in dev, nginx in the image). */

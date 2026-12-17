@@ -2,6 +2,11 @@ package dev.akdubey.llmgateway.api.error;
 
 import org.springframework.http.HttpStatus;
 
+/**
+ * Gateway exception that maps to HTTP 429 and carries the retry-after seconds.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class RateLimitedException extends GatewayException {
 
     private final long retryAfterSeconds;

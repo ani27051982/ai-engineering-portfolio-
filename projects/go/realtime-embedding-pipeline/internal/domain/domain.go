@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package domain holds the types shared by the pipeline, the stores and the
 // query API: the change event envelope, the enriched index record, and the
 // read models the API returns.

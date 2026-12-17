@@ -10,7 +10,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-/** Projection kept in process memory, used with the {@code kafka} profile when there is no database. */
+/** Projection kept in process memory, used with the {@code kafka} profile when there is no database.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class InMemoryCaseNotifications implements CaseNotifications {
 
     private final Set<String> processed = new HashSet<>();

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Publishes every audit entry as a `tool.called` event, keyed by client id. */
 import { randomUUID } from 'node:crypto';
 import type { AuditEntry, ClientLink } from '../audit.js';

@@ -1,3 +1,8 @@
+// Policy playground that dry-runs a prompt against a policy and highlights the
+// findings.
+//
+// Author: Animesh Kumar Dubey
+
 import { useState, type SubmitEvent } from 'react';
 
 import { describeError } from '../api/client';

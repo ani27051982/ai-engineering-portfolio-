@@ -2,7 +2,10 @@ package dev.akdubey.llmgateway.api.error;
 
 import org.springframework.http.HttpStatus;
 
-/** Base type for errors that map directly to an HTTP status and a stable error code. */
+/** Base type for errors that map directly to an HTTP status and a stable error code.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class GatewayException extends RuntimeException {
 
     private final HttpStatus status;

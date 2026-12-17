@@ -16,6 +16,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST controller that lists review cases and resolves a case to an outcome
+ * with an optional note.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 @RequestMapping("/v1/reviews")
 public class ReviewController {

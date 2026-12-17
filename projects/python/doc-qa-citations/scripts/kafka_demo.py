@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The Kafka ingestion flow end to end on the in-memory broker, no Kafka needed.
 
     python -m scripts.kafka_demo

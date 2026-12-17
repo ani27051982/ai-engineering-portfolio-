@@ -1,3 +1,8 @@
+// Tests and benchmarks for retrieval: rank fusion, MMR diversity, mode parsing
+// and search modes.
+//
+// Author: Animesh Kumar Dubey
+
 package retrieve
 
 import (

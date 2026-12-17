@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Prints the SHA-256 digest to put in config/clients.json as keySha256.
  *

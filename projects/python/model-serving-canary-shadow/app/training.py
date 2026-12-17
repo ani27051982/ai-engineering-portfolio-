@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Training helpers shared by scripts/train.py and the retraining pipeline.
 
 Data: scikit-learn's bundled Wisconsin breast cancer dataset (569 rows, 30 features),

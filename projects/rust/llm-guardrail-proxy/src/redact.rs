@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Reversible redaction. A [`Vault`] lives for one request: every value replaced in the
 //! prompt gets a placeholder such as `[EMAIL_1]` (the same value always gets the same
 //! placeholder, so the model can still tell two addresses apart), and the reply can be

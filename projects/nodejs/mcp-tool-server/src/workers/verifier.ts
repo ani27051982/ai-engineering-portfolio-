@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Audit verifier process: `npm run verifier`.
  * Consumer group mcp-audit-verifier on mcp.tool-calls; alerts to mcp.alerts; bad records to mcp.tool-calls.dlq.

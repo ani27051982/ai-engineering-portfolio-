@@ -1,3 +1,8 @@
+// Kafka transport for the outbox and consumers, with retry and dead-letter
+// topics and group lag.
+//
+// Author: Animesh Kumar Dubey
+
 import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
 import type { BrokerSettings, KafkaSettings } from "../../config.js";
 import type { Clock } from "../../db.js";

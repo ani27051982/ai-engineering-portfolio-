@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Applying a policy to a request and to a non-streamed reply. The same functions serve
 //! the proxy and the admin dry-run, so the playground shows exactly what the proxy
 //! would do. Streamed replies are checked incrementally by [`crate::stream::scanner`]

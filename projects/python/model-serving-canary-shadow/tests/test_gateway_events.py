@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The gateway publishes prediction.logged and release events (Kafka faked)."""
 
 from __future__ import annotations

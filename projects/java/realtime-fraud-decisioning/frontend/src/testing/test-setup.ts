@@ -1,3 +1,8 @@
+// Test helpers that render a page against a mocked HTTP backend and query or
+// type into its elements.
+//
+// Author: Animesh Kumar Dubey
+
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Type } from '@angular/core';

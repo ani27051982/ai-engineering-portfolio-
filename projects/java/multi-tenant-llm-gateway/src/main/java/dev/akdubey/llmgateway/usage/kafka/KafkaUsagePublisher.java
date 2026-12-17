@@ -26,6 +26,8 @@ import org.springframework.kafka.core.KafkaTemplate;
  * whose acknowledgement was lost is not written twice, and order within a partition holds even
  * with 5 requests in flight. That covers producer retries only; a duplicate from anywhere else is
  * absorbed by the consumer's dedupe on request id.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class KafkaUsagePublisher implements UsageEventHandler {
 

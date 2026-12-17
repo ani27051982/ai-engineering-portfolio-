@@ -1,3 +1,8 @@
+// Tests for the keys page, checking that keys go to sessionStorage and display
+// masked.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';

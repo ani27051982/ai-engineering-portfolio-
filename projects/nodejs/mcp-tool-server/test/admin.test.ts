@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The read-only admin API that the web UI reads: off by default, its own key, nothing it can change. */
 import { writeFileSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';

@@ -11,7 +11,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Lets a demo flip the model into ERROR or SLOW mode to show the rules only fallback. Off unless enabled. */
+/** Lets a demo flip the model into ERROR or SLOW mode to show the rules only fallback. Off unless enabled.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 @RequestMapping("/v1/admin/fault-injection")
 @ConditionalOnProperty(name = "fraud.admin.fault-injection-enabled", havingValue = "true")

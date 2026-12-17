@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Places synthetic orders through the HTTP API (in process, via fastify inject), runs the workers
  * until the system is idle, and prints each order's timeline. Uses the offline stand-in agent unless

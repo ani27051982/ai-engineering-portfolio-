@@ -1,3 +1,8 @@
+// Payments service with a simulated card processor keyed by payment token,
+// authorizing and voiding.
+//
+// Author: Animesh Kumar Dubey
+
 import { randomUUID } from "node:crypto";
 import { TOPICS, type AuthorizePayment, type VoidPayment } from "../contracts.js";
 import type { Clock } from "../db.js";

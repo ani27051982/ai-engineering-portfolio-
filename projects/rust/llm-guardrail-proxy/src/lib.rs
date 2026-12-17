@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! LLM guardrail proxy: OpenAI- and Anthropic-compatible endpoints with PII redaction,
 //! prompt-injection scoring, streamed output scanning, budgets, rate limits and an
 //! audit trail of every decision.

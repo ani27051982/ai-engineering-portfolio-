@@ -1,3 +1,8 @@
+// Tests for the place-order page: idempotency keys, replays, 409 and 400 errors
+// and order lines.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package stream is the pipeline's view of Kafka: records, a Source that polls
 // a consumer group and commits explicit offsets, a Producer, and two
 // implementations of each: franz-go against real brokers, and an in-memory

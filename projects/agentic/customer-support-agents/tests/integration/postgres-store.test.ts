@@ -1,3 +1,8 @@
+// Integration tests for the Postgres support store: messages, checkpoints,
+// actions and audit chain.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { PostgresSupportStore } from "../../src/store/postgres.js";

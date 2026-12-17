@@ -1,3 +1,8 @@
+// Tests for the search page: ranked passages with scores for the chosen mode,
+// and search errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

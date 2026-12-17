@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The indexing pipeline.
 
     documents -> chunks -> extraction (LLM or stand-in, per chunk, validated)

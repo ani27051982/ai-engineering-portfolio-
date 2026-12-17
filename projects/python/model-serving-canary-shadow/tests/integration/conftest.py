@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Fixtures for tests against real Postgres, Redis and Kafka.
 
 Each test isolates itself: its own Postgres schema (dropped afterwards), its own Redis

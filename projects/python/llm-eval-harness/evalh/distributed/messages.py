@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Message envelopes for the Kafka topics: JSON Schema validation on produce and on consume, plus headers.
 
 Every message carries its schema version twice: as the `schema_version` field (so a stored payload is

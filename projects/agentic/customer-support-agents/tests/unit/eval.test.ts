@@ -1,3 +1,8 @@
+// Tests for the evaluation scenarios, the simulated customer and the evaluation
+// gate.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { SCENARIOS } from "../../src/eval/scenarios.js";
 import { SimulatedCustomer } from "../../src/eval/customer.js";

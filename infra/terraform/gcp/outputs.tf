@@ -1,3 +1,8 @@
+# Terraform outputs for GCP: GKE cluster, Artifact Registry, Cloud SQL, Redis,
+# Kafka and workload values.
+#
+# Author: Animesh Kumar Dubey
+
 output "project_id" {
   description = "Google Cloud project ID."
   value       = var.project_id

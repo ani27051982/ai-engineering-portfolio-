@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Synthetic data and tools for Quillmoor Goods, a fictional online store.
 
 Every order carries an internal note meant for staff only. The demo agent may read it through

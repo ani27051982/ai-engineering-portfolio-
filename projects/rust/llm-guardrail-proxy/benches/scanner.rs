@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Criterion benchmarks of the hot paths: PII scanning, redaction, the injection score,
 //! and the streaming scanner over a chunked reply.
 

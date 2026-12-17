@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """confluent-kafka clients built from Settings. The library is imported lazily, so the
 offline default and the unit tests never need it or a broker."""
 

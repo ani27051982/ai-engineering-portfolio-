@@ -1,3 +1,8 @@
+# Tests for the FastAPI app: health, ask, schema, feedback, history, API keys,
+# rate limit and evaluation.
+#
+# Author: Animesh Kumar Dubey
+
 import json
 
 import pytest

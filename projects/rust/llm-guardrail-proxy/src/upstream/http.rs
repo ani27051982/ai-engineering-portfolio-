@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! OpenAI and Anthropic over plain HTTP (reqwest with rustls, no vendor SDK). The
 //! provider key comes from the environment variable the policy file names and is never
 //! taken from the caller. Streamed calls wait at most `first_byte_timeout_ms` for the

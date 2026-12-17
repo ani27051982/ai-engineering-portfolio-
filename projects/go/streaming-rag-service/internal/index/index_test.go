@@ -1,3 +1,7 @@
+// Tests for the in-memory BM25 keyword index and the flat vector index.
+//
+// Author: Animesh Kumar Dubey
+
 package index
 
 import (

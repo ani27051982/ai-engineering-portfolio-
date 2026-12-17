@@ -14,6 +14,12 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
 
+/**
+ * Tests for the model info endpoint: loaded model features, reason codes and
+ * the effective decision policy.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @SpringBootTest(properties = {"fraud.thresholds.review=0.35", "fraud.rules.blocked-countries=KP,XX"})
 @AutoConfigureMockMvc
 class ModelInfoApiTest {

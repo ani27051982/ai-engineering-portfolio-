@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka paths with fakes in place of confluent_kafka's Producer and Consumer: schemas and
 record mapping, both publishers, the ingest worker (commit after success, redelivery,
 retries, dead-letter, poison records), the 202 upload flow end to end on an in-memory

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Types of the embedpipe query API (internal/api, internal/query, internal/stats,
 // internal/domain in the Go module). Field names match the JSON the server writes.
 

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Helpers for the integration tests against real Postgres, Redis and Kafka. Every run isolates
  * itself: its own Postgres schema (dropped afterwards), its own Redis key prefix (deleted afterwards)

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package chunk splits an entity's text into overlapping, sentence aligned
 // chunks under a token budget. A ticket is usually one chunk; an article with
 // symptoms, cause and resolution sections becomes several, so a search can

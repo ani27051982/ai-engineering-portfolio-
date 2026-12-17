@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package store defines the storage interface that both the in-memory store
 // (memstore) and the PostgreSQL + pgvector store (pgstore) implement. The service,
 // the Kafka worker and the evaluation only see this interface, and the shared

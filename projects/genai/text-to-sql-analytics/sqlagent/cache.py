@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Caches and rate limits: Redis when REDIS_URL is set, in-process otherwise.
 
 * LLM response cache: ``sql:llm:{model}:{prompt version}:{sha256(prompt)}``. A new prompt

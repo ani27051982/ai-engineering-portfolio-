@@ -11,6 +11,8 @@ import org.springframework.stereotype.Component;
 /**
  * Collects whatever parts of the usage pipeline are running into one admin view:
  * the dispatcher buffer, the billing consumer counters and the consumer group lag.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class PipelineStatus {

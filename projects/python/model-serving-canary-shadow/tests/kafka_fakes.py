@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Small stand-ins for confluent_kafka.Producer, Consumer, Message and KafkaError with
 the same method names, argument names and return shapes that this project calls.
 Partitioning uses crc32(key) % partitions, so equal keys share a partition."""

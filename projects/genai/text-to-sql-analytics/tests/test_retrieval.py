@@ -1,3 +1,8 @@
+# Tests for schema retrieval: RRF fusion, BM25, tokenizer, hashing embedder and
+# context building.
+#
+# Author: Animesh Kumar Dubey
+
 from sqlagent.embeddings import HashingEmbedder
 from sqlagent.retrieval import MemorySchemaIndex, SchemaDoc, build_context, rrf_fuse
 from sqlagent.retrieval.context import connect_tables

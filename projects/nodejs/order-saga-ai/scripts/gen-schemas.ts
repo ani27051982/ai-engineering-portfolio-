@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Writes schemas/<Type>.v<version>.json from the zod schemas in src/messaging/schemas.ts. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

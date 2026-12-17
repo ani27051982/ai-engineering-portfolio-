@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package cache is the semantic answer cache. An entry stores the question's
 // embedding and the finished answer for one tenant and one corpus revision; a
 // later question is a hit when its embedding's cosine similarity to a stored one

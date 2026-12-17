@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The question answering service: ingestion, search and answering in one object."""
 
 from __future__ import annotations

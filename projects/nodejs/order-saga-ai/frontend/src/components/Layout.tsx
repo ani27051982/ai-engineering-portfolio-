@@ -1,3 +1,8 @@
+// Page layout with the side navigation and live badges for API health,
+// transport, database and model.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router';
 import { api, keys } from '../api/orders';

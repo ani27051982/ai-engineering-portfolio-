@@ -1,3 +1,8 @@
+// Tests for the synthetic event generator: determinism, validity, version order
+// and restamping.
+//
+// Author: Animesh Kumar Dubey
+
 package synth
 
 import (

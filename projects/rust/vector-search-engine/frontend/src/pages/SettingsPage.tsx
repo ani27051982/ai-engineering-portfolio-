@@ -1,3 +1,8 @@
+// React settings page for saving or clearing the API key kept in the tab's
+// session storage.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 

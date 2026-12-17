@@ -36,6 +36,8 @@ import org.springframework.stereotype.Service;
 /**
  * The request pipeline: policy, cache, RAG augmentation, budget check,
  * routed completion with an optional tool loop, then usage accounting.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Service
 public class ChatService {

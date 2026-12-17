@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Trends: pass rate and judge score over time per agent, and each case's pass rate across recent runs."""
 
 from __future__ import annotations

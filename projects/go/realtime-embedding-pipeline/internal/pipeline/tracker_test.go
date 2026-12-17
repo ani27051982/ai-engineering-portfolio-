@@ -1,3 +1,8 @@
+// Tests for the offset tracker: commit positions, refused offsets, revokes and
+// abandoned records.
+//
+// Author: Animesh Kumar Dubey
+
 package pipeline
 
 import (

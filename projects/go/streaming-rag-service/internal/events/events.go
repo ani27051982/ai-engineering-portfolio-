@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package events carries document ingestion over Kafka: the event types and
 // their JSON Schemas, a transport interface with an in-memory implementation
 // (tests, offline runs) and a franz-go implementation, and the indexing worker

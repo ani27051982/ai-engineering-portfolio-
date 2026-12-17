@@ -1,3 +1,8 @@
+# Draws the overview diagram PNG of all fifteen portfolio services and their web
+# UIs.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, C, f as _f
 # Extra stack colours for this overview (dlib itself is shared and left unchanged).
 C.update({'go':((8,145,178),(236,254,255)),'rust':((194,65,12),(255,247,237)),

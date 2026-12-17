@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Apply the SQL migrations in migrations/ to DATABASE_URL.
 
 Usage:

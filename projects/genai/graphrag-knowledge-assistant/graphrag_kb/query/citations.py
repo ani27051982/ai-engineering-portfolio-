@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Citation checking for every answer, whoever wrote it.
 
 An answer is split into sentences; each sentence must end with one or more ``[n]``

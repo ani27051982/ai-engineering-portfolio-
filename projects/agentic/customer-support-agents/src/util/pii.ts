@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * PII masking for logs and for anything that leaves the system of record (Kafka events, metrics
  * labels). The transcript in Postgres keeps the customer's words; logs never do.

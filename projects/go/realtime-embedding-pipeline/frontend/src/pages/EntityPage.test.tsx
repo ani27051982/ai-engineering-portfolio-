@@ -1,3 +1,8 @@
+// Tests for the entity page: ticket details with suggestions, similar tickets
+// and history, and a missing entity.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 

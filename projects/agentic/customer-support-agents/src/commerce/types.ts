@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The synthetic commerce backend of Kestrel Electronics, a fictional online electronics store. */
 import type { Tier } from "../config.js";
 

@@ -1,3 +1,8 @@
+// React page that lists HNSW collections and has a form to create one with its
+// own parameters.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { Link, useNavigate } from 'react-router';

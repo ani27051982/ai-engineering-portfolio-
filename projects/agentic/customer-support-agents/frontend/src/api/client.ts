@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Typed client for the customer support API. All requests go to one origin under /api. */
 import { getConsoleKey } from '../lib/consoleKey';
 import type {

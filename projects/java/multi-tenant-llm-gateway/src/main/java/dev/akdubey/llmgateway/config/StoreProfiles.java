@@ -38,6 +38,8 @@ import org.springframework.util.StringUtils;
  *       auto-configuration of every store whose profile is off, so the offline default creates
  *       no DataSource, Flyway, Redis or Kafka client.</li>
  * </ul>
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class StoreProfiles {
 

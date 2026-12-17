@@ -1,3 +1,8 @@
+// Tests for the retrieval evaluation: metric accumulation and scoring a small
+// labelled index.
+//
+// Author: Animesh Kumar Dubey
+
 package eval
 
 import (

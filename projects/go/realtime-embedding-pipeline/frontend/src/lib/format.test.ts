@@ -1,3 +1,8 @@
+// Tests for the formatting helpers: durations, rates, percentages, times,
+// operations, dates and citations.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import {

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Configuration from environment variables, validated at startup.
 //!
 //! Every setting has a default that works on a laptop: the example policies compiled

@@ -1,3 +1,8 @@
+// Tests that the Markdown component renders headings, lists and inline code and
+// never injects raw HTML.
+//
+// Author: Animesh Kumar Dubey
+
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 

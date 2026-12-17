@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Where create_incident_ticket (default mode, no Kafka) writes a ticket: memory by default (reset on
  * restart), or the incident_tickets table when DATABASE_URL is set (src/db/tickets.ts).

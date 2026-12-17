@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Regression gate: compare a run against a stored baseline and decide pass or fail."""
 
 from __future__ import annotations

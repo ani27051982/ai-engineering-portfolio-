@@ -1,3 +1,8 @@
+// Builds kafkajs client options with TLS and SASL, and creates any missing
+// Kafka topics.
+//
+// Author: Animesh Kumar Dubey
+
 import type { KafkaConfig } from "kafkajs";
 import type { KafkaSettings } from "../config.js";
 import { allTopics } from "./schemas.js";

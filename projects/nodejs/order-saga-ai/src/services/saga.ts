@@ -1,3 +1,8 @@
+// Saga orchestrator for orders: state machine, issue handling, agent decisions
+// and compensation.
+//
+// Author: Animesh Kumar Dubey
+
 import type { GuardedDecision } from "../agent/policy.js";
 import { findProduct, product } from "../catalog.js";
 import {

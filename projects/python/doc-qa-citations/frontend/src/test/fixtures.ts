@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Payloads recorded from the FastAPI service (docqa/api.py) with the offline stand-ins:
 // the five sample documents ingested synchronously, and an upload through the Kafka path on
 // the in-memory broker the backend tests use (queued, then ingested or failed by the worker).

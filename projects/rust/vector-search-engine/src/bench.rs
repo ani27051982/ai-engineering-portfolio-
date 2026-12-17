@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! `vse bench`: builds an HNSW index over synthetic clustered vectors, computes the
 //! exact neighbours by brute force, and sweeps `ef_search` to report recall@k, latency
 //! percentiles and throughput. Also measures filtered search at fixed selectivities.

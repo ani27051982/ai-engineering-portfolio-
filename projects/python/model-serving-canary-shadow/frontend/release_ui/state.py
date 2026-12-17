@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Session settings, cached reads and the sidebar shared by every page.
 
 The admin token lives only in this browser session's ``st.session_state``; it is never

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small migration runner for the plain numbered SQL files in evalh/store/migrations.
 
 Files are named NNN_description.sql and applied in order, each in its own transaction together with its

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# Author: Animesh Kumar Dubey
+
 # Walks through the README examples against a freshly started service (demo profile).
 #   make run                          # in one terminal: everything in memory
 #   make run-platform                 # or: Postgres, Redis and Kafka (plus `make run-worker` for the consumers)

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Shared naming, per-project settings and the customer managed KMS key used for encryption at rest.
 
 data "aws_caller_identity" "current" {}

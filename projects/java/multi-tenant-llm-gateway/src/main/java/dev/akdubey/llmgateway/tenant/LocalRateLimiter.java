@@ -2,7 +2,10 @@ package dev.akdubey.llmgateway.tenant;
 
 import java.util.concurrent.ConcurrentHashMap;
 
-/** One {@link TokenBucket} per tenant in this process (the default, and the Redis fallback). */
+/** One {@link TokenBucket} per tenant in this process (the default, and the Redis fallback).
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class LocalRateLimiter implements RateLimiter {
 
     private final ConcurrentHashMap<String, TokenBucket> buckets = new ConcurrentHashMap<>();

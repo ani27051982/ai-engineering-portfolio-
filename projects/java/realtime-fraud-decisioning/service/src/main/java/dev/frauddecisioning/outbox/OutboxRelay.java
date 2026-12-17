@@ -17,6 +17,8 @@ import org.springframework.context.SmartLifecycle;
  *
  * <p>On shutdown it stops polling, runs one last drain (bounded by the producer's own timeouts) and then lets
  * Spring close the producer, which flushes it.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class OutboxRelay implements SmartLifecycle {
 

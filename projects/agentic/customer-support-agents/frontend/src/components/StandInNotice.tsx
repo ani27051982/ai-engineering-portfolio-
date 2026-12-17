@@ -1,3 +1,8 @@
+// Banner shown when the backend answers with the rule-based stand-in model or
+// stand-in embedder.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 
 import { api } from '../api/client';

@@ -1,3 +1,8 @@
+// Tests for the RAG service: input checks, sync and Kafka ingest, cited
+// answers, caching and guards.
+//
+// Author: Animesh Kumar Dubey
+
 package rag
 
 import (

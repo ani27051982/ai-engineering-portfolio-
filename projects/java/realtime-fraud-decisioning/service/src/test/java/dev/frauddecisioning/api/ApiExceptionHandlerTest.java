@@ -9,6 +9,12 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.CannotCreateTransactionException;
 
+/**
+ * Tests that an unreachable Redis or Postgres store maps to a 503 with Retry-
+ * After instead of a 500.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ApiExceptionHandlerTest {
 
     @Test

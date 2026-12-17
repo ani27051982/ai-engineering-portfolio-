@@ -1,3 +1,8 @@
+// Tests for the API client: API key header, JSON parsing and turning error
+// responses into ApiError.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small migration runner for numbered SQL files (graphrag_kb/migrations/NNN_name.sql).
 
 Applied versions are recorded in ``schema_migrations`` with the SHA-256 of the file as

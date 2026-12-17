@@ -17,6 +17,8 @@ import org.springframework.transaction.PlatformTransactionManager;
  * Postgres as the system of record ({@code postgres} profile, switched on by DATABASE_URL). The DataSource
  * (HikariCP pool), transaction manager and Flyway migrations come from Spring Boot auto-configuration, which
  * application-postgres.yml enables.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Configuration(proxyBeanMethods = false)
 @Profile("postgres")

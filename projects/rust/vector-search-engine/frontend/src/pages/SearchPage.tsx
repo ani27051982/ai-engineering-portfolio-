@@ -1,3 +1,8 @@
+// React search playground for nearest neighbour queries with k, ef, metadata
+// filters and timings.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { useSearchParams } from 'react-router';

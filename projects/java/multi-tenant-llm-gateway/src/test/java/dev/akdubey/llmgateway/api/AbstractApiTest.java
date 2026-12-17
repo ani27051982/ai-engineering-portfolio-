@@ -16,6 +16,8 @@ import org.springframework.test.web.servlet.ResultActions;
 /**
  * All API tests share one Spring context (same configuration), so each test
  * uses its own tenant or a unique prompt to stay independent of the others.
+ *
+ * @author Animesh Kumar Dubey
  */
 @SpringBootTest
 @AutoConfigureMockMvc

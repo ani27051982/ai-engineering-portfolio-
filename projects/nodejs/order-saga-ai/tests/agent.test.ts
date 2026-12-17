@@ -1,3 +1,8 @@
+// Tests for the issue agent: decision caching, crash recovery, provider failure
+// and review flows.
+//
+// Author: Animesh Kumar Dubey
+
 import { ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { describe, expect, it } from "vitest";
 import type { GuardedDecision } from "../src/agent/policy.js";

@@ -9,6 +9,8 @@ import java.util.Map;
 /**
  * Scores with the exported logistic regression: sigmoid(intercept + sum(coef * (x - mean) / std)).
  * Pure arithmetic over a few arrays, so it allocates little and needs no ML runtime on the JVM.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class LogisticModelScorer implements ModelScorer {
 

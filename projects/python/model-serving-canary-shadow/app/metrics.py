@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Minimal Prometheus text exposition without extra dependencies."""
 
 from __future__ import annotations

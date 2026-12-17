@@ -1,3 +1,8 @@
+// Inventory service that seeds stock and handles all-or-nothing reservations
+// and releases.
+//
+// Author: Animesh Kumar Dubey
+
 import { CATALOG, product } from "../catalog.js";
 import { TOPICS, type ReleaseInventory, type ReserveInventory, type Shortage } from "../contracts.js";
 import type { Handler } from "../messaging/consumer.js";

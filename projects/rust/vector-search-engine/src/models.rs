@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Shared plumbing for the model adapters: the HTTP client and error type.
 
 use std::time::Duration;

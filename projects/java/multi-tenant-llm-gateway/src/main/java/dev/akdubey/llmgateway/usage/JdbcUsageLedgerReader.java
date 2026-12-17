@@ -6,7 +6,10 @@ import java.time.ZoneOffset;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** The usage ledger from the {@code usage_ledger} table (postgres profile), across all replicas. */
+/** The usage ledger from the {@code usage_ledger} table (postgres profile), across all replicas.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class JdbcUsageLedgerReader implements UsageLedgerReader {
 
     private final JdbcClient jdbc;

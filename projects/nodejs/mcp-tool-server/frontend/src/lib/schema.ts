@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Builds a starting arguments object from a tool's JSON Schema, so the playground opens with a
  * call that passes validation. Values are synthetic: the fictional services and incidents that the

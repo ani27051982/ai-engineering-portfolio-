@@ -8,6 +8,8 @@ import java.util.Map;
 
 /**
  * The model file written by training/train.py. See training/fraud_training/export.py for the schema.
+ *
+ * @author Animesh Kumar Dubey
  */
 @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 @JsonIgnoreProperties(ignoreUnknown = true)

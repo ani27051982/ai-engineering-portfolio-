@@ -1,3 +1,8 @@
+// API calls for readiness, incidents, audit logs, scenarios, alerts, approvals
+// and the SSE trace stream.
+//
+// Author: Animesh Kumar Dubey
+
 import { API_BASE, getJSON, request, sendJSON } from './client';
 import { readEventStream } from './sse';
 import type {

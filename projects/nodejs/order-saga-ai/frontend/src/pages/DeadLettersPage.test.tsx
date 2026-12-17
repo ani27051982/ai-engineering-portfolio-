@@ -1,3 +1,8 @@
+// Tests for the dead letters page: listing, confirmed single replay and the
+// empty state.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';

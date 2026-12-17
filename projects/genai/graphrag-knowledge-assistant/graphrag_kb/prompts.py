@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Versioned prompt templates loaded from prompts/*.md.
 
 Each file has a front matter block with ``name`` and ``version``. The version is stored

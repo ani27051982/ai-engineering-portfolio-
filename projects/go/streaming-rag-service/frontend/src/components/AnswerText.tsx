@@ -1,3 +1,8 @@
+// React component that renders answer text with each citation marker as a
+// button selecting its source.
+//
+// Author: Animesh Kumar Dubey
+
 import { Fragment, type ReactNode } from 'react';
 
 const MARKER = /\[(\d+(?:\s*,\s*\d+)*)\]/g;

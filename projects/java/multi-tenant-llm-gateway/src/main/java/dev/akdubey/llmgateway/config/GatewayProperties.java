@@ -13,6 +13,8 @@ import org.springframework.validation.annotation.Validated;
 
 /**
  * All gateway configuration, bound from the {@code gateway.*} namespace.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Validated
 @ConfigurationProperties(prefix = "gateway")

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Local registry behaviour, MLflow fallback, the training script and the pipeline."""
 
 import json

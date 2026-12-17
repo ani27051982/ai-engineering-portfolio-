@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The incident graph: which node may follow which.
 
 triage -> investigate -> verify_hypothesis -> remediate -> verify_action -> execute

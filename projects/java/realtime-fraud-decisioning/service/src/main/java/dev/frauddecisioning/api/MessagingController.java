@@ -11,7 +11,10 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Outbox backlog and consumer counters in one place; the same numbers are Micrometer meters. */
+/** Outbox backlog and consumer counters in one place; the same numbers are Micrometer meters.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 @Profile("kafka")
 public class MessagingController {

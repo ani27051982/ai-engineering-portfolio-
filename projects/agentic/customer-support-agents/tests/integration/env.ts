@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Integration wiring. Reads DATABASE_URL, REDIS_URL and KAFKA_BOOTSTRAP_SERVERS (local defaults: the
  * supportagents database, Redis DB 15 and a broker on 9092). Every run uses its own id namespace,

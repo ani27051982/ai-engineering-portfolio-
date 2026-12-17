@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """End-to-end CLI: run, gate, compare, baseline, validate and exit codes."""
 
 import json

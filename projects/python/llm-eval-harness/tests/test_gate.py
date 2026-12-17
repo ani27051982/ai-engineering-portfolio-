@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Regression gate decisions and the diff output."""
 
 import copy

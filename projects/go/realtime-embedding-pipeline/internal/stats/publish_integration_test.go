@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration test that stats snapshots published to Redis by several processes
+// merge.
+//
+// Author: Animesh Kumar Dubey
+
 package stats
 
 import (

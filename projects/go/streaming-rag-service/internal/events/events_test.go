@@ -1,3 +1,8 @@
+// Tests for event IDs and validation, the memory bus and the indexing worker's
+// retry and dead letters.
+//
+// Author: Animesh Kumar Dubey
+
 package events
 
 import (

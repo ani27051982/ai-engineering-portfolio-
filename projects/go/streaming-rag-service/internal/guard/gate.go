@@ -1,3 +1,8 @@
+// Citation gate that buffers a token stream and releases only sentences that
+// pass the citation check.
+//
+// Author: Animesh Kumar Dubey
+
 package guard
 
 import (

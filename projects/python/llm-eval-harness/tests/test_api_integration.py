@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The read-only HTTP API over the Postgres results store. Skipped unless DATABASE_URL is set.
 
 Two runs are stored with their gate verdicts the way `evalh run` stores them, then read back over HTTP.

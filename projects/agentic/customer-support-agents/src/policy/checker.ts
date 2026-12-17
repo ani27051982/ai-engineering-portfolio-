@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The policy checker: deterministic code, not a model. Every action an agent proposes is evaluated
  * here before it runs, with the facts loaded from the commerce backend, never from the model's

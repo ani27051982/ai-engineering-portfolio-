@@ -1,3 +1,8 @@
+# Tests for tokenising, Markdown parsing, document chunking, the hashing
+# embedder and versioned prompts.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import pytest

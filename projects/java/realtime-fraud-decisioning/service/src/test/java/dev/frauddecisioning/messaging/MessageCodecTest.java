@@ -11,6 +11,12 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the message codec: schema round trips, deterministic event ids and
+ * validation of bad messages.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class MessageCodecTest {
 
     private final MessageCodec codec = new MessageCodec();

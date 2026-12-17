@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
  * Per-tenant, per-calendar-month (UTC) usage counters held in memory. Always kept, so each
  * instance knows its own traffic; with Postgres the month view in {@code /v1/usage} comes from
  * the {@code usage_daily} table instead (see {@link UsageReader}).
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class UsageTracker implements UsageReader {

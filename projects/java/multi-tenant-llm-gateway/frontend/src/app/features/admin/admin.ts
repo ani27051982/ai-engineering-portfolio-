@@ -1,3 +1,8 @@
+// Admin page showing pipeline counters and the audit trail, and issuing API
+// keys for a tenant.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';

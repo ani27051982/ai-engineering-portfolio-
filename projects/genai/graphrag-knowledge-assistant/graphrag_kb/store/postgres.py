@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL store with pgvector: the system of record when DATABASE_URL is set.
 
 Same interface and the same ordering guarantees as MemoryStore, so the query engine

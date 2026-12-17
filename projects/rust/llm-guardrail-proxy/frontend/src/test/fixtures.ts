@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Payloads recorded from the proxy (`guard serve` in memory mode with the bundled
 // policies and the offline stand-in, after examples/requests.sh), trimmed where noted.
 // Every identifier in them is synthetic.

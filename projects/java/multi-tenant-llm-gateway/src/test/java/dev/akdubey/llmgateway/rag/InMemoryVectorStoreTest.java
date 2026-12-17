@@ -6,6 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the in-memory vector store: tenant partitions, ranking, upserts and
+ * listings.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class InMemoryVectorStoreTest {
 
     private final HashingEmbedder embedder = new HashingEmbedder(512);

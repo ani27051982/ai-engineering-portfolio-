@@ -10,6 +10,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST controller that scores a transaction and sets a header saying whether it
+ * was an idempotent replay.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 @RequestMapping("/v1/transactions")
 public class TransactionController {

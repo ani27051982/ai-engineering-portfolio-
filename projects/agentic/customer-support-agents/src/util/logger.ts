@@ -1,3 +1,8 @@
+// JSON line logger on stderr that masks personal data in every message and
+// field.
+//
+// Author: Animesh Kumar Dubey
+
 import { maskDeep, maskPii } from "./pii.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";

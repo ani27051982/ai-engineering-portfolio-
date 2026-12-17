@@ -7,6 +7,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+/**
+ * Tests for the calculator tool evaluating arithmetic and rejecting anything
+ * else.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class CalculatorToolTest {
 
     private final CalculatorTool calculator = new CalculatorTool();

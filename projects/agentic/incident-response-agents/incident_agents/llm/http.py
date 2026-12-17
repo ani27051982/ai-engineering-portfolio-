@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """OpenAI Chat Completions and Anthropic Messages adapters over plain httpx, with tool calling.
 
 Both adapters retry on timeouts, connection errors, HTTP 429 and 5xx (exponential backoff, honouring

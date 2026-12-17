@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Redis: answer cache, query embedding cache, corpus revision and upload rate limit.
 
 All keys start with REDIS_PREFIX (default ``docqa:``):

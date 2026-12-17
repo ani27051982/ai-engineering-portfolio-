@@ -1,3 +1,8 @@
+// React page for storing the admin key and client API keys in this tab's
+// sessionStorage.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
 import { keys } from '../api/admin';

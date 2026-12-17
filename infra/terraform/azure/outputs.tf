@@ -1,3 +1,8 @@
+# Terraform outputs for Azure: AKS cluster, ACR, Key Vault, data endpoints and
+# per-project workload values.
+#
+# Author: Animesh Kumar Dubey
+
 output "resource_group_name" {
   description = "Resource group holding every resource."
   value       = azurerm_resource_group.main.name

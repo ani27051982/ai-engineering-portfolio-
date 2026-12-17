@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL implementations: the schema index on pgvector and the application store.
 
 The schema index runs the same two searches as the in-memory one, in SQL: a full-text

@@ -17,6 +17,8 @@ import org.springframework.kafka.core.KafkaAdmin;
 /**
  * Lag of the billing consumer group per partition: log end offset minus committed offset,
  * read with the admin client. Returns an error entry instead of blocking when the broker is down.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class ConsumerLagReader implements DisposableBean {
 

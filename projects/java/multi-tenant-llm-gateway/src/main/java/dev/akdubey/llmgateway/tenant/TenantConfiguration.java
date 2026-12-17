@@ -5,7 +5,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 
-/** In-memory defaults. The postgres and redis profiles register their own implementations. */
+/** In-memory defaults. The postgres and redis profiles register their own implementations.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration
 public class TenantConfiguration {
 

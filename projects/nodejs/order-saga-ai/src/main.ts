@@ -1,3 +1,8 @@
+// Entry point that starts the API, the worker or both, depending on the
+// configured role.
+//
+// Author: Animesh Kumar Dubey
+
 import { loadSettings } from "./config.js";
 import { buildProbeServer, buildServer } from "./server.js";
 import { OrderSystem } from "./system.js";

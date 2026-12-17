@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """In-memory prediction log and the production vs candidate comparison report.
 
 ``build_report`` is the reference implementation; ``app.pg_log`` computes the same

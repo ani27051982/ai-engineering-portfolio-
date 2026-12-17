@@ -1,3 +1,7 @@
+// Generator that streams text deltas from the OpenAI Chat Completions API.
+//
+// Author: Animesh Kumar Dubey
+
 package llm
 
 import (

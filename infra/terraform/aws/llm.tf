@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Amazon Bedrock as the LLM endpoint (optional). IAM permissions are in identity.tf; this file keeps
 # model traffic on the AWS network with an interface endpoint for bedrock-runtime, reachable only from
 # the cluster. Enable model access for the chosen models in the Bedrock console of this account first.

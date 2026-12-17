@@ -1,3 +1,8 @@
+// Tests for text helpers: PII redaction, tokenizing with stopwords and
+// stemming, and sentence splits.
+//
+// Author: Animesh Kumar Dubey
+
 package textproc
 
 import (

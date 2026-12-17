@@ -6,7 +6,10 @@ import dev.akdubey.llmgateway.api.dto.ChatResponse;
 import dev.akdubey.llmgateway.config.GatewayProperties;
 import java.util.Optional;
 
-/** In-process cache (the default). Bounded by size and expired by TTL. */
+/** In-process cache (the default). Bounded by size and expired by TTL.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class CaffeineResponseCache implements ResponseCache {
 
     private final Cache<CacheKey, ChatResponse> cache;

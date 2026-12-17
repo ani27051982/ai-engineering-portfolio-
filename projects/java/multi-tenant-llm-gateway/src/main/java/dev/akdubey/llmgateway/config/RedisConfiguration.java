@@ -14,7 +14,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-/** Redis for state shared by replicas: rate limits, token budgets and the response cache. */
+/** Redis for state shared by replicas: rate limits, token budgets and the response cache.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration
 @Profile(StoreProfiles.REDIS)
 public class RedisConfiguration {

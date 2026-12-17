@@ -1,6 +1,9 @@
 package dev.frauddecisioning.messaging;
 
-/** Kafka header names set by the outbox relay on every fraud.decisions record. */
+/** Kafka header names set by the outbox relay on every fraud.decisions record.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public final class MessageHeaders {
 
     public static final String EVENT_ID = "event-id";

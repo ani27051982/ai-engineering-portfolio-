@@ -1,3 +1,8 @@
+// Overview page showing service readiness, its dependency checks and the
+// tenant's document stats.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 

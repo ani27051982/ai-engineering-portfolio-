@@ -1,3 +1,8 @@
+// Page showing each tenant's daily and monthly token budget usage and rate
+// limits.
+//
+// Author: Animesh Kumar Dubey
+
 import { describeError } from '../api/client';
 import { useBudgets } from '../api/guard';
 import { Badge, Card, EmptyState, ErrorState, Meter, PageHeader, Spinner } from '../components/ui';

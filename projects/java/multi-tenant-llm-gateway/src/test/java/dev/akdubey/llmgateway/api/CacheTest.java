@@ -5,6 +5,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests that repeated prompts are served from the response cache, scoped per
+ * tenant.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class CacheTest extends AbstractApiTest {
 
     @Test

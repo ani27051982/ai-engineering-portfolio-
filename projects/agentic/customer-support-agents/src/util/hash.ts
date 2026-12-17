@@ -1,3 +1,8 @@
+// Hashing helpers: canonical JSON with sorted keys, SHA-256, and constant-time
+// secret comparison.
+//
+// Author: Animesh Kumar Dubey
+
 import { createHash, timingSafeEqual } from "node:crypto";
 
 /** JSON with object keys sorted at every level, so equal values always hash the same way. */

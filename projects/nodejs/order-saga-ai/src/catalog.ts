@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Synthetic catalog of a fictional outdoor gear shop, "Larkspur Trail Supply".
  * Prices are in cents. Read-only reference data shared by every service.

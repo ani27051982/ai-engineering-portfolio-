@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Markdown documents to section aware chunks.
 
 A document is parsed into its front matter (id, title, type, entity) and its ``##``

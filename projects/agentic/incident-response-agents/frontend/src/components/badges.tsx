@@ -1,3 +1,7 @@
+// Badge components for incident severity, run status and action risk level.
+//
+// Author: Animesh Kumar Dubey
+
 import type { RunStatus, Severity } from '../api/types';
 import { humanize, riskTone, severityTone, statusTone } from '../lib/format';
 import { Badge } from './ui';

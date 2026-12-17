@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Runner (trials, seeds, concurrency) and the three report formats."""
 
 import json

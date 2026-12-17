@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** mulberry32: a small seeded PRNG, so the synthetic dataset is the same on every machine. */
 export class Prng {
   private state: number;

@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the Rust vector search engine, web UI
+# band included.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # Drawn from projects/rust/vector-search-engine/docs/diagram-spec.md, plus the web UI band on top.
 # Boxes within a band are ordered for short arrows; the bands follow the spec.

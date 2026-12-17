@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka consumers.
 
 Extraction worker (group ``kg-extract``, topic ``kg.document.ingested``):

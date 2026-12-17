@@ -1,3 +1,8 @@
+// Tests for the API status badges: stand-in summariser, stores, admin key state
+// and API down.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { setAdminKey } from '../lib/credentials';

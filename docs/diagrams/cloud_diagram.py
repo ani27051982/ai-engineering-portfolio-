@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Cloud deployment diagrams for infra/terraform/<cloud>.
 
 Usage: python docs/diagrams/cloud_diagram.py aws|azure|gcp infra/docs/<cloud>.png

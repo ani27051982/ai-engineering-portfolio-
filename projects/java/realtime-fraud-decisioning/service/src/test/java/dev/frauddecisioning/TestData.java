@@ -6,6 +6,12 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+/**
+ * Shared test data: a fixed start time, default rule settings and builders for
+ * sample transactions.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public final class TestData {
 
     public static final Instant T0 = Instant.parse("2026-12-01T14:00:00Z");

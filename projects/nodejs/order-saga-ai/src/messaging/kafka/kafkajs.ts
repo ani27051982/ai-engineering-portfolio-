@@ -1,3 +1,8 @@
+// Adapter that implements the Kafka port with kafkajs, plus the client
+// configuration from settings.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Admin, Consumer, ICustomPartitioner, IHeaders, Kafka, KafkaConfig, Producer, SASLOptions } from "kafkajs";
 import type { KafkaSettings } from "../../config.js";
 import type {

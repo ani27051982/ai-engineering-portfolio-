@@ -1,3 +1,8 @@
+// Page showing outbox relay and consumer counters, with Kafka lag or database
+// queue depth.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { api, keys } from '../api/orders';
 import {

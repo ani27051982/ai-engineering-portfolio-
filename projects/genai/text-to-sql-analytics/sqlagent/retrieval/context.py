@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Turn retrieval hits into a compact schema context for the generator.
 
 1. Tables are scored from the hits that point at them (a table or column document counts

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package chunk splits Markdown documents into retrieval chunks.
 //
 // The splitter is heading aware and recursive: the document is first cut into

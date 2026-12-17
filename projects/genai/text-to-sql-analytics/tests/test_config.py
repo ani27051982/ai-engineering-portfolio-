@@ -1,3 +1,8 @@
+# Tests for settings parsing: offline defaults, providers, Kafka SASL, Redis and
+# Postgres URLs, API keys.
+#
+# Author: Animesh Kumar Dubey
+
 from pathlib import Path
 
 import pytest

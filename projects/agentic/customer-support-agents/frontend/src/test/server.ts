@@ -1,3 +1,8 @@
+// Mock Service Worker server for frontend tests, with fixture handlers and a
+// chunked SSE response helper.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 

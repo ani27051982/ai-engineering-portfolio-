@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package rag is the service layer: document submission and indexing, search,
 // and the question answering pipeline (rewrite, cache, retrieve, guard, prompt,
 // generate, check citations). The HTTP API, the Kafka worker, the CLI and the

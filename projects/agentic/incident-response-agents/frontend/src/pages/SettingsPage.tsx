@@ -1,3 +1,8 @@
+// React settings page where the user saves or clears the approver API key for
+// the current tab.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The nodes of the incident graph. Each takes the state and the run context and returns the state.
 
 Model-driven agents (triage, investigator, remediator, communicator) run through ``run_agent``;

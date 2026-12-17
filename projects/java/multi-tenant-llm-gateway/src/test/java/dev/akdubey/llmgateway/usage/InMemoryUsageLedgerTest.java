@@ -9,6 +9,12 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the in-memory usage ledger: recent records, filtering and monthly
+ * breakdowns.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class InMemoryUsageLedgerTest {
 
     private static final Instant NOW = Instant.parse("2026-12-16T10:00:00Z");

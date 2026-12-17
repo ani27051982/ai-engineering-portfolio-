@@ -1,3 +1,8 @@
+// Tests for the shared JSON POST helper: Retry-After handling and exhausting
+// retries on server errors.
+//
+// Author: Animesh Kumar Dubey
+
 package httpx
 
 import (

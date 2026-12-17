@@ -1,3 +1,8 @@
+// React list of retrieved sources showing each retriever's rank for every
+// chunk.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link } from 'react-router';
 
 import type { SourceView } from '../api/types';

@@ -5,6 +5,8 @@ import java.time.Duration;
 /**
  * Provider that always fails, either immediately or by hanging past the router
  * timeout. Used to demonstrate and test ordered fallback.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class FailingProvider implements LlmProvider {
 

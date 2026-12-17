@@ -1,3 +1,8 @@
+// Per-partition offset tracker that computes safe commit positions and handles
+// revoked partitions.
+//
+// Author: Animesh Kumar Dubey
+
 package pipeline
 
 import (

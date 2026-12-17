@@ -1,3 +1,8 @@
+// Tests for the semantic answer cache: shared suite, expiry, revision handling
+// and vector encoding.
+//
+// Author: Animesh Kumar Dubey
+
 package cache
 
 import (

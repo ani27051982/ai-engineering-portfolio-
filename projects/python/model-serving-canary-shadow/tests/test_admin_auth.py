@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Admin endpoints require the X-Admin-Token header."""
 
 import pytest

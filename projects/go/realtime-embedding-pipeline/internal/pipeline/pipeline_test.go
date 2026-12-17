@@ -1,3 +1,8 @@
+// Tests for the pipeline: indexing, dead letters, ordering, deletes, PII,
+// retries, outages and rebalances.
+//
+// Author: Animesh Kumar Dubey
+
 package pipeline
 
 import (

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package embed turns text into vectors. The offline default is a hashing
 // embedder, a deterministic stand-in for an embedding model; OpenAIEmbedder calls
 // the OpenAI embeddings endpoint over plain HTTP. Batch embeds many texts with a

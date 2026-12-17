@@ -1,3 +1,8 @@
+// Vitest setup: jest-dom matchers, the MSW server lifecycle and cleanup of
+// storage between tests.
+//
+// Author: Animesh Kumar Dubey
+
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';

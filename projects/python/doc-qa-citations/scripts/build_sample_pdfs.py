@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Regenerate the sample PDFs in data/sample/ from data/sample/source/*.txt.
 
     python -m scripts.build_sample_pdfs            # write the PDFs

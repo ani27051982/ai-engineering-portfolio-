@@ -22,6 +22,8 @@ import org.springframework.kafka.support.SendResult;
  * duplicate nor reorder records within a partition. All sends of a batch are in flight together; the result
  * is the confirmed prefix, so a failure in the middle leaves the rest in the outbox for the next pass. A send
  * that fails at once ends the batch, so an unreachable broker costs one max.block.ms per pass, not one per row.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class KafkaOutboxPublisher implements OutboxPublisher {
 

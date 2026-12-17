@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Settings, cached reads and the sidebar shared by every page.
 
 The API token (only needed when the API sets EVALH_API_TOKEN) lives in this browser session's

@@ -7,6 +7,12 @@ import java.io.UncheckedIOException;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
 
+/**
+ * Loads and validates the exported fraud model JSON from a Spring resource
+ * location.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public final class ModelLoader {
 
     private ModelLoader() {

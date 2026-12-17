@@ -1,3 +1,8 @@
+// Tests for the API client: health, documents, ask and search requests, uploads
+// and error handling.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 

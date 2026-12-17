@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Injectable time source, so tests and the evaluation control time. */
 export interface Clock {
   now(): Date;

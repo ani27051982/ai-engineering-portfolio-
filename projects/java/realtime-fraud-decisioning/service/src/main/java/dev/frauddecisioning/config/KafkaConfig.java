@@ -43,6 +43,8 @@ import org.springframework.util.backoff.ExponentialBackOff;
  * </ul>
  * Producer, consumer and listener settings (acks=all, idempotence, manual immediate acks) are in
  * application-kafka.yml and applied by Spring Boot's auto-configuration.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Configuration(proxyBeanMethods = false)
 @Profile("kafka")

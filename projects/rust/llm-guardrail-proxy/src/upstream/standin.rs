@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The deterministic stand-in upstream. It is not a language model and says so in every
 //! reply: it echoes the (already redacted) last user message, so a caller can see what
 //! the provider would have received, and it answers structured-output requests with an

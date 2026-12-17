@@ -1,3 +1,8 @@
+// Chart scale helpers: outcome colours, element width tracking, axis ticks and
+// rounded bar paths.
+//
+// Author: Animesh Kumar Dubey
+
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import type { Outcome } from '../../api/types';

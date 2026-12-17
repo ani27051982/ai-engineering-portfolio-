@@ -32,6 +32,8 @@ import org.springframework.util.StringUtils;
  * It runs before the config files are read, so the profile specific files load. Explicit
  * {@code SPRING_DATASOURCE_*} or {@code SPRING_DATA_REDIS_*} variables still win. Profile switching is turned off
  * with {@code fraud.env-profiles=false} (the unit test run does this, so exported variables do not change it).
+ *
+ * @author Animesh Kumar Dubey
  */
 public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
 

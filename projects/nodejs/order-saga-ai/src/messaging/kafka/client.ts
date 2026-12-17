@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The small Kafka client interface this project uses. KafkaJsClient (kafkajs.ts) implements it
  * against a real broker; InMemoryKafka (memory.ts) implements it in process for unit tests and the

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Wiring: builds the engine from [`Config`] and runs the HTTP service with its
 //! background tasks (snapshots, reconciliation, Kafka consumers) and graceful shutdown.
 

@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration tests for the Redis answer cache: the shared cache suite,
+// trimming and expiry.
+//
+// Author: Animesh Kumar Dubey
+
 package cache
 
 import (

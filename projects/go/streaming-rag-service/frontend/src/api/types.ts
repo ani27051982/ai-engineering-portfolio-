@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Response shapes of the Go API (internal/api, internal/rag, internal/domain). Kept by hand
 // in step with the Go structs' JSON tags.
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Build the configured chat model and embedder, wrapped with the response cache and
 the usage meter."""
 

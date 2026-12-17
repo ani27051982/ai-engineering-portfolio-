@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Policies as YAML: upstreams, example prices, denied topics, policies and tenants,
 //! validated as a whole when loaded. A file that fails validation is never applied; the
 //! running set stays in place (see [`store`]).

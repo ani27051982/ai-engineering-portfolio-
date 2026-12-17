@@ -1,3 +1,8 @@
+// Tests for prompt building: numbered sources quoted as data, size limits and
+// the injection policy.
+//
+// Author: Animesh Kumar Dubey
+
 package prompt
 
 import (

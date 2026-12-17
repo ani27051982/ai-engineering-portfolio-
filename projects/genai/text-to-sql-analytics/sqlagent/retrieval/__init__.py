@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Schema RAG: documents built from the semantic layer and the verified examples, a
 hybrid keyword and vector index (in memory or pgvector), reciprocal rank fusion and a
 schema context packed into a token budget for the generator."""

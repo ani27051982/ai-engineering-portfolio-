@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Hands decisions off the request path: the memory ring is updated at once, and a
 //! bounded channel feeds one background task that produces to Kafka or writes to
 //! Postgres. A full channel drops the decision from the sink (it stays in the ring)

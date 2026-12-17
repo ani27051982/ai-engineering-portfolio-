@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * A minimal MCP client over the server's Streamable HTTP transport, for the playground. The server
  * is stateless, so each JSON-RPC request is one POST /mcp with the client's bearer key; no

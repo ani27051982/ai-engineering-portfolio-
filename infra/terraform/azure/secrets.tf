@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Key Vault with Azure RBAC, purge protection (when deletion_protection is on) and a firewall that admits
 # the AKS subnet (service endpoint) and management_cidrs. One secret per project holds a JSON object whose
 # keys become environment variables through External Secrets Operator.

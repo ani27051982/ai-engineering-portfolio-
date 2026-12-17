@@ -1,3 +1,8 @@
+// Tests for the client registry: key hashing, authentication, disabled clients
+// and bearer parsing.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { bearerToken, ClientRegistry, hashKey, loadClients, parseClients } from '../src/clients.js';

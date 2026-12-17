@@ -1,3 +1,8 @@
+// Database-backed message broker with retries, exponential backoff, dead
+// letters and fault injection.
+//
+// Author: Animesh Kumar Dubey
+
 import type { BrokerSettings } from "../config.js";
 import type { Clock } from "../db.js";
 import type { Store } from "../store/types.js";

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """`evalh results-sink`: consumes trial.completed (evalh.results) and run.completed (evalh.runs) in the
 consumer group evalh-results-sink and writes them to the Postgres results store.
 

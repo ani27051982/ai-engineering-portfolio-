@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! PostgreSQL: the decision table, the daily aggregates, and the queries behind the
 //! admin API.
 

@@ -5,6 +5,8 @@ package dev.frauddecisioning.features;
  * Windows are measured in event time (the transaction timestamp), which keeps replay deterministic.
  *
  * @param firstSeen true when the account has no history, in which case device and country flags are false
+ *
+ * @author Animesh Kumar Dubey
  */
 public record FeatureSnapshot(
         long count1h,

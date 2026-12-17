@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Postgres settings. Postgres is used only when DATABASE_URL is set; otherwise files and memory are used. */
 import type { ConnectionOptions } from 'node:tls';
 import { readPem } from '../tls.js';

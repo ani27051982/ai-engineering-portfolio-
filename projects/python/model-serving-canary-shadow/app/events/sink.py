@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """What the gateway publishes: one ``prediction.logged`` per scored version, and a
 ``model.promoted`` or ``model.rolled_back`` event per release action."""
 

@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the text-to-SQL analytics agent, web UI
+# band included.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # Drawn for projects/genai/text-to-sql-analytics: the web UI band on top, then one question from
 # POST /ask to a guarded, read-only query and a summarised answer, the stores, Kafka and evaluation.

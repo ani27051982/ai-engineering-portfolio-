@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package storetest is the conformance suite every store.Store implementation
 // must pass. The memory store runs it in its unit tests and the Postgres store
 // in its integration tests, so both behave the same behind the interface.

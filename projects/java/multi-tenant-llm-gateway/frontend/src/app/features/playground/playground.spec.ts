@@ -1,3 +1,8 @@
+// Tests for the playground page: sending chats, cost lookup retries and gateway
+// errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChatResponse, TenantProfile, UsageRecord } from '../../core/api.models';
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { PlaygroundPage } from './playground';

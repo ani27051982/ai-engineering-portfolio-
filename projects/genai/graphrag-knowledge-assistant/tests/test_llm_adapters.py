@@ -1,3 +1,8 @@
+# Tests for the OpenAI and Anthropic adapters: requests, retries, usage
+# metering, caching and the factory.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

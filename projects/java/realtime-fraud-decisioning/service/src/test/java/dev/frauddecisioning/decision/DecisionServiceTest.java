@@ -31,6 +31,12 @@ import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the decision service: idempotency, concurrency, rules fallback,
+ * hard rules, reviews and replay.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class DecisionServiceTest {
 
     /** Test scorer: counts calls and delegates to a function, which may throw or sleep. */

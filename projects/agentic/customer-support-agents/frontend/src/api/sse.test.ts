@@ -1,3 +1,8 @@
+// Tests for the Server-Sent Events parser and the streaming of a chat message's
+// agent events.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 

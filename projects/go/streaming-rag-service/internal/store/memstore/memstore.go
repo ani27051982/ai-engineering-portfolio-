@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package memstore is the in-memory Store: BM25 for keyword search and an exact
 // cosine index for vectors, rebuilt per tenant when its revision changes. It is
 // the offline default, and can save to and load from a JSON snapshot file so

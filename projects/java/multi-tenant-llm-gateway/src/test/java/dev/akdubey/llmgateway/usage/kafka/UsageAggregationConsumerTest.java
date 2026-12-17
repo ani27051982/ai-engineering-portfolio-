@@ -18,6 +18,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.kafka.support.Acknowledgment;
 
+/**
+ * Tests for the Kafka usage consumer: recording, duplicates, database failures
+ * and poison records.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class UsageAggregationConsumerTest {
 
     /** Stands in for the Postgres recorder. */

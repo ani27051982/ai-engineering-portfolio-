@@ -4,7 +4,10 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** Audit trail from the {@code audit_records} table (postgres profile), across all replicas. */
+/** Audit trail from the {@code audit_records} table (postgres profile), across all replicas.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class JdbcAuditReader implements AuditReader {
 
     private final JdbcClient jdbc;

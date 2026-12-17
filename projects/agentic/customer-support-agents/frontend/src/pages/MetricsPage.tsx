@@ -1,3 +1,8 @@
+// React page with live store counts and the latest scripted evaluation, with a
+// button to run one.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '../api/client';

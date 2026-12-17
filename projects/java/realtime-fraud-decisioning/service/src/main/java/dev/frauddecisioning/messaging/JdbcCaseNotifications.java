@@ -21,6 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Postgres projection for the review notifier. The processed_events insert and the case change share one
  * transaction: either both happen or neither, so the dedupe record can never claim an event whose effect was lost.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class JdbcCaseNotifications implements CaseNotifications {
 

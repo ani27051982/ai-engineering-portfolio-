@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Model registry abstraction.
 
 The gateway only talks to the ``ModelRegistry`` protocol. Two implementations ship:

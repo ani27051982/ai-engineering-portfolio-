@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Runs one tool call for one agent: allowlist, argument validation, identity gate, ownership,
  * policy checker, idempotent execution, audit. Returns what the model is shown and what the trace

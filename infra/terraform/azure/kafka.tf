@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Azure Event Hubs as the Kafka endpoint: one namespace per project. A namespace per project keeps each
 # project inside the Standard tier limits (10 event hubs and 12 authorization rules per namespace), gives
 # it its own throughput units and makes its SAS credential useless against other projects' topics.

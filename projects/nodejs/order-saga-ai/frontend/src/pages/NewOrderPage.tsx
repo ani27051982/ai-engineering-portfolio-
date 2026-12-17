@@ -1,3 +1,8 @@
+// Form for placing an order from a scenario, with editable lines and an
+// Idempotency-Key.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
 import { Link } from 'react-router';

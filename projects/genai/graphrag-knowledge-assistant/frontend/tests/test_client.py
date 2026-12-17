@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """KnowledgeClient against a mocked API: paths, parameters, headers and error mapping."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """SQL generation: the structured draft every generator returns, the deterministic
 stand-in (verified-example reuse plus a rule planner over the semantic layer) and the LLM
 generator (OpenAI or Anthropic over httpx)."""

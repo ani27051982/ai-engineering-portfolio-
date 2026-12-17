@@ -1,3 +1,8 @@
+// Tests for the credentials store: sessionStorage only, replace and remove, and
+// key masking.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 import {
   ADMIN_KEY_STORAGE,

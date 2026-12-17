@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Turning payloads into Kafka records and back: JSON value, string key, typed headers."""
 
 from __future__ import annotations

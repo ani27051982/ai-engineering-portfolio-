@@ -1,3 +1,8 @@
+// Postgres store: repositories for every service, migrations and row locking
+// for concurrent workers.
+//
+// Author: Animesh Kumar Dubey
+
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

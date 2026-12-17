@@ -1,3 +1,8 @@
+// Maps HTTP failures to an ApiProblem using the gateway error body and the
+// Retry-After header.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpErrorResponse } from '@angular/common/http';
 import { GatewayErrorBody } from './api.models';
 

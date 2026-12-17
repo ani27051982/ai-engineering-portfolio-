@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Embedders: a deterministic offline stand-in and an OpenAI adapter over plain HTTP.
 
 use async_trait::async_trait;

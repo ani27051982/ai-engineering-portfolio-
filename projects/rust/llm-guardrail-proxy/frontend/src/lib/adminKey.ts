@@ -1,3 +1,8 @@
+// Keeps the admin key in session storage and exposes it to React through a
+// subscribable hook.
+//
+// Author: Animesh Kumar Dubey
+
 import { useSyncExternalStore } from 'react';
 
 // The admin key is kept in sessionStorage only (cleared when the tab closes) and is

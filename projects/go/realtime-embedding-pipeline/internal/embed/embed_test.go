@@ -1,3 +1,8 @@
+// Tests for embedders: deterministic hashing vectors, OpenAI response handling
+// and token-limited waits.
+//
+// Author: Animesh Kumar Dubey
+
 package embed
 
 import (

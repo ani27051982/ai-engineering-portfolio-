@@ -1,3 +1,8 @@
+# Tests for the evaluator: result matching, eval set shape and a small
+# evaluation run.
+#
+# Author: Animesh Kumar Dubey
+
 from pathlib import Path
 
 import yaml

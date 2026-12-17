@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """In-memory stand-ins for confluent_kafka's Producer, Consumer and Message.
 
 They implement only the calls the publisher and workers make, with the same semantics

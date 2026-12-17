@@ -1,3 +1,8 @@
+// Formatting helpers for dates, times, numbers, snake_case labels and shortened
+// hashes.
+//
+// Author: Animesh Kumar Dubey
+
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 const timeOnly = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',

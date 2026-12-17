@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """prediction.logged through a real Kafka broker into the Postgres log, dead letters,
 redelivery, and release events. Two gateway instances share Redis and Postgres."""
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Tool specifications (JSON Schema, draft 2020-12) and the per-agent allowlists.
 
 The specs are what a model sees; the same schemas validate every call before it runs. An agent

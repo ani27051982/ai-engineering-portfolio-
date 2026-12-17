@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Export a fitted scaler plus logistic regression as a small, portable JSON file.
 
 The Java service computes score = sigmoid(intercept + sum(coef_i * (x_i - mean_i) / std_i)),

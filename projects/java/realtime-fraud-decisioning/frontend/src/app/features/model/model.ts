@@ -1,3 +1,8 @@
+// Angular page showing the model, decision thresholds, rules, stores and demo
+// model fault injection controls.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';

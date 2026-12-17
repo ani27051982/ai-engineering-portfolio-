@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Document loading (PDF, Markdown, plain text) and sentence based chunking."""
 
 from __future__ import annotations

@@ -1,3 +1,8 @@
+# Terraform version constraints and required AzureRM and random provider
+# versions.
+#
+# Author: Animesh Kumar Dubey
+
 terraform {
   required_version = ">= 1.9.0, < 2.0.0"
 

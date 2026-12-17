@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests that issued API keys are random and only their hashes are compared.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ApiKeysTest {
 
     @Test

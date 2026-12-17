@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Whole stack: HTTP API over Postgres, Redis and Kafka together.
 //! Run with `cargo test --features integration`.
 #![cfg(feature = "integration")]

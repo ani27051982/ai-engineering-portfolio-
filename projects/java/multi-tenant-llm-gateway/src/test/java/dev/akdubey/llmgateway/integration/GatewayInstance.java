@@ -24,6 +24,8 @@ import org.springframework.context.ConfigurableApplicationContext;
 /**
  * One real gateway process for integration tests: a full Spring Boot application on a random
  * port with the given profiles, called over HTTP. Several can run side by side, like replicas.
+ *
+ * @author Animesh Kumar Dubey
  */
 final class GatewayInstance implements AutoCloseable {
 

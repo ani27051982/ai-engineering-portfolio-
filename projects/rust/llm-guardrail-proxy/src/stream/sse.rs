@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! An incremental server-sent events parser (WHATWG event stream format): bytes arrive
 //! in arbitrary chunks, possibly splitting a line or a UTF-8 character, and events come
 //! out when their blank line arrives. `\n`, `\r\n` and `\r` all end a line; comment

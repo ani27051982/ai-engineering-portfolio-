@@ -1,3 +1,8 @@
+// Tests for the token bucket rate limiter: burst, refill, per-tool buckets and
+// client isolation.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 import { ClientRegistry } from '../src/clients.js';
 import { RateLimiter } from '../src/rateLimit.js';

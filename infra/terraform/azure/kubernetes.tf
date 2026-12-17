@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # AKS with Azure CNI Overlay and Cilium, the OIDC issuer and Microsoft Entra Workload ID, Entra ID
 # authentication with Azure RBAC for Kubernetes (local accounts off), and an autoscaled node pool in the
 # AKS subnet. The control plane and kubelet use user-assigned identities created first, so their role

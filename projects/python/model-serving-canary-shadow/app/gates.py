@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Promotion gates evaluated against the comparison report."""
 
 from __future__ import annotations

@@ -11,6 +11,12 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Locale;
 
+/**
+ * Validated request body for scoring a transaction, with a conversion to the
+ * normalised Transaction.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public record ScoreRequest(
         @NotBlank @Size(max = 64) String transactionId,
         @NotBlank @Size(max = 64) String accountId,

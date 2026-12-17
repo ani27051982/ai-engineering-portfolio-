@@ -1,3 +1,8 @@
+# Tests for the HTTP API: alert runs, validation, approval flow, SSE stream,
+# health, metrics and Kafka mode.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

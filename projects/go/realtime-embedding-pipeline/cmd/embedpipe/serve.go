@@ -1,3 +1,8 @@
+// Serve and pipeline subcommands: the HTTP API with an optional demo stream and
+// the Kafka consumer.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

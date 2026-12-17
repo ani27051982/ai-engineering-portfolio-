@@ -1,3 +1,8 @@
+// Test helpers that render a page with the real interceptor and a mocked
+// backend.
+//
+// Author: Animesh Kumar Dubey
+
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Type } from '@angular/core';

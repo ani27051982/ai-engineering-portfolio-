@@ -1,3 +1,8 @@
+// Fetch wrapper for the API that adds the API key header and turns error
+// responses into ApiError messages.
+//
+// Author: Animesh Kumar Dubey
+
 import { getApiKey } from '../lib/apiKey';
 
 /** Every request goes to the same origin under /api (Vite proxy in dev, nginx in the image). */

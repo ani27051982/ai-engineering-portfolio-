@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka events: document ingestion through a worker, and question analytics.
 
 Nothing here is imported on the default (synchronous, no broker) path. The confluent

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Worker: consumes trial.requested from evalh.trials (consumer group evalh-workers), runs the agent and
 the scoring, and publishes trial.completed to evalh.results.
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Vertex AI as the LLM endpoint (optional). The API is enabled in main.tf when enable_vertex_ai is true;
 # each project service account gets roles/aiplatform.user so pods call Gemini or partner models (such as
 # Claude on Vertex AI, after enabling it in Model Garden) with their Workload Identity, without API keys.

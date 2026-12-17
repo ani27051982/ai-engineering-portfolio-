@@ -1,3 +1,8 @@
+// Tests for event schemas, Kafka topics and config, and the worker's retry and
+// dead-letter handling.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";

@@ -1,3 +1,8 @@
+// App layout with sidebar and compact navigation, showing whether an approver
+// key is set for the tab.
+//
+// Author: Animesh Kumar Dubey
+
 import { NavLink, Outlet } from 'react-router';
 
 import { useApiKey } from '../lib/apiKey';

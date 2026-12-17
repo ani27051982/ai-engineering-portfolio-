@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Hybrid retrieval for runbooks and past incidents: BM25 plus vectors, fused by RRF.
 
 Used in process (the offline default) and as the reference for the Postgres path, which runs the

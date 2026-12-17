@@ -6,6 +6,8 @@ import java.time.Instant;
 /**
  * A card transaction as seen by the decisioning pipeline. Amounts are treated as one currency;
  * this reference build does no FX conversion.
+ *
+ * @author Animesh Kumar Dubey
  */
 public record Transaction(
         String transactionId,

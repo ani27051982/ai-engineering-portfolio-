@@ -1,3 +1,8 @@
+// Shared UI pieces: badges, cards, page header, buttons, stats, tables, form
+// fields and state views.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 import { ApiError } from '../api/http';
 

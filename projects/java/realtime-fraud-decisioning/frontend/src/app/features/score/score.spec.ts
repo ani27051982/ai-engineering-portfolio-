@@ -1,3 +1,8 @@
+// Tests for the score page: preset scoring, idempotent replay, client-side
+// validation and API field errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { MODEL } from '../../../testing/fixtures';
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { ScorePage } from './score';

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Integration tests against PostgreSQL with pgvector (DATABASE_URL), one schema per test."""
 
 from __future__ import annotations

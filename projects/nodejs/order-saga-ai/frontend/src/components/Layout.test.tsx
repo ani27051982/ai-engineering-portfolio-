@@ -1,3 +1,8 @@
+// Tests for the layout: active navigation link and the API, transport, database
+// and model badges.
+//
+// Author: Animesh Kumar Dubey
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';

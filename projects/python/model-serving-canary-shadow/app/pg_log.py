@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The prediction log in PostgreSQL, and the comparison report computed in SQL.
 
 Every replica's records land in one ``prediction_log`` table, either through Kafka (the

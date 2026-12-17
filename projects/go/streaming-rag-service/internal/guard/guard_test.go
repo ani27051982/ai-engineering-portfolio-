@@ -1,3 +1,8 @@
+// Tests for prompt injection scanning, sentence citation checks and term
+// support weighting.
+//
+// Author: Animesh Kumar Dubey
+
 package guard
 
 import (

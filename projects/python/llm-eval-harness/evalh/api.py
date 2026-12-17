@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Read-only HTTP API over the run history: suites, runs, per-case results with rule and judge details,
 pass-rate trends and the regression diff between two runs. It writes nothing; runs are still made by
 `evalh run` (and the Kafka workers and results sink). Started by `python -m evalh serve`.

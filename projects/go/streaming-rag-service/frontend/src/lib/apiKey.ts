@@ -1,3 +1,8 @@
+// Keeps the API key in session storage and exposes it to React through a
+// subscribable hook.
+//
+// Author: Animesh Kumar Dubey
+
 import { useSyncExternalStore } from 'react';
 
 // The API key selects the tenant. It is kept in sessionStorage only (cleared when the tab

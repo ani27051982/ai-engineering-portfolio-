@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Tokenisation, a light stemmer, sentence splitting, token counting and term support.
 
 These helpers are shared by chunking, the stand-in components and the support gate,

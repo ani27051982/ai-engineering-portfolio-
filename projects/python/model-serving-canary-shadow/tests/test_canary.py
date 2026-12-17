@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Canary split: deterministic per routing key, approximately the configured share."""
 
 import pytest

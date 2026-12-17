@@ -9,6 +9,12 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for tool calling: calculator, current time, tool errors and tools not
+ * offered.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ToolCallingTest extends AbstractApiTest {
 
     private Map<String, Object> toolChat(String prompt, List<String> tools) {

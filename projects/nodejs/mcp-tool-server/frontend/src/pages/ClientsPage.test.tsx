@@ -1,3 +1,8 @@
+// Tests for the clients page: admin key required, client details and admin key
+// errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { setAdminKey } from '../lib/credentials';

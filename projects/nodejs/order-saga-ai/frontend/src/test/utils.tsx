@@ -1,3 +1,8 @@
+// Test helpers: a fetch mock that records API calls and a renderPage wrapper
+// with router and query client.
+//
+// Author: Animesh Kumar Dubey
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';

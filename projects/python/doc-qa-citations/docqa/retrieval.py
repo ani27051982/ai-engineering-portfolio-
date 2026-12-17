@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """BM25, vector and hybrid (Reciprocal Rank Fusion) retrieval over the stored chunks."""
 
 from __future__ import annotations

@@ -1,3 +1,8 @@
+// Stacked column chart of decisions over time per outcome, with hover and
+// keyboard tooltips.
+//
+// Author: Animesh Kumar Dubey
+
 import { useState, type KeyboardEvent } from 'react';
 
 import { OUTCOMES, type Bucket } from '../../api/types';

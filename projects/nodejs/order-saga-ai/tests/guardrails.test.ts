@@ -1,3 +1,8 @@
+// Tests for the agent guardrails: allowlists, refund and substitution limits,
+// confidence and parsing.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { applyGuardrails, extractJson } from "../src/agent/policy.js";
 import { RuleBasedStandIn } from "../src/agent/providers.js";

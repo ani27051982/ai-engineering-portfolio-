@@ -1,3 +1,8 @@
+// The migrate, topics, ingest, ask and eval commands of the ragsvc command-line
+// tool.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

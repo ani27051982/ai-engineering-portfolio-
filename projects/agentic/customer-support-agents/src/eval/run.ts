@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Runs the evaluation for one or more providers and builds the report that the CLI, the API and CI use. */
 import type { ProviderName, Settings } from "../config.js";
 import { createModel } from "../llm/factory.js";

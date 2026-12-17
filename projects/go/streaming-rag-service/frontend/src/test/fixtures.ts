@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Payloads recorded from the Go API (`ragsvc serve --seed data/corpus`, offline stand-ins),
 // trimmed to the fields the UI reads.
 import type {

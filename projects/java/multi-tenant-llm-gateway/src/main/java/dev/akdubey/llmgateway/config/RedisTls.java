@@ -12,6 +12,8 @@ import java.util.Map;
  * (delivered by Terraform as {@code REDIS_CA_CERT}). The value is the PEM text itself or the path of a PEM file.
  * It becomes a Spring Boot SSL bundle that the Redis connection uses; without it {@code rediss://} verifies the
  * server against the JVM trust store (ElastiCache, Azure Cache for Redis).
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class RedisTls {
 

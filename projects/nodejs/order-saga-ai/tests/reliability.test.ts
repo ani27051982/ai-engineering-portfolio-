@@ -1,3 +1,8 @@
+// Tests for the outbox and idempotent consumers under crashes, duplicates,
+// retries and dead letters.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { TOPICS } from "../src/contracts.js";
 import { seededRandom } from "../src/messaging/broker.js";

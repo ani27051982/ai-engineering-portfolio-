@@ -1,3 +1,8 @@
+// OpenAI embeddings client that requests 384-dimension vectors to match the
+// pgvector column.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Embedder } from "../helpcenter/text.js";
 import { EMBED_DIMS } from "../helpcenter/text.js";
 import type { FetchLike } from "./types.js";

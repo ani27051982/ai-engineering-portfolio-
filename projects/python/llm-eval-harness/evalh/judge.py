@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """LLM-as-judge with a rubric, plus a deterministic stand-in for runs without a key."""
 
 from __future__ import annotations

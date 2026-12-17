@@ -1,3 +1,8 @@
+// Postgres support store for conversations, messages, checkpoints, actions,
+// approvals and audit entries.
+//
+// Author: Animesh Kumar Dubey
+
 import type pg from "pg";
 import { iso } from "../db/pool.js";
 import { ConversationStateSchema, TurnStateSchema } from "../agents/state.js";

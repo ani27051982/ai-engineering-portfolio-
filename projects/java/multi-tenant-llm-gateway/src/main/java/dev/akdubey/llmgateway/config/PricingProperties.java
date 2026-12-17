@@ -8,6 +8,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * Price per million tokens for each provider model id ({@code gateway.pricing.models}).
  * Models without an entry cost zero. The values in application.yml are illustrative,
  * not vendor price lists.
+ *
+ * @author Animesh Kumar Dubey
  */
 @ConfigurationProperties(prefix = "gateway.pricing")
 public record PricingProperties(Map<String, Rate> models) {

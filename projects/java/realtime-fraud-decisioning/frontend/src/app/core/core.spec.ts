@@ -1,3 +1,8 @@
+// Tests for API error mapping, reason code sorting, format helpers and the
+// score form helpers.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { fromUtcInput, newTransactionId, toUtcInput } from '../features/score/score';
 import { formatInt, formatMoney, formatMs, formatPercent, formatScore } from '../shared/format';

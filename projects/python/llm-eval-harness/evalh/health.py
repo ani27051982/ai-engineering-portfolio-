@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Liveness for the long-running processes (Kafka workers and the results sink).
 
 Nothing in this project listens on a port, so the processes report liveness through a heartbeat file:

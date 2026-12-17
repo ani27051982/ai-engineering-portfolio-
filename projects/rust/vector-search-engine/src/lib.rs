@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Vector search engine with its own HNSW index and retrieval augmented answering.
 //!
 //! The crate is organised in layers:

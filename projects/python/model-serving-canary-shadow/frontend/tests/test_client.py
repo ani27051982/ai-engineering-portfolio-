@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """GatewayClient against a mocked gateway (respx): headers, bodies and error mapping."""
 
 from __future__ import annotations

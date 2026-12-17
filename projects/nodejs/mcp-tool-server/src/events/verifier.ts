@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The audit verifier: a separate consumer (group mcp-audit-verifier) that reads `tool.called`
  * events and checks, per client, that the stream from Kafka is the same hash chain as the file.

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A deterministic simulation of the estate during one incident.
 
 Time is counted in whole simulated minutes. Minute 0 is 2026-03-14T09:00Z; metrics exist from minute

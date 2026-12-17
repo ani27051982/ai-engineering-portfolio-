@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package query answers the read side of the index: semantic search with
 // filters, similar tickets, suggested knowledge articles with a cited answer,
 // and entity version history.

@@ -1,3 +1,8 @@
+# Terraform AzureRM provider configuration with subscription and soft-delete and
+# purge feature settings.
+#
+# Author: Animesh Kumar Dubey
+
 provider "azurerm" {
   # Null falls back to ARM_SUBSCRIPTION_ID, which is how CI and most shells provide it.
   subscription_id     = var.subscription_id

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Criterion benchmarks for HNSW insert and search (`cargo bench`).
 
 use std::hint::black_box;

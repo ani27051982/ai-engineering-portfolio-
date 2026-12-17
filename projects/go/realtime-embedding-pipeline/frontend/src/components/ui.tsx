@@ -1,3 +1,8 @@
+// Shared UI primitives: badge, button, card, page header, spinner, error and
+// empty states, stat and field.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
 export type Tone = 'neutral' | 'blue' | 'green' | 'amber' | 'red' | 'purple';

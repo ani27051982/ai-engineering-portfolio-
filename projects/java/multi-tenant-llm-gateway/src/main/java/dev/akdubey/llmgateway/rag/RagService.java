@@ -6,6 +6,12 @@ import java.util.ArrayList;
 import java.util.List;
 import org.springframework.stereotype.Service;
 
+/**
+ * Service that chunks, embeds and stores tenant documents and retrieves
+ * matching chunks.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Service
 public class RagService {
 

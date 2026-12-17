@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Response bodies shaped like the API's (see src/api/types.ts); synthetic, test-only data. */
 import type {
   Approval,

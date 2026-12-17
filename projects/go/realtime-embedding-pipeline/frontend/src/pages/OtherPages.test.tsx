@@ -1,3 +1,8 @@
+// Tests for the suggest, dead letter, entities and settings pages and the not
+// found route.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Knowledge Graph Explorer: Streamlit entry point.
 
     API_BASE_URL=http://localhost:8000 streamlit run app.py

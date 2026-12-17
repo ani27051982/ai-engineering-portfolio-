@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Integration tests against Redis (REDIS_URL, DB 11). Each test uses its own key prefix."""
 
 from __future__ import annotations

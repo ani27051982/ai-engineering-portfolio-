@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Ask: question in, guarded SQL, result table, chart, assumptions, definitions and feedback out."""
 
 from __future__ import annotations

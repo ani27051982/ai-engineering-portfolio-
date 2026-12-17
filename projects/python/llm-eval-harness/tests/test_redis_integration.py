@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Integration tests against a real Redis. Skipped unless REDIS_URL is set.
 
     REDIS_URL=redis://localhost:6379/4 python -m pytest -m redis

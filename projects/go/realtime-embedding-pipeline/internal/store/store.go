@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package store is the system of record of the semantic index. Implementations:
 // memstore (in process, exact cosine search, optional JSON snapshot) and
 // pgstore (PostgreSQL with pgvector HNSW indexes). storetest holds the

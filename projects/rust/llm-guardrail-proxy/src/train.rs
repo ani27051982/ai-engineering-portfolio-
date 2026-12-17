@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Offline training of the injection model: logistic regression by full-batch
 //! gradient descent with L2 regularisation, on the features of
 //! [`crate::detect::injection::features`] over the synthetic training split. The

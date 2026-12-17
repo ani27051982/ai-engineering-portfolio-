@@ -12,6 +12,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+/**
+ * Tests for the rules engine: hard rules, score bands, threshold order and the
+ * rules-only fallback.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class RulesEngineTest {
 
     private final RulesEngine engine = new RulesEngine(rules(), 0.30, 0.80);

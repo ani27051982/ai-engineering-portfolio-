@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Structured output: parse a model's JSON reply into a pydantic model, retry once, then give up.
 
 The agents never act on free text. A final answer must be one JSON object that validates against

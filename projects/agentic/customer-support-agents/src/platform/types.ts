@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Shared, short-lived state: Redis when REDIS_URL is set, process memory otherwise. */
 import type { AgentEvent } from "../agents/events.js";
 

@@ -1,3 +1,8 @@
+// Message consumer that runs handlers in a transaction, records processed
+// messages and traces them.
+//
+// Author: Animesh Kumar Dubey
+
 import { SpanStatusCode, type Context, type Span, type Tracer } from "@opentelemetry/api";
 import type { Clock } from "../db.js";
 import type { Repositories, Store } from "../store/types.js";

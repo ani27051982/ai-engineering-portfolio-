@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Suites: the suite files the API knows, their cases, and how many runs each has."""
 
 from __future__ import annotations

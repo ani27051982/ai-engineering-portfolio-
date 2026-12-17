@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Guarded promotion: blocked when gates fail, allowed when they pass."""
 
 from app.config import GateConfig

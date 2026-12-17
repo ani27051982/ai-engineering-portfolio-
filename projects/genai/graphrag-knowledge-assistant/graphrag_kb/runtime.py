@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Wires the components together from Settings: one place that decides which store,
 cache, models and stand-ins a process uses."""
 

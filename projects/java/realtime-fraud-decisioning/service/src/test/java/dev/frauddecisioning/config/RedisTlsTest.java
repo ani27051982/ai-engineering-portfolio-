@@ -17,6 +17,12 @@ import org.springframework.boot.ssl.SslBundles;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
+/**
+ * Tests for Redis TLS setup: CA bundle from PEM text or file, invalid settings
+ * and the connection factory.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class RedisTlsTest {
 
     private static final Path TEST_CA = Path.of("src/test/resources/tls/test-ca.pem").toAbsolutePath();

@@ -5,6 +5,8 @@ import java.util.List;
 /**
  * Tenant-partitioned vector store. Every method takes the tenant id explicitly
  * so callers cannot express a cross-tenant query.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface VectorStore {
 

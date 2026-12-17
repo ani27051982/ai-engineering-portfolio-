@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package pipeline keeps the semantic index fresh from the change-event
 // stream. Records flow through stages connected by bounded channels:
 //

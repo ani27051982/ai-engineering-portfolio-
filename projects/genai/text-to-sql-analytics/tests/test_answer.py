@@ -1,3 +1,8 @@
+# Tests for answer summaries, chart suggestions and the check that LLM summary
+# numbers are grounded.
+#
+# Author: Animesh Kumar Dubey
+
 import json
 
 from sqlagent.answer import llm_summary, numbers_grounded, suggest_chart, template_summary

@@ -8,6 +8,11 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
+/**
+ * Registry that looks up the available tools by name.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Component
 public class ToolRegistry {
 

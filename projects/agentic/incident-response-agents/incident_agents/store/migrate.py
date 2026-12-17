@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small runner for numbered SQL migrations (incident_agents/store/migrations/NNN_name.sql).
 
 Applied versions are recorded in ``schema_migrations`` with the file's SHA-256, so an edited

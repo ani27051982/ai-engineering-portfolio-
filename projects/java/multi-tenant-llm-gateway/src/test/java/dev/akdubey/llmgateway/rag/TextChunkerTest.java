@@ -4,6 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the text chunker: sentence splitting within the size limit and hard
+ * splits.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class TextChunkerTest {
 
     @Test

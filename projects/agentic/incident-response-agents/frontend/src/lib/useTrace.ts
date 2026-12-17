@@ -1,3 +1,8 @@
+// React hook that subscribes to an incident's SSE trace and collects steps and
+// stream state.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 

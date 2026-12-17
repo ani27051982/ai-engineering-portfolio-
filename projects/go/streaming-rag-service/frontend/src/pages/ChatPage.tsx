@@ -1,3 +1,8 @@
+// Chat page that streams answers to questions and shows their citations and
+// retrieved sources.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useReducer, useRef, useState, type SubmitEvent } from 'react';
 import { Link } from 'react-router';

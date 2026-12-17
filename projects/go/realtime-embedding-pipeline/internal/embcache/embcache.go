@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package embcache caches embeddings by content hash, so text that did not
 // change between versions (a ticket whose status moved, an article whose tags
 // changed) is never embedded twice. The memory cache is an LRU; the Redis

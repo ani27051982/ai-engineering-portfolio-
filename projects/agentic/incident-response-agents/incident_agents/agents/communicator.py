@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Status update and postmortem: the facts summary given to the communicator, the required
 structure of its Markdown, and the template used by the stand-in and as the fallback."""
 

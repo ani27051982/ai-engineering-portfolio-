@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Choosing the model from settings, and the shared rate limit on model calls."""
 
 from __future__ import annotations

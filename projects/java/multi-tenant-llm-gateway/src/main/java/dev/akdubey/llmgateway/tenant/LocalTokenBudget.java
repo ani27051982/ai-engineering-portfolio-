@@ -3,6 +3,8 @@ package dev.akdubey.llmgateway.tenant;
 /**
  * Budget check against this process's {@link UsageTracker}. Nothing is reserved: the tracker is
  * updated by the chat pipeline once the real token count is known (the original behaviour).
+ *
+ * @author Animesh Kumar Dubey
  */
 public class LocalTokenBudget implements TokenBudget {
 

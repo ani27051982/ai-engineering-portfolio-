@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.LongAdder;
 /**
  * In-process counters and a latency reservoir of the most recent decisions. Percentiles are
  * computed over that window on read, which is cheap at this size and keeps writes lock light.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class DecisionStats {
 

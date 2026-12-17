@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package migrate applies the numbered SQL files embedded in the migrations
 // package. Each file runs in its own transaction and is recorded in
 // schema_migrations with its SHA-256, so an edited, already applied file is an

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Integration tests against a real PostgreSQL. Skipped unless DATABASE_URL is set.
 
     DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness python -m pytest -m postgres

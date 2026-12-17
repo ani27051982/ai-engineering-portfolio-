@@ -1,3 +1,8 @@
+// Tests for parsing and loading corpus documents, including the shipped sample
+// corpus.
+//
+// Author: Animesh Kumar Dubey
+
 package corpus
 
 import (

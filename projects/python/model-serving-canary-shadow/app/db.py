@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL connection pool and a small migration runner.
 
 Migrations are plain numbered SQL files in ``migrations/`` (``001_name.sql``). The runner

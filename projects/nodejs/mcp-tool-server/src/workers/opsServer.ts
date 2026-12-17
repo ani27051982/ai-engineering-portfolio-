@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** A tiny /health and /metrics HTTP server for the consumer processes (no MCP, no auth). */
 import { createServer, type Server } from 'node:http';
 import type { Metrics } from '../metrics.js';

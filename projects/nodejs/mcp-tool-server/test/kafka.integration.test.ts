@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Integration tests against a real Kafka broker. Skipped unless KAFKA_BOOTSTRAP_SERVERS is set:
  *

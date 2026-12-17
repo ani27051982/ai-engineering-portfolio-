@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Command line: ``python -m incident_agents <command>``.
 
     migrate                       apply the SQL migrations (DATABASE_URL)

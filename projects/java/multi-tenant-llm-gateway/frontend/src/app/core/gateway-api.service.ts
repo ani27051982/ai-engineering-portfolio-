@@ -1,3 +1,8 @@
+// Service for the gateway API: tenant, usage and pipeline resources, key
+// checks, chat and key issuing.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpClient, HttpResourceRef, httpResource } from '@angular/common/http';
 import { Injectable, Signal, computed, inject } from '@angular/core';
 import { Observable } from 'rxjs';

@@ -1,3 +1,8 @@
+// Tests that the settings page saves and clears the API key in session storage,
+// and the not found route.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 

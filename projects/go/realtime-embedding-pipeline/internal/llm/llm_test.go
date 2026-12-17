@@ -1,3 +1,8 @@
+// Tests for the OpenAI and Anthropic chat clients: JSON mode, refusals, retries
+// and JSON extraction.
+//
+// Author: Animesh Kumar Dubey
+
 package llm
 
 import (

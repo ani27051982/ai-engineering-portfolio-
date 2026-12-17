@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package bucket is an in-process token bucket used to stay under a model
 // provider's tokens-per-minute limit. Waiters reserve tokens in arrival order
 // (the balance may go negative), so a large batch is not starved by small ones.

@@ -23,7 +23,10 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
-/** The usage event each request hands to the sink (what Kafka or Postgres would receive). */
+/** The usage event each request hands to the sink (what Kafka or Postgres would receive).
+ *
+ * @author Animesh Kumar Dubey
+ */
 @SpringBootTest(properties = {"gateway.pricing.models.echo-fast.input-per-million=0.50",
         "gateway.pricing.models.echo-fast.output-per-million=1.50"})
 @AutoConfigureMockMvc

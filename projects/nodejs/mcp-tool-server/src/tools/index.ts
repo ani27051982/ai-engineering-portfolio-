@@ -1,3 +1,7 @@
+// Lists the tools the MCP server offers in default mode and in Kafka mode.
+//
+// Author: Animesh Kumar Dubey
+
 import { createIncidentTicket, createIncidentTicketQueued, getServiceStatus, getTicketRequest, queryMetrics, searchRunbooks } from './ops.js';
 import { summarizeIncident } from './summarize.js';
 import type { Tool } from './types.js';

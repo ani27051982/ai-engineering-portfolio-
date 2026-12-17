@@ -1,3 +1,8 @@
+// Tests for the live page: counters, newest-first event stream, polling, pause,
+// filters and outages.
+//
+// Author: Animesh Kumar Dubey
+
 import { DecisionEvent } from '../../core/api.models';
 import { STATS, decisionEvent } from '../../../testing/fixtures';
 import { buttonByText, byTestId, render, text } from '../../../testing/test-setup';

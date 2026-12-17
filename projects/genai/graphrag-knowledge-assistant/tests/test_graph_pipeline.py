@@ -1,3 +1,8 @@
+# Tests for Louvain community detection, paths, community reports, incremental
+# reindex and snapshots.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 from graphrag_kb.community import build_adjacency, detect_communities, louvain, modularity

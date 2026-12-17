@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Coordinator: fans a run out to workers over Kafka and collects the scored trials back.
 
 1. Record the end offsets of evalh.results and the dead-letter topic, and assign a reader to them, so

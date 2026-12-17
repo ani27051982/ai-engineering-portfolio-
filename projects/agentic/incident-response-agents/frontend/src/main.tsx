@@ -1,3 +1,8 @@
+// Frontend entry point that mounts the App component into the root element in
+// React strict mode.
+//
+// Author: Animesh Kumar Dubey
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 

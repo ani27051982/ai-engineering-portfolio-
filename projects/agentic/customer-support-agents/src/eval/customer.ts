@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The simulated customer: deterministic rules, not a model. It answers a verification request with
  * its scripted identity (or wrong postcodes first, or a refusal), a "which order" question with its

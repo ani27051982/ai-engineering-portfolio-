@@ -1,3 +1,8 @@
+// Card showing one guarded agent decision: the proposal, the action taken and
+// the escalation reasons.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link } from 'react-router';
 import type { GuardedDecision } from '../api/types';
 import { formatDateTime, humanize } from '../lib/format';

@@ -1,3 +1,8 @@
+// React select that lists the collections the API knows, used on the search and
+// ask pages.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 
 import { listCollections } from '../api/vse';

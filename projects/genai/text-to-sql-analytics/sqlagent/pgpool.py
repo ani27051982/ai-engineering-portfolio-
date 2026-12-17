@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small fixed-size PostgreSQL connection pool (psycopg-pool is not a dependency).
 
 Connections are opened lazily up to ``size`` and handed out through a queue; a broken

@@ -1,3 +1,8 @@
+// Tests for the Markdown chunker: heading paths, offsets, token budget, overlap
+// and validation.
+//
+// Author: Animesh Kumar Dubey
+
 package chunk
 
 import (

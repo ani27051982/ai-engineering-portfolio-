@@ -1,3 +1,8 @@
+// React list that renders a conversation's trace events, such as routing and
+// policy decisions.
+//
+// Author: Animesh Kumar Dubey
+
 import type { TraceEvent } from '../api/types';
 import { agentLabel, dateTime, humanize, money, policyTone } from '../lib/format';
 import { Badge, JsonBlock } from './ui';

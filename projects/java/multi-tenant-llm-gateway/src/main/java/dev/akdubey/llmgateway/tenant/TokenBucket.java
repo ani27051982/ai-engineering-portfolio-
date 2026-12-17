@@ -6,6 +6,8 @@ import java.util.function.LongSupplier;
  * Classic token bucket. Capacity equals the per-minute quota and the bucket
  * refills continuously at {@code capacity / 60} tokens per second, so short
  * bursts up to the quota are allowed while the sustained rate is capped.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class TokenBucket {
 

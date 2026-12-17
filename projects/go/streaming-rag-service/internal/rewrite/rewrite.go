@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package rewrite is the optional query rewriting step that runs before
 // retrieval. The question shown to the model is never rewritten; only the
 // retrieval query is.

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Exact (flat) index: the baseline the HNSW graph is measured against.
 
 use super::IndexError;

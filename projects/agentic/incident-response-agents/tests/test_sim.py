@@ -1,3 +1,8 @@
+# Tests for the simulated estate: scenario coverage, topology helpers, seeded
+# metrics and remediation effects.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import subprocess

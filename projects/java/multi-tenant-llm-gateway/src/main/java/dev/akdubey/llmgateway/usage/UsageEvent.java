@@ -12,6 +12,8 @@ import java.time.Instant;
  * @param tenantId   the authenticated tenant, or {@code unauthenticated}
  * @param billable   true when the request reached usage accounting (a served chat, cache hits
  *                   included); only billable events go into the usage ledger and daily totals
+ *
+ * @author Animesh Kumar Dubey
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record UsageEvent(

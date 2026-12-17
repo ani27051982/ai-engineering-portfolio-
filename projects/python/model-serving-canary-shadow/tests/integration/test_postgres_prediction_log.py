@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The Postgres prediction log: SQL report, idempotent inserts, the direct writer."""
 
 from __future__ import annotations

@@ -1,3 +1,8 @@
+// Search page that runs a passage search with a chosen mode and k and lists
+// ranked passages.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { type SyntheticEvent, useState } from 'react';
 

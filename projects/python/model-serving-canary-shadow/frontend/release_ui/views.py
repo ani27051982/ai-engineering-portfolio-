@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Pure functions that turn gateway responses into tables and labels for the pages.
 
 Kept free of Streamlit calls so they can be unit tested on recorded response shapes.

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Redis implementation. Every key is under REDIS_KEY_PREFIX (default "support:"):
  *   events:<conversation>        pub/sub channel of live agent events

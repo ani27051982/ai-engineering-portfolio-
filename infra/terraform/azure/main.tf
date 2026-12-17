@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Resource group, shared naming and per-project settings.
 
 data "azurerm_client_config" "current" {}

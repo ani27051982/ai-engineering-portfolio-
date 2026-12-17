@@ -1,3 +1,8 @@
+// Formatting helpers for dates, counts, dollars, percentages, latencies,
+// outcomes and reason codes.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Outcome, OutcomeCounts } from '../api/types';
 
 export function formatDate(iso: string | undefined | null): string {

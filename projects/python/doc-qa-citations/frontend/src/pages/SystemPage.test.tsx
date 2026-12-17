@@ -1,3 +1,8 @@
+// Tests for the system page: components, stand-in labels, Kafka job counts,
+// offline API and not found.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

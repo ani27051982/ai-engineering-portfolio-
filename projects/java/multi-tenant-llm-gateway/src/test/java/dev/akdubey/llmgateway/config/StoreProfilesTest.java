@@ -11,6 +11,12 @@ import org.postgresql.PGProperty;
 import org.springframework.boot.SpringApplication;
 import org.springframework.mock.env.MockEnvironment;
 
+/**
+ * Tests that DATABASE_URL, REDIS_URL and Kafka settings become Spring
+ * properties and profiles.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class StoreProfilesTest {
 
     @Test

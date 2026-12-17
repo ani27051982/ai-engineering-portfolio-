@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Integration tests against a real Postgres. Skipped unless DATABASE_URL is set:
  *

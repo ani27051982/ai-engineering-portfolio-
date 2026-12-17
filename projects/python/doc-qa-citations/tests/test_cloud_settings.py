@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Managed service settings: Kafka security (MSK SASL/SCRAM, Event Hubs and Managed Kafka
 SASL/PLAIN, TLS), the replication factor, Redis over TLS (rediss://) and sslmode in
 DATABASE_URL. No broker, Redis or Postgres needed."""

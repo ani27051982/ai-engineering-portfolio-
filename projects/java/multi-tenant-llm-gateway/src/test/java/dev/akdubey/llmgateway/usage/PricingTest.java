@@ -7,6 +7,12 @@ import java.math.BigDecimal;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for usage pricing per million prompt and completion tokens, and
+ * unpriced models.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class PricingTest {
 
     private final Pricing pricing = new Pricing(new PricingProperties(Map.of(

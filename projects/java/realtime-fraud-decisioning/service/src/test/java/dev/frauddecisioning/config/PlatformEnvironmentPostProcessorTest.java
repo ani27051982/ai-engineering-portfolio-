@@ -16,6 +16,12 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 
+/**
+ * Tests that platform variables for the database, Redis and Kafka become Spring
+ * properties and profiles.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class PlatformEnvironmentPostProcessorTest {
 
     /** The surefire run sets fraud.env-profiles=false as a system property; these maps take precedence over it. */

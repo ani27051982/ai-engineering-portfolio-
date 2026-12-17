@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Persistence. [`PgStore`] keeps collections, documents, chunks (with a pgvector
 //! column) and index snapshots in Postgres; [`MemoryStore`] keeps the same data in
 //! process for the in-memory mode and for tests. The engine talks to both through

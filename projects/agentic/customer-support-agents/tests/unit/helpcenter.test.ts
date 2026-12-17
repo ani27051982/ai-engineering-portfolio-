@@ -1,3 +1,8 @@
+// Tests for help centre content, text processing, BM25, embeddings and hybrid
+// search in memory.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { allArticles } from "../../src/helpcenter/articles.js";
 import { Bm25, chunkArticles, cosine, HashingEmbedder, rrf, stem, tokenize } from "../../src/helpcenter/text.js";

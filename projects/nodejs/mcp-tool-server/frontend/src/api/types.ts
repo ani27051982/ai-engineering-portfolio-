@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Response shapes of the server's /health and read-only /admin API (src/http.ts, src/admin.ts). */
 
 export interface Health {

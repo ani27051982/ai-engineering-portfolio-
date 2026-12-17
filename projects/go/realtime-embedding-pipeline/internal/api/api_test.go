@@ -1,3 +1,8 @@
+// Tests for the HTTP API: tenant auth, search, entities, suggestions, stats,
+// DLQ, rate limits and CORS.
+//
+// Author: Animesh Kumar Dubey
+
 package api
 
 import (

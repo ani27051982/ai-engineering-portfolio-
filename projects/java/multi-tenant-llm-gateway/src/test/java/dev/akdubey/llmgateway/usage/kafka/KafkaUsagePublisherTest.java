@@ -19,7 +19,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.mock.MockProducerFactory;
 
-/** The adapter's mapping, checked against Kafka's MockProducer in place of a broker. */
+/** The adapter's mapping, checked against Kafka's MockProducer in place of a broker.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class KafkaUsagePublisherTest {
 
     static final ObjectMapper JSON = new ObjectMapper().registerModule(new JavaTimeModule())

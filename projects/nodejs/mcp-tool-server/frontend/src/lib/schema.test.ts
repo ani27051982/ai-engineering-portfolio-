@@ -1,3 +1,8 @@
+// Tests for the JSON Schema helpers that build example arguments and describe
+// tool fields.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 import { statusTool, summaryTool, ticketTool } from '../test/fixtures';
 import { describeFields, exampleArgs } from './schema';

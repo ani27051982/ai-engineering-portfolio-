@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * In-memory stand-in for a Kafka cluster, implementing the same small client interface as the
  * kafkajs adapter. Used by the unit tests and by `npm run kafka-demo`; never by a real deployment.

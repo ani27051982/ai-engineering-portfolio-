@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Configuration, migrations discovery, the Redis store when Redis is down, manifests."""
 
 from __future__ import annotations

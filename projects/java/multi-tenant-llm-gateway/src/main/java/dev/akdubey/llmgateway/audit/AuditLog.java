@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
  * one as a JSON line to the {@code AUDIT} logger, ready for a log shipper.
  * This is the read side by default; with Postgres the admin API reads the
  * {@code audit_records} table instead (filled by the usage pipeline).
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class AuditLog implements AuditReader {

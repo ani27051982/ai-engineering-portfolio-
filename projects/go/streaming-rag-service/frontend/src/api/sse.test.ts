@@ -1,3 +1,8 @@
+// Tests for the server-sent events parser and for reading a streamed event body
+// in chunks.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { readEventStream, SseParser, type SseMessage } from './sse';

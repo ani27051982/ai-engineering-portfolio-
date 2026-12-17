@@ -1,3 +1,8 @@
+// Tests for the HTTP API: health, turns, SSE streaming, idempotency, console
+// key, approvals and CORS.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildServer } from "../../src/api/server.js";

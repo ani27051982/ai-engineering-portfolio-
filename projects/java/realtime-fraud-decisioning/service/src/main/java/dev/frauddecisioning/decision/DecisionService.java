@@ -37,6 +37,8 @@ import org.slf4j.LoggerFactory;
  * <p>Idempotency has three layers: an in-process map (concurrent duplicates on this instance wait for the first),
  * an optional Redis SET NX EX guard (new ids skip the database lookup), and the store (Postgres primary key;
  * the loser of a cross-replica race returns the winner's decision).
+ *
+ * @author Animesh Kumar Dubey
  */
 public class DecisionService {
 

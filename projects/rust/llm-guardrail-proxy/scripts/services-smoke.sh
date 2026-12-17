@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# Author: Animesh Kumar Dubey
+
 # End-to-end run against real services (CI integration job and `make services-smoke`):
 # migrate, then the proxy (decisions to Kafka, limits in Redis) and the analytics consumer
 # (Kafka to Postgres) side by side; sends requests through the stand-in and waits until

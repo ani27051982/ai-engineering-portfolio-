@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Command line interface: python -m docqa
 ingest|docs|search|ask|eval|migrate|topics|worker|analytics|analytics-report."""
 

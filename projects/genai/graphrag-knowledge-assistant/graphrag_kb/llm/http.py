@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """POST with retries: 429 and 5xx responses, timeouts and connection errors are retried
 with exponential backoff (honouring Retry-After), anything else fails at once."""
 

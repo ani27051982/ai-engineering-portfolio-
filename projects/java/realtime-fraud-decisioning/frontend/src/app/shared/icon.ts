@@ -1,3 +1,8 @@
+// Angular icon component that draws inlined Material Design SVG paths without
+// an icon font.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
 /**

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Plan-only tests with mocked providers: no cloud credentials, no API calls. They evaluate every
 # expression, for_each, validation and precondition the way `terraform plan` would.
 #   terraform init -backend=false && terraform test

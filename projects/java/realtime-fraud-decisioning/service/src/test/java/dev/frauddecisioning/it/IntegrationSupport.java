@@ -40,6 +40,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * Helpers for the tests tagged "integration". Every run isolates itself: a Postgres schema it_<run>, a Redis key
  * prefix fraud:it-<run>:, Kafka topics it-<run>.* and consumer groups it-<run>-*; all are removed afterwards.
  * Every wait has a timeout, so a missing service fails the test instead of hanging it.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class IntegrationSupport {
 

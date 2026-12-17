@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package corpus loads a directory of markdown documents with a small front
 // matter block, the format of the sample corpus in data/corpus:
 //

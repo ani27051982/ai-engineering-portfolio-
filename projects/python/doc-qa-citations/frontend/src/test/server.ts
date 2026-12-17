@@ -1,3 +1,8 @@
+// Mock Service Worker handlers that fake the FastAPI service in synchronous
+// ingest mode.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 

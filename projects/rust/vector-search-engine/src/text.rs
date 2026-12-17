@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Text processing: tokenising, sentence splitting and chunking of Markdown or plain text.
 
 use std::collections::HashSet;

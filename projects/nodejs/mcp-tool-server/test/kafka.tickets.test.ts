@@ -1,3 +1,8 @@
+// Tests for queued incident ticket requests over Kafka: worker, idempotency,
+// retries and dead letters.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';

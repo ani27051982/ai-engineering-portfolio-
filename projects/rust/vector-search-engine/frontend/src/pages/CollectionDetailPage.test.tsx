@@ -1,3 +1,8 @@
+// Tests for the collection page: index stats, upserts, vector dimension checks,
+// compaction and deletion.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';

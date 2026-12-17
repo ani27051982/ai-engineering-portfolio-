@@ -1,3 +1,8 @@
+// Tests for the Server-Sent Events parser and stream reader, including split
+// chunks and CRLF lines.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { readEventStream, SseParser, type SseMessage } from './sse';

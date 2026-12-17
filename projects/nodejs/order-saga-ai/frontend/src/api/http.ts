@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The one place the UI talks HTTP. Every request goes to /api on the page's own origin; Vite
  * (development) or nginx (container) forwards it to the backend, so the browser needs no CORS.

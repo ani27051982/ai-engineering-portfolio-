@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the multi-tenant LLM gateway: request
+# path, usage pipeline, stores.
+#
+# Author: Animesh Kumar Dubey
+
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dlib import D, C, f, ink, quiet

@@ -1,3 +1,8 @@
+// Tests for the embedding cache: LRU eviction, embedder-specific keys and
+// vector encoding round trips.
+//
+// Author: Animesh Kumar Dubey
+
 package embcache
 
 import (

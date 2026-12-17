@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Amazon MSK (provisioned) with one broker per AZ in the private subnets, TLS between clients and brokers
 # and between brokers, encryption at rest with the platform key, and either SASL/SCRAM (a username and
 # password per project, stored in Secrets Manager and associated with the cluster) or IAM auth.

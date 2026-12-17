@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Documents: what is stored and indexed, adding a markdown document and re-indexing (X-API-Key)."""
 
 from __future__ import annotations

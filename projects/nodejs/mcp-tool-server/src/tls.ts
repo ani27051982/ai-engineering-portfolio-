@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * TLS helpers shared by the Postgres, Redis and Kafka settings. A CA setting (DATABASE_CA_CERT,
  * REDIS_CA_CERT, KAFKA_SSL_CA_LOCATION) holds either the PEM text itself, as the cloud secret stores

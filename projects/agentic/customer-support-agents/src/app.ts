@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Wiring: builds the service from settings. Postgres when DATABASE_URL is set (support tables,
  * commerce schema, pgvector help centre and customer memory), Redis when REDIS_URL is set, Kafka when

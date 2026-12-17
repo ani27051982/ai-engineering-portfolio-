@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """OpenAI and Anthropic adapters over a mocked HTTP transport, and provider selection."""
 
 import json

@@ -1,3 +1,7 @@
+// Coloured badge showing whether a document is indexed, queued or failed.
+//
+// Author: Animesh Kumar Dubey
+
 import type { DocumentRecord, DocumentStatus } from '../api/types';
 import { Badge, type Tone } from './ui';
 

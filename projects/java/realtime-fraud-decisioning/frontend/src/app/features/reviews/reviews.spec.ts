@@ -1,3 +1,8 @@
+// Tests for the review queue page: pending cases, resolving with a note,
+// conflicts and resolved cases.
+//
+// Author: Animesh Kumar Dubey
+
 import { MODEL, reviewCase } from '../../../testing/fixtures';
 import { buttonByText, byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { ReviewsPage } from './reviews';

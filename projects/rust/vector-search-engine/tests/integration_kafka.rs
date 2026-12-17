@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Kafka integration tests with unique topics and groups per test. Topics are created
 //! through the admin API and the tests wait for partition leaders before producing.
 //! Run with `cargo test --features integration`.

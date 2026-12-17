@@ -1,3 +1,8 @@
+// Catalog of a fictional product's support issues and knowledge articles used
+// by the synthetic stream.
+//
+// Author: Animesh Kumar Dubey
+
 package synth
 
 // The catalog of a fictional SaaS product, Fieldnote (project planning for

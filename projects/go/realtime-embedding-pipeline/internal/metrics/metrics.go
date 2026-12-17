@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package metrics defines the Prometheus metrics of the API and the pipeline
 // on a private registry (no global state, so tests can create as many as they
 // like).

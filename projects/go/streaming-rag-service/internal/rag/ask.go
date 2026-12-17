@@ -1,3 +1,8 @@
+// Search and ask service methods: retrieval, cached or streamed answers,
+// citation guarding and refusals.
+//
+// Author: Animesh Kumar Dubey
+
 package rag
 
 import (

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """HTTP API (FastAPI).
 
 POST /documents   store a markdown document; with Kafka, publish kg.document.ingested and

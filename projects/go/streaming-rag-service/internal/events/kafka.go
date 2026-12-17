@@ -1,3 +1,8 @@
+// Kafka producer and consumer on franz-go, with client options for brokers, TLS
+// and SASL.
+//
+// Author: Animesh Kumar Dubey
+
 package events
 
 import (

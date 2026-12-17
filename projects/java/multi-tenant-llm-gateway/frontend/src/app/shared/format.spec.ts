@@ -1,3 +1,8 @@
+// Tests for the number, dollar, percent and time formatters, stand-in detection
+// and CSV export.
+//
+// Author: Animesh Kumar Dubey
+
 import { toCsv } from '../features/usage/usage-csv';
 import { formatInt, formatPercent, formatTime, formatUsd, isStandIn } from './format';
 

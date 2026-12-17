@@ -1,3 +1,8 @@
+// Tests for text utilities: word splitting, stopwords, stemming, token
+// estimates and sentence spans.
+//
+// Author: Animesh Kumar Dubey
+
 package textproc
 
 import (

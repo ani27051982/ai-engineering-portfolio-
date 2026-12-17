@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The store interface and its in-memory implementation.
 
 ``MemoryStore`` keeps everything in dictionaries behind one lock and can snapshot itself to a JSON

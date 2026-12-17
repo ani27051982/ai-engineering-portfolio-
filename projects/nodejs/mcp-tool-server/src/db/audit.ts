@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The audit log in Postgres: every replica appends to one hash chain in the audit_log table.
  *

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Embedders: a deterministic hashing stand-in and OpenAI embeddings over plain HTTP.
 
 ``HashingEmbedder`` is a stand-in, not a trained model. Stemmed word unigrams, word

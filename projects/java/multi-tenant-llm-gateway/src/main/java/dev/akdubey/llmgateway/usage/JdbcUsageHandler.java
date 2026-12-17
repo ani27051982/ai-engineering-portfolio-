@@ -1,6 +1,9 @@
 package dev.akdubey.llmgateway.usage;
 
-/** Postgres without Kafka: the dispatcher thread writes each event straight to Postgres. */
+/** Postgres without Kafka: the dispatcher thread writes each event straight to Postgres.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class JdbcUsageHandler implements UsageEventHandler {
 
     private final UsageRecorder recorder;

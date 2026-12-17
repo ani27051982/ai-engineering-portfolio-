@@ -15,6 +15,8 @@ import java.util.function.Consumer;
  * <p>Two implementations: {@link InMemoryDecisionStore} (default, wraps the in-memory event log and review queue)
  * and {@link JdbcDecisionStore} (Postgres, {@code postgres} profile or DATABASE_URL), where a decision, its review
  * case and its outbox event are written in one database transaction.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface DecisionStore {
 

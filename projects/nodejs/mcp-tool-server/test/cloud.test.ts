@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Settings for managed services: Kafka over TLS and SASL, rediss:// with a private CA, and the
  * sslmode in the DATABASE_URL Terraform writes. No server is contacted.

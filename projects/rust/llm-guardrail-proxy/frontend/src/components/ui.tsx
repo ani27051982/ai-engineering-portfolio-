@@ -1,3 +1,8 @@
+// Shared UI pieces: badges, buttons, cards, page header, spinner, states,
+// stats, fields and meters.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
 export type Tone = 'neutral' | 'blue' | 'green' | 'amber' | 'red' | 'purple';

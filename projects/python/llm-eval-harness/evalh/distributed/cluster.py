@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The `memory` transport: coordinator and N workers in one process, talking through MemoryBus.
 
 Same coordinator and worker code as the Kafka transport, with the in-memory bus in place of a broker.

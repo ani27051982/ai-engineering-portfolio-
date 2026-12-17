@@ -4,6 +4,8 @@ import java.util.List;
 
 /**
  * @param score null when the model was not used (fallback)
+ *
+ * @author Animesh Kumar Dubey
  */
 public record ScoreResponse(
         String transactionId,

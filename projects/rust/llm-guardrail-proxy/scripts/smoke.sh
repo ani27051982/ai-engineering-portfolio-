@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# Author: Animesh Kumar Dubey
+
 # Smoke run (CI and `make smoke`): the latency benchmark in quick mode, the detection
 # gate, then the real binary serving in memory mode with one request per route through
 # the stand-in upstream, a blocked prompt, a streamed reply and the admin dry run.

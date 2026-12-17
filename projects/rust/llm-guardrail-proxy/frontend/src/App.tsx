@@ -1,3 +1,8 @@
+// Root component that sets up the query client and the routes for every guard
+// console page.
+//
+// Author: Animesh Kumar Dubey
+
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import {

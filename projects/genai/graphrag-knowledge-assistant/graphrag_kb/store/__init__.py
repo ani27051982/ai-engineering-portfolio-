@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Graph stores: in memory (with a JSON snapshot) or PostgreSQL with pgvector."""
 
 from __future__ import annotations

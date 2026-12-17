@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """RedisRouterStore against a real Redis: shared state, pub/sub invalidation, the lock."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** A small Prometheus registry (counters and summaries) in the text exposition format. */
 type Labels = Record<string, string>;
 

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Database commands (DATABASE_URL must be set):
  *

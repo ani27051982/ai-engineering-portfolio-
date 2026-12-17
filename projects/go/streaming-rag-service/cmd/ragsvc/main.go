@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Command ragsvc is the streaming RAG service: an HTTP API, a Kafka indexing
 // worker, and command-line tools to migrate, ingest, ask and evaluate.
 package main

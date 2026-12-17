@@ -10,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * In-memory store with one partition per tenant. Isolation is structural:
  * a search only ever reads the caller's partition, and every returned chunk
  * is checked once more against the tenant id as a defence in depth.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class InMemoryVectorStore implements VectorStore {
 

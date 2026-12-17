@@ -1,3 +1,8 @@
+// Tests for the HTTP client: path prefix, ApiError on failures, unreachable API
+// and query strings.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it, vi } from 'vitest';
 import { mockApi } from '../test/utils';
 import { ApiError, getJson, query, request } from './http';

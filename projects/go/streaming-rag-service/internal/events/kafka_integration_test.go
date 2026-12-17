@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration tests against Kafka: topic creation, produce and commit,
+// redelivery and the worker.
+//
+// Author: Animesh Kumar Dubey
+
 package events_test
 
 import (

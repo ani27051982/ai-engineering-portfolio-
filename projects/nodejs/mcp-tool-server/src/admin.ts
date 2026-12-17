@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Read-only admin API for the operations UI (frontend/): registered clients, the tool catalog with
  * its JSON Schemas, the newest audit entries, a full chain verification and the rate-limit buckets.

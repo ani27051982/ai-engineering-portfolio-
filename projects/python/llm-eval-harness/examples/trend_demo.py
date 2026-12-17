@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Run history without a broker: three runs of the demo suite over the in-memory bus (good agent,
 regressed agent, good agent again), each publishing run.completed, then the trend read back.
 

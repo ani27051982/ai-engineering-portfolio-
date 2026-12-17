@@ -1,3 +1,8 @@
+# Pytest fixtures: settings, in-memory platform, scripted model, Postgres
+# schemas and a Redis coordinator.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

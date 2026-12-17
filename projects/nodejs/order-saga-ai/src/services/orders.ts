@@ -1,3 +1,8 @@
+// Orders service: order input schema, idempotent creation and the order view
+// with its timeline.
+//
+// Author: Animesh Kumar Dubey
+
 import { createHash, randomUUID } from "node:crypto";
 import { trace, type Context } from "@opentelemetry/api";
 import { z } from "zod";

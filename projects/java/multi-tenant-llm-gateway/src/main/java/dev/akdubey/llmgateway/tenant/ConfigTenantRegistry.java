@@ -11,6 +11,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Tenants from {@code gateway.tenants} held in memory (the default without Postgres).
  * Keys are looked up by their SHA-256 hash, so the plaintext is not kept and the lookup does
  * not leak key prefixes through timing.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class ConfigTenantRegistry implements TenantRegistry {
 

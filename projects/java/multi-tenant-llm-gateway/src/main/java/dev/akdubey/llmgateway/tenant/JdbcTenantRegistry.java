@@ -16,6 +16,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * reads it through the unique index on {@code api_keys.key_hash}. Results (including misses) are
  * cached per instance for {@code gateway.postgres.tenant-cache-ttl}, which is also the longest a
  * revoked key or a changed policy can still be in effect on an instance.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class JdbcTenantRegistry implements TenantRegistry {
 

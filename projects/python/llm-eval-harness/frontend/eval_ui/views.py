@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Pure helpers that turn API bodies into tables and labels. No Streamlit calls: tested directly."""
 
 from __future__ import annotations

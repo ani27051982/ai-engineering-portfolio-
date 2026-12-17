@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """LLM adapters over plain HTTP (httpx), sharing one provider-neutral message format.
 
 Neutral messages:

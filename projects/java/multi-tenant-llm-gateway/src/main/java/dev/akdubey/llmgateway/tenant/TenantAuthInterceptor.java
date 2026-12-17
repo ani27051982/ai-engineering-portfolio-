@@ -6,7 +6,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
-/** Maps the {@code X-Api-Key} header to a tenant and stores it as a request attribute. */
+/** Maps the {@code X-Api-Key} header to a tenant and stores it as a request attribute.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Component
 public class TenantAuthInterceptor implements HandlerInterceptor {
 

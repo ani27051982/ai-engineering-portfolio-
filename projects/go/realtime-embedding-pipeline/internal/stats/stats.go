@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package stats measures the pipeline's freshness and throughput in a form
 // that can be merged across replicas: log-bucketed histograms (event to
 // searchable lag, stage latencies) that add up bucket by bucket, outcome

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The verifier (critic), in code rather than a second model.
 
 It checks two things before anything is executed:

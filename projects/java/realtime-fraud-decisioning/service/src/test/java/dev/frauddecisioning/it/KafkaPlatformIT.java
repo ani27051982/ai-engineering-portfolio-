@@ -43,6 +43,8 @@ import org.springframework.test.context.DynamicPropertySource;
  * Scoring writes the decision and its outbox row atomically, the relay publishes them, the notifier consumes,
  * resolutions arrive over Kafka, retries of one transaction id store one decision, and bad messages are
  * dead-lettered. Own schema, key prefix, topics and groups per run; all removed afterwards.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "DATABASE_URL", matches = ".+")

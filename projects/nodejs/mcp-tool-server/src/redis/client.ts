@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * One ioredis connection per process. Commands fail fast (no offline queue, a short command timeout,
  * one retry) because every Redis use here has a fallback: the local rate limiter, Postgres for client

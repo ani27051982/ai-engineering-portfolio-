@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Engine tests against the memory store, the hashing embedder and the extractive
 //! answerer.
 

@@ -1,3 +1,8 @@
+// Tests for the server-sent events parser: chunked input, CRLF, multi-line data
+// and split UTF-8 bytes.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { readEventStream, SseParser, type SseMessage } from './sse';

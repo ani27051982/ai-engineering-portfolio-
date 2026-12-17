@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Redis: the search and answer cache keyed by collection version, and the per API key
 //! rate limit (a token bucket in one Lua script). Without Redis the limit runs in
 //! process and nothing is cached. Every Redis call has a short timeout and fails open.

@@ -14,6 +14,8 @@ import java.util.Set;
 /**
  * JSON Schema validation of {@code gateway.usage} records, on produce and on consume. The schema
  * files live in {@code schemas/} at the project root and are packaged on the classpath.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class UsageSchema {
 

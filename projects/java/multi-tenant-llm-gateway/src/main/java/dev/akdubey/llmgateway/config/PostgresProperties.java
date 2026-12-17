@@ -11,6 +11,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *                       survive the tenant filter, at some cost in latency
  * @param seedTenants    insert tenants, policies and API key hashes from {@code gateway.tenants}
  *                       when they are missing (existing rows are never overwritten)
+ *
+ * @author Animesh Kumar Dubey
  */
 @ConfigurationProperties(prefix = "gateway.postgres")
 public record PostgresProperties(Duration tenantCacheTtl, Integer hnswEfSearch, Boolean seedTenants) {

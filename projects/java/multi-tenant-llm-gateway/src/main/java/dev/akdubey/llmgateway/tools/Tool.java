@@ -1,6 +1,9 @@
 package dev.akdubey.llmgateway.tools;
 
-/** A side-effect-free function the gateway may run on a model's behalf. */
+/** A side-effect-free function the gateway may run on a model's behalf.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public interface Tool {
 
     String name();

@@ -1,3 +1,8 @@
+// SQLite store: schema and repositories for orders, sagas, services, messages
+// and the outbox.
+//
+// Author: Animesh Kumar Dubey
+
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";

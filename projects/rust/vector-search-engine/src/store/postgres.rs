@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! PostgreSQL (with pgvector) as the system of record.
 
 use std::path::Path;

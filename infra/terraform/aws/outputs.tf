@@ -1,3 +1,8 @@
+# Terraform outputs for AWS: EKS cluster, ECR repos, data store endpoints and
+# per-project workload values.
+#
+# Author: Animesh Kumar Dubey
+
 output "region" {
   description = "AWS region."
   value       = var.region

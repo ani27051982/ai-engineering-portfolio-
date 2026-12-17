@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package app wires the configuration into running components: the store, the
 // Redis-backed helpers (or their in-process stand-ins), the model adapters and
 // the query service. The CLI commands and the tests build on it.

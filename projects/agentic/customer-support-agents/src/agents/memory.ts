@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Long-term customer memory: short notes about preferences and past issues, recalled by similarity. */
 import type pg from "pg";
 import type { Embedder } from "../helpcenter/text.js";

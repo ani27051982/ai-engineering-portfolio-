@@ -1,3 +1,8 @@
+# Tests for settings parsing: offline defaults, providers, Kafka security, Redis
+# URLs and Postgres sslmode.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import pytest

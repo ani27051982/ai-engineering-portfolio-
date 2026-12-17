@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Clients in Postgres. The clients table replaces config/clients.json as the source of truth; the
  * file is only the input of `db:seed-clients`. A presented key is hashed and looked up by its digest

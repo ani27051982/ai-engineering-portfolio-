@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Approximate token counting for budgets and the `max_input_tokens` limit.
 //!
 //! Text is split the way byte-pair-encoding tokenizers of the GPT family pre-tokenize

@@ -1,3 +1,8 @@
+// Kafka producer, consumer group source with manual commits and topic creation
+// built on franz-go.
+//
+// Author: Animesh Kumar Dubey
+
 package stream
 
 import (

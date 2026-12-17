@@ -1,3 +1,8 @@
+// React incident page: summary, approval panel and tabs for trace, evidence,
+// audit, postmortem and alerts.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';

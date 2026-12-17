@@ -6,6 +6,8 @@ import java.util.List;
 /**
  * The calling tenant's policy, as returned by {@code GET /v1/tenant}: what a client (for example the web console)
  * may offer the user. Lists are sorted for stable output.
+ *
+ * @author Animesh Kumar Dubey
  */
 public record TenantProfile(
         String tenantId,

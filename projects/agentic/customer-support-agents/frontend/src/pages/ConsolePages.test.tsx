@@ -1,3 +1,8 @@
+// Tests for the console pages: overview, conversations, conversation detail,
+// approvals, metrics, settings.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

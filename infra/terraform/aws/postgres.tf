@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # RDS for PostgreSQL 16 in the isolated database subnets. pgvector is bundled with RDS; each project's
 # database, login role and `CREATE EXTENSION vector` are created by the db-bootstrap Job in
 # infra/k8s/db-bootstrap, because RDS creates only one database and this module uses provider

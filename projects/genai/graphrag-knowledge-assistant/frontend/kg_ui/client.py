@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Typed HTTP client for the GraphRAG knowledge assistant API (``uvicorn graphrag_kb.api:get_app``).
 
 The UI reaches the knowledge graph only through this class, over HTTP: it never imports

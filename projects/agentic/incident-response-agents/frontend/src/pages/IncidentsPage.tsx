@@ -1,3 +1,8 @@
+// React page listing incidents with a status filter and the service's readiness
+// and dependency checks.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 

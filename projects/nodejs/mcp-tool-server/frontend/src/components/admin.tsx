@@ -1,3 +1,8 @@
+// Admin UI pieces: outcome and scope badges, a rate limit bucket gauge and
+// admin key error states.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ApiError } from '../api/http';

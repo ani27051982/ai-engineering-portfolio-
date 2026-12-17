@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Rule-based question planner over the semantic layer: the core of the offline stand-in
 generator. It is deterministic and transparent, not a language model: it understands the
 phrasings described below and refuses everything else.

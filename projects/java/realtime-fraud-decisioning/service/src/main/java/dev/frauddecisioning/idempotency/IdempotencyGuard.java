@@ -3,6 +3,8 @@ package dev.frauddecisioning.idempotency;
 /**
  * Fast first check of a transaction id before anything touches the database. The Postgres primary key on
  * {@code decisions.transaction_id} stays the guarantee; the guard only saves the lookup for ids that are new.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface IdempotencyGuard {
 

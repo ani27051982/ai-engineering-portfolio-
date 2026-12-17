@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The small Kafka client interface this project depends on.
  *

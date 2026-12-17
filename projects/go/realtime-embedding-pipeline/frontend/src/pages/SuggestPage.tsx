@@ -1,3 +1,8 @@
+// React page that suggests knowledge base articles and a cited answer for a new
+// ticket's text.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
 

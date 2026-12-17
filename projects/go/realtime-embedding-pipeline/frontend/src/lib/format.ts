@@ -1,3 +1,8 @@
+// Formatting helpers for numbers, durations, rates, scores, times, dates and
+// answer citation markers.
+//
+// Author: Animesh Kumar Dubey
+
 const intFmt = new Intl.NumberFormat('en-US');
 
 export function formatInt(n: number): string {

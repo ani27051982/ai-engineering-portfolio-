@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Kafka wiring: the idempotent producer of `guard.decisions`, topic creation through
 //! the admin API, and the analytics consumer (commit after the write, dead letters).
 

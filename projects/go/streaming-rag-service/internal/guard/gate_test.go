@@ -1,3 +1,8 @@
+// Tests for the citation gate: releasing cited sentences and dropping refusals
+// and uncited tails.
+//
+// Author: Animesh Kumar Dubey
+
 package guard
 
 import (

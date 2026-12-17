@@ -5,6 +5,8 @@ import java.util.Optional;
 /**
  * Resolves API keys to tenants. {@link ConfigTenantRegistry} serves the tenants in
  * application.yml from memory; {@link JdbcTenantRegistry} reads them from Postgres.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface TenantRegistry {
 

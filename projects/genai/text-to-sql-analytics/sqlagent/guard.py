@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The SQL guard: generated SQL is parsed and checked before anything runs.
 
 Rules, each with a stable name (reported to the caller, counted in /metrics and fed back

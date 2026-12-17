@@ -1,3 +1,8 @@
+// Tests for the embedpipe CLI: usage errors, generate, replay and search, the
+// eval gate, bench and serve.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

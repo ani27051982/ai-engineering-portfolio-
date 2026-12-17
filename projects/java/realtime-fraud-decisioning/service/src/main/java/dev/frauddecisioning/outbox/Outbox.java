@@ -2,7 +2,10 @@ package dev.frauddecisioning.outbox;
 
 import java.time.Duration;
 
-/** Events recorded with their decisions and not yet confirmed as published to Kafka. */
+/** Events recorded with their decisions and not yet confirmed as published to Kafka.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public interface Outbox {
 
     /**

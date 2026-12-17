@@ -1,3 +1,8 @@
+// Tests for the format helpers: money, percentages, agent and tool labels, and
+// status tones.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import {

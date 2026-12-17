@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Formats a microsecond count as milliseconds with sensible precision. */
 export function formatMicros(us: number | undefined): string {
   if (us === undefined) return '-';

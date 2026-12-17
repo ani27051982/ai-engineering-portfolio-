@@ -1,3 +1,8 @@
+// Tool playground page that calls MCP tools with a client key and shows
+// responses and audit entries.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';

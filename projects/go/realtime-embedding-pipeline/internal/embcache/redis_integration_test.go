@@ -1,5 +1,9 @@
 //go:build integration
 
+// Integration test of the Redis embedding cache round trip and its TTL.
+//
+// Author: Animesh Kumar Dubey
+
 package embcache
 
 import (

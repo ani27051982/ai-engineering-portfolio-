@@ -1,3 +1,8 @@
+// Entry point that mounts the order console App into the root element in strict
+// mode.
+//
+// Author: Animesh Kumar Dubey
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';

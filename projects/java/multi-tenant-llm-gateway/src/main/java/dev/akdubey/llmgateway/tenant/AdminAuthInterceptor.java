@@ -9,7 +9,10 @@ import java.security.MessageDigest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
-/** Guards {@code /v1/admin/**} with a separate {@code X-Admin-Key}. */
+/** Guards {@code /v1/admin/**} with a separate {@code X-Admin-Key}.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Component
 public class AdminAuthInterceptor implements HandlerInterceptor {
 

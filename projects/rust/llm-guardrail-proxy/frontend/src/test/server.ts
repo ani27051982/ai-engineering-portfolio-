@@ -1,3 +1,8 @@
+// Mock Service Worker server with handlers for the readiness and admin API
+// routes used in tests.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse, type JsonBodyType } from 'msw';
 import { setupServer } from 'msw/node';
 

@@ -1,3 +1,8 @@
+// React page listing registered clients with their scopes, limits, tools and
+// revoked state.
+//
+// Author: Animesh Kumar Dubey
+
 import { api, keys } from '../api/admin';
 import type { AdminClient } from '../api/types';
 import { AdminError, AdminKeyMissing, ScopeBadge } from '../components/admin';

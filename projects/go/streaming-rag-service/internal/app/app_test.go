@@ -1,3 +1,8 @@
+// Tests for app wiring: URL credential redaction, in-memory setup and the Redis
+// CA certificate.
+//
+// Author: Animesh Kumar Dubey
+
 package app
 
 import (

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The prediction log writer: consumes prediction.logged and writes Postgres.
 
 Run it with ``python -m app.log_consumer`` (one or more processes in the consumer group

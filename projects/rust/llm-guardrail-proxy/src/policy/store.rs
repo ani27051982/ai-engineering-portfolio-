@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The running policy set and its hot reload. Requests take an `Arc` of the current set
 //! once, so a reload never changes the rules half way through a request. A reload is
 //! triggered by SIGHUP, by a change of the file's modification time or size (polled), or

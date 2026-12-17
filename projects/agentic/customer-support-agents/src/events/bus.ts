@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Publishing events: to Kafka with KAFKA_BOOTSTRAP_SERVERS, otherwise kept in memory (tests, offline runs). */
 import type { Producer } from "kafkajs";
 import type { KafkaSettings } from "../config.js";

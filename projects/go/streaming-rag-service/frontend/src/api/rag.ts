@@ -1,3 +1,8 @@
+// Typed calls to the RAG API: readiness, stats, documents, search and the
+// streaming ask endpoint.
+//
+// Author: Animesh Kumar Dubey
+
 import { getJSON, request, sendJSON } from './client';
 import { readEventStream } from './sse';
 import type {

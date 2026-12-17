@@ -1,3 +1,8 @@
+// Tests for tool specs and the tool runtime: allowlists, validation,
+// verification and approvals.
+//
+// Author: Animesh Kumar Dubey
+
 import { beforeEach, describe, expect, it } from "vitest";
 import { initialState, type ConversationState } from "../../src/agents/state.js";
 import { idempotencyKey, ToolRuntime } from "../../src/tools/runtime.js";

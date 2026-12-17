@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The audit trail: one [`Decision`] per proxied request.
 //!
 //! The proxy hands each decision to a [`Recorder`], which keeps the newest ones in a

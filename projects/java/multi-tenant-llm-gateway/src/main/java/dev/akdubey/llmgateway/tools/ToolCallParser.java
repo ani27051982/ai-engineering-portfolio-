@@ -6,6 +6,8 @@ import java.util.Optional;
  * Parses the gateway's text tool protocol: a model reply consisting of a
  * single line {@code /tool <name> <arguments>}. Keeping the protocol in the
  * gateway means every provider adapter stays a plain chat client.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class ToolCallParser {
 

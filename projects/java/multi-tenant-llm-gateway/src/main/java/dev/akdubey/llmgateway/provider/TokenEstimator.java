@@ -6,6 +6,8 @@ import java.util.List;
 /**
  * Rough token estimate (about four characters per token). Used for budget
  * pre-checks and by providers that do not report usage.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class TokenEstimator {
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # VNet with three subnets: AKS nodes, a subnet delegated to PostgreSQL Flexible Server (VNet integration,
 # no public endpoint) and a subnet for private endpoints (Redis, Event Hubs, Azure OpenAI). Private DNS
 # zones resolve the private addresses from inside the VNet.

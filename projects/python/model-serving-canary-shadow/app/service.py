@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Serving service: router state, model cache, prediction log and lifecycle actions.
 
 Where state lives depends on configuration (see README "Data stores"):

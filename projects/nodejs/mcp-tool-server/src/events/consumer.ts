@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Consumer side building blocks shared by the verifier, the ticket worker and the server's
  * ticket-status read model: commit after processing, retries with backoff, dead-lettering.

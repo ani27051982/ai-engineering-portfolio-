@@ -1,3 +1,8 @@
+// Integration tests for the Postgres commerce store and the pgvector help
+// centre search.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { PostgresCommerceStore } from "../../src/commerce/postgres.js";

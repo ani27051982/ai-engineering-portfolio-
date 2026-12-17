@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Message schemas for every Kafka topic, as zod objects.
  *

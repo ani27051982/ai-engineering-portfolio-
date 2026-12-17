@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! HTTP adapter tests against a local mock server (wiremock). No network access and no
 //! API keys are needed.
 

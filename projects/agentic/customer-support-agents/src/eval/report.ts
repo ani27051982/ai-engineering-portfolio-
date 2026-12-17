@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Aggregate metrics, the CI gate and the Markdown table for the README. */
 import type { ScenarioResult } from "./runner.js";
 

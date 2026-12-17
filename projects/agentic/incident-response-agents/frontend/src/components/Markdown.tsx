@@ -1,3 +1,8 @@
+// Renders a small Markdown subset (headings, bullet lists, paragraphs, inline
+// code) as React elements.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 
 /**

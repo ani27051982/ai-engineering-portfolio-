@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Postgres (pgvector) integration tests. Run with `cargo test --features integration`.
 #![cfg(feature = "integration")]
 

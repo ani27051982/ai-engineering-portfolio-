@@ -1,3 +1,8 @@
+// Angular component that lists reason codes as chips, rule and fallback hits
+// first, then model contributions.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { describeReason } from '../core/reasons';
 

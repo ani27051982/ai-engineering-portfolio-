@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** OpenAI Chat Completions over plain HTTP. */
 import { LLM_TIMEOUT_MS, LlmError, type CompletionRequest, type FetchFn, type LlmClient } from './adapter.js';
 

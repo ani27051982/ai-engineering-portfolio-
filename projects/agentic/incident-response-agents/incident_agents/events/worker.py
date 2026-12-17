@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The Kafka consumer for ``ops.alert.fired`` (consumer group ``ops-agents``).
 
 For every record:

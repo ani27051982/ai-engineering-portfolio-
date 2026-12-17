@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! `guard bench`: the latency the proxy adds. It starts the stand-in provider over HTTP
 //! on a local port and the proxy in front of it (in-memory limits and decisions), then
 //! sends the same requests at the same concurrency to the stand-in directly and through

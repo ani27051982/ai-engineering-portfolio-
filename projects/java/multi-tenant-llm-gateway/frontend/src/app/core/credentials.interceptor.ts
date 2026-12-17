@@ -1,3 +1,8 @@
+// HTTP interceptor that adds the tenant or admin key header to requests for the
+// console's own API.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
 import { API_BASE } from './gateway-api.service';

@@ -1,3 +1,8 @@
+// Tests for the hash-chained audit log and the in-memory platform's locks and
+// rate limits.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { MemorySupportStore } from "../../src/store/memory.js";
 import { auditHash, GENESIS_HASH, verifyChain } from "../../src/store/audit.js";

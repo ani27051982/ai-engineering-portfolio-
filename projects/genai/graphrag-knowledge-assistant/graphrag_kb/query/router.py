@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Pick a search mode for a question.
 
 Heuristic first: thematic cues ("across", "overall", "recurring", "summarise", "all")

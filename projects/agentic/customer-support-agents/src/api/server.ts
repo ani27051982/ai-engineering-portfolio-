@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The HTTP API (Fastify). Customers create a conversation and send messages; the reply streams back
  * as Server-Sent Events (or JSON). The console endpoints (conversation list and trace, approvals,

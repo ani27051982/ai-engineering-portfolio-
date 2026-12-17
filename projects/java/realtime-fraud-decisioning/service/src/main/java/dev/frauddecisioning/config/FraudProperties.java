@@ -8,6 +8,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * All tunables of the decisioning pipeline, bound from the {@code fraud.*} namespace.
+ *
+ * @author Animesh Kumar Dubey
  */
 @ConfigurationProperties(prefix = "fraud")
 public record FraudProperties(

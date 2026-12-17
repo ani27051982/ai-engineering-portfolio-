@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Chat model adapters over plain HTTP (no vendor SDKs)."""
 
 from __future__ import annotations

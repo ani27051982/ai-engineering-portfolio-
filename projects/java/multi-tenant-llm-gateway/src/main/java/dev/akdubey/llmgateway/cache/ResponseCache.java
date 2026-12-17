@@ -15,6 +15,8 @@ import java.util.TreeSet;
  * Exact-match response cache with a TTL. The key always starts with the tenant id, so one
  * tenant can never be served another tenant's cached answer. {@link CaffeineResponseCache}
  * keeps entries in this process; {@link RedisResponseCache} shares them across replicas.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface ResponseCache {
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL with pgvector (needs DATABASE_URL; each test gets its own schema)."""
 
 from __future__ import annotations

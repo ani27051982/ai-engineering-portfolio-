@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Runs the three Redis uses against a real Redis. Skipped unless REDIS_URL is set:
  *

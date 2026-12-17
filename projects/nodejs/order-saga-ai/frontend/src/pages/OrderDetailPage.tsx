@@ -1,3 +1,8 @@
+// Order detail page with lines, saga timeline and agent decisions, polling
+// until the saga is final.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import { api, keys } from '../api/orders';

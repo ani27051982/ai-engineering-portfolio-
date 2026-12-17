@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Two gateway instances sharing Redis router state and the Postgres registry and log
 (Kafka off: each gateway writes the log through its background DirectWriter)."""
 

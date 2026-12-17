@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Text normalisation, sentence splitting and tokenisation."""
 
 from __future__ import annotations

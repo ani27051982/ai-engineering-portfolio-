@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Load a generated warehouse into DuckDB (offline) or PostgreSQL.
 
 DuckDB: one file (``WAREHOUSE_PATH``) with the tables in schema ``warehouse`` and the

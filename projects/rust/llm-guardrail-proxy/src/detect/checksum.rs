@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Check digits and format rules that turn a pattern match into a finding: Luhn for
 //! payment cards, ISO 13616 mod-97 for IBANs, Verhoeff for Aadhaar numbers, and the
 //! issuance rules of US Social Security numbers and Indian PANs. A regex alone flags

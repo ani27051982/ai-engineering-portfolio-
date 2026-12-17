@@ -7,6 +7,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the in-memory feature store: time windows, device and country
+ * changes, isolation and pruning.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class InMemoryFeatureStoreTest {
 
     private final InMemoryFeatureStore store = new InMemoryFeatureStore();

@@ -1,3 +1,8 @@
+// In-memory commerce store for customers, orders, shipments, returns, refunds
+// and store credit.
+//
+// Author: Animesh Kumar Dubey
+
 import type {
   CommerceStore,
   Customer,

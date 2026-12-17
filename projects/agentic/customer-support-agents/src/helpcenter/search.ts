@@ -1,3 +1,8 @@
+// In-process help centre search combining BM25 and cosine similarity with
+// reciprocal rank fusion.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Chunk, Embedder } from "./text.js";
 import { Bm25, chunkArticles, cosine, rrf } from "./text.js";
 import { allArticles } from "./articles.js";

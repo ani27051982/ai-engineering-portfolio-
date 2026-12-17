@@ -1,3 +1,8 @@
+# Tests for settings loading, provider selection, Kafka security, Redis TLS and
+# Postgres sslmode handling.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import pytest

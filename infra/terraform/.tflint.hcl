@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # TFLint configuration shared by the three root modules (run with `tflint --recursive` from infra/terraform
 # or `tflint --chdir=<cloud>`). Only the bundled Terraform language ruleset is enabled: the cloud rulesets
 # (tflint-ruleset-aws, -azurerm, -google) are plugins downloaded at `tflint --init` and can be added here.

@@ -1,3 +1,8 @@
+// Tests for retry with backoff: success after retries, permanent errors, capped
+// jitter and cancellation.
+//
+// Author: Animesh Kumar Dubey
+
 package retry
 
 import (

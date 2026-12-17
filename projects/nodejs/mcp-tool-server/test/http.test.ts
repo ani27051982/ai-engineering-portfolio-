@@ -1,3 +1,8 @@
+// Tests for the HTTP transport: authentication, scopes, request limits, rate
+// limiting and audit chain.
+//
+// Author: Animesh Kumar Dubey
+
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';

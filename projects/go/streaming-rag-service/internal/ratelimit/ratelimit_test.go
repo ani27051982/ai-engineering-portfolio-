@@ -1,3 +1,8 @@
+// Tests for the in-memory token bucket: bursts, refill and the Retry-After
+// value.
+//
+// Author: Animesh Kumar Dubey
+
 package ratelimit
 
 import (

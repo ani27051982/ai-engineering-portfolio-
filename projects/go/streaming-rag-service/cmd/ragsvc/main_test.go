@@ -1,3 +1,8 @@
+// Tests for the ragsvc commands: dispatch, config errors, ask, ingest, eval,
+// serve and healthcheck.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

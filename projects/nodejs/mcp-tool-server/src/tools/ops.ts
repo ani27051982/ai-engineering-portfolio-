@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Read tools over the synthetic data, plus the one write tool (dry run by default). */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';

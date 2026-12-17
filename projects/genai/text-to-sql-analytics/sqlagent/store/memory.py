@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """In-memory application store (offline tests, the smoke run, single-process demos)."""
 
 from __future__ import annotations

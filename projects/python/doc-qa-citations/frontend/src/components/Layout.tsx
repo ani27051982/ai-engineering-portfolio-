@@ -1,3 +1,8 @@
+// App shell with navigation, an API health badge, the offline stand-in notice
+// and the page outlet.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router';
 

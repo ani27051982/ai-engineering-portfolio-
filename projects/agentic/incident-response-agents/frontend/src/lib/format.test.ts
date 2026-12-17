@@ -1,3 +1,8 @@
+// Tests for the format helpers: simulated clock, short hashes, names, risk
+// tones and the stand-in check.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { humanize, isStandIn, riskTone, shortHash, simTime } from './format';

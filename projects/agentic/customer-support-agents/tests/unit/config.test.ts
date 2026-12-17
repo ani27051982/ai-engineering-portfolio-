@@ -1,3 +1,8 @@
+// Tests for config loading: defaults, provider choice, validation, Kafka,
+// Postgres and Redis TLS.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import {
   loadSettings,

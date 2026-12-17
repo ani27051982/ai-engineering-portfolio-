@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package retrieve combines the store's keyword and vector search into hybrid
 // retrieval: both rankings are fused with weighted Reciprocal Rank Fusion, and an
 // optional Maximal Marginal Relevance pass trades a little relevance for

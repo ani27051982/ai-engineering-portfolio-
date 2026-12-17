@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * End to end with every store real: Postgres as the system of record, Redis in front of it and
  * Kafka as the transport. Skipped unless all three are configured:

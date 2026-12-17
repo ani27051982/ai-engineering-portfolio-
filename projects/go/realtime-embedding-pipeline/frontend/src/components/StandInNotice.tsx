@@ -1,3 +1,8 @@
+// Notice that lists which embeddings, enrichment or answers come from offline
+// stand-ins.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ServerInfo } from '../api/types';
 
 /**

@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the model serving project: shadow,
+# canary, promote and roll back.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f
 DY=210  # height of the web UI band added on top; everything below it is drawn shifted down by DY

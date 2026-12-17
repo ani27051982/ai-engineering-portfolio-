@@ -1,3 +1,8 @@
+// React table of an incident's audit log entries with the server's hash chain
+// verification result.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 
 import { getAudit } from '../api/agents';

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Hierarchical Navigable Small World graph (Malkov and Yashunin, 2016/2018), written
 //! for this project rather than taken from a crate.
 //!

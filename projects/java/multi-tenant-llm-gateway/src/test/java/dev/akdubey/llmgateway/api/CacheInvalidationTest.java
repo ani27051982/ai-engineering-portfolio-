@@ -7,6 +7,11 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests that ingesting a document invalidates the tenant's cached answers.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class CacheInvalidationTest extends AbstractApiTest {
 
     @Test

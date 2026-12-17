@@ -1,3 +1,8 @@
+// The serve, worker and healthcheck commands: HTTP API startup, Kafka indexing
+// worker and health probe.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

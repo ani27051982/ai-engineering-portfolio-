@@ -1,3 +1,8 @@
+// React page that lists the tenant's dead letter records and shows each
+// record's error headers.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 

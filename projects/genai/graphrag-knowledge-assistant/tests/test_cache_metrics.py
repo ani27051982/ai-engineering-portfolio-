@@ -1,3 +1,8 @@
+# Tests for the memory and Redis caches, the fixed-window rate limiter and
+# Prometheus metrics output.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 from graphrag_kb.cache import MemoryCache, RateLimiter, RedisCache, answer_key

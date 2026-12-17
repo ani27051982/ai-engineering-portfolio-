@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Express app: /health, /metrics, the Streamable HTTP MCP endpoint at /mcp and, when
  * ADMIN_KEY_SHA256 is set, the read-only admin API at /admin (src/admin.ts) for the web UI.

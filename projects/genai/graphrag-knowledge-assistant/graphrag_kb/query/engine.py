@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The query engine: naive vector RAG, local search, global search and the router.
 
 Every mode ends the same way: a support gate (refuse before generating when the

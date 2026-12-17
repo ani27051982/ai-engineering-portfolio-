@@ -1,3 +1,8 @@
+// Worker that consumes document submissions, indexes them, retries with backoff
+// and dead-letters failures.
+//
+// Author: Animesh Kumar Dubey
+
 package events
 
 import (

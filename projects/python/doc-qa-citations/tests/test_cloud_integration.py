@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Managed service settings against the local services.
 
     DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/docqa \\

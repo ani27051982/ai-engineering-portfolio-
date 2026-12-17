@@ -1,3 +1,8 @@
+# Tests for the HTTP API: queries, document writes, auth, rate limits, entities,
+# communities and metrics.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 from .conftest import API_KEY

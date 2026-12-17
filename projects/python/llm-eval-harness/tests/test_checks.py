@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Rule checks: each returns pass or fail with a readable reason."""
 
 from evalh.checks import run_check

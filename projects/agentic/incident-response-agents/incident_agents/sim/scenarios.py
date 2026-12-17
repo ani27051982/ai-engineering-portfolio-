@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Fault scenarios: the YAML files in data/scenarios/ and their pydantic model."""
 
 from __future__ import annotations

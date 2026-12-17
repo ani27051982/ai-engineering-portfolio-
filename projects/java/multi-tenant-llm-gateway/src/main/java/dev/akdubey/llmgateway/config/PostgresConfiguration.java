@@ -22,7 +22,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Postgres as the system of record: tenants, keys, documents, audit and usage. */
+/** Postgres as the system of record: tenants, keys, documents, audit and usage.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration
 @Profile(StoreProfiles.POSTGRES)
 public class PostgresConfiguration {

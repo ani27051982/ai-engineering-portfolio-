@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Evaluation of every search mode on the labelled question set.
 
 Per mode and question type:

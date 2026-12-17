@@ -18,7 +18,10 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** The relay over the in-memory outbox (the event log) with a fake publisher in place of Kafka. */
+/** The relay over the in-memory outbox (the event log) with a fake publisher in place of Kafka.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class OutboxRelayTest {
 
     /** Records what it was given; fails the message with id {@code failId} while {@code failing} is set. */

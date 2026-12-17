@@ -1,3 +1,7 @@
+// Icon component that renders inlined Material Design SVG paths by name.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
 /**

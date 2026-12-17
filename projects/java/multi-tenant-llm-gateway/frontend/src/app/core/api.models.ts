@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Response and request shapes of the gateway's HTTP API, written by hand from the Spring controllers and DTO
  * records in src/main/java/dev/akdubey/llmgateway/api. Field names match the JSON exactly.

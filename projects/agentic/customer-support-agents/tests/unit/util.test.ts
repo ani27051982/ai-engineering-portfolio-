@@ -1,3 +1,8 @@
+// Tests for hashing, PII masking, the JSON logger, id generators, seeded
+// randomness and the clock.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { canonicalJson, safeEqual, sha256 } from "../../src/util/hash.js";
 import { maskDeep, maskPii } from "../../src/util/pii.js";

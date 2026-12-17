@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package enrich adds a summary, a category and a sentiment to every ticket and
 // article before it is embedded, and redacts personal data in code first.
 //

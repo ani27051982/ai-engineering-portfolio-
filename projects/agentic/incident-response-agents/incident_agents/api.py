@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """HTTP API: alerts in, incidents out, a live trace over Server-Sent Events, human approvals.
 
 POST /alerts                      202; sync mode opens the incident and runs the graph in the

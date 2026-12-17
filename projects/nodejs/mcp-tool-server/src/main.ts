@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** HTTP entrypoint: Streamable HTTP MCP at /mcp, plus /health and /metrics. */
 import { loadSettings } from './config.js';
 import { createHttpApp } from './http.js';

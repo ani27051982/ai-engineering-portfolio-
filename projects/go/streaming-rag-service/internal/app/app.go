@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package app wires the service together from configuration: it picks the
 // store, cache, rate limiter, embedder, generator and event bus, choosing the
 // in-memory implementation for any dependency that is not configured.

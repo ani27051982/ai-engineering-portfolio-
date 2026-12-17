@@ -1,3 +1,8 @@
+// Documents page that lists ingested documents and uploads new ones, polling
+// queued Kafka uploads.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type SyntheticEvent, useRef, useState } from 'react';
 

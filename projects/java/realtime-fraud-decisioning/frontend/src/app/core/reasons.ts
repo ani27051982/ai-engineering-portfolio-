@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** How a reason code came about. */
 export type ReasonKind = 'rule' | 'fallback' | 'model' | 'system';
 

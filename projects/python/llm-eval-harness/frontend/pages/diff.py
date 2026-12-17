@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Regression diff: gate one run against another of the same suite, case by case."""
 
 from __future__ import annotations

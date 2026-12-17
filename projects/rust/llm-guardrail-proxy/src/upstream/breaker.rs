@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! A circuit breaker per upstream: after `failure_threshold` consecutive failures it
 //! opens and calls are skipped (the policy's next upstream answers) for `open_for`;
 //! then one probe call is let through (half-open). A successful probe closes it, a

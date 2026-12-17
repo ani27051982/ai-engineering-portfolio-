@@ -1,3 +1,8 @@
+# Pytest fixtures for the demo suite, trace builder, result comparison and
+# Postgres and Redis environments.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import os

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # GKE Workload Identity: one Google service account per project (plus one for the database bootstrap Job).
 # The Kubernetes service account <namespace>/<sa> may impersonate it (roles/iam.workloadIdentityUser), and
 # it may read only its own Secret Manager secret and connect to the Managed Kafka cluster.

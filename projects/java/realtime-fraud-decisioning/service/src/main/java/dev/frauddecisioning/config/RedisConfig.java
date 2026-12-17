@@ -11,7 +11,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-/** Redis for the online feature store and, together with Postgres, the idempotency fast path. */
+/** Redis for the online feature store and, together with Postgres, the idempotency fast path.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration(proxyBeanMethods = false)
 @Profile("redis")
 public class RedisConfig {

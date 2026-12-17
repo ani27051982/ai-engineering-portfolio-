@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Content addressed file store for uploads that a worker ingests later (Kafka mode)."""
 
 from __future__ import annotations

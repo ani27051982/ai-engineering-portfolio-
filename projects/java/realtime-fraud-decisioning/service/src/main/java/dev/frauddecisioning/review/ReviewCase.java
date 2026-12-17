@@ -7,6 +7,8 @@ import java.util.List;
 
 /**
  * A transaction in the REVIEW band waiting for, or resolved by, an analyst. The id is the transaction id.
+ *
+ * @author Animesh Kumar Dubey
  */
 public record ReviewCase(
         String id,

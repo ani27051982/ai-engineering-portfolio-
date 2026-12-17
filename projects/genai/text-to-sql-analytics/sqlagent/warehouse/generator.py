@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Deterministic generator for the synthetic retail warehouse.
 
 A seeded ``random.Random`` drives everything, so the same seed and scale always give

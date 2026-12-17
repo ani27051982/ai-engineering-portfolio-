@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Illustrative Airflow DAG: weekly retrain, register, then start shadow.
 
 This file is an example of how the steps in ``pipelines.steps`` map onto Airflow

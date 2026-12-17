@@ -2,7 +2,10 @@ package dev.akdubey.llmgateway.tenant;
 
 import java.util.Set;
 
-/** Immutable view of a configured tenant. */
+/** Immutable view of a configured tenant.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public record Tenant(
         String id,
         Set<String> allowedModels,

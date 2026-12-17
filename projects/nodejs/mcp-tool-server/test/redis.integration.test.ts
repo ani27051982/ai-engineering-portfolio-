@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Integration tests against a real Redis. Skipped unless REDIS_URL is set:
  *

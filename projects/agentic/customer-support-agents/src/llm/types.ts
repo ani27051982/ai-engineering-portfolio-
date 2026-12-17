@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The model interface the agents use. Providers translate it to their wire formats. */
 
 export type AgentName = "supervisor" | "orders" | "returns" | "technical" | "billing" | "handoff";

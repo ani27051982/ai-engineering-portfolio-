@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Entity resolution: merge the per-chunk extractions into one graph.
 
 Surface forms of the same type are merged (union-find) when any of these holds:

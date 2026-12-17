@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# Author: Animesh Kumar Dubey
+
 # Example requests against a running proxy (make run, or docker compose up on :8085).
 # The keys are the development placeholders from examples/policies.yaml. Without
 # provider keys the stand-in upstream answers and labels itself in x-guard-upstream.

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """`evalh trend`: read run.completed from evalh.runs and print the pass-rate and judge-score history of a suite.
 
 The reader assigns every partition from the beginning and stops at the end offsets it saw at start, so

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Small local load check for the scoring endpoint, standard library only.
 
 Sends N synthetic transactions from a thread pool against a running service, then prints

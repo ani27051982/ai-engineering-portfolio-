@@ -1,3 +1,8 @@
+// Tests for the MCP tools: scoped listing, read tools, validation, tickets,
+// summaries and output caps.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync } from 'node:fs';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';

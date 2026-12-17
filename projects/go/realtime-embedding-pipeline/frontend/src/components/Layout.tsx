@@ -1,3 +1,8 @@
+// App layout with the sidebar and compact navigation and a notice when no API
+// key is set.
+//
+// Author: Animesh Kumar Dubey
+
 import { NavLink, Outlet } from 'react-router';
 
 import { useApiKey } from '../lib/apiKey';

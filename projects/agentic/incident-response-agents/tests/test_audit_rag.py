@@ -1,3 +1,8 @@
+# Tests for the audit hash chain and redaction, BM25 and RRF ranking, runbook
+# chunking and episodic memory.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 from datetime import UTC, datetime

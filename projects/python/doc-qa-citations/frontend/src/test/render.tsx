@@ -1,3 +1,8 @@
+// Test helper that renders the whole app at a path with a fresh query client
+// and an optional API key.
+//
+// Author: Animesh Kumar Dubey
+
 import { render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 

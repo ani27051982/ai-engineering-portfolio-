@@ -1,3 +1,8 @@
+// Maps UTF-8 byte offsets to string indices and splits text into plain and
+// finding segments.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Finding } from '../api/types';
 
 /**

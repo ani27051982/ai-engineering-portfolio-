@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Redis integration tests (DB 9, unique key prefixes). Run with `cargo test --features integration`.
 #![cfg(feature = "integration")]
 

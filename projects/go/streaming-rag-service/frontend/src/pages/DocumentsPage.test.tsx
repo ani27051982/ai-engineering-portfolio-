@@ -1,3 +1,8 @@
+// Tests for the documents page: listing, filtering, file upload, Kafka
+// queueing, errors and deletion.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';

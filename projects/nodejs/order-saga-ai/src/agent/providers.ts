@@ -1,3 +1,8 @@
+// Agent providers: system prompt, rule-based stand-in, OpenAI and Anthropic
+// clients and a factory.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Settings } from "../config.js";
 import type { IssueContext } from "../contracts.js";
 import { ACTIONS_BY_CATEGORY, CATEGORIES_BY_TRIGGER, offeredSubstitutes } from "./policy.js";

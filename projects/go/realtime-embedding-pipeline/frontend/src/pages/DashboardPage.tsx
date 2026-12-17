@@ -1,3 +1,8 @@
+// React dashboard that polls pipeline stats for throughput, lag percentiles,
+// failures and stage latency.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 

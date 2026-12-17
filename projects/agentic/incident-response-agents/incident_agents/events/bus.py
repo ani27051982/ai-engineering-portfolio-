@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Events: JSON Schema checked records, an in-memory bus and the Kafka producer and consumer.
 
 Topics (with ``KAFKA_TOPIC_PREFIX``, default ``ops.``):

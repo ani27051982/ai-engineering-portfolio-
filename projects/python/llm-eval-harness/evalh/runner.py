@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Runs every case of a suite against a target for N trials, with a concurrency limit."""
 
 from __future__ import annotations

@@ -1,3 +1,8 @@
+# Pytest fixtures: offline environment, DuckDB warehouse, runtimes and Postgres
+# integration schemas.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import os

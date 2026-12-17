@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package textproc has the text helpers the pipeline shares: tokenizing for the
 // hashing embedder and the stand-ins, a token estimate for budgets and rate
 // limits, sentence splitting, and PII redaction.

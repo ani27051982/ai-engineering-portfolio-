@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """In-memory stand-in for a Kafka cluster, with the same client surface as confluent-kafka.
 
 Used by the `memory` transport (coordinator and workers in one process, no broker) and by the unit

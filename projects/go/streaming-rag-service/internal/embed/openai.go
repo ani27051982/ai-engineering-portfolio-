@@ -1,3 +1,8 @@
+// Embedder that calls the OpenAI embeddings endpoint over HTTP and checks the
+// returned vectors.
+//
+// Author: Animesh Kumar Dubey
+
 package embed
 
 import (

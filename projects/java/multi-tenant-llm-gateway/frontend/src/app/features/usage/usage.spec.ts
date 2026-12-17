@@ -1,3 +1,8 @@
+// Tests for the usage page: newest ledger records, larger windows and the empty
+// state.
+//
+// Author: Animesh Kumar Dubey
+
 import { UsageRecord } from '../../core/api.models';
 import { byTestId, render, text } from '../../../testing/test-setup';
 import { UsagePage } from './usage';

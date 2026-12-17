@@ -1,3 +1,7 @@
+// Stat card component showing a labelled figure with an optional hint.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 
 /** A labelled figure for the dashboard. */

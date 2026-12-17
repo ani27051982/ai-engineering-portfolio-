@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Command embedpipe is the real-time embedding and enrichment pipeline: a
 // Kafka consumer that keeps a pgvector index fresh, the query API, and tools
 // to generate, replay, benchmark and evaluate.

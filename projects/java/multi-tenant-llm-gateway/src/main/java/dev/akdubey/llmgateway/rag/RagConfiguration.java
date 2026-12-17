@@ -6,6 +6,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 
+/**
+ * Spring config for the hashing embedder and the in-memory vector store outside
+ * the postgres profile.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration
 public class RagConfiguration {
 

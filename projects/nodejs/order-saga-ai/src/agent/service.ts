@@ -1,3 +1,8 @@
+// Issue agent service that calls the provider, applies the guardrails, caches
+// decisions and runs reviews.
+//
+// Author: Animesh Kumar Dubey
+
 import { randomUUID } from "node:crypto";
 import type { Context, Tracer } from "@opentelemetry/api";
 import type { AgentPolicy } from "../config.js";

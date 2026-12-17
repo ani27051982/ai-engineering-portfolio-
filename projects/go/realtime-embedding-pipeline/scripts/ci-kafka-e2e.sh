@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# Author: Animesh Kumar Dubey
+
 # End to end through Kafka, as CI runs it: create the topics and the schema, produce
 # the synthetic stream (seed 7, 400 tickets), run the pipeline until every record has
 # left it, stop it with SIGTERM (graceful drain and final commit), then:

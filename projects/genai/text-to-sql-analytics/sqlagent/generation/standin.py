@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The offline stand-in generator. Labelled as a stand-in everywhere it is shown.
 
 1. If a retrieved verified example (curated, or approved from user feedback) asks the

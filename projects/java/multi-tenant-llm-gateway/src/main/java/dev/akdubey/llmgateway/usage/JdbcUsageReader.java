@@ -7,7 +7,10 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** Month-to-date usage summed from {@code usage_daily} (postgres profile). */
+/** Month-to-date usage summed from {@code usage_daily} (postgres profile).
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class JdbcUsageReader implements UsageReader {
 
     private final JdbcClient jdbc;

@@ -13,6 +13,8 @@ import java.util.concurrent.ConcurrentMap;
  * Default feature store: per account state guarded by the account's own lock, so accounts never
  * contend with each other. Entries older than the long window (relative to the newest event seen
  * for the account) are pruned on write.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class InMemoryFeatureStore implements FeatureStore {
 

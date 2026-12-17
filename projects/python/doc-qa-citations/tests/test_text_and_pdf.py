@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Text normalisation, sentence splitting, tokenising and the sample PDF writer."""
 
 import io

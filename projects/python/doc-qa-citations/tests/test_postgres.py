@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Against a real PostgreSQL with pgvector: skipped unless DATABASE_URL is set.
 
     DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/docqa \\

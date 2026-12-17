@@ -1,3 +1,8 @@
+// Tests for the documents page: listing, API key, sync and Kafka uploads,
+// failures and empty store.
+//
+// Author: Animesh Kumar Dubey
+
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

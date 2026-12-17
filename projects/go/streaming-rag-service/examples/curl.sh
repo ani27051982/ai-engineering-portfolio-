@@ -1,4 +1,7 @@
 #!/usr/bin/env sh
+
+# Author: Animesh Kumar Dubey
+
 # Walks through the HTTP API against a local server.
 #   make run                       # in-memory, corpus loaded as tenant "demo"
 #   docker compose up --build      # or the full stack (Kafka ingestion)

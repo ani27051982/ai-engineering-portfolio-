@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Answer generators: a deterministic extractive stand-in, and OpenAI Chat Completions
 //! and Anthropic Messages adapters over plain HTTP.
 //!

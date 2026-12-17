@@ -1,3 +1,8 @@
+// React overview page showing service readiness and the HNSW indexes held by
+// this replica.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 

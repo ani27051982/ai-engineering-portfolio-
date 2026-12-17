@@ -1,3 +1,8 @@
+// Tests for queries: search ranking and validation, similar tickets,
+// suggestions and answer citations.
+//
+// Author: Animesh Kumar Dubey
+
 package query
 
 import (

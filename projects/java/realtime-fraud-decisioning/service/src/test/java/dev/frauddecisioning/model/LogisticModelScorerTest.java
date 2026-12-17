@@ -12,6 +12,12 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.DefaultResourceLoader;
 
+/**
+ * Tests for the logistic model scorer: parity with scikit-learn, vectorizing,
+ * explanations and reason codes.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class LogisticModelScorerTest {
 
     private final FraudModel model = ModelLoader.load(new DefaultResourceLoader(), new ObjectMapper(),

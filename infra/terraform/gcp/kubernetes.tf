@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # GKE Autopilot, regional, with private nodes.
 #
 # Why Autopilot rather than Standard: the fifteen services and their web UIs are small, stateless deployments whose data lives

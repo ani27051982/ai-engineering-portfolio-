@@ -1,3 +1,8 @@
+// Tests for the JSON POST helper: retries on server errors, no retry on client
+// errors and cancellation.
+//
+// Author: Animesh Kumar Dubey
+
 package httpx
 
 import (

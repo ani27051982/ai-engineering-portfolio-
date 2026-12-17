@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The semantic layer (semantic/semantic_layer.yaml) and the verified examples
 (semantic/examples.yaml), loaded into typed objects.
 

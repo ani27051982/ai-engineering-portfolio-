@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Distance metrics. Every metric is expressed as a distance where smaller is closer,
 //! so the graph code never needs to know which one it is using.
 

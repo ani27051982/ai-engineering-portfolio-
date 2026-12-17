@@ -1,3 +1,8 @@
+// Notice shown when the agents run on the offline rule-based stand-in model
+// instead of a language model.
+//
+// Author: Animesh Kumar Dubey
+
 import { isStandIn } from '../lib/format';
 
 /** Says plainly when the agents run on the offline stand-in rather than a language model. */

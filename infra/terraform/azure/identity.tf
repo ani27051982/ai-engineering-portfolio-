@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Microsoft Entra Workload ID: one user-assigned managed identity per project (plus one for the database
 # bootstrap Job), federated with the Kubernetes service account system:serviceaccount:<namespace>:<sa>
 # through the AKS OIDC issuer. Each identity may read only its own Key Vault secret.

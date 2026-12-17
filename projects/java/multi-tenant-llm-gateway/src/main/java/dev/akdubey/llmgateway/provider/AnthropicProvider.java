@@ -10,7 +10,10 @@ import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
-/** Minimal Anthropic Messages API adapter. Only active when ANTHROPIC_API_KEY is set. */
+/** Minimal Anthropic Messages API adapter. Only active when ANTHROPIC_API_KEY is set.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class AnthropicProvider implements LlmProvider {
 
     static final String API_VERSION = "2023-06-01";

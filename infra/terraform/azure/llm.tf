@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Azure OpenAI as the LLM endpoint (optional). Local (key) auth is disabled: pods call it with their
 # workload identity and the Cognitive Services OpenAI User role. Public access is off; traffic goes
 # through a private endpoint in the VNet.

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Hash chain for the audit log: each entry's hash covers its content and the previous entry's hash,
  * so editing, deleting or reordering an entry breaks verification from that point on.

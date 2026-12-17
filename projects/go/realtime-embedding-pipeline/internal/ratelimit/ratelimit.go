@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package ratelimit limits query API requests per tenant with a token bucket:
 // in process, or in Redis (one Lua script, so every API replica shares the
 // tenant's bucket).

@@ -1,3 +1,8 @@
+// Tests for the in-memory store: the shared conformance suite and saving and
+// loading a snapshot.
+//
+// Author: Animesh Kumar Dubey
+
 package memstore
 
 import (

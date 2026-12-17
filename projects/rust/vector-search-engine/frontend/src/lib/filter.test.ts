@@ -1,3 +1,8 @@
+// Tests for the filter builder: value typing, AND clauses, range bound checks
+// and raw JSON parsing.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { buildFilter, parseFilterJson, parseValue, parseVector, resolveFilter } from './filter';

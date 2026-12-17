@@ -7,6 +7,8 @@ import java.util.Optional;
 /**
  * Online feature store. Implementations keep per account velocity state and the last device and
  * country, and must be rebuildable from the decision event log.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface FeatureStore {
 

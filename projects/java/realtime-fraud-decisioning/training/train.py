@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Train the fraud model on synthetic data, write metrics and export the model.
 
 Usage (from the repository root):

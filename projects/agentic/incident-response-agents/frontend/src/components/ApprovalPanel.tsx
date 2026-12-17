@@ -1,3 +1,8 @@
+// React panel showing a pending risky action and letting an approver approve or
+// reject it with a reason.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';

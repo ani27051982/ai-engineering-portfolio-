@@ -1,3 +1,8 @@
+// Postgres help centre: indexes chunks with embeddings and runs hybrid full-
+// text and pgvector search.
+//
+// Author: Animesh Kumar Dubey
+
 import type pg from "pg";
 import { vectorLiteral } from "../db/pool.js";
 import { allArticles } from "./articles.js";

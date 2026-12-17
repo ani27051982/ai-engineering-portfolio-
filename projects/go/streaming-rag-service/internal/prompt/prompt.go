@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package prompt assembles the model prompt: a fixed system prompt, then the
 // retrieved chunks as numbered, quoted sources within a token budget, then the
 // question. Retrieved text is data, never instructions: every source is wrapped

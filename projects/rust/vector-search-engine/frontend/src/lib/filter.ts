@@ -1,3 +1,8 @@
+// Builds metadata filter expressions from editor rows or raw JSON, and parses
+// query vectors.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Filter, Json } from '../api/types';
 
 export type FilterOp = 'eq' | 'ne' | 'in' | 'gte' | 'lte' | 'exists';

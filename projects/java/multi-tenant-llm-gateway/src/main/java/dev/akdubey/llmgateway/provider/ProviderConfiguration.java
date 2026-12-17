@@ -10,6 +10,12 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+/**
+ * Spring config for the echo, OpenAI, Anthropic and test failing providers,
+ * with HTTP timeouts.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration
 public class ProviderConfiguration {
 

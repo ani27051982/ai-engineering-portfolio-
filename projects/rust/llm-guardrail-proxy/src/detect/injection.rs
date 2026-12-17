@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Prompt-injection and jailbreak scoring: a small, explainable model.
 //!
 //! Text is turned into 14 features: twelve hand-written pattern families (instruction

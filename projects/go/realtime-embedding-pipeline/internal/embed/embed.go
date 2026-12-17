@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package embed turns text into vectors: a deterministic hashing stand-in that
 // needs no model, an OpenAI adapter over plain HTTP, and a wrapper that keeps
 // calls under the provider's tokens-per-minute limit with a token bucket.

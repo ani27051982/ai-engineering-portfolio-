@@ -1,3 +1,7 @@
+// Fallback page for unknown routes with a link back to the overview.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link } from 'react-router';
 import { EmptyState } from '../components/ui';
 

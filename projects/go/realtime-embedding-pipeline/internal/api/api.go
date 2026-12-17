@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package api is the HTTP query API (net/http): semantic search, entities and
 // their history, similar tickets, suggested articles with a cited answer,
 // pipeline statistics and the dead-letter browser. Every /v1 route needs an

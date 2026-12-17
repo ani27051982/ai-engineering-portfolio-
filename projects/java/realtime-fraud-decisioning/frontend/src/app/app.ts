@@ -1,3 +1,8 @@
+// Angular root component with the toolbar, side navigation and router outlet
+// for the fraud operations app.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { MatListModule } from '@angular/material/list';
 import { MatSidenavModule } from '@angular/material/sidenav';

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """PostgreSQL: migrations, the warehouse load, the read-only role, pgvector search and the
 application store (needs DATABASE_URL; each run uses its own schemas and drops them)."""
 

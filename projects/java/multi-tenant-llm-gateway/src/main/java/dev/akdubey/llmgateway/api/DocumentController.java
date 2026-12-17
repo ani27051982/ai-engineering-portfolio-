@@ -18,6 +18,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Endpoints to ingest and list documents in a tenant's own RAG document store.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 public class DocumentController {
 

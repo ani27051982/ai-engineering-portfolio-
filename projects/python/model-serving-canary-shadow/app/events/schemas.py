@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Versioned JSON Schemas for event payloads, loaded from the project's schemas/ folder.
 
 A file is named ``<event type>.v<version>.json``. Producers write the newest version of

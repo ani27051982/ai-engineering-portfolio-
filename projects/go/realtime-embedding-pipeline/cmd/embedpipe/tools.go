@@ -1,3 +1,8 @@
+// CLI subcommands for generating, replaying, searching, migrating,
+// benchmarking, evaluating and health checks.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

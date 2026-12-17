@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Payloads recorded from the Go API (`embedpipe serve --demo --demo-rate 0`, offline
 // stand-ins, seed 7), trimmed: the stats series is cut to six points, the lists to a few
 // rows. The entity's pii count was added to exercise the redaction badge.

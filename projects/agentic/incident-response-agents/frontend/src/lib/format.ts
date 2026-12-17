@@ -1,3 +1,8 @@
+// Formatting helpers for dates, hashes and names, plus tone maps for severity,
+// status and risk and node labels.
+//
+// Author: Animesh Kumar Dubey
+
 import type { RunStatus, Severity } from '../api/types';
 import type { Tone } from '../components/ui';
 

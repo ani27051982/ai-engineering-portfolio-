@@ -1,3 +1,7 @@
+// Converts usage records to RFC 4180 CSV, neutralising spreadsheet formulas.
+//
+// Author: Animesh Kumar Dubey
+
 import { UsageRecord } from '../../core/api.models';
 
 const COLUMNS: (keyof UsageRecord)[] = [

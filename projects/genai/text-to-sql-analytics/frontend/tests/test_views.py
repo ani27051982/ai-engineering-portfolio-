@@ -1,3 +1,8 @@
+# Tests for the UI view helpers that build component, result, schema, history
+# and eval frames.
+#
+# Author: Animesh Kumar Dubey
+
 from sql_ui import views
 
 

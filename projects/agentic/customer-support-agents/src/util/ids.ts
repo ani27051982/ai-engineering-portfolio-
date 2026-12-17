@@ -1,3 +1,8 @@
+// Id generators: random ids with a readable prefix and sequential ids for tests
+// and evaluation.
+//
+// Author: Animesh Kumar Dubey
+
 import { randomBytes } from "node:crypto";
 
 /** Random ids with a readable prefix: conv_3f9c1a2b7d4e5f60. */

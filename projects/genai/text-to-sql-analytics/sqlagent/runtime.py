@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Wire the components from Settings: warehouse executor, schema index, cache, app store,
 model, generator, events and the agent. Used by the API, the CLI and the workers."""
 

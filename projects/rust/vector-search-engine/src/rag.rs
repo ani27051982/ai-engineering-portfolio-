@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The grounded answering pipeline's pure parts: the support gate, the prompt, and the
 //! parser that checks every citation in a generated answer.
 //!

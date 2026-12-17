@@ -16,6 +16,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       gateway's database role is not a superuser).</li>
  * </ol>
  * Search orders by cosine distance ({@code <=>}) through the HNSW index.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class PgVectorStore implements VectorStore {
 

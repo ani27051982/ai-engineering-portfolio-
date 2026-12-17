@@ -1,3 +1,8 @@
+// Tests for the model page: model details, thresholds, rules, features, fault
+// injection and retry on failure.
+//
+// Author: Animesh Kumar Dubey
+
 import { MODEL } from '../../../testing/fixtures';
 import { buttonByText, byTestId, render, text } from '../../../testing/test-setup';
 import { ModelPage } from './model';

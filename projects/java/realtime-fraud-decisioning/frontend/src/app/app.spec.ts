@@ -1,3 +1,8 @@
+// Tests that the app shell renders the four navigation links and the synthetic
+// data notice.
+//
+// Author: Animesh Kumar Dubey
+
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { App } from './app';

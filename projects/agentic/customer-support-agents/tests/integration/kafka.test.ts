@@ -1,3 +1,8 @@
+// Integration tests for Kafka ingest, the worker, published events and dead-
+// letter handling.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { Kafka, logLevel, type Admin, type Consumer, type KafkaMessage } from "kafkajs";

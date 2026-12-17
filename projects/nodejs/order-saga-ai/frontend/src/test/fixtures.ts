@@ -1,3 +1,8 @@
+// Backend-shaped response fixtures for frontend tests: health, orders,
+// decisions, reviews and stats.
+//
+// Author: Animesh Kumar Dubey
+
 import type {
   DecisionRecord,
   DeadLetter,

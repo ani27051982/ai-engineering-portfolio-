@@ -1,3 +1,8 @@
+# Tests for the DuckDB executor: results, explain, read-only access, locked
+# config and timeouts.
+#
+# Author: Animesh Kumar Dubey
+
 import pytest
 
 from sqlagent.executor import DuckDBExecutor, ExecutionError, QueryResult

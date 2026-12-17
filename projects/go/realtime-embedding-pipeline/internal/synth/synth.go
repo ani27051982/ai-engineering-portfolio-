@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package synth generates a deterministic stream of change events from a
 // fictional support desk: tickets and knowledge articles being created,
 // updated and deleted, with the faults a real stream has (redelivered

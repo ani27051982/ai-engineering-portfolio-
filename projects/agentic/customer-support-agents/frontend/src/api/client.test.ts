@@ -1,3 +1,8 @@
+// Tests for the API client: console key header, error mapping, offline messages
+// and approval posts.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 

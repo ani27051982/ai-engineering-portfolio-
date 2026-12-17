@@ -1,3 +1,8 @@
+// React components that show an answer or refusal, its clickable citations and
+// their details.
+//
+// Author: Animesh Kumar Dubey
+
 import { useState } from 'react';
 
 import type { Answer, Citation } from '../api/types';

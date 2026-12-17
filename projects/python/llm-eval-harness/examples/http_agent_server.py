@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Tiny HTTP wrapper around the demo agent, to try the HTTP target against a real endpoint.
 
     python examples/http_agent_server.py --port 8085 [--variant good|regressed]

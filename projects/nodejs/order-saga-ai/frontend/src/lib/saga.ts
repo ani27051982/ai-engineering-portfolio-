@@ -1,3 +1,8 @@
+// Saga display helpers: status and state tones, compensation and failure
+// checks, guardrail reason texts.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Tone } from '../components/ui';
 import type { SagaState, TimelineEntry } from '../api/types';
 

@@ -10,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Counters for the two consumers, exported through Micrometer as {@code fraud.kafka.consumed} (tags: listener,
  * result) and {@code fraud.kafka.dead.lettered} (tag: topic). Kafka's own client metrics, including consumer lag
  * ({@code kafka.consumer.fetch.manager.records.lag.max}), are bound by Spring Boot next to them.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class MessagingMetrics {
 

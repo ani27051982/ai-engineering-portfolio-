@@ -1,3 +1,8 @@
+// Angular page that polls stats and decision events every two seconds and shows
+// each decision with its reasons.
+//
+// Author: Animesh Kumar Dubey
+
 import {
   ChangeDetectionStrategy,
   Component,

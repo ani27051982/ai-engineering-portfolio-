@@ -1,3 +1,8 @@
+// Badge components for sentiment, entity kind, category and the source of an
+// entity's enrichment.
+//
+// Author: Animesh Kumar Dubey
+
 import { Badge, type Tone } from './ui';
 
 const sentimentTone: Record<string, Tone> = {

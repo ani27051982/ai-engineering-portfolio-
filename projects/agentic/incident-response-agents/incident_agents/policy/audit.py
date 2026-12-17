@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Hash-chained audit entries (the scheme of the mcp-tool-server project, in Python).
 
 Each entry stores ``prev_hash`` (the previous entry's hash) and ``hash``, the SHA-256 of the

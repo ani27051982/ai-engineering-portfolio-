@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Postgres, Redis and results-sink code paths that run without either service: settings, the judge cache
 over a fake Redis client, report fields, migrations discovery, message fields for the sink, the sink's
 commit-after-write rule over the in-memory bus, healthcheck, and CLI usage errors."""

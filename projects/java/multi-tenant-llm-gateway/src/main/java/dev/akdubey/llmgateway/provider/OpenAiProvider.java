@@ -10,7 +10,10 @@ import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
-/** Minimal OpenAI Chat Completions adapter. Only active when OPENAI_API_KEY is set. */
+/** Minimal OpenAI Chat Completions adapter. Only active when OPENAI_API_KEY is set.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class OpenAiProvider implements LlmProvider {
 
     private final RemoteProvider config;

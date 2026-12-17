@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Ticket worker process: `npm run ticket-worker`.
  * Consumer group mcp-ticket-worker on mcp.incident-commands; outcomes to mcp.incident-events;

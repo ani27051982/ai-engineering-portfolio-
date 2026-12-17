@@ -1,3 +1,8 @@
+// Settings page where an operator saves, checks and clears the console key for
+// this tab.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 

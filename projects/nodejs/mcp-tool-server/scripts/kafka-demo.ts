@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Offline walkthrough of the Kafka design on the in-memory broker (no Kafka needed):
  * tool calls -> tool.called events -> verifier (chain check, tamper alert, denial alert, DLQ),

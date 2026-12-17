@@ -1,3 +1,8 @@
+// Page layout with the console navigation, proxy readiness and admin key
+// status.
+//
+// Author: Animesh Kumar Dubey
+
 import { NavLink, Outlet } from 'react-router';
 
 import { useReadiness } from '../api/guard';

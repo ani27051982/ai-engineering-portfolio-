@@ -1,3 +1,8 @@
+// Browser entry point that mounts the React app into the #root element in
+// strict mode.
+//
+// Author: Animesh Kumar Dubey
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 

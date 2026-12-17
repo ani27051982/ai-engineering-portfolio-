@@ -1,3 +1,8 @@
+// Answerers for suggested replies: an extractive stand-in and a chat model
+// answer with checked citations.
+//
+// Author: Animesh Kumar Dubey
+
 package query
 
 import (

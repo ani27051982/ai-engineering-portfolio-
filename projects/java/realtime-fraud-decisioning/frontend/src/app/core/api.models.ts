@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Types of the fraud decisioning API, written from the service's records (dev.frauddecisioning.*). */
 
 export type Decision = 'APPROVE' | 'REVIEW' | 'DECLINE';

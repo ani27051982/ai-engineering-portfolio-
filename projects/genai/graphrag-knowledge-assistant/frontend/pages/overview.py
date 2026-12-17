@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Overview: readiness, which components are stand-ins, the size of the graph and the latest evaluation."""
 
 from __future__ import annotations

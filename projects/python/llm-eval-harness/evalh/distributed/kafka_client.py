@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka settings, client configuration and the small client surface the coordinator and workers use.
 
 The code talks to Producer, Consumer and AdminClient objects from confluent-kafka through a factory, so

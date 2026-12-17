@@ -1,3 +1,8 @@
+// Angular component that shows an API error with its HTTP status and title and
+// an optional retry button.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { ApiProblem } from '../core/api-error';

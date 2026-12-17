@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Settings read from environment variables. Every value has a default so the project runs offline. */
 import { readFileSync } from "node:fs";
 import type { ConnectionOptions } from "node:tls";

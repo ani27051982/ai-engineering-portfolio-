@@ -9,6 +9,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 
+/**
+ * Tests that an issued API key authenticates as its tenant and the pipeline
+ * view shows the sink.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class AdminKeysAndPipelineTest extends AbstractApiTest {
 
     @Test

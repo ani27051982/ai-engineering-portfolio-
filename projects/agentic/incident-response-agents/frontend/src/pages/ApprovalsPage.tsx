@@ -1,3 +1,8 @@
+// React page listing incidents that await approval, with each pending action,
+// its risk and a review link.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 

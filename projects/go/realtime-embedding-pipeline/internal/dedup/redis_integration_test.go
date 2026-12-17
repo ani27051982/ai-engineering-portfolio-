@@ -1,5 +1,9 @@
 //go:build integration
 
+// Integration test of the Redis-backed dedup window for applied event ids.
+//
+// Author: Animesh Kumar Dubey
+
 package dedup
 
 import (

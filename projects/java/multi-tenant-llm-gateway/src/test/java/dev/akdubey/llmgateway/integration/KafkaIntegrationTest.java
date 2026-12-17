@@ -44,6 +44,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * gateway-billing consumer aggregates, failures go to the dead-letter topic. The topics, the
  * consumer group and the database schema are unique to the run and deleted at the end; the
  * shared broker is not reconfigured.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "KAFKA_BOOTSTRAP_SERVERS", matches = ".+")

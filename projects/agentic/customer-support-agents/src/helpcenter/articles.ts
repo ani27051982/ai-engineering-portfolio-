@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The help centre of Kestrel Electronics: policy articles, product manual sections and one
  * community tip. All of it is written for this project. The community tip contains an

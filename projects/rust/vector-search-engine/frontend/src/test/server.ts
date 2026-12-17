@@ -1,3 +1,8 @@
+// MSW mock server for tests with API key checks, fixture handlers and a chunked
+// event stream helper.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 

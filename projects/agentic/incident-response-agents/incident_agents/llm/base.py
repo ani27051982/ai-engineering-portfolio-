@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Provider-neutral chat types: messages with tool calls, tool specs, replies with token usage."""
 
 from __future__ import annotations

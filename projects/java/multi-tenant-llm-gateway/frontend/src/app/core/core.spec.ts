@@ -1,3 +1,8 @@
+// Tests for the credentials store, credentials interceptor, toApiProblem and
+// the API key guard.
+//
+// Author: Animesh Kumar Dubey
+
 import {
   HttpClient,
   HttpErrorResponse,

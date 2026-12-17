@@ -6,6 +6,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the token-bucket rate limiter, including burst capacity, refill and
+ * retry-after.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class TokenBucketTest {
 
     @Test

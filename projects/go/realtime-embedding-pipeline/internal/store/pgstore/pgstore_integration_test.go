@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration tests for the Postgres store: conformance, migrations, embedder
+// retyping and concurrency.
+//
+// Author: Animesh Kumar Dubey
+
 package pgstore
 
 import (

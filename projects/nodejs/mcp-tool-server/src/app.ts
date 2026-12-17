@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Wires settings, client registry, rate limiter, audit log, LLM and gateway into one object. */
 import { AuditLog, type AuditStore } from './audit.js';
 import { ClientRegistry, loadClients, type Authenticator, type ClientConfig } from './clients.js';

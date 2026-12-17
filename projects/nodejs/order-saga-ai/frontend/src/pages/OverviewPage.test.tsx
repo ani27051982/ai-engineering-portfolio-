@@ -1,3 +1,8 @@
+// Tests for the overview page: health counters, status counts, latest decisions
+// and offline API.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { acceptedDecision, health, orders } from '../test/fixtures';

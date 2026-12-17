@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Anthropic Messages API over plain HTTP.
  *

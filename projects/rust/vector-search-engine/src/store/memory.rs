@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! In-process store: the same contract as Postgres, kept in a mutex. Used when
 //! `DATABASE_URL` is not set and by the offline tests.
 

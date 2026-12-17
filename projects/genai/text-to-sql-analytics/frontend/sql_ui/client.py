@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """HTTP client for the text-to-SQL analytics API (``uvicorn --factory sqlagent.api:app_from_env``).
 
 The UI reaches the warehouse only through this class, over HTTP: it never imports ``sqlagent``

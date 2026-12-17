@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** One pg connection pool per process, pinned to the configured schema, and a transaction helper. */
 import pg from 'pg';
 import { postgresConfig, type DatabaseSettings } from './config.js';

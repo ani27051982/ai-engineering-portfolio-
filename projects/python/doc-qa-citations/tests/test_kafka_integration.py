@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Against a real broker: skipped unless KAFKA_BOOTSTRAP_SERVERS is set.
 
     KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m kafka

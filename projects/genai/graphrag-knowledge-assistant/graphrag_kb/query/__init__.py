@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Query engines: naive vector RAG, local graph search, global map-reduce search, router."""
 
 from .citations import REFUSAL

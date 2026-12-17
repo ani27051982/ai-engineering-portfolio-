@@ -15,6 +15,12 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the model router trying targets in order and failing with all
+ * attempts.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ModelRouterTest {
 
     private ModelRouter router;

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Versioned binary snapshot of an [`Hnsw`] index.
 //!
 //! Layout (all integers little endian):

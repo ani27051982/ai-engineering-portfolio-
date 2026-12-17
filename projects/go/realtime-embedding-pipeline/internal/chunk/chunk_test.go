@@ -1,3 +1,8 @@
+// Tests for text chunking: token budgets with overlap, overlong sentence splits
+// and content hashing.
+//
+// Author: Animesh Kumar Dubey
+
 package chunk
 
 import (

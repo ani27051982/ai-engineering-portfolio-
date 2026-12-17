@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """HTTP adapters for OpenAI and Anthropic, tested against respx mocks (no network)."""
 
 import httpx

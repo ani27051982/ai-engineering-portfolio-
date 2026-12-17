@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Metadata filters for filtered search.
 //!
 //! Each stored vector carries a JSON object of metadata. A [`Filter`] is a small boolean

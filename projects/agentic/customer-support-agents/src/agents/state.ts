@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The typed conversation state shared by every agent, and the per-turn state that is checkpointed. */
 import { z } from "zod";
 import { HandoffSummarySchema, RouteDecisionSchema, SpecialistOutputSchema, SPECIALISTS } from "./schemas.js";

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The analytics consumer's logic, without a broker: decoding a `guard.decisions`
 //! record, writing it with retries, and the dead-letter headers.
 //! [`super::kafka::run_analytics`] wires it to a Kafka consumer.

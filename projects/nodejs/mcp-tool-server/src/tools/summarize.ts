@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** AI-backed tool: summarise an incident timeline with the configured LLM, validate the JSON it returns. */
 import { z } from 'zod';
 import { INCIDENTS } from '../data/fixtures.js';

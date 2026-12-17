@@ -30,6 +30,12 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.ResourceLoader;
 
+/**
+ * Spring bean wiring for the clock, feature store, fault-injecting scorer,
+ * codec, stores and executor.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration(proxyBeanMethods = false)
 public class DecisioningConfig {
 

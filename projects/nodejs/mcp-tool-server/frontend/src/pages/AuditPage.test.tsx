@@ -1,3 +1,8 @@
+// Tests for the audit page: listing and filters, broken prev_hash links and
+// chain verification.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';

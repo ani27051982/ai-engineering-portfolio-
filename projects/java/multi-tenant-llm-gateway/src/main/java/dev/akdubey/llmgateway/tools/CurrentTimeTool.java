@@ -4,6 +4,11 @@ import java.time.Clock;
 import java.time.Instant;
 import org.springframework.stereotype.Component;
 
+/**
+ * Tool that returns the current UTC time in ISO-8601 format.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Component
 public class CurrentTimeTool implements Tool {
 

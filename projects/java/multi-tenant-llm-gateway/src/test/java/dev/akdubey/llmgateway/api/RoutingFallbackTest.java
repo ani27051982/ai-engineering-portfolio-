@@ -5,6 +5,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for provider fallback on errors and timeouts, and skipping providers
+ * without API keys.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class RoutingFallbackTest extends AbstractApiTest {
 
     @Test

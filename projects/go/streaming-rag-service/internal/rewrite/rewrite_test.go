@@ -1,3 +1,8 @@
+// Tests for query rewriting: glossary expansion, glossary loading, validation
+// and the LLM fallback.
+//
+// Author: Animesh Kumar Dubey
+
 package rewrite
 
 import (

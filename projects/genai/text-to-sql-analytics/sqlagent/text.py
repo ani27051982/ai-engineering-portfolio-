@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Tokenisation, a light stemmer, token estimates and hashing shared by retrieval, the
 stand-in generator and the caches, so every part agrees on what a term is."""
 

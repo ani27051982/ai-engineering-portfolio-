@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Small MCP client built on the SDK's Client and Streamable HTTP transport.
  *

@@ -1,3 +1,8 @@
+// Tests for the settings page's session-only API key and for the not found page
+// on unknown routes.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 

@@ -6,6 +6,8 @@ import java.math.BigDecimal;
 /**
  * Mutable per-request holder that services fill in as a request progresses.
  * Stored as a request attribute and read by {@link AuditInterceptor} at the end.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class AuditContext {
 

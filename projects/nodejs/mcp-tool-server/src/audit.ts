@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Tamper-evident audit log: one JSON line per tool call, hash chained.
  *

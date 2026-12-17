@@ -1,3 +1,8 @@
+// Publishes pipeline stats snapshots to Redis on an interval and reads recent
+// ones back.
+//
+// Author: Animesh Kumar Dubey
+
 package stats
 
 import (

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Response shapes of the FastAPI service (incident_agents/api.py, models.py), kept by hand.
 
 export type Severity = 'SEV1' | 'SEV2' | 'SEV3' | 'SEV4';

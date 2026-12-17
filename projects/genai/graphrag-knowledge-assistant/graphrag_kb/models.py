@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Domain records and the validated schemas for model output.
 
 The pydantic models with ``extra="forbid"`` are the contract for anything a language

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package schema validates Kafka message values and model output against the
 // JSON Schemas embedded from the schemas directory.
 package schema

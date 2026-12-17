@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Adapter from the small client interface in types.ts to kafkajs.
  *

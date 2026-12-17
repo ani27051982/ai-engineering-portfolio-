@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Google Cloud Managed Service for Apache Kafka. Brokers are reached through Private Service Connect
 # endpoints created in the GKE subnet, so traffic stays in the VPC. Clients authenticate with their Google
 # service account (Workload Identity) over SASL_SSL: OAUTHBEARER with a Google token, or SASL/PLAIN through

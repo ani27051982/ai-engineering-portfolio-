@@ -19,6 +19,8 @@ import org.springframework.context.SmartLifecycle;
  * <p>Shutdown order: this lifecycle stops after the web server (lower phase), so no new events
  * arrive; it then drains the queue for up to {@code shutdownTimeout} and calls
  * {@link UsageEventHandler#flush()} before the Kafka producer or the DataSource are closed.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class AsyncUsageDispatcher implements UsageEventSink, SmartLifecycle {
 

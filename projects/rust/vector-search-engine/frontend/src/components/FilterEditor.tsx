@@ -1,3 +1,8 @@
+// React metadata filter editor with a row builder of AND clauses or a raw JSON
+// expression.
+//
+// Author: Animesh Kumar Dubey
+
 import { FILTER_OPS, type FilterOp, type FilterRow, type FilterState } from '../lib/filter';
 import { Button, inputClass } from './ui';
 

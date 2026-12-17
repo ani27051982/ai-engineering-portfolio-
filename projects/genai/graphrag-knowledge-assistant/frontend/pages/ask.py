@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Ask: one question in a chosen mode, or the same question in all four modes side by side."""
 
 from __future__ import annotations

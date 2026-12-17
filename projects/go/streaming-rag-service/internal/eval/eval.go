@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package eval measures retrieval and answer quality against a labelled set of
 // questions.
 //

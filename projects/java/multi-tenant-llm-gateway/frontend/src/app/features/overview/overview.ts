@@ -1,3 +1,8 @@
+// Overview page with the tenant profile, month-to-date usage and per-model
+// breakdown.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatProgressBarModule } from '@angular/material/progress-bar';

@@ -1,3 +1,8 @@
+// Offline stand-in generator that builds a cited answer from retrieved
+// sentences without a model.
+//
+// Author: Animesh Kumar Dubey
+
 package llm
 
 import (

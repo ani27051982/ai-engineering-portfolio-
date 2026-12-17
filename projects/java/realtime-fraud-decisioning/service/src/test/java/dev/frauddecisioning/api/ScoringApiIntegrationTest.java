@@ -18,6 +18,12 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+/**
+ * Integration tests for scoring: idempotent repeats, reviews, blocked
+ * countries, fallback and validation.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @SpringBootTest(properties = "fraud.admin.fault-injection-enabled=true")
 @AutoConfigureMockMvc
 class ScoringApiIntegrationTest {

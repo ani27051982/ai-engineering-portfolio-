@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """What the API publishes: document.uploaded (Kafka mode) and question.answered."""
 
 from __future__ import annotations

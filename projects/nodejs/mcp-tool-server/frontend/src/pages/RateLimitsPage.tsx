@@ -1,3 +1,8 @@
+// React page showing the tokens left in each client's and tool's rate limit
+// bucket.
+//
+// Author: Animesh Kumar Dubey
+
 import { api, keys } from '../api/admin';
 import { AdminError, AdminKeyMissing, BucketGauge } from '../components/admin';
 import { Badge, Card, EmptyState, LoadingState, PageHeader } from '../components/ui';

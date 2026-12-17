@@ -20,6 +20,8 @@ import org.springframework.web.servlet.HandlerInterceptor;
  * Each entry also becomes a {@link UsageEvent} handed to the usage sink
  * (Kafka or Postgres when those profiles are on; nothing by default) and to
  * this instance's in-memory usage ledger.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class AuditInterceptor implements HandlerInterceptor {

@@ -1,3 +1,8 @@
+# Tests for LLM and pattern entity extraction and for resolving aliases into
+# stable entities.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

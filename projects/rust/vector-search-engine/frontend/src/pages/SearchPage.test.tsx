@@ -1,3 +1,8 @@
+// Tests for the search page: text and vector queries with filters, hits,
+// timings and invalid input.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

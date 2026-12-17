@@ -1,3 +1,8 @@
+// Angular page for the analyst review queue, resolving REVIEW cases to APPROVE
+// or DECLINE with a note.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';

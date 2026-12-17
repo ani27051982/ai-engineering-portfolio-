@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Command line: python -m sqlagent {migrate, load-warehouse, index-schema, ask, eval, worker,
 review, topics, serve}."""
 

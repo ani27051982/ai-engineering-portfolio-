@@ -1,3 +1,8 @@
+// Page listing the policies with their PII actions, tenants, topics and
+// upstreams, with a reload button.
+//
+// Author: Animesh Kumar Dubey
+
 import { describeError } from '../api/client';
 import { usePolicies, useReload } from '../api/guard';
 import type { Action, PolicySpec } from '../api/types';

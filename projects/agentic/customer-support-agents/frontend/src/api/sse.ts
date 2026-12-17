@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Server-Sent Events over fetch: POST /conversations/:id/messages with Accept: text/event-stream
  * streams the turn (agent changes, tool calls, policy decisions, reply tokens). EventSource cannot

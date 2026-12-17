@@ -1,3 +1,8 @@
+// Console layout with the navigation links, a pending approvals count and the
+// stand-in notice.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router';
 

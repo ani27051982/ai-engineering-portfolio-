@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration tests for Kafka: produce, consume, commit and resume, and dead
+// letter topic headers.
+//
+// Author: Animesh Kumar Dubey
+
 package stream_test
 
 import (

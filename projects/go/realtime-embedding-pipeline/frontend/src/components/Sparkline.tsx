@@ -1,3 +1,7 @@
+// SVG bar sparkline of events per second over the recent time window.
+//
+// Author: Animesh Kumar Dubey
+
 import type { SeriesPoint } from '../api/types';
 
 /** Events per second over the last two minutes, as bars. */

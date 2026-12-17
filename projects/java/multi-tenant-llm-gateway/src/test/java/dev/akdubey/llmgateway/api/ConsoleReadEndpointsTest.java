@@ -15,7 +15,10 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/** The read-only endpoints the web console uses: tenant profile, document list, usage records and breakdown. */
+/** The read-only endpoints the web console uses: tenant profile, document list, usage records and breakdown.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class ConsoleReadEndpointsTest extends AbstractApiTest {
 
     @Test

@@ -1,3 +1,8 @@
+// Shared UI pieces for the console: badges, cards, page headers, buttons and
+// loading or error states.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 

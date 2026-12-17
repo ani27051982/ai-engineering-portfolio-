@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package httpx has the one HTTP helper the model adapters share: a JSON POST
 // that retries rate limits, server errors and connection failures with
 // exponential backoff (honouring Retry-After) before any response body is read.

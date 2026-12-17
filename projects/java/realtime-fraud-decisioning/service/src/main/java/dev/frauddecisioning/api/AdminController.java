@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Operational endpoints. In a real deployment these sit behind authentication; this reference build leaves them open.
+ *
+ * @author Animesh Kumar Dubey
  */
 @RestController
 @RequestMapping("/v1/admin")

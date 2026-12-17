@@ -1,3 +1,8 @@
+// Page showing one proxy decision with its outcome, findings, usage, cost and
+// upstream.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 

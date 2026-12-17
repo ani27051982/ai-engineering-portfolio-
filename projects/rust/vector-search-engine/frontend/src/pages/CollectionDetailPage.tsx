@@ -1,3 +1,8 @@
+// React page for one collection: index stats and parameters, upserts, deletes,
+// snapshots and compaction.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';

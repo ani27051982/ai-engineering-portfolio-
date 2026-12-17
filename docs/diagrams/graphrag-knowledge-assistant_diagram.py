@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the GraphRAG knowledge assistant,
+# Streamlit UI band included.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # Drawn from projects/genai/graphrag-knowledge-assistant/docs/diagram-spec.md, plus the web UI band on top.
 g=D(1800,1660,"GraphRAG Knowledge Assistant","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • seeded Louvain communities • Streamlit UI • cited naive, local and global answers")

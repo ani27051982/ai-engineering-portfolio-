@@ -1,3 +1,8 @@
+// Tests for retrieval evaluation: ranking metrics, unit collapsing, dataset
+// loading and percentiles.
+//
+// Author: Animesh Kumar Dubey
+
 package eval
 
 import (

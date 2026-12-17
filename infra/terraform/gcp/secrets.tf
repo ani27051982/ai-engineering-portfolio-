@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Secret Manager: one secret per project holding a JSON object whose keys become environment variables
 # through External Secrets Operator, and one secret for the database bootstrap Job.
 

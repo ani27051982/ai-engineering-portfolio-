@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Kafka ingestion logic that does not need a broker: decoding and validating a
 //! `vectors.upsert` record, the retry policy, applying a record with retries, and the
 //! dead-letter headers. [`crate::events::kafka`] wires it to a consumer.

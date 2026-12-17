@@ -2,7 +2,10 @@ package dev.frauddecisioning.outbox;
 
 import java.util.List;
 
-/** Publishes a batch of outbox messages in order and reports how far it got. */
+/** Publishes a batch of outbox messages in order and reports how far it got.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public interface OutboxPublisher {
 
     /**

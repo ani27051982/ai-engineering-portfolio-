@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Custom-mode VPC with one regional subnet (GKE nodes and the Managed Kafka endpoints) and secondary ranges
 # for pods and services, Private Google Access, Cloud NAT for egress from private nodes, and private
 # services access (VPC peering with servicenetworking) for Cloud SQL and Memorystore, which get private IPs

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Denied topics: each topic is a set of regular expressions and a keyword list with a
 //! minimum number of distinct keyword hits, both defined in the policy file. A topic
 //! matches when any pattern matches or enough distinct keywords occur.

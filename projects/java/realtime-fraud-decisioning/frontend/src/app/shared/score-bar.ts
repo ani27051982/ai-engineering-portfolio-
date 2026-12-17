@@ -1,3 +1,8 @@
+// Angular component that draws the model score on a track with approve, review
+// and decline threshold bands.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { formatScore } from './format';
 

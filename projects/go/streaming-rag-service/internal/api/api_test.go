@@ -1,3 +1,8 @@
+// Tests for the HTTP API: auth, document lifecycle, tenant isolation, ask
+// streaming and rate limits.
+//
+// Author: Animesh Kumar Dubey
+
 package api
 
 import (

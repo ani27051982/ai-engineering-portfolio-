@@ -17,6 +17,8 @@ import java.util.stream.Collectors;
  *   <li>score bands: below review threshold approve, between review and decline review, above decline</li>
  *   <li>a rules only decision used when the model is unavailable</li>
  * </ul>
+ *
+ * @author Animesh Kumar Dubey
  */
 public class RulesEngine {
 

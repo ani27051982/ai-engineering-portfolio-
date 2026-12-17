@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Parsing, chunking, offsets and idempotent storage."""
 
 import pytest

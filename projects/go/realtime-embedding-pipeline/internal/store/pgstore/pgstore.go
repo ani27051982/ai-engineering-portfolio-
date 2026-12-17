@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package pgstore is the PostgreSQL store: entities, chunks and versions in
 // tables keyed by tenant first, pgvector HNSW indexes on the chunk and entity
 // vectors, and an idempotent Apply that writes an entity version, its chunks

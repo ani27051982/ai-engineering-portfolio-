@@ -1,3 +1,8 @@
+// Root component that sets up the query client and routes for the MCP tool
+// server admin UI.
+//
+// Author: Animesh Kumar Dubey
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import { Layout } from './components/Layout';

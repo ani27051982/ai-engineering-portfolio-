@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Settings read from the environment, plus connection settings for managed services.
 
 Every variable has an offline default. ``DATABASE_URL``, ``REDIS_URL`` and

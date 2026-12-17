@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package memstore is the in-process store: maps under one lock, exact cosine
 // search, and an optional JSON snapshot so that separate CLI commands
 // (replay, then search) can share an index without a database.

@@ -1,3 +1,8 @@
+// Tests for the retrieval page: sending query options and showing ranked chunks
+// with timings.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

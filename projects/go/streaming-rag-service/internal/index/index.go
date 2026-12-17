@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package index has the two in-memory indexes the memory store searches with:
 // Okapi BM25 over the shared tokenizer, and an exact (brute force) cosine index.
 // Both are immutable once built; the memory store rebuilds them when a tenant's

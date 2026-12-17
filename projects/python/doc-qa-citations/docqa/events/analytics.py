@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """question.answered events: built after every POST /ask, aggregated by a small consumer
 (``python -m docqa analytics``) into refusal rate, mean support and latency."""
 

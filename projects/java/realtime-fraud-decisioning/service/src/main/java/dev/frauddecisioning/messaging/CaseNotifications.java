@@ -6,6 +6,8 @@ import java.util.Optional;
 /**
  * Projection written by the {@code fraud-review-notifier} consumer group. Every apply is idempotent on the
  * event id, so a redelivered event (after a rebalance or a crash before the offset commit) changes nothing.
+ *
+ * @author Animesh Kumar Dubey
  */
 public interface CaseNotifications {
 

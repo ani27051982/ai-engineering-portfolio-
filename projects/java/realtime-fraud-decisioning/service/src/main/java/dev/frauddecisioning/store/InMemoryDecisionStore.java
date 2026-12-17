@@ -20,6 +20,8 @@ import java.util.function.Consumer;
  * Default store: the in-memory event log and review queue, exactly as before Postgres was added. With the
  * {@code kafka} profile and no database, the event log is also the outbox: a cursor marks how far the relay has
  * published. Nothing survives a restart.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class InMemoryDecisionStore implements DecisionStore, Outbox {
 

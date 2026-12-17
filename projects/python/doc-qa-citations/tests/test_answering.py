@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Citation parsing and checking, refusals, the extractive stand-in and the LLM path."""
 
 from dataclasses import replace

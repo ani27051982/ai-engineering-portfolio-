@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Global search: map-reduce over community reports.
 
 Map: every report of the chosen hierarchy level is scored against the question. The

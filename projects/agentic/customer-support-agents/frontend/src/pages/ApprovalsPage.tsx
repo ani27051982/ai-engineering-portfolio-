@@ -1,3 +1,7 @@
+// React page listing pending, approved and rejected refund approvals in tabs.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 

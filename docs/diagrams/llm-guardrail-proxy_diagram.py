@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the LLM guardrail proxy: console,
+# guardrails and audit path.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # Architecture of projects/rust/llm-guardrail-proxy: the Guard Console on top, then the
 # request path left to right through the input guardrails, the upstream call and the

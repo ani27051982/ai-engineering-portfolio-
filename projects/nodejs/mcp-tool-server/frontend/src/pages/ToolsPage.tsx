@@ -1,3 +1,8 @@
+// Tool catalog page showing each tool's scope, hints, redacted fields, clients
+// and JSON Schema.
+//
+// Author: Animesh Kumar Dubey
+
 import { Link } from 'react-router';
 import { api, keys } from '../api/admin';
 import type { AdminTool } from '../api/types';

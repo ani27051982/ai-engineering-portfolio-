@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the MCP tool server, admin UI band
+# included.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f
 g=D(1800,2090,"MCP Tool Server: scoped, rate limited, audited tools","TypeScript • MCP SDK • Streamable HTTP and stdio • zod • PostgreSQL • Redis • Kafka • React admin UI • one tools/call, client to audited result")
 

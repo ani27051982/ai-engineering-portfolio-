@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """BM25, the stand-in embedder, Reciprocal Rank Fusion and the three search modes."""
 
 import math

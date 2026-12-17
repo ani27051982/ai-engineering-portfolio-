@@ -1,3 +1,8 @@
+// In-memory platform for event pub/sub, locks, rate limits, idempotency claims
+// and sessions.
+//
+// Author: Animesh Kumar Dubey
+
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
 import type { AgentEvent } from "../agents/events.js";

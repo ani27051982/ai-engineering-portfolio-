@@ -1,3 +1,8 @@
+// Tests for the dashboard: totals, charts with table views, filters, empty
+// range and missing key.
+//
+// Author: Animesh Kumar Dubey
+
 import { fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

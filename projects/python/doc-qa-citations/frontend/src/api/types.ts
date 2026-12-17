@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Shapes of the doc-qa-citations FastAPI responses (docqa/api.py, docqa/service.py,
 // docqa/store.py), limited to the fields this UI reads.
 

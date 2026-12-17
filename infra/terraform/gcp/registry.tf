@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # One Artifact Registry Docker repository per project, immutable tags, vulnerability scanning and cleanup
 # policies. GKE nodes pull with roles/artifactregistry.reader (see kubernetes.tf).
 

@@ -3,6 +3,12 @@ package dev.akdubey.llmgateway.api.dto;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 
+/**
+ * Response body for a chat completion: content, provider, tool calls, RAG
+ * sources and token usage.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @JsonInclude(JsonInclude.Include.NON_EMPTY)
 public record ChatResponse(
         String id,

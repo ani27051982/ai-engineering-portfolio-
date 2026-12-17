@@ -1,3 +1,8 @@
+// Tests for the MCP client: JSON-RPC tool calls with the client key and tool
+// error parsing.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 import { opsToolsList, rateLimitedResult, statusResult } from '../test/fixtures';
 import { mockApi } from '../test/utils';

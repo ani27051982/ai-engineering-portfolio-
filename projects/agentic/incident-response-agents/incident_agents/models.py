@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Domain models shared by the agents, the engine, the API and the stores.
 
 ``IncidentState`` is the typed shared state of one run: every node reads it and returns an updated

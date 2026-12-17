@@ -9,6 +9,12 @@ import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * REST controller returning decision counters, latency, pending reviews, model
+ * version and thresholds.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 public class StatsController {
 

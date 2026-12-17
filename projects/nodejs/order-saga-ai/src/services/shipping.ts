@@ -1,3 +1,8 @@
+// Shipping service with a rule-based address check and simulated shipment
+// creation.
+//
+// Author: Animesh Kumar Dubey
+
 import { randomUUID } from "node:crypto";
 import { TOPICS, type Address, type CreateShipment } from "../contracts.js";
 import type { Clock } from "../db.js";

@@ -1,3 +1,8 @@
+// Tests for pipeline stats: histogram quantile accuracy and merging instance
+// snapshots.
+//
+// Author: Animesh Kumar Dubey
+
 package stats
 
 import (

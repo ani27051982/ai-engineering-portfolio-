@@ -1,3 +1,8 @@
+// Tests for the API client: API key header, error bodies, Retry-After, proxy
+// and network errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 

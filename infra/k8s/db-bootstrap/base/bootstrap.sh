@@ -1,4 +1,7 @@
 #!/bin/sh
+
+# Author: Animesh Kumar Dubey
+
 # Creates each project's login role and database (when CREATE_DATABASES=true, as on RDS) and enables
 # pgvector in it. Idempotent: safe to run after every terraform apply.
 #

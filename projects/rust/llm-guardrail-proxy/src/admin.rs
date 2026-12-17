@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The admin API under `/admin`, for operators and the dashboard. It needs
 //! `Authorization: Bearer $GUARD_ADMIN_KEY`; with no key configured it is off unless
 //! `GUARD_ALLOW_ANONYMOUS_ADMIN=true` (local development only).

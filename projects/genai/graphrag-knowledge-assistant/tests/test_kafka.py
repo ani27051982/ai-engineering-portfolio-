@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka (needs KAFKA_BOOTSTRAP_SERVERS; the end-to-end tests also need DATABASE_URL).
 
 Each test uses its own topic prefix and consumer groups, creates its topics through the

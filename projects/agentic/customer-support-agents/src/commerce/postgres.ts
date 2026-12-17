@@ -1,3 +1,8 @@
+// Postgres commerce store with seeding, and idempotent transactions for
+// returns, refunds and credit.
+//
+// Author: Animesh Kumar Dubey
+
 import type pg from "pg";
 import { iso, isoOpt } from "../db/pool.js";
 import type {

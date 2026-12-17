@@ -1,3 +1,8 @@
+// Guardrails for the issue agent: allowed actions per category, output schema
+// and limit checks.
+//
+// Author: Animesh Kumar Dubey
+
 import { z } from "zod";
 import type { AgentPolicy } from "../config.js";
 import type { IssueContext, IssueTrigger, Shortage } from "../contracts.js";

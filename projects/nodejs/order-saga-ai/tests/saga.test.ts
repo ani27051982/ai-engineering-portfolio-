@@ -1,3 +1,8 @@
+// Tests for the order saga: happy path, payment, stock and address issues,
+// reviews and compensation.
+//
+// Author: Animesh Kumar Dubey
+
 import { ROOT_CONTEXT } from "@opentelemetry/api";
 import { describe, expect, it } from "vitest";
 import { TOPICS } from "../src/contracts.js";

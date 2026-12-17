@@ -1,3 +1,8 @@
+# Tests for query routing, citation checks, local, global and naive answers, and
+# refusals.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import pytest

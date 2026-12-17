@@ -1,3 +1,8 @@
+// Tests for span helpers: UTF-8 byte offset mapping and splitting text around
+// findings.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import type { Finding } from '../api/types';

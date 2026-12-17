@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The sslmode in DATABASE_URL reaches libpq unchanged (the Terraform URLs use
 sslmode=require; the local server here may or may not have TLS)."""
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """OpenAI Chat Completions and Embeddings over plain HTTP."""
 
 from __future__ import annotations

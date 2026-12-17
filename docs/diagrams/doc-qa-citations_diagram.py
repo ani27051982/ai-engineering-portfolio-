@@ -1,3 +1,7 @@
+# Draws the architecture diagram PNG for the document QA with citations project.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 g=D(1800,2470,"Document QA with citations: hybrid retrieval, cited answers, refusals","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • SQLite offline • React UI • Docker • Kubernetes; OpenAI or Anthropic optional")
 _f=__import__('dlib').f

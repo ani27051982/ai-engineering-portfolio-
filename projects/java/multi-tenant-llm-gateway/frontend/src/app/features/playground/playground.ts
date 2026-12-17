@@ -1,3 +1,8 @@
+// Chat playground page that sends requests as the tenant and shows provider,
+// tokens and cost.
+//
+// Author: Animesh Kumar Dubey
+
 import {
   ChangeDetectionStrategy,
   Component,

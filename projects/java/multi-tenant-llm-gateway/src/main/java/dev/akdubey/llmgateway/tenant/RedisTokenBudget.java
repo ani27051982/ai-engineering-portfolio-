@@ -23,6 +23,8 @@ import org.springframework.data.redis.core.script.RedisScript;
  * Postgres daily totals when Postgres is on, otherwise from zero. If Redis fails, the request is
  * allowed (fail open) and counted: the spend is still in the Postgres ledger, and blocking every
  * tenant because a cache is down is the worse failure.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class RedisTokenBudget implements TokenBudget {
 

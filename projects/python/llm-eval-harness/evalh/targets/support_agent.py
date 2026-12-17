@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Demo support agent for Quillmoor Goods: a tool-calling loop driven by an LLM adapter.
 
 With a real provider the model decides which tools to call. With no key the agent is driven by

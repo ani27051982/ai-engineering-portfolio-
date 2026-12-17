@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Send sample traffic to a running gateway so the comparison report has data.
 
 Usage:

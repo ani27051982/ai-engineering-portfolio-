@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package ratelimit is a per tenant token bucket: Burst tokens of capacity,
 // refilled continuously at Rate tokens per second, each request taking one. The
 // Redis implementation runs the whole read-refill-take-write step as one Lua

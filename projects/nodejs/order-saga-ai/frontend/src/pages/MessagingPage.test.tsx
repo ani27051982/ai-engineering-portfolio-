@@ -1,3 +1,8 @@
+// Tests for the messaging page: relay and consumer counters, Kafka lag and
+// queue depth per topic.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { kafkaStats } from '../test/fixtures';

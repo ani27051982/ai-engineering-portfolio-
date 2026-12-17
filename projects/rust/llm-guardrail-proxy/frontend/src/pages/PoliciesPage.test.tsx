@@ -1,3 +1,8 @@
+// Tests for the policies page: policies, tenants, topics, upstreams and policy
+// file reloads.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';

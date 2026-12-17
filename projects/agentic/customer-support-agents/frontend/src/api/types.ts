@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Response shapes of the customer support API, written by hand from the backend routes in
  * ../src/api/server.ts and the records in ../src/store/types.ts.

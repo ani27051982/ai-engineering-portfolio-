@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small migration runner for plain numbered SQL files (docqa/migrations/NNN_name.sql).
 
 Applied versions are recorded in ``schema_migrations`` with the file's SHA-256, so an

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Communities and reports: the Louvain hierarchy and each community's report, findings and members."""
 
 from __future__ import annotations

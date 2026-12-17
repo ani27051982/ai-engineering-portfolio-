@@ -1,3 +1,8 @@
+// OrderSystem that wires the store, cache, broker or Kafka, services, agent and
+// messaging stats.
+//
+// Author: Animesh Kumar Dubey
+
 import { randomUUID } from "node:crypto";
 import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { IssueAgent } from "./agent/service.js";

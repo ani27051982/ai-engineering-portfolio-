@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package textproc has the small text utilities shared by indexing, retrieval and
 // guardrails: a tokenizer with a stopword list and a light suffix stripper, a token
 // count estimate, and a sentence splitter that keeps character offsets.

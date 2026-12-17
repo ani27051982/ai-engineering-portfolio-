@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The policy engine: every proposed action passes here before anything runs.
 
 Checks, in order, each of which can deny:

@@ -1,3 +1,8 @@
+// Tests for the formatters: compact counts, dollar amounts, ratios, latencies
+// and reason labels.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import {

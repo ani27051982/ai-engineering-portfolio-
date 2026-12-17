@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """``PostgresRegistry``: the ``ModelRegistry`` protocol on PostgreSQL.
 
 * ``model_versions`` holds one row per version: offline metrics and training params as

@@ -1,3 +1,8 @@
+// Horizontal stacked bar chart with hover tooltips and the total at the end of
+// each bar.
+//
+// Author: Animesh Kumar Dubey
+
 import { useState } from 'react';
 
 import { Tooltip } from './parts';

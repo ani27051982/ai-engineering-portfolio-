@@ -1,3 +1,8 @@
+// App shell with the sidebar and compact navigation, API key status and the
+// routed page outlet.
+//
+// Author: Animesh Kumar Dubey
+
 import { NavLink, Outlet } from 'react-router';
 
 import { useApiKey } from '../lib/apiKey';

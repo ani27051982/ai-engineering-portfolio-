@@ -1,3 +1,8 @@
+// React Query hook that runs an /admin query only while an admin key is stored
+// in the tab.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useCredentials } from './credentials';
 

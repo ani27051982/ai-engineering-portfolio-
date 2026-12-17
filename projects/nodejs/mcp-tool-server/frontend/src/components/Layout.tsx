@@ -1,3 +1,8 @@
+// Admin UI layout with the navigation links and badges showing API status,
+// stores and model.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet } from 'react-router';
 import { api, keys } from '../api/admin';

@@ -1,3 +1,7 @@
+// Tests that the in-memory dedup window forgets event ids after it expires.
+//
+// Author: Animesh Kumar Dubey
+
 package dedup
 
 import (

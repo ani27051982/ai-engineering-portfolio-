@@ -1,3 +1,8 @@
+// React card showing the handoff summary for a conversation passed to a human,
+// with its priority.
+//
+// Author: Animesh Kumar Dubey
+
 import type { HandoffSummary as Summary } from '../api/types';
 import { Badge, Card } from './ui';
 

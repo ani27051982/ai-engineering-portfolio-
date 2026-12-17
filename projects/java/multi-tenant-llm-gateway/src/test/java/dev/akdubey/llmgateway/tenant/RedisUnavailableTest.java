@@ -23,7 +23,10 @@ import org.springframework.data.redis.connection.lettuce.LettuceClientConfigurat
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-/** What the gateway does when Redis cannot be reached (nothing listens on port 1). */
+/** What the gateway does when Redis cannot be reached (nothing listens on port 1).
+ *
+ * @author Animesh Kumar Dubey
+ */
 class RedisUnavailableTest {
 
     static LettuceConnectionFactory factory;

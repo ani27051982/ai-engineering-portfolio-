@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Schema migrations with node-pg-migrate: plain SQL files in migrations/, applied in file name order
  * and recorded in pgmigrations. node-pg-migrate holds a Postgres advisory lock while it runs, so

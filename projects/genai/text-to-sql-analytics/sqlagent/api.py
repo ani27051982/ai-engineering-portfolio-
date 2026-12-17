@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """HTTP API (FastAPI).
 
 POST /ask         {"question"}: SQL, result rows, summary, chart, assumptions, definitions

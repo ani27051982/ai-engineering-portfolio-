@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Redis settings. Redis is used only when REDIS_URL is set; otherwise the in-memory limiter is used. */
 import type { ConnectionOptions } from 'node:tls';
 import { boolEnv } from '../db/config.js';

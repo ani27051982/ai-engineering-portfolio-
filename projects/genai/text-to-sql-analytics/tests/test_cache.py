@@ -1,3 +1,8 @@
+# Tests for the memory and Redis caches, cache keys, the rate limiter and fail-
+# open behaviour.
+#
+# Author: Animesh Kumar Dubey
+
 from sqlagent.cache import MemoryCache, RateLimiter, RedisCache, ask_key, open_cache, result_key
 
 

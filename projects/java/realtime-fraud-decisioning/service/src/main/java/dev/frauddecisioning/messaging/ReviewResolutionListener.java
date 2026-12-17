@@ -15,6 +15,8 @@ import org.springframework.kafka.support.Acknowledgment;
  * store call as POST /v1/reviews/{id}/resolve (case update and REVIEW_RESOLVED outbox event in one transaction).
  * A redelivered verdict with the same outcome is acknowledged as a duplicate; a verdict for an unknown case or
  * one that contradicts the recorded outcome is dead-lettered for a person to look at.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class ReviewResolutionListener {
 

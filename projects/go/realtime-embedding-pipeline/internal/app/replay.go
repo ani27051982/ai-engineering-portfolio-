@@ -1,3 +1,8 @@
+// Runs the real pipeline over events through an in-process log and reports when
+// every event has finished.
+//
+// Author: Animesh Kumar Dubey
+
 package app
 
 import (

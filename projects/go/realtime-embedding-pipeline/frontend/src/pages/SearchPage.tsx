@@ -1,3 +1,8 @@
+// React semantic search page with query, kind, category, sentiment, date range
+// and result count filters.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
 

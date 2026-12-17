@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Synchronous publishing and the sinks the agent and the API write events to.
 
 ``EventPublisher.publish`` returns only after the broker acknowledged the record (or

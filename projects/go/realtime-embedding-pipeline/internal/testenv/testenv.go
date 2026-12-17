@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package testenv gives the integration tests their connection settings and
 // isolated namespaces (a Postgres schema, a Redis key prefix, Kafka topic
 // names and consumer groups per test), so runs never collide with each other

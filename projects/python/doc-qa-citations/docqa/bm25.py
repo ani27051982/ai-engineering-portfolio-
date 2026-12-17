@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Okapi BM25 over pre-tokenised documents."""
 
 from __future__ import annotations

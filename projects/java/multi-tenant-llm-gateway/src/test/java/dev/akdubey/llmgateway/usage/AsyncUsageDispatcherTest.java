@@ -11,6 +11,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for the async usage dispatcher: full-buffer drops, draining on stop and
+ * handler failures.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public class AsyncUsageDispatcherTest {
 
     public static UsageEvent event(String id) {

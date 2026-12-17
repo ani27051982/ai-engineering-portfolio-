@@ -1,3 +1,8 @@
+// Tests for the documents page: listing, ingesting, id validation and a RAG
+// retrieval check.
+//
+// Author: Animesh Kumar Dubey
+
 import { TenantProfile } from '../../core/api.models';
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { DocumentsPage } from './documents';

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The engine: collections of documents and chunks, each with an in-memory HNSW index
 //! kept in step with the store (Postgres or memory), the Redis cache and the Kafka
 //! events.

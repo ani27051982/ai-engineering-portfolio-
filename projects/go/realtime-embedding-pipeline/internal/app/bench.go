@@ -1,3 +1,8 @@
+// Benchmark phases that measure backlog drain speed and steady-rate event-to-
+// searchable lag.
+//
+// Author: Animesh Kumar Dubey
+
 package app
 
 import (

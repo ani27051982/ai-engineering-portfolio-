@@ -1,3 +1,8 @@
+// MSW mock server handlers for the API used in frontend tests, including a
+// chunked SSE response helper.
+//
+// Author: Animesh Kumar Dubey
+
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 

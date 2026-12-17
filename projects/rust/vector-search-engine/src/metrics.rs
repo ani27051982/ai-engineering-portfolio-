@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Prometheus metrics, exported on `GET /metrics`.
 
 use prometheus::{Encoder, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, Registry, TextEncoder};

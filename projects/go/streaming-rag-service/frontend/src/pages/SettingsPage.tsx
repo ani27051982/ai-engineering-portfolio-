@@ -1,3 +1,8 @@
+// Settings page where the user sets or clears the API key kept for this browser
+// tab.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type SubmitEvent } from 'react';
 

@@ -1,3 +1,8 @@
+// ESLint flat config for the support console frontend: strict TypeScript and
+// React hooks rules.
+//
+// Author: Animesh Kumar Dubey
+
 import js from '@eslint/js';
 import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';

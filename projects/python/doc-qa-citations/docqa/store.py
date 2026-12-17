@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """SQLite storage for documents, page text, chunks and their embeddings."""
 
 from __future__ import annotations

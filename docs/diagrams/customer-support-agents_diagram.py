@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the customer support agents project,
+# web UI band included.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # projects/agentic/customer-support-agents: multi-agent customer support with its web UI band on top.
 g=D(1800,1720,"Customer Support Agents","TypeScript • Node 22 • Fastify • own orchestrator with checkpoints • PostgreSQL + pgvector • Redis • Kafka • React UI")

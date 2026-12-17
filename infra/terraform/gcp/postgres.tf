@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Cloud SQL for PostgreSQL 16 on a private IP only (private services access), TLS enforced, with one
 # database and one built-in user per project. pgvector is supported on Cloud SQL; the db-bootstrap Job in
 # infra/k8s/db-bootstrap runs `CREATE EXTENSION IF NOT EXISTS vector` and the grants in each database.

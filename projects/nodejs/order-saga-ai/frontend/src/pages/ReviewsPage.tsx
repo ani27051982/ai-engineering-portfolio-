@@ -1,3 +1,8 @@
+// Human review queue page where a reviewer resolves escalated decisions with an
+// allowed action.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';

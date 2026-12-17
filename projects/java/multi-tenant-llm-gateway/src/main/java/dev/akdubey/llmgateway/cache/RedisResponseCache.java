@@ -18,6 +18,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * so the old entries are never read again and expire on their own.
  *
  * <p>Any Redis error is treated as a miss (read) or ignored (write): the cache is an optimisation.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class RedisResponseCache implements ResponseCache {
 

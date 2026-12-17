@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Distributed mode over the in-memory bus: coordinator plus workers, keys, offsets, redelivery, duplicates,
 dead letters, timeouts, run history. MemoryBus is injected where confluent-kafka's clients would be."""
 

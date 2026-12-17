@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Common types for chat models and the usage meter."""
 
 from __future__ import annotations

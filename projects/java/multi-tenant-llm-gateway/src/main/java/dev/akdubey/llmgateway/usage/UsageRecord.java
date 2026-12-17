@@ -6,6 +6,8 @@ import java.time.Instant;
 /**
  * One billable request of a tenant: a row of the usage ledger, as listed by {@code GET /v1/usage/records}.
  * Cache hits are included with zero tokens and zero cost.
+ *
+ * @author Animesh Kumar Dubey
  */
 public record UsageRecord(
         String requestId,

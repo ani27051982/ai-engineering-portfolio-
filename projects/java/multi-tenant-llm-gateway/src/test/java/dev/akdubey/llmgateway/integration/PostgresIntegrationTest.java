@@ -32,6 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * The gateway with the postgres profile against a real PostgreSQL with pgvector. Each run uses
  * its own schema, dropped at the end.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "DATABASE_URL", matches = ".+")

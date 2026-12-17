@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the order saga with a guarded AI issue
+# agent.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 g=D(1800,1850,"Order Saga with a Guarded AI Issue Agent","TypeScript • Fastify • Postgres • Redis • Kafka (kafkajs) • OpenTelemetry • zod • React UI • one order from POST /orders to shipment or compensation")
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """FastAPI service: upload documents, search and ask with citations."""
 
 from __future__ import annotations

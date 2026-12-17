@@ -12,6 +12,8 @@ import org.springframework.kafka.support.Acknowledgment;
  * the projection is written, so a crash in between redelivers the event, and the projection's dedupe on the
  * event id makes the second apply a no-op. Invalid messages throw {@link InvalidMessageException}, which the
  * error handler sends straight to {@code fraud.decisions.DLT}; other failures are retried with backoff first.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class ReviewNotifierListener {
 

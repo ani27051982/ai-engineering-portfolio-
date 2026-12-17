@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package retry runs an operation with exponential backoff and jitter. Errors
 // wrapped with Permanent are not retried.
 package retry

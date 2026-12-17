@@ -1,3 +1,8 @@
+// API functions for readiness, collections, upserts, deletes, snapshots,
+// compaction, search and streamed ask.
+//
+// Author: Animesh Kumar Dubey
+
 import { getJSON, request, sendJSON } from './client';
 import { readEventStream } from './sse';
 import type {

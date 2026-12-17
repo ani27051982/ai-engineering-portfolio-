@@ -1,3 +1,8 @@
+// Builds the React Query client with a short stale time and no retries on
+// client errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { QueryClient } from '@tanstack/react-query';
 
 import { ApiError } from '../api/client';

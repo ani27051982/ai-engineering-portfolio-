@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Settings read from environment variables. Every value has a default, so the project runs offline
  * with in-memory stores and the deterministic stand-in model.

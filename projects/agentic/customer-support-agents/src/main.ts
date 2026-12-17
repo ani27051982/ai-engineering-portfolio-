@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The API process: `npm start` (compiled) or `npm run dev`. */
 import { loadSettings } from "./config.js";
 import { buildApp } from "./app.js";

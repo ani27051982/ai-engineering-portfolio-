@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The natural-language answer and the chart suggestion for a query result.
 
 The summary is a template by default (deterministic, built only from the result). With

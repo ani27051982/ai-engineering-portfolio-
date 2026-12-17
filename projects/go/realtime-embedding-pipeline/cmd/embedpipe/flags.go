@@ -1,3 +1,8 @@
+// Flag set wrapper shared by the generate, bench and eval subcommands, plus a
+// CPU count helper.
+//
+// Author: Animesh Kumar Dubey
+
 package main
 
 import (

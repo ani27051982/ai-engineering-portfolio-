@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Shared helpers for the integration tests (`cargo test --features integration`).
 //! Every test works in its own Postgres schema, Redis key prefix and Kafka topics, and
 //! removes them at the end.

@@ -26,7 +26,10 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/** The guard and durable store paths of DecisionService, with fakes in place of Redis and Postgres. */
+/** The guard and durable store paths of DecisionService, with fakes in place of Redis and Postgres.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class DecisionServiceIdempotencyTest {
 
     /** A durable store fake: a map plus an optional "another replica already wrote this" answer. */

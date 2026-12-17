@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Tokenising, chunking and the deterministic hashing embedder shared by both search backends. */
 import { createHash } from "node:crypto";
 import type { Article } from "./articles.js";

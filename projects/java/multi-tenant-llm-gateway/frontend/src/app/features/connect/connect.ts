@@ -1,3 +1,8 @@
+// Connect page that checks a tenant or admin key against the gateway and stores
+// it.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';

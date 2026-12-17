@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Postgres connection settings and the connection pool.
 
 Configured by DATABASE_URL (postgresql://user:pass@host:5432/db). The URL goes to libpq as is, so the

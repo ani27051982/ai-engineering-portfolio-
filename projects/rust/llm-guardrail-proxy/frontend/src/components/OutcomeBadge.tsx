@@ -1,3 +1,7 @@
+// Badge that shows a decision outcome as a word with a matching colour.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Outcome } from '../api/types';
 import { outcomeLabel } from '../lib/format';
 import { Badge, type Tone } from './ui';

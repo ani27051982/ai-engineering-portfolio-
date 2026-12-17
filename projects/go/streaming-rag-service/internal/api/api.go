@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package api is the HTTP interface: JSON endpoints for documents, search and
 // answers, a Server-Sent Events endpoint that streams an answer as it is
 // generated, health and readiness probes and Prometheus metrics. Routing uses the

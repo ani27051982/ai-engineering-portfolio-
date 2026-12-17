@@ -10,6 +10,8 @@ import java.util.List;
  * @param messages conversation so far
  * @param useRag   retrieve context from the caller's own document store
  * @param tools    names of tools the model may call for this request
+ *
+ * @author Animesh Kumar Dubey
  */
 public record ChatRequest(
         @NotBlank String model,

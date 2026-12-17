@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Where the router state lives: one process (memory plus a JSON file) or Redis.
 
 The router state is the candidate version, the mode, the canary percent, the comparison

@@ -7,6 +7,8 @@ import java.util.List;
 /**
  * The review notifier's view of a review case, built only from fraud.decisions events: what a case-management
  * tool or an analyst inbox would show. OPEN on a REVIEW decision, CLOSED on its REVIEW_RESOLVED event.
+ *
+ * @author Animesh Kumar Dubey
  */
 public record CaseNotification(
         String transactionId,

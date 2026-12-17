@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Two ECR repositories per project, one for the API image and one for the web UI image (<slug>-ui):
 # immutable tags, scan on push, KMS encryption and a lifecycle policy.
 

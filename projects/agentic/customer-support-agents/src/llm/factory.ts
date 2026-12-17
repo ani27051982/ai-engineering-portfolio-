@@ -1,3 +1,8 @@
+// Builds the chat model and embedder from settings: OpenAI, Anthropic or the
+// rule-based stand-ins.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Settings } from "../config.js";
 import type { ChatModel, FetchLike } from "./types.js";
 import type { Embedder } from "../helpcenter/text.js";

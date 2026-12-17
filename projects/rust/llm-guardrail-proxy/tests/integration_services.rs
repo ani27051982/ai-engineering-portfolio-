@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Integration tests against real Postgres, Redis and Kafka. Run with
 //! `cargo test --features integration --test integration_services` and
 //! `TEST_DATABASE_URL`, `TEST_REDIS_URL` (database 13) and `TEST_KAFKA_BROKERS` set.

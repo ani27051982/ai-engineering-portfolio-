@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Rewrites a provider's event stream for the caller: every text delta goes through a
 //! [`StreamScanner`] (one per choice or content block), events are re-encoded with the
 //! released text, held-back text is flushed before the event that ends its text, and a

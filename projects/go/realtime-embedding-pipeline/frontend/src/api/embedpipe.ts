@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // One function per route of the Go API (internal/api/api.go).
 import { getJSON, postJSON } from './client';
 import type {

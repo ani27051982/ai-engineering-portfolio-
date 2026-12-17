@@ -1,3 +1,8 @@
+// Tests for the hashing embedder, cosine edge cases, batching and the OpenAI
+// embeddings client.
+//
+// Author: Animesh Kumar Dubey
+
 package embed
 
 import (

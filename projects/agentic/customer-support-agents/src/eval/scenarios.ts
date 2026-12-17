@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Scripted evaluation scenarios. Each one names the customer the simulated customer plays, what they
  * say first, how they answer the agent's questions, and what a correct conversation ends with: the

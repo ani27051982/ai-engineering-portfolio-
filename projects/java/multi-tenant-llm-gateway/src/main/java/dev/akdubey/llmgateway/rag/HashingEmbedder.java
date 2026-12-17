@@ -8,6 +8,8 @@ import java.util.Set;
  * It needs no model or network and is good enough to demonstrate retrieval
  * and tenant isolation. A real deployment would swap this for an embedding
  * model and store vectors in pgvector or a similar index.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class HashingEmbedder implements Embedder {
 

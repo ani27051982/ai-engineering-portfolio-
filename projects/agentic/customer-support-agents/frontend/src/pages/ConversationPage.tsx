@@ -1,3 +1,8 @@
+// React page for one conversation: transcript, actions, approvals, trace and
+// handoff summary.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link, useParams } from 'react-router';

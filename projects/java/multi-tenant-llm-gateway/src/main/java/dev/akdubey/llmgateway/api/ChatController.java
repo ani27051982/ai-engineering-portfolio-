@@ -12,6 +12,11 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * HTTP controller for POST /v1/chat, the gateway's chat completion endpoint.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 public class ChatController {
 

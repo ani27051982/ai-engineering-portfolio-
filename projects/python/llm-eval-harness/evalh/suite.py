@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Suite files: YAML in, validated pydantic models out, with readable error messages."""
 
 from __future__ import annotations

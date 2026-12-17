@@ -1,3 +1,8 @@
+// Proxy API calls and React Query hooks for stats, decisions, policies, budgets
+// and dry runs.
+//
+// Author: Animesh Kumar Dubey
+
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { getJSON, sendJSON } from './client';

@@ -1,3 +1,8 @@
+// Route table for the gateway console pages, with the API key guard on tenant
+// pages.
+//
+// Author: Animesh Kumar Dubey
+
 import { Routes } from '@angular/router';
 import { requireApiKey } from './core/require-api-key.guard';
 

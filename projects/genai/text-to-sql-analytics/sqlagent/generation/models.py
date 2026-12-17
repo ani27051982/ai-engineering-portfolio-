@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The structured output every generator returns, and the parser for model replies."""
 
 from __future__ import annotations

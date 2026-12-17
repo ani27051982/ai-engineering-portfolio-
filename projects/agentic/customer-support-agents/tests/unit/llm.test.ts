@@ -1,3 +1,8 @@
+// Tests for the OpenAI and Anthropic adapters, HTTP retries, embeddings and the
+// model factory.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it, vi } from "vitest";
 import { OpenAiChatModel, toOpenAiMessages } from "../../src/llm/openai.js";
 import { AnthropicChatModel, ANTHROPIC_VERSION, toAnthropicMessages } from "../../src/llm/anthropic.js";

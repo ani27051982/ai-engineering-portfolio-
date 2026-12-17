@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Verifies the audit log hash chain.
  *

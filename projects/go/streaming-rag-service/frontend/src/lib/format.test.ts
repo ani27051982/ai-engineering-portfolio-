@@ -1,3 +1,8 @@
+// Tests for format helpers: document ids from file names, stand-in detection
+// and time formatting.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { formatMicros, ID_PATTERN, idFromFileName, isStandIn, totalMicros } from './format';

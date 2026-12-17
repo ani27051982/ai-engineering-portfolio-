@@ -15,6 +15,8 @@ import org.springframework.data.redis.core.script.RedisScript;
  *
  * <p>If Redis fails or times out, the request is checked against this instance's own
  * {@link LocalRateLimiter} instead: the limit becomes per replica, but stays bounded.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class RedisRateLimiter implements RateLimiter {
 

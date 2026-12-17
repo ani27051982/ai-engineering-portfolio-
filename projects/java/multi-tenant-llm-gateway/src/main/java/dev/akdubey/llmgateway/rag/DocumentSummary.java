@@ -7,6 +7,8 @@ import java.time.Instant;
  *
  * @param chunks    number of chunks the document was split into
  * @param updatedAt when the document was last ingested
+ *
+ * @author Animesh Kumar Dubey
  */
 public record DocumentSummary(String documentId, int chunks, Instant updatedAt) {
 }

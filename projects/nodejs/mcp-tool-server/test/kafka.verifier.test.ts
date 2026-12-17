@@ -1,3 +1,8 @@
+// Tests for the Kafka audit verifier: chain checks, alerts, dead letters,
+// duplicates and restarts.
+//
+// Author: Animesh Kumar Dubey
+
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { entryHash } from '../src/audit.js';

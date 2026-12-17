@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Wiring (``Platform``) and the incident lifecycle (``IncidentService``).
 
 ``Platform.from_settings`` picks every backend from the environment: PostgreSQL or the in-memory

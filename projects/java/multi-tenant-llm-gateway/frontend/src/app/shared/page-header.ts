@@ -1,3 +1,8 @@
+// Page header component with a heading, optional subtitle and projected
+// actions.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 
 @Component({

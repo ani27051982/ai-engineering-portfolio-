@@ -1,3 +1,8 @@
+# Tests for the model export: required keys, parity samples, metrics file,
+# validation and the data generator.
+#
+# Author: Animesh Kumar Dubey
+
 import json
 import math
 import sys

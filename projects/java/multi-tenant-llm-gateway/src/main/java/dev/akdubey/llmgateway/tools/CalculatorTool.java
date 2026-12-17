@@ -7,6 +7,8 @@ import org.springframework.stereotype.Component;
 /**
  * Evaluates + - * / and parentheses over decimal numbers with a small
  * recursive-descent parser. Nothing is ever passed to a script engine.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Component
 public class CalculatorTool implements Tool {

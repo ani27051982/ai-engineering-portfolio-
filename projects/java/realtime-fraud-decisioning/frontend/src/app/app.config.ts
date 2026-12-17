@@ -1,3 +1,8 @@
+// Angular application config providing the router with input binding, the fetch
+// HTTP client and error listeners.
+//
+// Author: Animesh Kumar Dubey
+
 import { provideHttpClient, withFetch } from '@angular/common/http';
 import { ApplicationConfig, provideBrowserGlobalErrorListeners } from '@angular/core';
 import { provideRouter, withComponentInputBinding } from '@angular/router';

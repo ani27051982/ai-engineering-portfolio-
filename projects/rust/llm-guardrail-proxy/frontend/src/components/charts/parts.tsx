@@ -1,3 +1,7 @@
+// Shared chart parts: a legend with colour swatches and a tooltip.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ReactNode } from 'react';
 
 export interface LegendItem {

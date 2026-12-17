@@ -5,7 +5,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import org.springframework.stereotype.Component;
 
-/** Cost of a provider call from {@code gateway.pricing}, rounded to 8 decimal places (USD). */
+/** Cost of a provider call from {@code gateway.pricing}, rounded to 8 decimal places (USD).
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Component
 public class Pricing {
 

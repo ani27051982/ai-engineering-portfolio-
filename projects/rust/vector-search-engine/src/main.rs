@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! `vse`: the vector search engine service and its tools.
 
 use std::collections::HashMap;

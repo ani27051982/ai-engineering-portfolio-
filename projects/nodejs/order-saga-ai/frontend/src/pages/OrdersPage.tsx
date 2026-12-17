@@ -1,3 +1,8 @@
+// Page listing the newest orders with status, saga state and total, filterable
+// by status.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 import { api, keys } from '../api/orders';

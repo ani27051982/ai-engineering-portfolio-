@@ -1,3 +1,8 @@
+// Fastify server with the order, catalog, agent, review, dead-letter and
+// messaging routes and probes.
+//
+// Author: Animesh Kumar Dubey
+
 import { SpanStatusCode, type Context, type Span } from "@opentelemetry/api";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";

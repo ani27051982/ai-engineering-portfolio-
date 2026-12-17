@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** System prompts. The stand-in models ignore them; real models get them verbatim. */
 import type { AgentName } from "../llm/types.js";
 

@@ -1,3 +1,8 @@
+// Formatting helpers for integers, dollars, percentages and times, plus stand-
+// in provider detection.
+//
+// Author: Animesh Kumar Dubey
+
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 
 /** 12345 -> "12,345" */

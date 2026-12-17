@@ -1,5 +1,10 @@
 //go:build integration
 
+// Integration tests of the pipeline on Kafka, Postgres and Redis, covering
+// store outages and rebalances.
+//
+// Author: Animesh Kumar Dubey
+
 package app
 
 import (

@@ -29,7 +29,10 @@ import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
 
-/** The Kafka usage pipeline: topics, publisher, billing consumer and its error handling. */
+/** The Kafka usage pipeline: topics, publisher, billing consumer and its error handling.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @Configuration
 @Profile(StoreProfiles.KAFKA)
 public class KafkaPipelineConfiguration {

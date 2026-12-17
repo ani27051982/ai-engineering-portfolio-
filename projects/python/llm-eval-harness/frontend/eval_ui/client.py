@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Typed HTTP client for the eval harness read API (`python -m evalh serve`).
 
 The dashboard reads the run history only through this class, over HTTP: it never imports the harness and

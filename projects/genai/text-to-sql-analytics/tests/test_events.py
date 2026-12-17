@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Event contracts and the consume -> write -> commit workers, against an in-memory broker."""
 
 import json

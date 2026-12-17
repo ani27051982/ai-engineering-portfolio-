@@ -1,3 +1,8 @@
+// Tests for enrichment: stand-in classification, PII redaction first, fallbacks
+// and retries of model errors.
+//
+// Author: Animesh Kumar Dubey
+
 package enrich
 
 import (

@@ -1,3 +1,8 @@
+# Shared Pillow drawing helpers for the diagrams: canvas, bands, boxes, arrows,
+# footer and save.
+#
+# Author: Animesh Kumar Dubey
+
 from PIL import Image, ImageDraw, ImageFont
 import math
 F='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'; FB='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'

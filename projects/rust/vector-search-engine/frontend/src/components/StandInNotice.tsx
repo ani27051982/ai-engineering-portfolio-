@@ -1,3 +1,8 @@
+// Notice shown when embeddings or answers come from offline stand-ins instead
+// of real models.
+//
+// Author: Animesh Kumar Dubey
+
 import { isStandIn } from '../lib/format';
 
 /** Says plainly when results come from the offline stand-ins rather than real models. */

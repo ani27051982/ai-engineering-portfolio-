@@ -1,3 +1,8 @@
+// Tests for the rate limits page, checking one meter per bucket with its
+// current tokens.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { setAdminKey } from '../lib/credentials';

@@ -1,3 +1,8 @@
+// Tests for the chat reducer: folding stream events into turns, errors,
+// cancelling and clearing.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { answer, citations, done, retrieval } from '../test/fixtures';

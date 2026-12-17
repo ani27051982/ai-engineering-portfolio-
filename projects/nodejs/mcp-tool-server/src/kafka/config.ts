@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Kafka settings from environment variables. Kafka is off unless KAFKA_ENABLED is true. */
 import { readPem } from '../tls.js';
 

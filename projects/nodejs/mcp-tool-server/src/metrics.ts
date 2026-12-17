@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Minimal Prometheus text-format counters; no client library needed for a handful of series. */
 
 type Labels = Record<string, string>;

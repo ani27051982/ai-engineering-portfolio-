@@ -12,7 +12,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Reads the projection that the fraud-review-notifier consumer group builds from fraud.decisions. */
+/** Reads the projection that the fraud-review-notifier consumer group builds from fraud.decisions.
+ *
+ * @author Animesh Kumar Dubey
+ */
 @RestController
 @RequestMapping("/v1/cases")
 @Profile("kafka")

@@ -1,4 +1,7 @@
 #!/bin/sh
+
+# Author: Animesh Kumar Dubey
+
 # Walks through the query API. Start it first, either in memory with the synthetic
 # stream flowing through an in-process pipeline:
 #   make run                         (EMB_API_KEYS=dev-key-0001=demo,... embedpipe serve --demo)

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Schema explorer: tables, columns with known values, joins, governed metrics and verified examples."""
 
 from __future__ import annotations

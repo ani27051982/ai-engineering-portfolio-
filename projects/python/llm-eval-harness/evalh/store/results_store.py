@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The results store: runs, case results, trials (JSONB traces), judge scores and gate verdicts in Postgres.
 
 Two writers use the same idempotent statements:

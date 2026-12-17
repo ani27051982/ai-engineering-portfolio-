@@ -12,6 +12,8 @@ import java.util.concurrent.ConcurrentMap;
 
 /**
  * In-memory manual review queue. Oldest pending cases first.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class ReviewQueue {
 

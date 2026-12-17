@@ -10,6 +10,8 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 /**
  * Interceptor order matters: the audit interceptor runs first so that requests
  * rejected by authentication (401) are still recorded.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Configuration
 public class WebConfig implements WebMvcConfigurer {

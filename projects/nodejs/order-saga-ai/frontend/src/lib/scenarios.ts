@@ -1,3 +1,7 @@
+// Synthetic order scenarios and payment tokens offered on the place-order form.
+//
+// Author: Animesh Kumar Dubey
+
 import type { CreateOrderInput } from '../api/types';
 
 /**

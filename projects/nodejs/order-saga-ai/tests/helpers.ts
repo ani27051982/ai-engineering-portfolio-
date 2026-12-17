@@ -1,3 +1,8 @@
+// Test helpers that build order systems on SQLite or Kafka, place orders and
+// script agent output.
+//
+// Author: Animesh Kumar Dubey
+
 import { ROOT_CONTEXT } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { LlmProvider } from "../src/agent/providers.js";

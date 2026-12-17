@@ -11,6 +11,8 @@ import java.util.function.Consumer;
  * Append only, in-memory event log: the default store when no database is configured. Feature state can be
  * rebuilt from it, and with the {@code kafka} profile (and no Postgres) it doubles as the outbox that the
  * relay publishes from. Sinks receive a copy of each event synchronously and must not throw or block.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class EventLog {
 

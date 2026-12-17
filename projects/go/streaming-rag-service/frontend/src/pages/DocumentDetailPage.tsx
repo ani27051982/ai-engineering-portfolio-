@@ -1,3 +1,7 @@
+// Page that shows one document's details and its content.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 

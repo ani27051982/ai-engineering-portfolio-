@@ -1,3 +1,8 @@
+// Tests for the OpenAI and Anthropic adapters with stubbed fetch, provider
+// selection and settings.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import {
   AnthropicProvider,

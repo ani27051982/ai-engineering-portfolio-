@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Against a real Redis: skipped unless REDIS_URL is set.
 
     REDIS_URL=redis://localhost:6379/5 python -m pytest -m redis

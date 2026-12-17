@@ -26,6 +26,8 @@ import java.util.function.Function;
  * {@code ssl.truststore.type=PEM} and {@code ssl.truststore.location}). They are applied as
  * {@code spring.kafka.properties.*}, which Spring Boot passes to every producer, consumer and admin client.
  * {@link #toString()} never shows the password.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class KafkaSecurity {
 

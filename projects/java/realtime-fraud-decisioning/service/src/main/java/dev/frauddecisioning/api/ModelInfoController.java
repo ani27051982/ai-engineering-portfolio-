@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Read only description of the loaded model and the decision policy around it, for operators and the web UI.
  * Everything here is already in the model file or the configuration; nothing is computed per request.
+ *
+ * @author Animesh Kumar Dubey
  */
 @RestController
 public class ModelInfoController {

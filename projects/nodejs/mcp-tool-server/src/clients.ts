@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Client registry: who may connect, with which scopes and rate limits.
  *

@@ -1,3 +1,8 @@
+// Tests for the tool playground: tool listing, calls, bursts hitting rate
+// limits and bad input.
+//
+// Author: Animesh Kumar Dubey
+
 import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';

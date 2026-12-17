@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Detector evaluation on the held-out synthetic split: precision, recall and F1 per
 //! PII kind, for the injection model at the policy thresholds, and per denied topic.
 //! `guard eval --gate` fails (exit code 1) when a metric is below its floor in

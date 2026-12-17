@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Writes the Kafka message schemas as JSON Schema files under schemas/, generated from the zod
  * schemas in src/events/schemas.ts. `--check` only compares and exits 1 if a file is out of date.

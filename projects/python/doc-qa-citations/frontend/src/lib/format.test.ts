@@ -1,3 +1,8 @@
+// Tests for format helpers: citation markers in answers, stand-in labels,
+// percentages and upload types.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 
 import { acceptedFile, formatDate, isStandIn, percent, splitAnswer } from './format';

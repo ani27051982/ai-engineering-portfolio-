@@ -1,3 +1,8 @@
+# Tests for the CLI: loading the warehouse, asking a question and service-only
+# commands.
+#
+# Author: Animesh Kumar Dubey
+
 import json
 
 from sqlagent.cli import main

@@ -10,6 +10,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * {@code SET <prefix>idem:<transactionId> <owner> NX EX <ttl>}: one round trip tells a new transaction id from
  * a repeated one across all replicas. If Redis is down or slow the guard answers UNKNOWN and the service falls
  * back to the Postgres lookup, so Redis is never needed for correctness.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class RedisIdempotencyGuard implements IdempotencyGuard {
 

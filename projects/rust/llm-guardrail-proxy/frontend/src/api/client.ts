@@ -1,3 +1,8 @@
+// Fetch client for the proxy API that sends the admin key and turns error
+// responses into ApiError.
+//
+// Author: Animesh Kumar Dubey
+
 import { getAdminKey } from '../lib/adminKey';
 
 /** Every request goes to the same origin under /api (Vite proxy in dev, nginx in the image). */

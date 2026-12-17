@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The bundled synthetic corpus: 31 Markdown documents about Larkspur Cloud, a
 //! fictional cloud platform, and labelled evaluation questions. Everything in it is
 //! invented. The files live in `data/` and are compiled into the binary so `vse ingest`,

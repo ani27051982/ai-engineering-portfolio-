@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The offline stand-in for a language model, and a deliberately unsafe variant for the eval.
 
 ``StandInModel`` speaks the same ``ChatModel`` protocol as the OpenAI and Anthropic adapters: it

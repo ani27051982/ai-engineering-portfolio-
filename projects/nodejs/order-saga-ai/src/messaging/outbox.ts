@@ -1,3 +1,8 @@
+// Transactional outbox: writes messages with the state change and relays them
+// to the broker.
+//
+// Author: Animesh Kumar Dubey
+
 import { randomUUID } from "node:crypto";
 import type { Tracer } from "@opentelemetry/api";
 import type { Clock } from "../db.js";

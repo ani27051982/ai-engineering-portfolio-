@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Flags text that tries to instruct the agents: in a customer message, a carrier scan, a help article.
  * Flagging is for visibility (trace, handoff summary, metrics). The defence that matters is

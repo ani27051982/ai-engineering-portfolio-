@@ -1,3 +1,8 @@
+// Card that shows a chart with a toggle to a table of the same numbers, plus a
+// data table.
+//
+// Author: Animesh Kumar Dubey
+
 import { useState, type ReactNode } from 'react';
 
 import { Card } from './ui';

@@ -1,3 +1,8 @@
+// Admin API calls for health, clients, tools, audit and rate limits, plus their
+// query keys.
+//
+// Author: Animesh Kumar Dubey
+
 import { getJson, query } from './http';
 import type {
   AuditResponse,

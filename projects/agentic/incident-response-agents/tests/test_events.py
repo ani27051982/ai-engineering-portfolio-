@@ -1,3 +1,8 @@
+# Tests for the event bus and worker: schemas, poison records, redelivery,
+# retries and the dead letter topic.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

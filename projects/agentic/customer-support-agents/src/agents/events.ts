@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Events a turn emits: streamed to the customer (SSE), to the console (Redis pub/sub) and partly kept in the trace. */
 export type AgentEvent =
   | { type: "turn.started"; turn: number; resumed: boolean }

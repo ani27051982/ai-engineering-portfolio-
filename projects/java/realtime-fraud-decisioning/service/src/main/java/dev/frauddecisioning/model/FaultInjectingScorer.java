@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Wraps the real scorer so the fallback path can be demonstrated on a running service. The mode
  * can only be changed through the admin endpoint, which exists only when
  * {@code fraud.admin.fault-injection-enabled=true}.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class FaultInjectingScorer implements ModelScorer {
 

@@ -1,3 +1,8 @@
+// Retrieval mode picker that offers only the modes the API's health check says
+// it accepts.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 
 import { getHealth } from '../api/client';

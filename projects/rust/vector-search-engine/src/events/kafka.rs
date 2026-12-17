@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! Kafka wiring (librdkafka through `rdkafka`): the idempotent producer behind
 //! [`KafkaEvents`], the ingestion consumer (commit after write, dead letters), the
 //! replica sync consumer, and topic creation through the admin API.

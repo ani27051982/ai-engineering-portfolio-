@@ -1,3 +1,8 @@
+// Tests for the Kafka client options (plaintext, TLS, SASL, CA file) and the
+// topic names.
+//
+// Author: Animesh Kumar Dubey
+
 package events
 
 import (

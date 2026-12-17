@@ -1,3 +1,8 @@
+// Tests for the in-process token bucket: ordered waits, refills, burst caps and
+// cancelled waits.
+//
+// Author: Animesh Kumar Dubey
+
 package bucket
 
 import (

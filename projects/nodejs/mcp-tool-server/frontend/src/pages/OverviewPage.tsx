@@ -1,3 +1,8 @@
+// Overview page showing server health, stores, Kafka state and recent tool
+// calls.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api, keys } from '../api/admin';

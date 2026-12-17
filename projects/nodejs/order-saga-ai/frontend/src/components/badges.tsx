@@ -1,3 +1,8 @@
+// Badge components for order status, saga state and the guardrail outcome of a
+// decision.
+//
+// Author: Animesh Kumar Dubey
+
 import { humanize } from '../lib/format';
 import { sagaTone, statusTone } from '../lib/saga';
 import { Badge } from './ui';

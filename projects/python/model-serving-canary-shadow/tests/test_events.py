@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Event schemas, record encoding and decoding, client settings and the async publisher."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Seeded synthetic transaction generator.
 
 Every row is invented. The generator plants a few fraud patterns (night time

@@ -20,6 +20,12 @@ import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaAdmin;
 
+/**
+ * Tests for Kafka security settings: plaintext, SCRAM over TLS, Event Hubs and
+ * CA trust stores.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class KafkaSecurityTest {
 
     private static final String TEST_CA = Path.of("src/test/resources/tls/test-ca.pem").toAbsolutePath().toString();

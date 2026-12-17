@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The output scanner for streamed replies: a sliding window that masks or blocks PII
 //! and secrets before their bytes reach the caller, even when a value is split across
 //! many chunks.

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Response shapes of the Rust API (src/api.rs, src/engine.rs, src/index/*). Kept by hand in
 // step with the serde structs.
 

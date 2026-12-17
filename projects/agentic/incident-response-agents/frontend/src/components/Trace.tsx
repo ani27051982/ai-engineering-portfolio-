@@ -1,3 +1,8 @@
+// React timeline of agent trace steps with stream status, durations, hypotheses
+// and interruptions.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Step } from '../api/types';
 import type { StreamState } from '../lib/useTrace';
 import { humanize, NODE_AGENT } from '../lib/format';

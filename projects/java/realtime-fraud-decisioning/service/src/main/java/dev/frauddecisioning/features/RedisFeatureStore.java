@@ -20,6 +20,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * millis, and a hash with the last device, country and timestamp. Snapshot and record are two
  * round trips and are not atomic across them; a Lua script would close that gap and is left as
  * a documented next step.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class RedisFeatureStore implements FeatureStore {
 

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The sslmode in DATABASE_URL reaches libpq unchanged through open_pool (the Terraform URLs use
 sslmode=require). Skipped unless DATABASE_URL is set; the local server may or may not have TLS."""
 

@@ -14,6 +14,8 @@ import java.util.List;
  *   <li>If the last turn is a tool result, it summarises the result.</li>
  *   <li>Otherwise it echoes the last user message, followed by any system context.</li>
  * </ul>
+ *
+ * @author Animesh Kumar Dubey
  */
 public class EchoProvider implements LlmProvider {
 

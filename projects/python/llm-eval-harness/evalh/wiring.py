@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Builds the agent under test and the judge from the environment. Used by `run` and by Kafka workers."""
 
 from __future__ import annotations

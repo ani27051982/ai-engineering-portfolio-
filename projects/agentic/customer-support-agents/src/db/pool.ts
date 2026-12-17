@@ -1,3 +1,8 @@
+// Creates the pg connection pool from DATABASE_URL and provides date and
+// pgvector literal helpers.
+//
+// Author: Animesh Kumar Dubey
+
 import pg from "pg";
 import { postgresConfig } from "../config.js";
 

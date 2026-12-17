@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package testenv gives integration tests their connection settings and
 // isolated namespaces (Redis key prefixes, Kafka topic names) so test runs never
 // collide with each other or with other projects sharing the same servers.

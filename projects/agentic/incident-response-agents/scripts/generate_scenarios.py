@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Writes data/scenarios/*.yaml from the definitions below.
 
 The scenario files are committed; this script exists so that they stay consistent and can be

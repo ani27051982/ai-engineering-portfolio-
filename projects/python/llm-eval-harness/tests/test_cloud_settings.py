@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Settings for managed services: Kafka security (MSK SASL/SCRAM, Event Hubs and Managed Kafka SASL/PLAIN)
 in every client config, topic creation switches, Redis over TLS (rediss:// and REDIS_CA_CERT) and the
 sslmode of DATABASE_URL."""

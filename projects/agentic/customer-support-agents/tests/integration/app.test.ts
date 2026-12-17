@@ -1,3 +1,8 @@
+// Integration tests for the full stack on Postgres and Redis: approvals, crash
+// recovery and SSE.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { buildApp, type App } from "../../src/app.js";

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The ingestion worker: consumes document.uploaded, ingests, commits, reports.
 
 For each record, in partition order:

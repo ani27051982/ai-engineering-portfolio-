@@ -39,6 +39,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * Kafka only (KAFKA_BOOTSTRAP_SERVERS): the in-memory event log acts as the outbox, the relay publishes to a real
  * broker, the notifier consumes, and a poison message goes to the dead-letter topic. Topics and groups are unique
  * to the run and deleted afterwards.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "KAFKA_BOOTSTRAP_SERVERS", matches = ".+")

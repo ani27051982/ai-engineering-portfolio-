@@ -1,3 +1,8 @@
+// Signal store for the tenant API key and admin key, kept in sessionStorage for
+// the tab.
+//
+// Author: Animesh Kumar Dubey
+
 import { Injectable, computed, signal } from '@angular/core';
 
 const API_KEY = 'gateway-console.apiKey';

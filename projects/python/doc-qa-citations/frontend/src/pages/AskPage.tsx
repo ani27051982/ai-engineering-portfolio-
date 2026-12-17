@@ -1,3 +1,8 @@
+// Ask page with a question form, retrieval mode and k options, and the cited
+// answer.
+//
+// Author: Animesh Kumar Dubey
+
 import { useMutation } from '@tanstack/react-query';
 import { type SyntheticEvent, useState } from 'react';
 

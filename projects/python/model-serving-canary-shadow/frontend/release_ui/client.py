@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Typed HTTP client for the model serving gateway.
 
 The UI talks to the gateway only through this class, over the public HTTP API: it never

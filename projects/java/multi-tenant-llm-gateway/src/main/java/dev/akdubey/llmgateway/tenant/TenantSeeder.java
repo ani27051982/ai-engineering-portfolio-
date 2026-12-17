@@ -12,6 +12,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Inserts the tenants of {@code gateway.tenants}, their policies and the hashes of their API keys
  * when they are missing. Existing rows are never changed, so policy edits made in the database
  * survive restarts; application.yml only seeds an empty database.
+ *
+ * @author Animesh Kumar Dubey
  */
 @DependsOnDatabaseInitialization
 public class TenantSeeder implements InitializingBean {

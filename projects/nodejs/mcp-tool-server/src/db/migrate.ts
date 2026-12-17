@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Schema migrations with node-pg-migrate. The migrations are plain SQL files in migrations/, applied
  * in file name order and recorded in the pgmigrations table of the same schema. node-pg-migrate takes

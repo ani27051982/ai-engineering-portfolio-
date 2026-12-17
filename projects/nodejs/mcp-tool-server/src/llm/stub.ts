@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Deterministic stand-in summariser. It is NOT a language model: it reads the incident events that
  * the prompt embeds between <events> markers and applies fixed rules (last change before the first

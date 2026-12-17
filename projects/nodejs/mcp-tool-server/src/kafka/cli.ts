@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Kafka commands (KAFKA_BOOTSTRAP_SERVERS and the KAFKA_SECURITY_PROTOCOL / KAFKA_SASL_* settings):
  *

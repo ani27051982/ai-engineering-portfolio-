@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 # Azure Database for PostgreSQL Flexible Server 16 integrated into the VNet (no public endpoint), with
 # pgvector allow-listed through azure.extensions and one database per project. Login roles, grants and
 # `CREATE EXTENSION vector` are applied by the db-bootstrap Job in infra/k8s/db-bootstrap.

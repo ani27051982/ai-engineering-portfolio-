@@ -65,6 +65,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 /**
  * The Postgres store against a real database (DATABASE_URL), in its own schema it_<run> migrated by Flyway.
  * Tests that also need Redis are enabled by REDIS_URL as well.
+ *
+ * @author Animesh Kumar Dubey
  */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "DATABASE_URL", matches = ".+")

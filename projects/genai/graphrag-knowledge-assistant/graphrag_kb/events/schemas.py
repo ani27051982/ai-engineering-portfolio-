@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """JSON Schemas for event payloads (schemas/<event type>.v<N>.json) and the codec."""
 
 from __future__ import annotations

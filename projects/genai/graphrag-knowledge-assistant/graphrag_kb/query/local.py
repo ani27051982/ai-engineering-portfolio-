@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Local search: from entities named in the question, along weighted graph paths.
 
 1. Seeds: entities whose name or alias appears in the question (score 1.0), plus the

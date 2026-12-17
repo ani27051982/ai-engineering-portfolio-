@@ -1,3 +1,8 @@
+// React settings page for setting the tab's API key and checking whether the
+// backend is ready.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
 

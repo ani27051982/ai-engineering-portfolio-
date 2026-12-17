@@ -1,3 +1,8 @@
+// Tests for the policy checker on returns, refunds and credits, plus prompt
+// injection detection.
+//
+// Author: Animesh Kumar Dubey
+
 import { beforeEach, describe, expect, it } from "vitest";
 import { initialState, type ConversationState } from "../../src/agents/state.js";
 import { evaluateAction, loadFacts, type ToolDeps } from "../../src/tools/runtime.js";

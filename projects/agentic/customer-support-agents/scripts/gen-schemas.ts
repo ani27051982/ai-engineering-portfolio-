@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Writes schemas/<topic>.v1.json from the zod event schemas; `--check` fails when a file is out of date. */
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";

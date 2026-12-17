@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small Prometheus text-format registry (counters, gauges, histograms with labels)."""
 
 from __future__ import annotations

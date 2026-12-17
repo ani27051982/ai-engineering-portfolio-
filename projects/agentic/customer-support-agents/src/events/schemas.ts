@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Kafka message schemas. The zod schemas are the source; schemas/*.json are generated from them
  * (npm run schemas, and `npm run schemas -- --check` in CI). Every event is validated when it is

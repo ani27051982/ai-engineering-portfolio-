@@ -1,6 +1,9 @@
 package dev.akdubey.llmgateway.usage.kafka;
 
-/** Record headers on {@code gateway.usage}. */
+/** Record headers on {@code gateway.usage}.
+ *
+ * @author Animesh Kumar Dubey
+ */
 public final class UsageHeaders {
 
     /** Schema version of the value; consumers reject versions they do not know. */

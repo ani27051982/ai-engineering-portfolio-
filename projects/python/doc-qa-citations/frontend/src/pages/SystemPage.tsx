@@ -1,3 +1,8 @@
+// System page showing the API's health: store, models, modes, ingestion, cache,
+// rate limit and Kafka.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery } from '@tanstack/react-query';
 
 import { getHealth } from '../api/client';

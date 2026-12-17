@@ -1,3 +1,8 @@
+// Tests for the overview page: profile and usage loading, empty state and
+// unreachable gateway.
+//
+// Author: Animesh Kumar Dubey
+
 import { HttpErrorResponse } from '@angular/common/http';
 import { TenantProfile, UsageBreakdown, UsageSummary } from '../../core/api.models';
 import { render, text } from '../../../testing/test-setup';

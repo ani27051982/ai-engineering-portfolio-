@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The LLM generator: the schema context and the question go to the configured chat model
 (OpenAI or Anthropic over httpx, see llm/), which must answer with strict JSON
 ({"sql", "tables_used", "assumptions", "cannot_answer"}) validated by pydantic. A reply

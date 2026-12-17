@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Physical layout of the warehouse: tables, column types, keys and indexes.
 
 The same definitions create the tables in PostgreSQL (schema ``warehouse``) and in the

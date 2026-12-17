@@ -1,3 +1,8 @@
+// Vitest config for integration tests against Postgres, Redis and Kafka, run
+// one file at a time.
+//
+// Author: Animesh Kumar Dubey
+
 import { defineConfig } from "vitest/config";
 
 // Integration tests against real PostgreSQL (pgvector), Redis and Kafka. They read DATABASE_URL,

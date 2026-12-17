@@ -1,3 +1,8 @@
+# Draws the architecture diagram PNG for the incident response agents project,
+# web UI band included.
+#
+# Author: Animesh Kumar Dubey
+
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # Drawn from projects/agentic/incident-response-agents/docs/diagram-spec.md, plus the web UI band on top.
 g=D(1800,1700,"Incident Response Agents","Python • FastAPI • own graph engine with checkpoints • PostgreSQL + pgvector • Redis • Kafka • React UI • policy-gated remediation")

@@ -1,3 +1,8 @@
+// Tests for the in-memory Kafka client, the message codec and schemas, the
+// outbox relay and the saga.
+//
+// Author: Animesh Kumar Dubey
+
 import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadKafkaSettings, loadSettings } from "../src/config.js";

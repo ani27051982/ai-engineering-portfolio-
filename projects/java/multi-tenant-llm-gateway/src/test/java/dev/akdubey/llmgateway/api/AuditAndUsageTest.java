@@ -7,6 +7,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests for audit entries on success and rejection, admin-only audit access and
+ * per-tenant usage.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class AuditAndUsageTest extends AbstractApiTest {
 
     @Test

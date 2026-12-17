@@ -1,3 +1,8 @@
+# Tests for the evaluation set, scoring and gate, graph exports and the CLI
+# commands.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json

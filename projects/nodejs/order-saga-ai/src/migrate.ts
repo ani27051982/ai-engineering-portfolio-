@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Applies pending migrations and exits: the API Deployment's init container runs
  * `node dist/src/migrate.js`. It reads DATABASE_URL and DATABASE_CA_CERT only, so the URL's sslmode

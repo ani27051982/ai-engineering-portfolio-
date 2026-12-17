@@ -1,3 +1,8 @@
+// Tests for the agent orchestrator with the stand-in and a scripted model,
+// including handoffs.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from "vitest";
 import { CollectingSink, nullSink } from "../../src/agents/events.js";
 import { CrashForTest } from "../../src/agents/orchestrator.js";

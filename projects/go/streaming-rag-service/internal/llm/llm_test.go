@@ -1,3 +1,8 @@
+// Tests for SSE reading, the OpenAI and Anthropic streams and the extractive
+// stand-in generator.
+//
+// Author: Animesh Kumar Dubey
+
 package llm
 
 import (

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Command line: migrate, seed, chat, eval, worker, plus scenarios, verify-audit, create-topics, resume.
  * Run with `npm run <command> -- [options]` or `npx tsx src/cli.ts <command>`.

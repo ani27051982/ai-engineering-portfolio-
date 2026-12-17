@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """A small, readable state-graph engine (in the spirit of LangGraph, written out in full).
 
 * A ``Graph`` has named nodes, plain edges and conditional edges (a router function that looks at

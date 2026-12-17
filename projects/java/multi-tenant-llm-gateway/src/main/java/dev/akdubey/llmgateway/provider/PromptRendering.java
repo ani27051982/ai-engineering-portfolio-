@@ -5,7 +5,10 @@ import dev.akdubey.llmgateway.tools.ToolCallParser;
 import java.util.List;
 import java.util.stream.Collectors;
 
-/** Shared helpers for remote adapters. */
+/** Shared helpers for remote adapters.
+ *
+ * @author Animesh Kumar Dubey
+ */
 final class PromptRendering {
 
     private PromptRendering() {

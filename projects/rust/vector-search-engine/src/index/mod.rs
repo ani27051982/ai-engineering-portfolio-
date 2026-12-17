@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! The vector index: an HNSW graph written for this project, an exact flat baseline,
 //! metadata filters and a versioned snapshot format.
 

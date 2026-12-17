@@ -1,3 +1,8 @@
+// OpenTelemetry helpers that start spans with explicit parents and carry W3C
+// traceparent headers.
+//
+// Author: Animesh Kumar Dubey
+
 import {
   ROOT_CONTEXT,
   SpanKind,

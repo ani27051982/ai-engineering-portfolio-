@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The Kafka worker: consumes support.message.received (keyed by conversation id, so one conversation's
  * messages stay in order on one partition), runs the turn, and commits the offset only after the turn

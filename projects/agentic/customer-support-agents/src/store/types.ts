@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** The support system of record: conversations, transcript, checkpoints, trace, actions, approvals, audit. */
 import type { ConversationState, ConversationStatus, TurnState } from "../agents/state.js";
 

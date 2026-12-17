@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The store interface shared by the in-memory and the Postgres implementation."""
 
 from __future__ import annotations

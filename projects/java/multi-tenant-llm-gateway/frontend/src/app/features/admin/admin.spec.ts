@@ -1,3 +1,8 @@
+// Tests for the admin page: pipeline counters, tenant-filtered audit trail and
+// issuing an API key.
+//
+// Author: Animesh Kumar Dubey
+
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { AdminPage, flattenPipeline } from './admin';
 

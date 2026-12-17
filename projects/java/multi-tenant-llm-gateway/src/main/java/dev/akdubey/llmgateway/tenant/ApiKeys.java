@@ -11,6 +11,8 @@ import java.util.HexFormat;
  * API keys are stored only as SHA-256 hashes. A key issued by the gateway carries 256 random
  * bits, so a fast hash is enough (a slow password hash protects low-entropy secrets) and lets
  * the lookup be an indexed equality on the hash instead of a scan.
+ *
+ * @author Animesh Kumar Dubey
  */
 public final class ApiKeys {
 

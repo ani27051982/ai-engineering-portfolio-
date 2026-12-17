@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """The read-only HTTP API (`evalh serve`) over results.json files: no database, no network.
 
 The runs are real: the demo and the degraded demo agent are run through the CLI into a temporary reports

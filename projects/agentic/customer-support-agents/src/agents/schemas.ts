@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** zod schemas for everything a model returns. Nothing a model says is acted on before it passes one. */
 import { z } from "zod";
 

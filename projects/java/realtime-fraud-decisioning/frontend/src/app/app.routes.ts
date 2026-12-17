@@ -1,3 +1,8 @@
+// Angular routes for the live decisions, scoring, review queue and model pages,
+// each loaded lazily.
+//
+// Author: Animesh Kumar Dubey
+
 import { Routes } from '@angular/router';
 
 export const routes: Routes = [

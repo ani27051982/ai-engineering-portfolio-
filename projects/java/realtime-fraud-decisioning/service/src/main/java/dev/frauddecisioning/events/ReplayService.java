@@ -9,6 +9,8 @@ import java.util.function.Consumer;
  * Rebuilds online feature state from the system of record: clear the store, then re-apply every decided
  * transaction in recording order (the in-memory event log, or the Postgres decisions table streamed with a
  * cursor). Because features are windowed on event time, the rebuilt state equals the state before the replay.
+ *
+ * @author Animesh Kumar Dubey
  */
 public class ReplayService {
 

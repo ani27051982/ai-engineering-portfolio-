@@ -1,3 +1,8 @@
+// Synthetic API payloads for frontend tests: model info, stats, decision events
+// and review cases.
+//
+// Author: Animesh Kumar Dubey
+
 import { DecisionEvent, ModelInfo, ReviewCase, Stats } from '../app/core/api.models';
 
 /** Synthetic API payloads shaped like the service's responses. */

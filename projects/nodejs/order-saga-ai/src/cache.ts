@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Redis, for three things it is good at. Postgres (or SQLite) stays the system of record for all
  * of them, so every method degrades to "not available" when Redis is unreachable and the caller

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package llm has the streaming text generators: OpenAI Chat Completions and
 // Anthropic Messages over plain HTTP with Server-Sent Events parsing, and an
 // offline extractive stand-in that is not a language model.

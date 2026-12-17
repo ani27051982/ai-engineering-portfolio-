@@ -1,3 +1,8 @@
+// Tests for schema validation: readable event errors, refused outgoing messages
+// and schema loading.
+//
+// Author: Animesh Kumar Dubey
+
 package schema
 
 import (

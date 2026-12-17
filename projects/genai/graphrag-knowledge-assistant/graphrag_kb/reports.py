@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Community reports: a title, a summary and cited findings for each community.
 
 The report's input (members, their descriptions, internal relations and claims) is

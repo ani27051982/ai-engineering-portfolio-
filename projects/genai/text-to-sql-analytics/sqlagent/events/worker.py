@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Kafka consumers.
 
 Audit worker (group ``sql-audit``, topic ``sql.query.executed``): decode + validate ->

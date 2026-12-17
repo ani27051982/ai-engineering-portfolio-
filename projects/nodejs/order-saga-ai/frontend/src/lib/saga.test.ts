@@ -1,3 +1,8 @@
+// Tests for the saga helpers: compensation and failure marks, status tones and
+// guardrail reasons.
+//
+// Author: Animesh Kumar Dubey
+
 import { describe, expect, it } from 'vitest';
 import { cancelledOrder } from '../test/fixtures';
 import { formatCents } from './money';

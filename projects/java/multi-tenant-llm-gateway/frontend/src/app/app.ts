@@ -1,3 +1,8 @@
+// Root shell component with the side navigation and a disconnect action that
+// clears the keys.
+//
+// Author: Animesh Kumar Dubey
+
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatListModule } from '@angular/material/list';

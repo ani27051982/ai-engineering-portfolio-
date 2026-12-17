@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * The audit verifier's state in Postgres, per consumer group: each client's chain head and its call
  * counts by outcome. One transaction per verified event. The chain-head upsert only moves forward

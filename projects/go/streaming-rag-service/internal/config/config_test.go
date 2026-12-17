@@ -1,3 +1,8 @@
+// Tests for config loading: offline defaults, providers, SSL mode, Redis URLs,
+// Kafka security and API keys.
+//
+// Author: Animesh Kumar Dubey
+
 package config
 
 import (

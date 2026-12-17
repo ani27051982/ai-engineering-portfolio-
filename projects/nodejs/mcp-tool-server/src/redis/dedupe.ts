@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Fast-path dedupe for the ticket worker, in front of the Postgres unique constraint on request_id:
  *   <prefix>ticket-req:<request_id>  ->  the created ticket as JSON, SET NX EX TICKET_DEDUPE_TTL_SECONDS

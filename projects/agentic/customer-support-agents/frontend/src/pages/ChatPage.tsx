@@ -1,3 +1,8 @@
+// Customer chat page that sends messages and streams the agents' replies and
+// tool activity live.
+//
+// Author: Animesh Kumar Dubey
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 

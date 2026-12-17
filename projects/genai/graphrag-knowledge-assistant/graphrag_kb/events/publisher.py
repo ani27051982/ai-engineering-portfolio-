@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Synchronous publishing: a call returns only after the broker acknowledged the record
 (or raises), so the API can answer 202 truthfully and a worker can commit safely."""
 

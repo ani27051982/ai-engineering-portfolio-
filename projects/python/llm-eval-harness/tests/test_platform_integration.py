@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """End to end with real Postgres, Redis and Kafka. Skipped unless all three are configured.
 
     DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/eval_harness REDIS_URL=redis://localhost:6379/4 \

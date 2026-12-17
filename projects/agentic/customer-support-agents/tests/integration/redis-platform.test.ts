@@ -1,3 +1,8 @@
+// Integration tests for the Redis platform: locks, rate limits, idempotency,
+// sessions and events.
+//
+// Author: Animesh Kumar Dubey
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RedisPlatform } from "../../src/platform/redis.js";
 import type { AgentEvent } from "../../src/agents/events.js";

@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Model adapters over plain HTTP (no vendor SDKs), with retries, timeouts, token
 accounting and an optional response cache."""
 

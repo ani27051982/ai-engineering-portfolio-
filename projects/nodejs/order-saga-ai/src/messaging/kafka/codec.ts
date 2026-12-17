@@ -1,3 +1,8 @@
+// Kafka codec: header names, partition keys, message encoding and validated
+// record decoding.
+//
+// Author: Animesh Kumar Dubey
+
 import type { Delivery, Message, MessageHeaders } from "../broker.js";
 import { schemaVersion, validatePayload } from "../schemas.js";
 import type { IncomingRecord, OutgoingRecord, WireHeaders } from "./client.js";

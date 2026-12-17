@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /**
  * Distributed token buckets in Redis, shared by every server replica.
  *

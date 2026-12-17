@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 // Package llm calls chat models over plain HTTP for structured JSON output:
 // OpenAI chat completions in JSON mode and Anthropic messages. Callers validate
 // what comes back against a JSON Schema before acting on it.

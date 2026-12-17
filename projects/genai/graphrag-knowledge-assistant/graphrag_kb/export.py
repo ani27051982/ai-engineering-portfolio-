@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Export the graph for visualisation: GraphML (Gephi, yEd, Cytoscape) or JSON
 (nodes and links, the shape d3-force and most JavaScript graph libraries read)."""
 

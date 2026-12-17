@@ -1,3 +1,8 @@
+// Tests for the review queue page: allowed actions, posting a resolution and
+// server errors.
+//
+// Author: Animesh Kumar Dubey
+
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';

@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 //! A small deterministic pseudo random generator (SplitMix64).
 //!
 //! The index uses it to draw node levels, and the benchmarks and tests use it to make

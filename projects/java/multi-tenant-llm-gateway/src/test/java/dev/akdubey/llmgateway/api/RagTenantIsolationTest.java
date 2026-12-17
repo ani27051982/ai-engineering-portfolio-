@@ -9,6 +9,12 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Tests that RAG retrieval and document writes stay within the calling tenant's
+ * store.
+ *
+ * @author Animesh Kumar Dubey
+ */
 class RagTenantIsolationTest extends AbstractApiTest {
 
     private Map<String, Object> ragChat(String prompt) {

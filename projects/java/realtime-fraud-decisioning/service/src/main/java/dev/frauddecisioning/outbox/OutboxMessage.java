@@ -12,6 +12,8 @@ import dev.frauddecisioning.messaging.MessageCodec;
  * @param transactionId correlation id carried as a Kafka header
  * @param key           Kafka record key: the account id
  * @param payload       the JSON message, already validated against schemas/fraud.decisions.v1.schema.json
+ *
+ * @author Animesh Kumar Dubey
  */
 public record OutboxMessage(long id, String eventId, String eventType, String transactionId, String key,
                             String payload) {

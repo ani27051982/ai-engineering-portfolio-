@@ -22,6 +22,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  * Two gateway instances, like two replicas behind a load balancer, sharing one Redis. Each run
  * uses its own key prefix under {@code gw:it:}, and deletes its keys at the end (by prefix, never
  * FLUSHDB, so other users of the database index are not affected).
+ *
+ * @author Animesh Kumar Dubey
  */
 @Tag("integration")
 @EnabledIfEnvironmentVariable(named = "REDIS_URL", matches = ".+")

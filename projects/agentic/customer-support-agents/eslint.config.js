@@ -1,3 +1,8 @@
+// ESLint flat config for the backend: type-checked TypeScript rules, with the
+// frontend folder ignored.
+//
+// Author: Animesh Kumar Dubey
+
 import js from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";

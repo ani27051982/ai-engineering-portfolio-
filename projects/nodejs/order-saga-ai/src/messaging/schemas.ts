@@ -1,3 +1,8 @@
+// Versioned zod schemas for every message type, with payload validation and
+// JSON Schema export.
+//
+// Author: Animesh Kumar Dubey
+
 import { z } from "zod";
 import { ACTIONS, AgentOutputSchema, CATEGORIES } from "../agent/policy.js";
 import { TOPICS } from "../contracts.js";

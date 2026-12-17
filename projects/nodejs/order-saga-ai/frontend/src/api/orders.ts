@@ -1,3 +1,8 @@
+// Typed API calls and query keys for orders, catalog, agent decisions, reviews
+// and dead letters.
+//
+// Author: Animesh Kumar Dubey
+
 import { getJson, query, request, requestOk } from './http';
 import type {
   CreateOrderInput,

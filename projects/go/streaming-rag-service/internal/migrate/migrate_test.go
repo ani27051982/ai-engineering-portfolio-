@@ -1,3 +1,8 @@
+// Tests for loading SQL migrations: ordering, checksums, duplicate versions and
+// the embedded files.
+//
+// Author: Animesh Kumar Dubey
+
 package migrate
 
 import (

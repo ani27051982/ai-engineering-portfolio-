@@ -1,3 +1,5 @@
+# Author: Animesh Kumar Dubey
+
 """Two ways to publish through a confluent-style producer.
 
 ``AsyncPublisher`` never blocks and never raises. The gateway uses it for

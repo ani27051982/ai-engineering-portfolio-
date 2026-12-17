@@ -1,3 +1,5 @@
+// Author: Animesh Kumar Dubey
+
 /** Shared test wiring: an in-memory service with a fixed clock and sequential ids. */
 import { loadSettings, type Settings } from "../src/config.js";
 import { MemoryCommerceStore } from "../src/commerce/memory.js";

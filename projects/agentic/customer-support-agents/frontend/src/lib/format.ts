@@ -1,3 +1,8 @@
+// Formatting helpers for the console: agent labels, money, dates, percentages
+// and status tones.
+//
+// Author: Animesh Kumar Dubey
+
 import type { ActionStatus, ApprovalStatus, ConversationStatus } from '../api/types';
 
 export const AGENT_LABELS: Record<string, string> = {

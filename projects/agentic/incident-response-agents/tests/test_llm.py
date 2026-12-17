@@ -1,3 +1,8 @@
+# Tests for the OpenAI and Anthropic HTTP clients, retries, JSON extraction,
+# structured calls and rate limiting.
+#
+# Author: Animesh Kumar Dubey
+
 from __future__ import annotations
 
 import json
