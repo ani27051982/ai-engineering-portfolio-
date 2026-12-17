@@ -153,11 +153,12 @@ class Heartbeat:
     its age, so a stuck loop (not just a dead process) gets restarted."""
 
     def __init__(self, path: str = "", every_s: float = 5.0) -> None:
-        self.path, self.every_s, self._last = path, every_s, 0.0
+        self.path, self.every_s = path, every_s
+        self._last: float | None = None  # the first beat always writes, however young the clock is
 
     def beat(self) -> None:
         now = time.monotonic()
-        if self.path and now - self._last >= self.every_s:
+        if self.path and (self._last is None or now - self._last >= self.every_s):
             Path(self.path).touch()
             self._last = now
 
