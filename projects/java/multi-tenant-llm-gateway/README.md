@@ -4,7 +4,7 @@ A Java 21 and Spring Boot 3.4 gateway that sits between applications and large l
 
 With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set it runs as a multi-replica service: PostgreSQL with pgvector holds tenants, API key hashes, the RAG chunks, the audit trail and the usage ledger; Redis holds the rate limits, token budgets and response cache that all replicas share; Kafka carries one usage event per request from the API to a separate billing worker that aggregates them into per-tenant daily totals exactly once. With none of them set it runs fully in memory, as before.
 
-This is a personal reference implementation that I built from scratch to show how I structure such a gateway. It runs offline out of the box: a deterministic `echo` provider stands in for a real model, so every feature can be tried and tested without API keys. Real OpenAI and Anthropic adapters switch on when their keys are present.
+This is a reference implementation that I built from scratch to show how I structure such a gateway. It runs offline out of the box: a deterministic `echo` provider stands in for a real model, so every feature can be tried and tested without API keys. Real OpenAI and Anthropic adapters switch on when their keys are present.
 
 The **Gateway Console** (`frontend/`, Angular 22 with Angular Material) is a web UI on the same API: a tenant overview with budget, spend by provider and model and cache hit rate, a chat playground that shows how each request was served, the tenant's RAG collection with a retrieval check, the usage ledger with CSV export, and admin views. See [Web UI](#web-ui).
 

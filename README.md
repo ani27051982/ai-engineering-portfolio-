@@ -1,6 +1,6 @@
 # AI Engineering Portfolio
 
-Fifteen personal reference implementations of production AI and ML systems, two or more in each of seven stacks: Java, Python, Node.js, Go, Rust, GenAI (retrieval augmented generation) and agentic AI. They share one platform: Kafka for events, PostgreSQL with pgvector as the system of record and vector store, Redis for rate limits, caches and fast lookups, Docker and Kubernetes for packaging and deployment, and Terraform for AWS, Azure and Google Cloud. Every project has a web UI (React, Angular or Streamlit), runs offline on synthetic data, and has its own tests, Dockerfile, compose file, Kubernetes manifests, architecture diagram and README. GitHub Actions builds and tests each project on every change to it.
+Fifteen reference implementations of production AI and ML systems, two or more in each of seven stacks: Java, Python, Node.js, Go, Rust, GenAI (retrieval augmented generation) and agentic AI. They share one platform: Kafka for events, PostgreSQL with pgvector as the system of record and vector store, Redis for rate limits, caches and fast lookups, Docker and Kubernetes for packaging and deployment, and Terraform for AWS, Azure and Google Cloud. Every project has a web UI (React, Angular or Streamlit), runs offline on synthetic data, and has its own tests, Dockerfile, compose file, Kubernetes manifests, architecture diagram and README. GitHub Actions builds and tests each project on every change to it.
 
 ![Architecture of the portfolio](docs/architecture.png)
 
