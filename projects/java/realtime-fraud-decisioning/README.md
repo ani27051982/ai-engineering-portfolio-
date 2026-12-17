@@ -1,5 +1,18 @@
 # Real-time Fraud Decisioning Service
 
+[![java / realtime-fraud-decisioning](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml)
+![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.13%20Training-3776AB?logo=python&logoColor=white)
+![Scikit-learn](https://img.shields.io/badge/Scikit--learn-Logistic%20Regression-F7931E?logo=scikitlearn&logoColor=white)
+![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Outbox-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Features-DC382D?logo=redis&logoColor=white)
+![JUnit 5](https://img.shields.io/badge/JUnit%205-Automated%20Testing-25A162?logo=junit5&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a real-time card fraud decisioning service, built from scratch on synthetic data. A Python pipeline generates a seeded synthetic transaction dataset, trains a logistic regression and exports it as a small JSON file. A Java 21 and Spring Boot 3.4 service loads that file and, for each transaction, checks idempotency, reads online velocity features, scores the transaction under a time budget, applies hard rules and score bands, and returns APPROVE, REVIEW or DECLINE with reason codes. The service falls back to rules only when the model fails or is too slow.
 
 Two ways to run it. With no configuration everything lives in process memory (event log, review queue, feature store), which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, Postgres is the system of record for decisions, the review queue and a transactional outbox; Redis holds feature state and an idempotency fast path; an outbox relay publishes every decision to Kafka, where a separate worker process runs two consumer groups (a case projection for reviewers and a consumer of analyst verdicts) with retries and dead letter topics. No real customer data is used; every number below was measured on synthetic data or on a local run of this repository, and the README says which.

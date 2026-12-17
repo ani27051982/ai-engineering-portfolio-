@@ -1,5 +1,17 @@
 # GraphRAG Knowledge Assistant: Entity Graphs, Community Reports and Cited Multi-hop Answers
 
+[![genai / graphrag-knowledge-assistant](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-graphrag-knowledge-assistant.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-graphrag-knowledge-assistant.yml)
+![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
+![GraphRAG](https://img.shields.io/badge/GraphRAG-From%20Scratch-8B5CF6)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Web%20UI-FF4B4B?logo=streamlit&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-Automated%20Testing-0A9EDC?logo=pytest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of graph-based retrieval augmented generation (GraphRAG), written from scratch without LangChain, LlamaIndex or Microsoft's graphrag package. It indexes a collection of internal engineering documents into a knowledge graph: Markdown is split into section-aware chunks, an LLM (or an offline pattern stand-in) extracts entities, relations and claims under a versioned prompt with strict pydantic validation, entity resolution merges different spellings of the same thing, a hand-written seeded Louvain algorithm groups the graph into hierarchical communities, and every community gets a report. Questions are answered in one of three modes, chosen by a router: naive vector search over chunks (the baseline), local search that walks paths of up to three hops from the entities a question names, and global search that map-reduces over community reports for questions about themes across the whole collection. Every answer sentence cites a numbered chunk, citations are checked after generation, local answers show the entity path they followed, and a question the documents cannot support gets "Not found in the documents." instead of a guess.
 
 The data is a deterministic synthetic corpus about a fictional company, Corvane: 46 documents about teams, services, incidents, architecture decisions, vendors and projects, and 48 labelled questions (single-hop, multi-hop, global and unanswerable). An `eval` command scores every mode on fact recall, evidence recall, citation validity, refusal correctness, prompt tokens and latency. Everything runs offline with deterministic stand-ins for the extractor, the embeddings and the answer generator; OpenAI or Anthropic models switch on when an API key is set.

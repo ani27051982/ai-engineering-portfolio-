@@ -1,5 +1,16 @@
 # Customer Support Agents: Supervisor, Specialists, Policy Checks, Approvals and Human Handoff
 
+[![agentic / customer-support-agents](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-customer-support-agents.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-customer-support-agents.yml)
+![Node.js](https://img.shields.io/badge/Node.js-22-5FA04E?logo=nodedotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-Typed-3178C6?logo=typescript&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-Automated%20Testing-6E9F18?logo=vitest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a multi-agent customer support system for Kestrel Electronics, a fictional online electronics store. A supervisor agent reads each customer message and routes it to one of four specialist agents: orders and shipping, returns and refunds, technical support with retrieval over a help centre, and billing. Specialists work through typed tools over a synthetic commerce backend: look up a customer, read an order, track a shipment, start a return, issue a refund, apply store credit, search the help centre and escalate to a human. Every action a model proposes goes through an identity gate, a per-agent tool allowlist and a policy checker before it runs. Refunds above a tier's cap wait in an approval queue for a human. When the agents cannot finish, a handoff agent writes a structured summary for the human who takes over. Each action is recorded in a hash-chained, append-only audit log.
 
 The orchestration is written by hand in TypeScript as a small state machine. It uses no LangChain.js, LangGraph.js or Mastra. Each turn has budgets for steps, tool calls and tokens, and its state is checkpointed to Postgres after every step, so a turn that crashes resumes where it stopped. Refunds, returns and credits carry idempotency keys, so a resumed or redelivered turn never pays twice. Model output is validated with zod. An invalid reply gets one retry with the validation errors, and a second failure hands the conversation to a human.

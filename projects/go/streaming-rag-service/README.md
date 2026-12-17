@@ -1,5 +1,16 @@
 # Streaming RAG Service in Go: Hybrid Retrieval, Streamed Cited Answers and Kafka Ingestion
 
+[![go / streaming-rag-service](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-streaming-rag-service.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-streaming-rag-service.yml)
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-franz--go-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Prometheus](https://img.shields.io/badge/Prometheus-Metrics-E6522C?logo=prometheus&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-go%20test-00ADD8?logo=go&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a retrieval-augmented generation service written the way a Go backend service is usually run in production: one static binary, the standard library's HTTP server and `log/slog`, configuration from the environment, Prometheus metrics, graceful shutdown, and every external dependency behind a small interface with an in-memory implementation next to the real one.
 
 It answers questions over a multi-tenant knowledge base and streams the answer to the client token by token over Server-Sent Events. Documents are split into heading-aware chunks, embedded, and searched two ways at once, by keyword (BM25 in memory, `ts_rank_cd` full-text search in PostgreSQL) and by vector (exact cosine in memory, a pgvector HNSW index in PostgreSQL); the two rankings are fused with weighted Reciprocal Rank Fusion and can be diversified with Maximal Marginal Relevance. Before any model is called a support gate checks that the retrieved text actually covers the question, and refuses ("I could not find this in the knowledge base.") when it does not. While the answer streams, a citation gate holds back each sentence until it is complete and releases it only if it cites a source that was retrieved, so the client never sees an uncited claim, even mid-stream. Retrieved text is treated as data: a prompt injection scan marks suspicious chunks as untrusted (or drops them) before they reach the prompt.

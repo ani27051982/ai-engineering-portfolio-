@@ -1,5 +1,16 @@
 # Multi-Tenant LLM Gateway
 
+[![java / multi-tenant-llm-gateway](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-multi-tenant-llm-gateway.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-multi-tenant-llm-gateway.yml)
+![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
+![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![JUnit 5](https://img.shields.io/badge/JUnit%205-Automated%20Testing-25A162?logo=junit5&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A Java 21 and Spring Boot 3.4 gateway that sits between applications and large language model providers. It authenticates each caller as a tenant, enforces per-tenant model, tool, rate and token budget policies, routes each logical model to an ordered list of providers with automatic fallback, caches responses, grounds answers in a tenant-isolated document store (RAG), runs tool calls on the model's behalf, and records usage and cost for every request.
 
 With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set it runs as a multi-replica service: PostgreSQL with pgvector holds tenants, API key hashes, the RAG chunks, the audit trail and the usage ledger; Redis holds the rate limits, token budgets and response cache that all replicas share; Kafka carries one usage event per request from the API to a separate billing worker that aggregates them into per-tenant daily totals exactly once. With none of them set it runs fully in memory, as before.

@@ -1,5 +1,17 @@
 # Text-to-SQL Analytics Agent: Schema RAG, a SQL Guard, Read-only Execution and Self-correction
 
+[![genai / text-to-sql-analytics](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-text-to-sql-analytics.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-text-to-sql-analytics.yml)
+![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
+![sqlglot](https://img.shields.io/badge/sqlglot-SQL%20Guard-8B5CF6)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Web%20UI-FF4B4B?logo=streamlit&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-Automated%20Testing-0A9EDC?logo=pytest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a natural-language analytics assistant over a retail sales warehouse, written from scratch without LangChain, LlamaIndex or Vanna. A question such as "Net revenue by store region in 2025" goes through five steps: schema retrieval (tables, columns, metric and business definitions and verified example queries, ranked by BM25 and vector search fused with reciprocal rank fusion), SQL generation under a versioned prompt with strict JSON output, a SQL guard built on sqlglot that only lets a single safe `SELECT` over the warehouse tables through, execution in a read-only transaction under a database role that can only read the warehouse, and an answer: the rows, a plain-language summary, a chart suggestion, the assumptions made and the metric definitions used. A guard rejection or a database error goes back to the generator with the error, at most twice. Questions the data cannot answer (suppliers, inventory, web traffic, dates outside the data) are refused with a reason, and attempts to change data or read system catalogs are blocked.
 
 The warehouse is synthetic and deterministic: a seeded generator builds a retail star schema (8 tables, 86,230 rows over 2024 and 2025: orders, order lines, returns, products, stores, customers, calendar, promotions) and a semantic layer in YAML gives it 11 metrics (net revenue, gross margin, return rate, ...), 6 business definitions (completed order, active customer, fiscal calendar, ...), 60 verified example queries, value lists for categorical columns and a region scope per table for multi-tenant access. An `eval` command measures execution accuracy (result sets compared with gold SQL) on 80 labelled questions and 30 held-out paraphrases, and runs 32 attack SQL statements and 10 prompt-injection questions through the guard and the agent; CI fails below its gates.

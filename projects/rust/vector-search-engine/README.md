@@ -1,5 +1,17 @@
 # Vector Search Engine: Hand-written HNSW, Collections API and Cited RAG Answers in Rust
 
+[![rust / vector-search-engine](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-vector-search-engine.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-vector-search-engine.yml)
+![Rust](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust&logoColor=white)
+![HNSW](https://img.shields.io/badge/HNSW-Hand--written-8B5CF6)
+![Axum](https://img.shields.io/badge/Axum-Tokio-000000?logo=rust&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-rdkafka-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Tests](https://img.shields.io/badge/Tests-cargo%20test-000000?logo=rust&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A vector database and retrieval augmented generation (RAG) service written in Rust, with its own HNSW index rather than a vector search crate. The index implements the Malkov and Yashunin graph with the parameters `M`, `ef_construction` and `ef_search`, cosine, dot product and L2 metrics, the paper's neighbour selection heuristic, tombstone deletes with a rebuild once they pile up, and filtered search that estimates a filter's selectivity, widens the beam and switches to an exact scan when that is cheaper. Indexes are saved as versioned binary snapshots with a CRC-32 checksum. A brute-force index serves as the ground truth: a unit test holds HNSW to recall@10 >= 0.95 against it, and the benchmark and evaluation commands report recall, latency and throughput side by side.
 
 Around the index sits an HTTP service (axum 0.8, tokio): collections are created, listed and deleted, and take either raw vectors or text documents that are chunked and embedded on write. Search takes a vector or text with `k`, a metadata filter and `ef`. `POST /v1/collections/{name}/ask` retrieves numbered sources, asks a model for an answer that cites them as `[n]`, keeps only the sentences whose citations point at a retrieved source, and refuses when the retrieved text does not support the question; `/ask/stream` sends the same answer as server-sent events. Requests need an API key and are rate limited per key. The model adapters call OpenAI (embeddings and chat) and Anthropic (messages) with reqwest; deterministic offline stand-ins (a hashing embedder and an extractive answerer) are the defaults, so everything in this README runs without an API key.

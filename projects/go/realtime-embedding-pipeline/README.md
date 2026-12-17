@@ -1,5 +1,16 @@
 # Real-time Embedding Pipeline in Go: Kafka Change Events to a Fresh pgvector Index, with LLM Enrichment and a Query API
 
+[![go / realtime-embedding-pipeline](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-realtime-embedding-pipeline.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-realtime-embedding-pipeline.yml)
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-franz--go-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Prometheus](https://img.shields.io/badge/Prometheus-Metrics-E6522C?logo=prometheus&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-go%20test-00ADD8?logo=go&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a streaming indexer written the way a Go data service is usually run in production: one static binary, franz-go for Kafka, pgx for PostgreSQL, `log/slog`, configuration from the environment, Prometheus metrics, graceful shutdown with a drain, and every external dependency behind a small interface with an in-memory implementation next to the real one.
 
 The setting is the support desk of Fieldnote, a fictional project-planning SaaS. Tickets and knowledge articles change all day in the desk's database; every change arrives on Kafka as a Debezium-style change event (`emb.cdc.events`, keyed by tenant and entity). The pipeline turns each event into a fresh, searchable vector within milliseconds: it validates and decodes the event, drops redelivered duplicates and stale out-of-order versions, redacts personal data in code, enriches the text with a summary, a category and a sentiment (an LLM, or a deterministic stand-in), chunks it, embeds the chunks in batches under a provider token budget with a Redis embedding cache, and upserts entity and chunk vectors into PostgreSQL with pgvector, idempotently by entity id and version (a delete removes the vectors and keeps a tombstone). Every successful write is announced on `emb.index.updated`; every record that cannot be processed lands on `emb.cdc.events.dlt` with the failure in its headers. Offsets are committed only up to the last contiguous record whose write or dead letter is done, so a crash replays work rather than losing it.

@@ -1,5 +1,18 @@
 # Model Serving Gateway: Shadow Testing, Canary Releases, Promotion and Rollback
 
+[![python / model-serving-canary-shadow](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-model-serving-canary-shadow.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-model-serving-canary-shadow.yml)
+![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![Scikit-learn](https://img.shields.io/badge/Scikit--learn-ML-F7931E?logo=scikitlearn&logoColor=white)
+![MLflow](https://img.shields.io/badge/MLflow-Model%20Registry-0194E2?logo=mlflow&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Web%20UI-FF4B4B?logo=streamlit&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Postgres-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-Automated%20Testing-0A9EDC?logo=pytest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a model serving gateway that releases new model versions safely. A FastAPI router serves a production model, can score a candidate in shadow mode (logged, never returned) or send it a stable, hash based share of traffic as a canary, compares the two versions online (agreement, probability delta, latency, errors), promotes the candidate only when configurable gates pass, and rolls back to the previous production version in one call.
 
 The gateway runs in two modes. With no external services it is one process with a local file registry and an in-memory prediction log, which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, any number of stateless gateway replicas share one system: PostgreSQL holds the model registry, the release audit trail and the prediction log; Redis holds the router state (candidate, mode, canary percent) and a release lock, with pub/sub so an admin change reaches every replica at once; every prediction is published to Kafka and a consumer group writes it to Postgres, so the comparison report is computed in SQL over the traffic of all replicas. Promotions and rollbacks are published to a releases topic. MLflow can still be used as the registry. A Streamlit web UI, Release Control, shows the router state, the live traffic split and the comparison metrics, lists the registered versions with their stage, and runs the promote and rollback actions through the same admin API (see [Web UI](#web-ui)). It is built from scratch as a compact, runnable version of a common ML release workflow.

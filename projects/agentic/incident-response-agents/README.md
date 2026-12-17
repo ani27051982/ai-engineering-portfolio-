@@ -1,5 +1,16 @@
 # Incident Response Agents: a Hand-Written Agent Graph with Policy, Approvals and Crash-Safe Checkpoints
 
+[![agentic / incident-response-agents](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-incident-response-agents.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-incident-response-agents.yml)
+![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-Automated%20Testing-0A9EDC?logo=pytest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of multi-agent incident response on a simulated microservice estate. An alert opens an incident; a Triage agent sets severity and checks for duplicates, an Investigator works through metrics, logs, deploys and the dependency graph in a ReAct loop and states a root cause hypothesis that cites its evidence, a Verifier challenges it, a Remediator picks one action from a fixed catalog using the runbooks, a policy engine decides whether that action may run, runs it, waits for a human, or refuses it, the Verifier then checks the metrics, and a Communicator writes the status update and a postmortem draft. Every tool call, policy decision, approval and action goes into a hash-chained audit log.
 
 The orchestration is about 270 lines of my own code instead of a framework: a typed state (pydantic), nodes, conditional edges whose targets are validated when the graph is built, budgets on steps, tool calls, tokens and wall clock time, a checkpoint after every node (PostgreSQL or in memory), interrupts for human approval, and resume from the latest checkpoint after an approval or after the process was killed. A Redis lock with a fencing token makes sure only one worker drives an incident; Postgres refuses a checkpoint that carries a stale token. An idempotency ledger means an action that ran just before a crash is not run again on resume.

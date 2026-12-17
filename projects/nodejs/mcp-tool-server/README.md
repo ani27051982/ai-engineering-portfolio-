@@ -1,5 +1,17 @@
 # MCP Tool Server: Scoped, Rate Limited and Audited Tools for AI Assistants
 
+[![nodejs / mcp-tool-server](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-mcp-tool-server.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-mcp-tool-server.yml)
+![Node.js](https://img.shields.io/badge/Node.js-22-5FA04E?logo=nodedotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-Typed-3178C6?logo=typescript&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-TypeScript%20SDK-000000?logo=modelcontextprotocol&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Postgres-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Rate%20Limits-DC382D?logo=redis&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-Automated%20Testing-6E9F18?logo=vitest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of a Model Context Protocol (MCP) server that gives AI assistants a small set of safe engineering-operations tools. Every client authenticates with its own API key (stored only as a SHA-256 hash) and holds scopes that decide which tools it can see and call. Each tool call passes one policy pipeline: scope check, token bucket rate limit, strict zod input validation, the tool itself, output schema and size checks, and finally a hash-chained audit entry with sensitive arguments redacted. The tools work on synthetic data for Tidewell Freight, a fictional parcel carrier: runbook search, service status, metric queries, a ticket write tool that defaults to a dry run, and an AI-backed incident summariser whose model output is validated before it is returned. It is served over Streamable HTTP (Express) and stdio, written in TypeScript on the official MCP SDK, and runs offline with a deterministic stand-in summariser.
 
 With `DATABASE_URL` set, PostgreSQL is the system of record: clients (key digests, scopes, limits, a revoked flag), the audit log as an append-only, hash-chained table whose link from one row to the next is checked inside the database, incident tickets and ticket requests, and the audit verifier's per-client chain heads and usage counts. With `REDIS_URL` set, Redis holds the token buckets so that every server replica enforces one shared limit (an atomic Lua script), a short-TTL cache of client records that is dropped on revoke, and a dedupe key per ticket request in front of the Postgres unique constraint. Without either URL the server behaves as before: the clients file, a JSON Lines audit file and in-memory buckets, with no database needed.

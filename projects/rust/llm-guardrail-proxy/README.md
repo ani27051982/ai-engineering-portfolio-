@@ -1,5 +1,16 @@
 # LLM Guardrail Proxy: PII Tokenisation, Injection Scoring and Streaming Output Checks in Rust
 
+[![rust / llm-guardrail-proxy](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-llm-guardrail-proxy.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-llm-guardrail-proxy.yml)
+![Rust](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust&logoColor=white)
+![Axum](https://img.shields.io/badge/Axum-Tokio-000000?logo=rust&logoColor=white)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-rdkafka-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Postgres-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Tests](https://img.shields.io/badge/Tests-cargo%20test-000000?logo=rust&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A drop-in proxy for the OpenAI Chat Completions API (`POST /v1/chat/completions`, streamed and not) and the Anthropic Messages API (`POST /v1/messages`). Applications keep their SDK and point its base URL at the proxy with a tenant key. The proxy picks the tenant's policy, checks and rewrites the prompt, calls OpenAI, Anthropic or a labelled offline stand-in, checks the reply before any of it reaches the caller, and records one decision per request.
 
 On the way in, personal data (e-mail, phone, card numbers checked with Luhn, IBAN with mod 97, Indian PAN, Aadhaar checked with Verhoeff, US SSN, IP addresses and credential-shaped secrets) is replaced by reversible placeholders such as `[EMAIL_1]`, so the provider never sees it and the caller still gets it back. A logistic-regression injection scorer over 14 explainable features (weights trained offline and committed), topic deny-lists and a maximum input size can refuse the request. On the way out, an incremental SSE parser feeds a sliding-window scanner that masks or stops a stream before the offending bytes are released, and a JSON-Schema mode validates structured replies with one repair call.

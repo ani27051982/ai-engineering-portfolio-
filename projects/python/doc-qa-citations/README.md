@@ -1,5 +1,16 @@
 # Document QA with Citations: Hybrid Retrieval, Page Level Citations and Refusals
 
+[![python / doc-qa-citations](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-doc-qa-citations.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-doc-qa-citations.yml)
+![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?logo=redis&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-Automated%20Testing-0A9EDC?logo=pytest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
+
 A reference implementation of question answering over a document collection that cites its sources. It ingests PDFs, Markdown and plain text, splits each page into sentence based chunks that remember their document, page and character offsets, and retrieves with a hand written BM25 index and a vector index fused by Reciprocal Rank Fusion. Answers cite a numbered source after every sentence; a post-processing step checks every citation, drops sentences that cite nothing or cite a source that was not retrieved, and maps each `[n]` to a document title and page. When the documents do not support an answer the service replies "Not found in the documents." instead of guessing. An `eval` command measures retrieval quality (recall@k, MRR, nDCG) for each retriever and checks citations and refusals on a labelled query set. Everything runs offline with deterministic stand-ins for the embedding model and the answer generator; OpenAI or Anthropic models switch on when an API key is set. With no services configured it uses SQLite and numpy, small enough to read in one sitting.
 
 With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record: documents, pages and chunks with a `vector` column behind an HNSW index (cosine) and a generated `tsvector` column behind a GIN index, ingest jobs, the uploaded bytes waiting for the worker, and question analytics. A `pg` retrieval mode then runs the keyword side as Postgres full-text search (`ts_rank_cd`) and the vector side as a pgvector nearest neighbour query, both in SQL, and fuses them with the same RRF in Python; the in-process BM25 and numpy path stays available next to it, and the evaluation reports both. Schema changes are plain numbered SQL migrations with a small runner (`python -m docqa migrate`). With `REDIS_URL` set, Redis caches query embeddings and `/ask` answers (keyed by question, k, mode and a corpus revision counter that every write bumps), and rate limits uploads per API key.
