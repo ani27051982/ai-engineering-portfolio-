@@ -1,0 +1,9 @@
+# Namespace for the payments ledger (aws overlay).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payments-ledger-py
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

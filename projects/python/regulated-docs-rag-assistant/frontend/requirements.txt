@@ -1,0 +1,7 @@
+# Runtime dependencies of the Policy Assistant UI (the image installs exactly these).
+#
+# Author: Animesh Kumar Dubey
+streamlit==1.68.0
+httpx==0.29.0
+pandas==3.1.2
+altair==6.4.0

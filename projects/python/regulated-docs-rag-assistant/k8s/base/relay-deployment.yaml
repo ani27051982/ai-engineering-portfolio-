@@ -1,0 +1,94 @@
+# Outbox relay: reads unpublished rows from the outbox table (written in the same
+# transaction as the audit row) and publishes them to Kafka with an idempotent producer.
+#
+# Author: Animesh Kumar Dubey
+#
+# One replica with the Recreate strategy: two relays would publish the same rows twice.
+# Consumers are idempotent on event_id, so a duplicate during a crash is harmless, but
+# running two on purpose only doubles the traffic.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regrag-relay
+  labels:
+    app.kubernetes.io/name: regrag-relay
+    app.kubernetes.io/component: relay
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: regrag-relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: regrag-relay
+        app.kubernetes.io/component: relay
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # SIGTERM: finish the current batch, flush the producer, exit
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        # Plain numbered SQL migrations; an advisory lock makes concurrent runs safe.
+        - name: migrate
+          image: regulated-docs-rag-assistant
+          command: ["python", "-m", "regrag", "migrate"]
+          envFrom:
+            - configMapRef:
+                name: regrag-config
+            - secretRef:
+                name: regrag-secrets
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: relay
+          image: regulated-docs-rag-assistant
+          command: ["python", "-m", "regrag", "relay"]
+          envFrom:
+            - configMapRef:
+                name: regrag-config
+            - secretRef:
+                name: regrag-secrets
+          # The poll loop touches WORKER_HEARTBEAT_FILE at most every 5 seconds; a file
+          # older than a minute means the loop is stuck, not only that the process died.
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/regrag-worker.heartbeat -mmin -1 2>/dev/null)\""]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/regrag-worker.heartbeat -mmin -1 2>/dev/null)\""]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

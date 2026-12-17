@@ -1,0 +1,34 @@
+# Package metadata, pytest markers and ruff settings of the LLM evaluation and observability toolkit.
+#
+# Author: Animesh Kumar Dubey
+
+[project]
+name = "llm-eval-observability-toolkit"
+version = "0.1.0"
+description = "Tracing SDK, collector, online evaluators, metrics, alerts and offline eval runs with a CI gate for LLM apps."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[project.scripts]
+llmobs = "llmobs.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+# Starlette deprecates its httpx-based TestClient in favour of a package not yet released for 3.13 here.
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+markers = [
+    "integration: tests against real Postgres, Redis and Kafka; skipped unless DATABASE_URL, REDIS_URL or KAFKA_BOOTSTRAP_SERVERS is set",
+    "regression: golden tests that pin outputs on the committed sample data",
+]
+
+[tool.ruff]
+line-length = 128
+target-version = "py312"
+extend-exclude = ["frontend", "_repo_extra"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["B008"]

@@ -1,0 +1,362 @@
+{
+  "as_of": "2026-12-14T09:03:15.250000Z",
+  "balanced": true,
+  "currencies": [
+    {
+      "accounts": [
+        {
+          "account_id": "2cea78d4-1ba8-db80-d208-63daf3a5a452",
+          "code": "auth:holds",
+          "credit_balance": 1100906,
+          "credits": 6495081,
+          "debit_balance": 0,
+          "debits": 5394175,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "f7994e4f-4068-b1bc-eb73-4b08008420f9",
+          "code": "auth:receivable",
+          "credit_balance": 0,
+          "credits": 5394175,
+          "debit_balance": 1100906,
+          "debits": 6495081,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "1b4b34a6-da90-c391-1efc-942c19e43cbc",
+          "code": "bank:settlement",
+          "credit_balance": 0,
+          "credits": 0,
+          "debit_balance": 4875855,
+          "debits": 4875855,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "3862fdcc-4374-98b4-7ea1-06ff0ba870a8",
+          "code": "cash:clearing",
+          "credit_balance": 209903,
+          "credits": 5279732,
+          "debit_balance": 0,
+          "debits": 5069829,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "23b8c1e9-3924-46de-beb1-3b9046685257",
+          "code": "merchant:acme-books",
+          "credit_balance": 352978,
+          "credits": 352978,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "9a1de644-815e-46d1-bb8f-aa1837f8a88b",
+          "code": "merchant:nimbus-cafe",
+          "credit_balance": 3442819,
+          "credits": 3768537,
+          "debit_balance": 0,
+          "debits": 325718,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "c241330b-01a9-471f-9e8a-774bcf36d58b",
+          "code": "merchant:orbit-games",
+          "credit_balance": 441744,
+          "credits": 519903,
+          "debit_balance": 0,
+          "debits": 78159,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "5be6128e-18c2-4797-a142-ea7d17be3111",
+          "code": "merchant:zephyr-travel",
+          "credit_balance": 295092,
+          "credits": 295092,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "a80edcf4-ed48-3395-a774-3cd89aaab30c",
+          "code": "revenue:fees",
+          "credit_balance": 133319,
+          "credits": 133319,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "REVENUE"
+        }
+      ],
+      "balanced": true,
+      "credit_balances": 5976761,
+      "currency": "EUR",
+      "debit_balances": 5976761,
+      "total_credits": 22238817,
+      "total_debits": 22238817
+    },
+    {
+      "accounts": [
+        {
+          "account_id": "1af442cc-35da-6f6a-44da-b079c8b45b0f",
+          "code": "auth:holds",
+          "credit_balance": 669295,
+          "credits": 6968200,
+          "debit_balance": 0,
+          "debits": 6298905,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "d07005b5-0de7-e4d5-152b-17e66af32501",
+          "code": "auth:receivable",
+          "credit_balance": 0,
+          "credits": 6298905,
+          "debit_balance": 669295,
+          "debits": 6968200,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "da707e67-89d9-358f-f239-3fc76bf79f1b",
+          "code": "bank:settlement",
+          "credit_balance": 0,
+          "credits": 0,
+          "debit_balance": 5326124,
+          "debits": 5326124,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "dcaab7e8-6b7d-16c0-1289-12fc00b621bc",
+          "code": "cash:clearing",
+          "credit_balance": 0,
+          "credits": 5609104,
+          "debit_balance": 357979,
+          "debits": 5967083,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "6b65a6a4-8b81-48f6-b38a-088ca65ed389",
+          "code": "merchant:nimbus-cafe",
+          "credit_balance": 288151,
+          "credits": 288151,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "371ecd7b-27cd-4130-8722-9389571aa876",
+          "code": "merchant:orbit-games",
+          "credit_balance": 5022025,
+          "credits": 5305005,
+          "debit_balance": 0,
+          "debits": 282980,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "759cde66-bacf-43d0-8b1f-9163ce9ff57f",
+          "code": "merchant:zephyr-travel",
+          "credit_balance": 175192,
+          "credits": 175192,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "942755ea-1d5f-593c-3040-30798dd363ba",
+          "code": "revenue:fees",
+          "credit_balance": 198735,
+          "credits": 198735,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "REVENUE"
+        }
+      ],
+      "balanced": true,
+      "credit_balances": 6353398,
+      "currency": "GBP",
+      "debit_balances": 6353398,
+      "total_credits": 24843292,
+      "total_debits": 24843292
+    },
+    {
+      "accounts": [
+        {
+          "account_id": "edbb6b21-0707-4b76-0e2b-7349ea46c3d3",
+          "code": "auth:holds",
+          "credit_balance": 853561,
+          "credits": 5441044,
+          "debit_balance": 0,
+          "debits": 4587483,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "212d66a4-09c6-0538-4652-ff60dd47bc3a",
+          "code": "auth:receivable",
+          "credit_balance": 0,
+          "credits": 4587483,
+          "debit_balance": 853561,
+          "debits": 5441044,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "f74a381c-1a0e-2cf2-f003-c45c6f7b253d",
+          "code": "bank:settlement",
+          "credit_balance": 0,
+          "credits": 0,
+          "debit_balance": 4040480,
+          "debits": 4040480,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "3b4d5bbe-3f5b-6459-4dd1-392d1124b4fa",
+          "code": "cash:clearing",
+          "credit_balance": 402164,
+          "credits": 4843275,
+          "debit_balance": 0,
+          "debits": 4441111,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "bd9c66b3-ad3c-4d6d-9a3d-1fa7bc8960a9",
+          "code": "merchant:acme-books",
+          "credit_balance": 229850,
+          "credits": 229850,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "b74d0fb1-32e7-4629-8fad-c1a606cb0fb3",
+          "code": "merchant:nimbus-cafe",
+          "credit_balance": 252514,
+          "credits": 252514,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "6c307511-b2b9-437a-a8df-6ec4ce4a2bbd",
+          "code": "merchant:orbit-games",
+          "credit_balance": 199233,
+          "credits": 360336,
+          "debit_balance": 0,
+          "debits": 161103,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "43b7a3a6-9a8d-4a03-980d-7b71d8f56413",
+          "code": "merchant:zephyr-travel",
+          "credit_balance": 2846524,
+          "credits": 3488216,
+          "debit_balance": 0,
+          "debits": 641692,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "8bb0547f-887f-4270-4670-7282dcc4995e",
+          "code": "revenue:fees",
+          "credit_balance": 110195,
+          "credits": 110195,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "REVENUE"
+        }
+      ],
+      "balanced": true,
+      "credit_balances": 4894041,
+      "currency": "INR",
+      "debit_balances": 4894041,
+      "total_credits": 19312913,
+      "total_debits": 19312913
+    },
+    {
+      "accounts": [
+        {
+          "account_id": "875c92b0-caba-b01b-86d2-69663e8bb1c2",
+          "code": "auth:holds",
+          "credit_balance": 136920,
+          "credits": 6334658,
+          "debit_balance": 0,
+          "debits": 6197738,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "edba28a4-2aac-50a8-e255-fb02b50aff59",
+          "code": "auth:receivable",
+          "credit_balance": 0,
+          "credits": 6197738,
+          "debit_balance": 136920,
+          "debits": 6334658,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "133a37a6-1054-1d10-3cef-8a94160e0e90",
+          "code": "bank:settlement",
+          "credit_balance": 0,
+          "credits": 0,
+          "debit_balance": 4318184,
+          "debits": 4318184,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+          "code": "cash:clearing",
+          "credit_balance": 0,
+          "credits": 5151835,
+          "debit_balance": 115161,
+          "debits": 5266996,
+          "type": "ASSET"
+        },
+        {
+          "account_id": "bdd640fb-0667-4ad1-9c80-317fa3b1799d",
+          "code": "merchant:acme-books",
+          "credit_balance": 3612194,
+          "credits": 4333302,
+          "debit_balance": 0,
+          "debits": 721108,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "17fc695a-07a0-4a6e-8822-e8f36c031199",
+          "code": "merchant:nimbus-cafe",
+          "credit_balance": 117091,
+          "credits": 117091,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "47378190-96da-4dac-b2ff-5d2a386ecbe0",
+          "code": "merchant:orbit-games",
+          "credit_balance": 82624,
+          "credits": 82624,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "1a2a73ed-562b-4f79-8374-59eef50bea63",
+          "code": "merchant:zephyr-travel",
+          "credit_balance": 470610,
+          "credits": 583153,
+          "debit_balance": 0,
+          "debits": 112543,
+          "type": "LIABILITY"
+        },
+        {
+          "account_id": "5eb6e358-ba78-c5ec-6750-d9ec83564cac",
+          "code": "revenue:fees",
+          "credit_balance": 150826,
+          "credits": 150826,
+          "debit_balance": 0,
+          "debits": 0,
+          "type": "REVENUE"
+        }
+      ],
+      "balanced": true,
+      "credit_balances": 4570265,
+      "currency": "USD",
+      "debit_balances": 4570265,
+      "total_credits": 22951227,
+      "total_debits": 22951227
+    }
+  ],
+  "transaction_count": 529
+}

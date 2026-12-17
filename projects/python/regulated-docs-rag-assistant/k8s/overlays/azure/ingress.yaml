@@ -1,0 +1,28 @@
+# The API on its own host for programmatic clients; re-index, upload and evaluation need the
+# X-API-Key header (REGRAG_API_KEY, from the operator-managed secret). Policy documents are
+# small Markdown files, so 2 MB bodies are plenty.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: regrag-api
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 2m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_API_HOSTNAME]
+      secretName: regrag-api-tls
+  rules:
+    - host: REPLACE_WITH_API_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-api
+                port:
+                  name: http

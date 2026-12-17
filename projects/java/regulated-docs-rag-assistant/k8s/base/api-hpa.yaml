@@ -1,0 +1,22 @@
+# The API keeps no request state of its own (audit, outbox and stats are in Postgres, caches in Redis), so
+# it scales on CPU. Each replica holds the in-force BM25 statistics for query planning in memory.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: regrag-java-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: regrag-java-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

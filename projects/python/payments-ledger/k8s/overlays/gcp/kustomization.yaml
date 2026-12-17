@@ -1,0 +1,93 @@
+# GCP overlay: GKE with Cloud SQL, Memorystore and Managed Kafka (see the notes below).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS) and
+# Managed Service for Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder
+# with the values from
+#   terraform -chdir=../../../../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
+# sslmode=require. To use the Cloud SQL Auth Proxy instead, enable the
+# cloud-sql-proxy-*.yaml patches below and point DATABASE_URL at 127.0.0.1:5432 with
+# sslmode=disable (the proxy encrypts the connection).
+namespace: payments-ledger-py
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: payments-ledger-py
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/payments-ledger-py
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: payments-ledger-py-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/payments-ledger-py-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: ledger-config
+    behavior: merge
+    literals:
+      - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - "KAFKA_REPLICATION_FACTOR=3"
+      - "KAFKA_CREATE_TOPICS=true"
+secretGenerator:
+  - name: ledger-secrets
+    behavior: replace
+    options:
+      disableNameSuffixHash: true
+patches:
+  # The Secret ledger-secrets comes from the ExternalSecret: drop the base's
+  # placeholder (generated without a hash suffix first, so the Deployments
+  # reference the plain name that External Secrets Operator writes).
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ledger-secrets
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: (ledger-api|statements-consumer)
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: payments-ledger-py
+  # Managed Kafka with SASL/PLAIN (see kafka-sasl-plain.yaml); the UI does not use Kafka.
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      name: (ledger-api|statements-consumer)
+  - target:
+      kind: Service
+      name: ledger-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "ledger-api"}'
+  - target:
+      kind: Service
+      name: ledger-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "ledger-ui"}'
+  # - path: cloud-sql-proxy-api.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: ledger-api
+  # - path: cloud-sql-proxy-single.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: statements-consumer

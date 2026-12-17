@@ -1,0 +1,15 @@
+# Managed Kafka settings for llmobs-config (a plain ConfigMap in the base). The runtime secret's
+# KAFKA_* values take precedence over these (the Secret comes after the ConfigMap in envFrom).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmobs-config
+data:
+  # Managed Service for Apache Kafka with SASL/PLAIN (see the kafka-sasl-plain-*.yaml patches).
+  KAFKA_BOOTSTRAP_SERVERS: bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
+  KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  KAFKA_SASL_MECHANISM: PLAIN
+  LLMOBS_KAFKA_REPLICATION: "3"
+  LLMOBS_KAFKA_CREATE_TOPICS: "true"

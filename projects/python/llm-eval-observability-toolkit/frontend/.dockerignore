@@ -1,0 +1,13 @@
+# Files kept out of the dashboard image build context.
+#
+# Author: Animesh Kumar Dubey
+.git
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+tests/
+Dockerfile
+requirements-dev.txt

@@ -1,0 +1,12 @@
+# At most one statements worker down at a time during voluntary disruptions.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ledger-worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ledger-worker

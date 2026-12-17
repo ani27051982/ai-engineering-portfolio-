@@ -1,0 +1,9 @@
+# The image exists only inside kind (kind load docker-image), so never pull it.
+#
+# Author: Animesh Kumar Dubey
+- op: add
+  path: /spec/template/spec/initContainers/0/imagePullPolicy
+  value: IfNotPresent
+- op: add
+  path: /spec/template/spec/containers/0/imagePullPolicy
+  value: IfNotPresent

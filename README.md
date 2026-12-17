@@ -1,6 +1,6 @@
 # AI Engineering Portfolio
 
-Fifteen reference implementations of production AI and ML systems, two or more in each of seven stacks: Java, Python, Node.js, Go, Rust, GenAI (retrieval augmented generation) and agentic AI. They share one platform: Kafka for events, PostgreSQL with pgvector as the system of record and vector store, Redis for rate limits, caches and fast lookups, Docker and Kubernetes for packaging and deployment, and Terraform for AWS, Azure and Google Cloud. Every project has a web UI (React, Angular or Streamlit), runs offline on synthetic data, and has its own tests, Dockerfile, compose file, Kubernetes manifests, architecture diagram and README. GitHub Actions builds and tests each project on every change to it.
+Twenty-one reference implementations of production AI and ML systems, two or more in each of seven stacks: Java, Python, Node.js, Go, Rust, GenAI (retrieval augmented generation) and agentic AI. They share one platform: Kafka for events, PostgreSQL with pgvector as the system of record and vector store, Redis for rate limits, caches and fast lookups, Docker and Kubernetes for packaging and deployment, and Terraform for AWS, Azure and Google Cloud. Every project has a web UI (React, Angular or Streamlit), runs offline on synthetic data, and has its own tests, Dockerfile, compose file, Kubernetes manifests, architecture diagram and README. GitHub Actions builds and tests each project on every change to it.
 
 ![Architecture of the portfolio](docs/architecture.png)
 
@@ -10,9 +10,15 @@ Fifteen reference implementations of production AI and ML systems, two or more i
 |-------|---------|---------------|--------|---------------|-------------------|----------|
 | Java | [multi-tenant-llm-gateway](projects/java/multi-tenant-llm-gateway) | Spring Boot gateway in front of LLM providers: per-tenant keys and budgets, provider fallback, caching, tenant-isolated RAG on pgvector, usage billed through Kafka | Angular | 103 | 15 | 38 |
 | Java | [realtime-fraud-decisioning](projects/java/realtime-fraud-decisioning) | Spring Boot fraud scoring with idempotency, Redis features, a model trained in Python, hard rules, a review queue and a Postgres outbox relayed to Kafka | Angular | 83 Java, 6 Python | 20 | 24 |
+| Java | [payments-ledger](projects/java/payments-ledger) | Spring Boot double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements | React | 99 | 12 | 30 |
+| Java | [regulated-docs-rag-assistant](projects/java/regulated-docs-rag-assistant) | Spring Boot RAG over versioned policies: hybrid BM25 and pgvector search, cited answers, structured refusals, an eval gate on recall@k and hallucination rate | React | 88 | 7 | 12 |
+| Java | [llm-eval-observability-toolkit](projects/java/llm-eval-observability-toolkit) | Spring Boot LLM observability: OpenTelemetry GenAI spans, online evaluators, cost and latency metrics, alert rules and an offline regression gate | React | 96 | 9 | 23 |
 | Python | [model-serving-canary-shadow](projects/python/model-serving-canary-shadow) | FastAPI model serving with shadow testing, sticky canary releases, gated promotion and rollback, shared across replicas through Redis, Postgres and Kafka | Streamlit | 155 | 25 | 61 |
 | Python | [llm-eval-harness](projects/python/llm-eval-harness) | Evaluation harness for AI agents: YAML suites, rule checks, LLM-as-judge with a Redis cache, distributed Kafka workers, results and trends in Postgres, a CI regression gate | Streamlit | 129 | 24 | 37 |
 | Python | [doc-qa-citations](projects/python/doc-qa-citations) | Question answering over PDFs with hybrid keyword and vector retrieval (in process or in Postgres with pgvector), page citations, refusals and retrieval metrics | React | 130 | 29 | 34 |
+| Python | [payments-ledger](projects/python/payments-ledger) | FastAPI double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements | Streamlit | 188 | 14 | 25 |
+| Python | [regulated-docs-rag-assistant](projects/python/regulated-docs-rag-assistant) | FastAPI RAG over versioned policies: hybrid BM25 and pgvector search, cited answers, structured refusals, an eval gate on recall@k and hallucination rate | Streamlit | 119 | 15 | 16 |
+| Python | [llm-eval-observability-toolkit](projects/python/llm-eval-observability-toolkit) | LLM observability SDK and collector: OpenTelemetry GenAI spans, online evaluators, cost and latency metrics, alert rules and an offline regression gate | Streamlit | 104 | 10 | 34 |
 | Node.js | [mcp-tool-server](projects/nodejs/mcp-tool-server) | TypeScript MCP server that gives AI assistants scoped tools, with per-client keys, shared Redis rate limits, a hash-chained audit log in Postgres and Kafka events | React | 127 | 28 | 33 |
 | Node.js | [order-saga-ai](projects/nodejs/order-saga-ai) | TypeScript order saga with a Postgres outbox relayed to Kafka, idempotent consumers, dead letters, tracing and an LLM issue agent held in check by code guardrails | React | 94 | 17 | 38 |
 | Go | [streaming-rag-service](projects/go/streaming-rag-service) | RAG service fed by Kafka: chunking and embedding workers, hybrid BM25 and pgvector retrieval with reciprocal rank fusion, streamed answers with checked citations | React | 133 (+15 subtests) | 19 (+10 subtests) | 39 |
@@ -33,10 +39,16 @@ projects/
   java/
     multi-tenant-llm-gateway/        Java 21, Spring Boot 3.4, spring-kafka, Flyway, Maven; Angular UI
     realtime-fraud-decisioning/      Java 21 service plus a Python training pipeline; Angular UI
+    payments-ledger/                 Java 21, Spring Boot 3.4, Flyway, spring-kafka, Redis; React UI
+    regulated-docs-rag-assistant/    Java 21, Spring Boot 3.4, pgvector, spring-kafka, Redis; React UI
+    llm-eval-observability-toolkit/  Java 21, Spring Boot 3.4, Micrometer, spring-kafka, Redis; React UI
   python/
     model-serving-canary-shadow/     FastAPI, scikit-learn, confluent-kafka, psycopg; Streamlit UI
     llm-eval-harness/                CLI and read-only API, pydantic, confluent-kafka, psycopg; Streamlit UI
     doc-qa-citations/                FastAPI, numpy, pypdf, pgvector, confluent-kafka; React UI
+    payments-ledger/                 FastAPI, psycopg, redis-py, confluent-kafka; Streamlit UI
+    regulated-docs-rag-assistant/    FastAPI, numpy, pgvector, confluent-kafka; Streamlit UI
+    llm-eval-observability-toolkit/  FastAPI, prometheus_client, psycopg, confluent-kafka; Streamlit UI
   nodejs/
     mcp-tool-server/                 TypeScript, MCP SDK, express, zod, kafkajs, pg, ioredis; React UI
     order-saga-ai/                   TypeScript, Fastify, OpenTelemetry, zod, kafkajs, pg, ioredis; React UI
@@ -73,7 +85,7 @@ Every project is self contained: change into its folder and follow its README. N
 * **Schema migrations in code.** Flyway for Java, numbered SQL files with a small runner for Python, node-pg-migrate for Node.js. Each project has its own database and its own Redis index and key prefix.
 * **Docker and Kubernetes.** Each project has a multi-stage, non-root Dockerfile with a health check, a docker compose file that starts it with Postgres (pgvector), Redis and Kafka, and kustomize manifests (a base plus a local overlay for kind with probes, resource limits, autoscaling and secrets). Each README has a "Run on Docker and Kubernetes" section.
 * **A web UI for every project.** React 19 with TypeScript, TanStack Query and Tailwind, Angular 22 with Angular Material and signals, or Streamlit, chosen to fit the project. Each UI lives in `frontend/`, talks only to its project's API, has its own tests and Dockerfile (nginx for React and Angular, which proxies `/api/` to the API), and runs as a second service in compose and in Kubernetes.
-* **Cloud ready.** All fifteen projects have `aws`, `azure` and `gcp` kustomize overlays that use managed Postgres, Redis and Kafka over TLS and SASL, workload identity and External Secrets. `infra/` holds the Terraform that creates those services.
+* **Cloud ready.** All twenty-one projects have `aws`, `azure` and `gcp` kustomize overlays that use managed Postgres, Redis and Kafka over TLS and SASL, workload identity and External Secrets. `infra/` holds the Terraform that creates those services for the first fifteen; the six newest (the Java and Python payments ledger, regulated-docs RAG assistant and LLM eval and observability toolkit) are not yet in its project list, and their READMEs say what to add.
 
 ## Cloud deployment
 

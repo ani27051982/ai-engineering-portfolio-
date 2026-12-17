@@ -1,0 +1,23 @@
+# Files git should not track in this project.
+#
+# Author: Animesh Kumar Dubey
+#
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Local output of `make eval` and the demo commands
+var/
+
+# builder notes
+PROGRESS.md
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,10 @@
+# Files kept out of the UI image's build context.
+#
+# Author: Animesh Kumar Dubey
+
+tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+requirements-dev.txt

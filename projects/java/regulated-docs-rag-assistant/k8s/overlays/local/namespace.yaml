@@ -1,0 +1,7 @@
+# local/namespace.yaml
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: regrag-java

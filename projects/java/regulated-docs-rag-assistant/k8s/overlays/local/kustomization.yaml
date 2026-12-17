@@ -1,0 +1,58 @@
+# For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector image), Redis and
+# Kafka (KRaft), and a Job that creates the two topics. Production would use managed Postgres, Redis and Kafka
+# and a secret manager instead.
+#
+#   docker build -t regulated-docs-rag-assistant:local .
+#   docker build -t regulated-docs-rag-assistant-ui:local frontend
+#   kind load docker-image regulated-docs-rag-assistant:local regulated-docs-rag-assistant-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n regrag-java port-forward svc/regrag-java-ui 5173:8080   # http://localhost:5173
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: regrag-java
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: regulated-docs-rag-assistant
+    newName: regulated-docs-rag-assistant
+    newTag: local
+  - name: regulated-docs-rag-assistant-ui
+    newName: regulated-docs-rag-assistant-ui
+    newTag: local
+# Local-only values; never real credentials. Model keys stay empty, so the extractive stand-in answers.
+secretGenerator:
+  - name: regrag-java-secrets
+    literals:
+      - DATABASE_URL=postgresql://regrag:regrag-local@postgres:5432/regrag_java
+      - POSTGRES_PASSWORD=regrag-local
+      - OPENAI_API_KEY=
+      - ANTHROPIC_API_KEY=
+replicas:
+  - name: regrag-java-api
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: ConfigMap
+      name: regrag-java-config
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_REPLICATION_FACTOR
+        value: "1"
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: regrag-java-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

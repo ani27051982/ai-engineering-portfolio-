@@ -1,0 +1,22 @@
+# Non-secret settings of the payments ledger. Environment names follow Spring's relaxed binding: dots become
+# underscores, dashes are dropped (ledger.redis.key-prefix is LEDGER_REDIS_KEYPREFIX). The hosts below are the
+# in-cluster Services of overlays/local; a production overlay points them at the managed endpoints.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payments-ledger-config
+data:
+  # Redis logical DB 10, every key under ledger-java:
+  REDIS_URL: redis://redis:6379/10
+  LEDGER_REDIS_KEYPREFIX: "ledger-java:"
+  LEDGER_IDEMPOTENCY_TTL: 24h
+  LEDGER_IDEMPOTENCY_LOCKTIMEOUT: 30s
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  # Topics ledger-java.payment-events.v1 and ledger-java.payment-events.v1.dlt, group ledger-java.merchant-statements.
+  KAFKA_TOPIC_PREFIX: ledger-java
+  LEDGER_KAFKA_PARTITIONS: "3"
+  # Production brokers keep 3 copies of each partition; overlays/local sets 1.
+  KAFKA_REPLICATION_FACTOR: "3"
+  DB_POOL_SIZE: "10"

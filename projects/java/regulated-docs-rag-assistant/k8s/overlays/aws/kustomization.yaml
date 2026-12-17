@@ -1,0 +1,68 @@
+# EKS with RDS for PostgreSQL (pgvector), ElastiCache for Redis (TLS) and MSK (SASL/SCRAM over TLS).
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../infra/terraform/aws output -json workloads
+# (role_arn, secret_name, image, ui_image) before applying. The runtime secret that Terraform writes
+# holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External
+# Secrets Operator syncs it into the Secret regrag-java-secrets that the Deployments read.
+#
+#   kubectl apply -k k8s/overlays/aws
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: regrag-java
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: regulated-docs-rag-assistant
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/regulated-docs-rag-assistant
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: regulated-docs-rag-assistant-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/regulated-docs-rag-assistant-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: regrag-java-config
+    behavior: merge
+    literals:
+      # MSK with SASL/SCRAM over TLS (port 9096), the default of infra/terraform/aws. The secret's
+      # KAFKA_* values take precedence over these. Other MSK listeners:
+      #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
+      #   IAM, port 9098: needs the MSK IAM OAUTHBEARER signer, which this client does not ship
+      - KAFKA_BOOTSTRAP_SERVERS=b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
+      # Three brokers (az_count = 3), three copies of regrag-java.answers.v1 and its dead letter topic.
+      - KAFKA_REPLICATION_FACTOR="3"
+      # MSK has auto-creation off; the API creates its two topics at startup (KafkaAdmin).
+      - KAFKA_CREATE_TOPICS="true"
+patches:
+  - target:
+      kind: ServiceAccount
+      name: regulated-docs-rag-assistant
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          eks.amazonaws.com/role-arn: arn:aws:iam::<account-id>:role/REPLACE_WITH_WORKLOAD_ROLE_NAME
+  # The API runs under the workload identity.
+  - target:
+      kind: Deployment
+      labelSelector: app.kubernetes.io/part-of=regulated-docs-rag-assistant,app.kubernetes.io/component!=web-ui
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: regulated-docs-rag-assistant
+  # The UI's target group checks nginx's own health endpoint.
+  - target:
+      kind: Service
+      name: regrag-java-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /healthz

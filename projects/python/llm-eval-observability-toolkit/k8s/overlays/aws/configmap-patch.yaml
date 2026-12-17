@@ -1,0 +1,18 @@
+# Managed Kafka settings for llmobs-config (a plain ConfigMap in the base). The runtime secret's
+# KAFKA_* values take precedence over these (the Secret comes after the ConfigMap in envFrom).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmobs-config
+data:
+  # MSK with SASL/SCRAM over TLS (port 9096). Other MSK listeners:
+  #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
+  #   IAM, port 9098: needs the MSK IAM OAUTHBEARER signer, which this client does not ship
+  KAFKA_BOOTSTRAP_SERVERS: b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096
+  KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  KAFKA_SASL_MECHANISM: SCRAM-SHA-512
+  LLMOBS_KAFKA_REPLICATION: "3"
+  # MSK has topic auto-creation off: the setup Job's `topics` container creates the three topics.
+  LLMOBS_KAFKA_CREATE_TOPICS: "true"

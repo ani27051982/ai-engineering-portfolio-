@@ -1,0 +1,13 @@
+target/
+*.class
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.env
+PROGRESS.md
+node_modules/
+dist/
+coverage/
+reports/

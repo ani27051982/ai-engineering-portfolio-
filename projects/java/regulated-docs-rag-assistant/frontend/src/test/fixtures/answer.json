@@ -1,0 +1,100 @@
+{
+  "request_id": "req-fixture-answer",
+  "answer": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. [kyc-cdd-policy §3.2]",
+  "citations": [
+    {
+      "doc_id": "kyc-cdd-policy",
+      "version": "3.1",
+      "section": "3.2",
+      "chunk_id": "kyc-cdd-policy:3.1:3.2:1",
+      "quote": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months."
+    }
+  ],
+  "refused": false,
+  "refusal_reason": null,
+  "detail": null,
+  "retrieval": [
+    {
+      "rank": 1,
+      "chunk_id": "kyc-cdd-policy:3.1:3.2:1",
+      "doc_id": "kyc-cdd-policy",
+      "version": "3.1",
+      "section": "3.2",
+      "heading": "Periodic review",
+      "title": "Know Your Customer and Customer Due Diligence Policy",
+      "score": 0.032787,
+      "lexical": { "rank": 1, "score": 7.174768 },
+      "dense": { "rank": 1, "score": 0.495559 },
+      "text": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. A review refreshes the identity documents if they have expired, repeats sanctions and adverse media screening and confirms that the account activity matches the stated purpose. An overdue review blocks new outgoing payments after a 30 day grace period."
+    },
+    {
+      "rank": 2,
+      "chunk_id": "kyc-cdd-policy:3.1:4.1:1",
+      "doc_id": "kyc-cdd-policy",
+      "version": "3.1",
+      "section": "4.1",
+      "heading": "When enhanced due diligence applies",
+      "title": "Know Your Customer and Customer Due Diligence Policy",
+      "score": 0.032258,
+      "lexical": { "rank": 2, "score": 6.098833 },
+      "dense": { "rank": 2, "score": 0.464284 },
+      "text": "Enhanced due diligence is mandatory for every high risk customer, for politically exposed persons and their close associates, and for customers connected to a high risk third country on the firm's country list. It is also required when the onboarding team cannot explain the source of the funds the customer expects to move."
+    },
+    {
+      "rank": 3,
+      "chunk_id": "kyc-cdd-policy:3.1:3.1:1",
+      "doc_id": "kyc-cdd-policy",
+      "version": "3.1",
+      "section": "3.1",
+      "heading": "Risk scoring model",
+      "title": "Know Your Customer and Customer Due Diligence Policy",
+      "score": 0.031498,
+      "lexical": { "rank": 4, "score": 4.808695 },
+      "dense": { "rank": 3, "score": 0.416667 },
+      "text": "Every customer receives a risk rating of low, medium or high when the account is opened. The score combines the customer's country of residence, the products they use, their expected monthly volume and any adverse media found during screening. Customers who expect to send more than 50,000 euros per month are rated at least medium. The rating is stored in the customer record and drives the depth of monitoring and the frequency of reviews."
+    },
+    {
+      "rank": 4,
+      "chunk_id": "incident-breach-notification:1.2:4.3:1",
+      "doc_id": "incident-breach-notification",
+      "version": "1.2",
+      "section": "4.3",
+      "heading": "Notifying customers",
+      "title": "Incident and Breach Notification Procedure",
+      "score": 0.031258,
+      "lexical": { "rank": 3, "score": 5.061658 },
+      "dense": { "rank": 5, "score": 0.387026 },
+      "text": "When a personal data breach is likely to result in a high risk to customers, the affected customers are told without undue delay in clear language. The notice describes the likely consequences, the measures taken and the steps customers can take to protect themselves, such as blocking their card."
+    },
+    {
+      "rank": 5,
+      "chunk_id": "kyc-cdd-policy:3.1:6:1",
+      "doc_id": "kyc-cdd-policy",
+      "version": "3.1",
+      "section": "6",
+      "heading": "Refusing or exiting a customer",
+      "title": "Know Your Customer and Customer Due Diligence Policy",
+      "score": 0.030118,
+      "lexical": { "rank": 9, "score": 2.482459 },
+      "dense": { "rank": 4, "score": 0.411973 },
+      "text": "The firm will not open an account when identity cannot be verified, when a customer appears on a sanctions list or when the customer refuses to provide information required by this policy. Existing relationships are exited when the risk can no longer be managed. Decisions to exit are recorded with the reason, and staff must not tell the customer that a suspicious activity report has been considered or filed."
+    }
+  ],
+  "sentences": [
+    {
+      "text": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months.",
+      "markers": ["[kyc-cdd-policy §3.2]"],
+      "supported": true,
+      "issue": null,
+      "overlap": 1.0,
+      "supporting_chunk_ids": ["kyc-cdd-policy:3.1:3.2:1"]
+    }
+  ],
+  "as_of": "2026-12-17",
+  "mode": "hybrid",
+  "generator": "extractive-stand-in",
+  "generator_stand_in": true,
+  "corpus_version": "efd1862e9126a8de",
+  "cached": false,
+  "latency_ms": 50.51
+}

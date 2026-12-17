@@ -1,0 +1,19 @@
+# Streamlit settings for the Ledger Console UI.
+#
+# Author: Animesh Kumar Dubey
+
+[server]
+headless = true
+port = 8501
+enableCORS = true
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#2563eb"

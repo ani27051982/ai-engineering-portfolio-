@@ -1,0 +1,91 @@
+# Draws the architecture diagram PNG for the regulated documents RAG assistant (Python).
+#
+# Author: Animesh Kumar Dubey
+
+import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
+g=D(1800,2090,"Regulated documents RAG assistant: hybrid search, citations, refusals, eval gate","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • offline in memory • Streamlit • Docker • Kubernetes; LLM optional")
+_f=__import__('dlib').f
+g.band("Ingestion: python -m regrag ingest or POST /v1/ingest (re-index the folder or upload one Markdown policy)",140,330,0)
+g.band("Data stores: in memory by default; Postgres is the system of record when DATABASE_URL is set; Redis fails open",350,590,1)
+g.band("Ask: POST /v1/ask {question, as_of}; search: POST /v1/search {query, k, mode, as_of}",610,1030,0)
+g.band("Audit and events: the audit row and its event commit together; Kafka only moves what Postgres already holds",1050,1290,1)
+g.band("Evaluation: python -m regrag eval run / eval gate (CI: the good configuration passes, the degraded one fails)",1310,1490,0)
+g.band("Web UI: Streamlit (frontend/, a separate image; talks to the API over HTTP only)",1510,1690,1)
+g.band("Deployment (not run here: no Docker daemon or cluster)",1710,1825,0)
+
+# ingestion
+Y0,Y1=172,315
+g.box(40,Y0,330,Y1,"Policy Markdown",["front matter: doc_id,","version, effective_date,","supersedes; § numbers"],'gray',step=1)
+g.box(390,Y0,700,Y1,"Parse and version",["8 documents, 9 files;","v1.0 superseded by","v2.0 on 2025-01-15"],'blue',step=2)
+g.box(760,Y0,1070,Y1,"Section chunker",["max 160 words, 1","sentence overlap, never","across sections"],'blue',step=3)
+g.box(1130,Y0,1400,Y1,"Embed",["stand-in: FNV-1a","hashing, 384 dims;","or OpenAI / Voyage"],'purp',step=4)
+g.box(1460,Y0,1760,Y1,"Store",["one transaction under","an advisory lock; event","in the outbox"],'amber',w=4)
+g.arrow([(330,243),(388,243)]); g.arrow([(700,243),(758,243)]); g.arrow([(1070,243),(1128,243)]); g.arrow([(1400,243),(1458,243)])
+
+# data stores
+Y0,Y1=382,575
+g.box(40,Y0,500,Y1,"Redis 7 (REDIS_URL)",["answer cache: corpus version","+ sha256(question, as_of, mode)","query embedding cache","rate limit per client, fixed window","down: no cache, limit fails open"],'red')
+g.box(560,Y0,860,Y1,"In memory (default)",["offline, no services;","own BM25 + numpy","cosine; same API"],'amber')
+g.box(920,Y0,1760,Y1,"PostgreSQL 16 + pgvector: system of record",["documents (body kept), chunks: vector(384) HNSW cosine","terms tsvector GIN ('simple' config over the project's own tokens)","audit_log, outbox, processed_events, document_stats, refusal_stats","corpus_state.updated_at: replicas reload within 2 s of a change","numbered SQL migrations, advisory lock; psycopg pool"],'blue',w=4)
+g.arrow([(1610,315),(1610,336),(1788,336),(1788,480),(1762,480)],"DATABASE_URL set",(1600,338))
+
+# ask
+g.box(40,660,330,790,"Question",["as_of picks the","versions in force"],'gray')
+g.box(390,640,760,770,"Guard",["personal data: refuse,","never echo; legal advice,","customer decisions, scope"],'red',step=5)
+g.d.text((395,782),"refusals: PII_DETECTED, OUT_OF_SCOPE,",font=_f(17),fill=(75,85,99))
+g.d.text((395,804),"REQUIRES_PROFESSIONAL_ADVICE",font=_f(17),fill=(75,85,99))
+g.box(820,640,1180,725,"BM25 (own)",["k1 1.2, b 0.75; or ts_rank_cd in SQL"],'blue',step=6)
+g.box(820,745,1180,830,"Dense (cosine)",["numpy, or pgvector HNSW in SQL"],'teal',step=6)
+g.box(1240,670,1460,800,"Fuse (RRF)",["1 / (60 + rank),","top 50 of each,","ties by chunk id"],'blue',w=4,step=7)
+g.box(1500,670,1760,800,"Evidence gate",["best support of","top 3 below 0.5:","NO_EVIDENCE"],'red',step=8)
+g.arrow([(330,725),(388,725)])
+g.arrow([(760,683),(818,683)]); g.arrow([(760,750),(790,750),(790,787),(818,787)])
+g.arrow([(1180,683),(1210,683),(1210,725),(1238,725)]); g.arrow([(1180,787),(1210,787),(1210,745),(1238,745)])
+g.arrow([(1460,735),(1498,735)])
+Y0,Y1=910,1015
+g.box(40,Y0,520,Y1,"Generate",["extractive stand-in, or a model with a cite","or refuse prompt and a JSON schema"],'purp',step=9)
+g.box(580,Y0,1100,Y1,"Citation check",["every sentence cites a retrieved chunk with","content word overlap at least 0.6; else dropped"],'red',step=10)
+g.box(1160,Y0,1760,Y1,"Response",["answer with [doc_id §section], citations with quotes,","or refused + reason (UNSUPPORTED_ANSWER if none left)"],'green',w=4)
+g.arrow([(1630,800),(1630,860),(280,860),(280,908)],"passes: the top chunks",(1380,830))
+g.arrow([(520,962),(578,962)]); g.arrow([(1100,962),(1158,962)])
+
+# audit and events
+Y0,Y1=1085,1225
+g.box(40,Y0,400,Y1,"Audit + outbox",["one transaction: question","(PII redacted), chunk ids,","answer, reason, event row"],'amber',w=4)
+g.box(460,Y0,820,Y1,"Outbox relay",["idempotent producer,","acks=all; marks rows","published after delivery"],'gray')
+g.box(880,Y0,1240,Y1,"regrag-py.answers.v1",["3 partitions, key =","request_id; JSON Schema","checked on both sides"],'teal',w=4)
+g.box(1300,Y0,1760,Y1,"Stats consumer",["commit after the DB write; event_id","dedupe; retries with backoff, then","regrag-py.answers.v1.dlt"],'blue',w=4)
+g.arrow([(400,1155),(458,1155)]); g.arrow([(820,1155),(878,1155)]); g.arrow([(1240,1155),(1298,1155)],"poll",(1250,1122))
+g.d.text((40,1240),"regrag-py.corpus.v1 (key = doc_id) records each indexed or uploaded document version  •  without Kafka the stats apply in process",font=_f(17),fill=(75,85,99))
+g.d.text((40,1264),"document_stats and refusal_stats feed GET /v1/stats; GET /v1/audit/{request_id} replays any answer",font=_f(17),fill=(75,85,99))
+
+# evaluation
+Y0,Y1=1342,1478
+g.box(40,Y0,400,Y1,"Golden set",["79 questions: 62 with","relevant chunk ids and","key facts, 17 refusals"],'gray')
+g.box(460,Y0,860,Y1,"Eval runner",["bm25, dense and hybrid;","then ask every question","(memory or Postgres)"],'teal')
+g.box(920,Y0,1300,Y1,"Metrics",["recall@1/3/5/10, MRR, nDCG,","citation precision, refusals,","hallucination, key facts"],'blue')
+g.box(1360,Y0,1760,Y1,"Gate vs baseline",["recall@5 -0.02, residual","hallucination +0.02,","refusal recall no drop"],'red',w=4)
+g.arrow([(400,1410),(458,1410)]); g.arrow([(860,1410),(918,1410)]); g.arrow([(1300,1410),(1358,1410)])
+
+# web UI
+Y0,Y1=1542,1678
+g.box(40,Y0,330,Y1,"Browser",["Ask, Search,","Evaluation,","Documents"],'gray')
+g.box(390,Y0,860,Y1,"Streamlit, port 8501",["citation chips open the cited","section; refusals with reason;","BM25 vs dense vs fused ranks"],'teal',w=4)
+g.box(920,Y0,1300,Y1,"API client (httpx)",["API_BASE_URL, optional","X-API-Key for uploads;","tests mock it (respx)"],'gray')
+g.box(1360,Y0,1760,Y1,"FastAPI (regrag.api)",["/v1/ask, /v1/search,","/v1/eval/run, /metrics,","/healthz, /readyz"],'green')
+g.arrow([(330,1610),(388,1610)]); g.arrow([(860,1610),(918,1610)]); g.arrow([(1300,1610),(1358,1610)])
+
+# deployment
+Y0,Y1=1742,1815
+g.box(40,Y0,560,Y1,"Docker",[],'gray')
+g.d.text((190,Y0+18),"multi-stage, non-root, HEALTHCHECK",font=_f(19),fill=(75,85,99))
+g.box(620,Y0,1160,Y1,"compose",[],'gray')
+g.d.text((780,Y0+18),"pgvector, redis, kafka, relay, stats, ui",font=_f(19),fill=(75,85,99))
+g.box(1220,Y0,1760,Y1,"Kubernetes",[],'gray')
+g.d.text((1410,Y0+18),"base + local, aws, azure, gcp",font=_f(19),fill=(75,85,99))
+
+g.foot(1840,"1 Markdown  •  2 versions  •  3 chunk  •  4 embed and store  •  5 guard  •  6 keyword and vector search  •  7 fuse  •  8 evidence gate  •  9 generate  •  10 check citations",
+       "Every answer sentence cites [doc_id §section] of a retrieved chunk or is removed  •  Postgres, Redis and Kafka are off by default (in memory, no cache)",
+       "Answers come from the version in force on as_of, with citations, or a refusal with a reason code",
+       "Synthetic policies of a fictional firm; runs offline with no API key or server. 119 offline tests (113 unit, 6 regression); 15 integration tests (Postgres 9, Redis 3, Kafka 3) pass locally; 16 web UI tests.")
+g.save(sys.argv[1])

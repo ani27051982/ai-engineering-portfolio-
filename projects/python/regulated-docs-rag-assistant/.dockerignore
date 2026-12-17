@@ -1,0 +1,23 @@
+# Files kept out of the API image's build context.
+#
+# Author: Animesh Kumar Dubey
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+var/
+tests/
+k8s/
+docs/
+frontend/
+_repo_extra/
+Makefile
+docker-compose.yml
+Dockerfile
+.dockerignore
+.gitignore
+requirements-dev.txt
+README.md
+PROGRESS.md

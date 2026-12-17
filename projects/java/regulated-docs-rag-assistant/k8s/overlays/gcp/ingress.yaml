@@ -1,0 +1,60 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the
+# API (health check /readyz through its
+# BackendConfig); everything else goes to the web UI (health check /healthz), whose nginx
+# proxies /api/ to the API itself.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: regrag-java
+  annotations:
+    networking.gke.io/managed-certificates: regrag-java
+spec:
+  ingressClassName: gce
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-java-api
+                port:
+                  name: http
+          # everything else is the web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-java-ui
+                port:
+                  name: http
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: regrag-java
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: regrag-java
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8080
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: regrag-java-ui
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080

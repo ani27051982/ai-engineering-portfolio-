@@ -1,0 +1,15 @@
+# Files the API image build leaves out of its context.
+#
+# Author: Animesh Kumar Dubey
+
+.venv
+**/__pycache__
+**/.pytest_cache
+.ruff_cache
+reports
+tests
+frontend
+k8s
+docs
+_repo_extra
+PROGRESS.md

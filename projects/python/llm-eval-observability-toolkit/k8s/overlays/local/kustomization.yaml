@@ -1,0 +1,82 @@
+# For a local kind cluster:
+#   docker build -t llm-eval-observability-toolkit:local .
+#   docker build -t llm-eval-observability-toolkit-ui:local frontend
+#   kind load docker-image llm-eval-observability-toolkit:local llm-eval-observability-toolkit-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl port-forward svc/llmobs-ui 8501:80     # or through an ingress-nginx controller
+#   kubectl port-forward svc/llmobs-api 8000:80    # to send traces: POST /v1/traces
+# Postgres, Redis and Kafka run here as single-replica StatefulSets; production uses managed services.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+images:
+  - name: llm-eval-observability-toolkit
+    newTag: local
+  - name: llm-eval-observability-toolkit-ui
+    newTag: local
+secretGenerator:
+  # Local-only values. Production provides llmobs-secrets from its secret store.
+  - name: llmobs-secrets
+    literals:
+      - DATABASE_URL=postgresql://llmobs:llmobs-local@postgres:5432/llmobs
+      - REDIS_URL=redis://redis:6379/0
+      - LLMOBS_API_KEYS=local-ingest-key
+  - name: postgres-credentials
+    literals:
+      - POSTGRES_USER=llmobs
+      - POSTGRES_PASSWORD=llmobs-local
+      - POSTGRES_DB=llmobs
+patches:
+  # One broker: replication factor 1 for the topics `llmobs topics` creates.
+  - target:
+      kind: ConfigMap
+      name: llmobs-config
+    patch: |-
+      - op: replace
+        path: /data/LLMOBS_KAFKA_REPLICATION
+        value: "1"
+  # Images loaded with `kind load` are never pulled.
+  - target:
+      kind: Deployment
+      name: llmobs-.*
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Job
+      name: llmobs-setup
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: add
+        path: /spec/template/spec/initContainers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Ingress
+      name: llmobs
+    patch: |-
+      - op: add
+        path: /spec/ingressClassName
+        value: nginx
+  # One replica of each is enough on a laptop; the HPAs may still add more.
+  - target:
+      kind: HorizontalPodAutoscaler
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: llmobs-(api|online-evals)
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1

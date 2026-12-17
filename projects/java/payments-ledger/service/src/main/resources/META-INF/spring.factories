@@ -1,0 +1,5 @@
+# Registers the post processor that turns DATABASE_URL, REDIS_URL and KAFKA_BOOTSTRAP_SERVERS into Spring settings.
+#
+# Author: Animesh Kumar Dubey
+org.springframework.boot.env.EnvironmentPostProcessor=\
+dev.akdubey.ledger.config.PlatformEnvironmentPostProcessor

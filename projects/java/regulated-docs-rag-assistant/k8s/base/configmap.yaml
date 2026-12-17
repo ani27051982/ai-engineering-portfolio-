@@ -1,0 +1,23 @@
+# Non-secret settings of the API, read as environment variables. Topic, group and key prefix carry the
+# regrag-java prefix so this service can share a Kafka cluster and a Redis with other services.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: regrag-java-config
+data:
+  REDIS_URL: redis://redis:6379/12
+  REDIS_KEY_PREFIX: "regrag-java:"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_ANSWERS_TOPIC: regrag-java.answers.v1
+  KAFKA_ANSWERS_DLT: regrag-java.answers.v1.dlt
+  KAFKA_STATS_GROUP: regrag-java-doc-stats
+  # Used only if the service has to create its topics itself.
+  KAFKA_REPLICATION_FACTOR: "3"
+  REGRAG_ASK_MODE: hybrid
+  # auto: a hosted model when ANTHROPIC_API_KEY or OPENAI_API_KEY is in the Secret, else the offline
+  # extractive stand-in.
+  REGRAG_GENERATOR: auto
+  REGRAG_CORPUS_DIR: /app/data/corpus
+  REGRAG_GOLDEN_PATH: /app/data/eval/golden.jsonl

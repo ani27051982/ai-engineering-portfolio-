@@ -1,0 +1,12 @@
+# Keep at least one API replica during node drains.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ledger-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ledger-api

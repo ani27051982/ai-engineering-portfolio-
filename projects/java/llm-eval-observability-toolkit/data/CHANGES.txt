@@ -1,0 +1,20 @@
+# Shared assets changed after READY are listed here, newest last.
+2026-12-17 python: docs/contract.md gained a "Clarifications" section (online evaluation scope,
+  evaluators read redacted span attributes, evaluator scores, integer stand-in judge formula,
+  reference_match with empty must_include, offline run span shape, gate arithmetic, alert ids,
+  values and ordering, demo evaluation order, user.id = sha256(raw)[:16] as the Java SDK does).
+  Later the same day: cost of llm spans without usage (0, not null), daily cost window
+  (day start, T], pass-rate drop compared unrounded. No config, schema or dataset file changed.
+2026-12-17 python: tuned so every rule fires once on the demo day (measured with the Python build):
+  data/scenarios/demo_day.yaml   requests 720 -> 1440 (one request per simulated minute),
+                                 latency_spike multiplier 3.0 -> 7.0
+  config/alert_rules.yaml        support-p95-latency window 5m -> 15m,
+                                 docs-assistant-daily-budget budget_usd 0.15 -> 0.20,
+                                 judge-pass-rate-drop for 0m -> 10m
+  Expected transitions (Python, in-memory): invoice-error-rate firing 09:06 resolved 09:50,
+  pii-leak firing 11:16 resolved 12:29, support-p95-latency firing 13:11 resolved 13:56,
+  judge-pass-rate-drop firing 16:01 resolved 17:48, docs-assistant-daily-budget firing 19:54
+  resolved 2026-12-02T00:00 (plus pending transitions that cleared).
+2026-12-17 python: docs/contract.md clarification: with API keys configured, POST /v1/alerts/evaluate
+  and POST /v1/offline/runs need X-API-Key as POST /v1/traces does (401 otherwise); reads stay open.
+  No config, schema or dataset file changed.

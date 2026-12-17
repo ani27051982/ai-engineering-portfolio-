@@ -1,0 +1,32 @@
+# One entry point: / goes to the Streamlit UI and /v1/ to the API for programmatic clients.
+#
+# Author: Animesh Kumar Dubey
+#
+# The ingress class (and TLS) is set per environment; overlays/local uses ingress-nginx.
+# Streamlit keeps a websocket open, so idle timeouts are raised.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: regrag
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: 2m
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /v1/
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-api
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-ui
+                port:
+                  name: http

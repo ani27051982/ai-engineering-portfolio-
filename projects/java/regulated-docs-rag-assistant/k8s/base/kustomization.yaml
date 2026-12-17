@@ -1,0 +1,22 @@
+# Base for the regulated docs RAG assistant (Java): the API (regrag-java-api, which also runs the outbox
+# relay and the doc-stats consumer) and the web UI (regrag-java-ui, nginx proxying /api/ to the API).
+# Postgres with pgvector, Redis and Kafka are external here; overlays/local adds single replica copies for
+# kind. The API reads the Secret regrag-java-secrets (DATABASE_URL and optional model keys), which base names
+# but never fills: overlays/local generates it with local-only values, cloud overlays sync it from a
+# secret manager.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: regulated-docs-rag-assistant
+    includeSelectors: false
+resources:
+  - configmap.yaml
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - ui-deployment.yaml
+  - ui-service.yaml

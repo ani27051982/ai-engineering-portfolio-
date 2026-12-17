@@ -1,0 +1,12 @@
+# Drains take stats consumers one at a time so the group keeps consuming.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: regrag-stats
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: regrag-stats

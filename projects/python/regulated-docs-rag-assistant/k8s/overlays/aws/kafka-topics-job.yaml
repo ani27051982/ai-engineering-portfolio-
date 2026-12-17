@@ -1,0 +1,47 @@
+# Creates the three topics with KAFKA_REPLICATION_FACTOR replicas (`python -m regrag topics`), or, with
+# KAFKA_CREATE_TOPICS=false, only checks that they exist. Replaces the local overlay's kafka-topics
+# Job, which uses the Kafka CLI without TLS or SASL. Safe to rerun: existing topics are left alone.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: regrag-kafka-topics
+  labels:
+    app.kubernetes.io/name: regrag-kafka-topics
+    app.kubernetes.io/component: kafka-topics
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: regrag-kafka-topics
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: regulated-docs-rag-assistant
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: topics
+          image: regulated-docs-rag-assistant
+          command: ["python", "-m", "regrag", "topics"]
+          envFrom:
+            - configMapRef:
+                name: regrag-config
+            - secretRef:
+                name: regrag-secrets
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

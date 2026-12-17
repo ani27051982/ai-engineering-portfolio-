@@ -1,0 +1,24 @@
+# Managed Service for Apache Kafka with SASL/PLAIN: the user is the workload service account's email and
+# the password its base64 encoded key. Explicit env entries take precedence over the runtime secret
+# (envFrom), whose OAUTHBEARER setting needs a token provider this client does not ship. Appended, so the
+# Deployments' own env entries stay.
+#
+# Author: Animesh Kumar Dubey
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_MECHANISM
+    value: PLAIN
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_USERNAME
+    value: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: KAFKA_SASL_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: payments-ledger-kafka-sasl
+        key: KAFKA_SASL_PASSWORD

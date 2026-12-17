@@ -1,0 +1,22 @@
+# Keeps the API image small: no tests, docs, manifests, caches or the venv.
+#
+# Author: Animesh Kumar Dubey
+.git
+.gitignore
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv*/
+venv/
+out/
+tests/
+docs/
+k8s/
+_repo_extra/
+Dockerfile
+docker-compose.yml
+Makefile
+README.md
+requirements-dev.txt
+frontend/

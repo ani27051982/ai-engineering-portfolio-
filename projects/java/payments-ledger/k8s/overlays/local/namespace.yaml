@@ -1,0 +1,7 @@
+# Namespace of the local kind deployment.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payments-ledger-java

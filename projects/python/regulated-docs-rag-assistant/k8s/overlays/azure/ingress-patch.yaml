@@ -1,0 +1,23 @@
+# AKS application routing add-on (managed NGINX). The base Ingress becomes the Streamlit UI's only:
+# it keeps the base's websocket timeouts and gets the add-on's class, the host and TLS. ingress.yaml
+# adds the API's own host.
+#
+# Author: Animesh Kumar Dubey
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: webapprouting.kubernetes.azure.com
+    tls:
+      - hosts: [REPLACE_WITH_HOSTNAME]
+        secretName: regrag-ui-tls
+    rules:
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: regrag-ui
+                  port:
+                    name: http

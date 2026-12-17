@@ -1,0 +1,8 @@
+# Files git should not track in the UI folder.
+#
+# Author: Animesh Kumar Dubey
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/

@@ -1,0 +1,58 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector image), Redis and
+# Kafka (KRaft), and a Job that creates the two topics. Production would use managed Postgres, Redis and Kafka
+# and a secret manager instead.
+#
+#   docker build -t payments-ledger-java:local .
+#   docker build -t payments-ledger-java-ui:local frontend
+#   kind load docker-image payments-ledger-java:local payments-ledger-java-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n payments-ledger-java port-forward svc/ledger-ui 5173:8080   # http://localhost:5173
+#
+# Author: Animesh Kumar Dubey
+namespace: payments-ledger-java
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: payments-ledger-java
+    newName: payments-ledger-java
+    newTag: local
+  - name: payments-ledger-java-ui
+    newName: payments-ledger-java-ui
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: payments-ledger-secrets
+    literals:
+      - DATABASE_URL=postgresql://ledger:ledger-local@postgres:5432/ledger_java
+      - POSTGRES_PASSWORD=ledger-local
+replicas:
+  - name: ledger-api
+    count: 1
+  - name: ledger-worker
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: ConfigMap
+      name: payments-ledger-config
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_REPLICATION_FACTOR
+        value: "1"
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: ledger-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

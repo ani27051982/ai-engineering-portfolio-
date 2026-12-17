@@ -1,0 +1,7 @@
+# Namespace of the Java toolkit on a local kind cluster.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llmobs-java

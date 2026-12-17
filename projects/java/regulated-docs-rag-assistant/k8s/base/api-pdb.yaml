@@ -1,0 +1,12 @@
+# Keeps at least one API replica up during voluntary disruptions.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: regrag-java-api
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: regrag-java-api

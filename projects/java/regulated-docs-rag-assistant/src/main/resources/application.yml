@@ -1,0 +1,83 @@
+# Regulated-docs RAG assistant: offline defaults. Postgres, Redis and Kafka switch on by DATABASE_URL, REDIS_URL
+# and KAFKA_BOOTSTRAP_SERVERS (see StoreProfiles and the application-<store>.yml files).
+#
+# Author: Animesh Kumar Dubey
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: regulated-docs-rag-assistant
+  threads:
+    virtual:
+      enabled: true
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: always
+    serialization:
+      write-dates-as-timestamps: false
+
+management:
+  endpoints:
+    web:
+      # Prometheus text format at /metrics; /healthz and /readyz are plain controllers.
+      base-path: /
+      path-mapping:
+        prometheus: metrics
+      exposure:
+        include: prometheus
+  metrics:
+    tags:
+      application: regulated-docs-rag-assistant
+
+logging:
+  pattern:
+    # Every line carries the request id (MDC); LOGGING_STRUCTURED_FORMAT_CONSOLE=logstash switches to JSON lines.
+    level: "%5p [request_id=%X{request_id:-}]"
+  level:
+    dev.akdubey.regrag: INFO
+
+regrag:
+  corpus-dir: ${REGRAG_CORPUS_DIR:data/corpus}
+  golden-path: ${REGRAG_GOLDEN_PATH:data/eval/golden.jsonl}
+  ask-rate-limit-per-minute: ${REGRAG_ASK_RATE_LIMIT:120}
+  audit-memory-limit: 10000
+  pipeline:
+    ask-mode: ${REGRAG_ASK_MODE:hybrid}
+    # auto: Anthropic with ANTHROPIC_API_KEY, else OpenAI with OPENAI_API_KEY, else the extractive stand-in.
+    generator: ${REGRAG_GENERATOR:auto}
+    citation-check: true
+    ask-k: 5
+    answer-top-n: 3
+    candidates: 50
+    rrf-k: 60
+    min-support: 0.5
+    citation-support: 0.6
+    chunk-max-words: 160
+    chunk-overlap-sentences: 1
+  embedding:
+    # hashing is the offline stand-in; openai and voyage call their embedding endpoints (vector(384) column).
+    provider: ${REGRAG_EMBEDDER:hashing}
+    dimensions: 384
+  cache:
+    answer-ttl: 5m
+    embedding-ttl: 24h
+    max-entries: 10000
+  redis:
+    key-prefix: ${REDIS_KEY_PREFIX:regrag-java:}
+  kafka:
+    answers-topic: ${KAFKA_ANSWERS_TOPIC:regrag-java.answers.v1}
+    dead-letter-topic: ${KAFKA_ANSWERS_DLT:regrag-java.answers.v1.dlt}
+    partitions: 3
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
+    stats-group: ${KAFKA_STATS_GROUP:regrag-java-doc-stats}
+    consumer-enabled: ${REGRAG_CONSUMER_ENABLED:true}
+    relay-enabled: ${REGRAG_RELAY_ENABLED:true}
+    outbox-poll-interval: 500ms
+    max-retries: 3
+    retry-initial-interval: 200ms
+    retry-max-interval: 2s
+    outbox-batch: 100
+  postgres:
+    hnsw-ef-search: 100

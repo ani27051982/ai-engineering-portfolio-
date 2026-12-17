@@ -1,0 +1,12 @@
+# Keep at least one statements consumer during voluntary disruptions.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: statements-consumer
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: statements-consumer

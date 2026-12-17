@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:payments-ledger:schema:payment-event:v1",
+  "title": "payment-event v1",
+  "description": "One payment state transition, written to the outbox in the same database transaction as the transition and its ledger postings, then relayed to <prefix>.payment-events.v1 with the payment id as the key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id", "event_type", "payment_id", "merchant_id", "sequence", "from_state", "to_state",
+    "amount", "currency", "fee", "ledger_transaction_id", "authorized_amount", "captured_amount",
+    "refunded_amount", "occurred_at"
+  ],
+  "properties": {
+    "event_id": {"type": "string", "format": "uuid", "minLength": 36, "maxLength": 36},
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "payment.created", "payment.authorized", "payment.captured", "payment.settled",
+        "payment.voided", "payment.failed", "payment.partially_refunded", "payment.refunded"
+      ]
+    },
+    "payment_id": {"type": "string", "minLength": 36, "maxLength": 36},
+    "merchant_id": {"type": "string", "minLength": 2, "maxLength": 63},
+    "sequence": {"type": "integer", "minimum": 1},
+    "from_state": {
+      "type": ["string", "null"],
+      "enum": [null, "CREATED", "AUTHORIZED", "CAPTURED", "SETTLED", "VOIDED", "FAILED", "PARTIALLY_REFUNDED", "REFUNDED"]
+    },
+    "to_state": {
+      "type": "string",
+      "enum": ["CREATED", "AUTHORIZED", "CAPTURED", "SETTLED", "VOIDED", "FAILED", "PARTIALLY_REFUNDED", "REFUNDED"]
+    },
+    "amount": {"type": "integer", "minimum": 0, "description": "Minor units moved by this transition (0 for created, failed and a void without a hold)."},
+    "currency": {"type": "string", "enum": ["USD", "EUR", "INR", "GBP"]},
+    "fee": {"type": "integer", "minimum": 0, "description": "Platform fee in minor units; non-zero only on payment.captured."},
+    "ledger_transaction_id": {"type": ["string", "null"]},
+    "authorized_amount": {"type": "integer", "minimum": 0},
+    "captured_amount": {"type": "integer", "minimum": 0},
+    "refunded_amount": {"type": "integer", "minimum": 0},
+    "failure_reason": {"type": ["string", "null"]},
+    "occurred_at": {"type": "string", "format": "date-time"}
+  }
+}

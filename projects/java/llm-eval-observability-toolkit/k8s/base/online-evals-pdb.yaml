@@ -1,0 +1,12 @@
+# At most one online-evals pod down at a time; the group rebalances its partitions to the others.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: llmobs-online-evals
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llmobs-online-evals

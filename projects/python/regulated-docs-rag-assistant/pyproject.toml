@@ -1,0 +1,37 @@
+# Package metadata and pytest and ruff settings for the regulated documents RAG assistant.
+#
+# Author: Animesh Kumar Dubey
+
+[project]
+name = "regulated-docs-rag-assistant"
+version = "0.1.0"
+description = "RAG assistant for versioned regulated documents: hybrid BM25 plus dense retrieval with RRF, cited answers, structured refusals, audit, Kafka events and an evaluation harness with a regression gate."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q -p no:cacheprovider"
+markers = [
+  "regression: golden and snapshot tests that pin outputs on the committed data",
+  "integration: needs real services (each also carries postgres, redis or kafka)",
+  "postgres: needs PostgreSQL with pgvector at DATABASE_URL (skipped when it is not set)",
+  "redis: needs Redis at REDIS_URL (skipped when it is not set)",
+  "kafka: needs a Kafka broker at KAFKA_BOOTSTRAP_SERVERS (skipped when it is not set)",
+]
+filterwarnings = [
+  "ignore::DeprecationWarning",
+  "ignore:Using `httpx` with `starlette.testclient`",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["frontend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+# word lists read better as one string split on whitespace
+ignore = ["SIM905"]

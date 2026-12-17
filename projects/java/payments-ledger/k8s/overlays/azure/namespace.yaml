@@ -1,0 +1,9 @@
+# The namespace infra/terraform trusts by default for payments-ledger-java (project_namespaces).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payments-ledger-java
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

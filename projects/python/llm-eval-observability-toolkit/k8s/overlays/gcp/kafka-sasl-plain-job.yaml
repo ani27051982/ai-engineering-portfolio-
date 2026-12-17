@@ -1,0 +1,16 @@
+# Managed Kafka with SASL/PLAIN for the setup Job's `topics` container (the migrate init container
+# does not talk to Kafka). See kafka-sasl-plain-deployment.yaml.
+#
+# Author: Animesh Kumar Dubey
+- op: add
+  path: /spec/template/spec/containers/0/env
+  value:
+    - name: KAFKA_SASL_MECHANISM
+      value: PLAIN
+    - name: KAFKA_SASL_USERNAME
+      value: REPLACE_WITH_GSA_NAME@<project-id>.iam.gserviceaccount.com
+    - name: KAFKA_SASL_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: llmobs-kafka-sasl
+          key: KAFKA_SASL_PASSWORD

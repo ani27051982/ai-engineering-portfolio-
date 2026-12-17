@@ -1,0 +1,16 @@
+# Thresholds of the offline regression gate (`llmobs evals gate`), shared by both implementations.
+#
+# The gate compares a candidate offline run report with a baseline report of the same dataset.
+# It fails when any of these is exceeded:
+#   max_pass_rate_drop       baseline item pass rate - candidate item pass rate
+#   max_evaluator_drop       the same per evaluator (pass rates over the results it produced)
+#   max_cost_increase        candidate total cost / baseline total cost - 1
+#   max_p95_latency_increase candidate p95 latency / baseline p95 latency - 1
+# An item passes when every evaluator that produced a result for it passed, except
+# latency_slo, which the gate judges through max_p95_latency_increase instead.
+#
+# Author: Animesh Kumar Dubey
+max_pass_rate_drop: 0.05
+max_evaluator_drop: 0.10
+max_cost_increase: 0.20
+max_p95_latency_increase: 0.25

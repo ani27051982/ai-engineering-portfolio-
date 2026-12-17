@@ -1,0 +1,17 @@
+# ClusterIP Service for the API; the UI and the Ingress reach it by this name.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Service
+metadata:
+  name: regrag-api
+  labels:
+    app.kubernetes.io/name: regrag-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: regrag-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

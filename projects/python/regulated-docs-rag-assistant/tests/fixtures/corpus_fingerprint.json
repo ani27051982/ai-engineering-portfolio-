@@ -1,0 +1,542 @@
+{
+  "chunks": [
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:1:1",
+      "words": 55
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:2.1:1",
+      "words": 71
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:2.2:1",
+      "words": 63
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:3.1:1",
+      "words": 58
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:3.2:1",
+      "words": 49
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:4:1",
+      "words": 79
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:5:1",
+      "words": 49
+    },
+    {
+      "chunk_id": "aml-transaction-monitoring:2.4:6:1",
+      "words": 45
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:1:1",
+      "words": 41
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:2:1",
+      "words": 68
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:3.1:1",
+      "words": 68
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:3.2:1",
+      "words": 62
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:4.1:1",
+      "words": 51
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:4.2:1",
+      "words": 48
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:5:1",
+      "words": 41
+    },
+    {
+      "chunk_id": "card-dispute-handling:1.5:6:1",
+      "words": 44
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:1:1",
+      "words": 61
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:2:1",
+      "words": 47
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:3.1:1",
+      "words": 47
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:3.2:1",
+      "words": 17
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:3.3:1",
+      "words": 32
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:4:1",
+      "words": 60
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:5:1",
+      "words": 45
+    },
+    {
+      "chunk_id": "complaints-handling:1.3:6:1",
+      "words": 52
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:1:1",
+      "words": 45
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:2.1:1",
+      "words": 24
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:2.2:1",
+      "words": 15
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:2.3:1",
+      "words": 12
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:2.4:1",
+      "words": 9
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:3:1",
+      "words": 37
+    },
+    {
+      "chunk_id": "data-retention-policy:1.0:4:1",
+      "words": 30
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:1:1",
+      "words": 64
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:2.1:1",
+      "words": 45
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:2.2:1",
+      "words": 33
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:2.3:1",
+      "words": 23
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:2.4:1",
+      "words": 23
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:2.5:1",
+      "words": 30
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:3.1:1",
+      "words": 61
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:3.2:1",
+      "words": 55
+    },
+    {
+      "chunk_id": "data-retention-policy:2.0:4:1",
+      "words": 46
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:1:1",
+      "words": 41
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:2:1",
+      "words": 54
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:3.1:1",
+      "words": 59
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:3.2:1",
+      "words": 44
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:4.1:1",
+      "words": 40
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:4.2:1",
+      "words": 52
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:4.3:1",
+      "words": 49
+    },
+    {
+      "chunk_id": "incident-breach-notification:1.2:5:1",
+      "words": 40
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:1:1",
+      "words": 95
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:2.1:1",
+      "words": 84
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:2.2:1",
+      "words": 80
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:3.1:1",
+      "words": 74
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:3.2:1",
+      "words": 60
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:4.1:1",
+      "words": 53
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:4.2:1",
+      "words": 59
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:5:1",
+      "words": 57
+    },
+    {
+      "chunk_id": "kyc-cdd-policy:3.1:6:1",
+      "words": 69
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:1:1",
+      "words": 52
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:2:1",
+      "words": 67
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:3.1:1",
+      "words": 63
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:3.2:1",
+      "words": 35
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:4:1",
+      "words": 59
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:5:1",
+      "words": 45
+    },
+    {
+      "chunk_id": "outsourcing-vendor-risk:2.0:6:1",
+      "words": 53
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:1:1",
+      "words": 50
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:2:1",
+      "words": 55
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:3.1:1",
+      "words": 38
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:3.2:1",
+      "words": 38
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:4:1",
+      "words": 47
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:5:1",
+      "words": 52
+    },
+    {
+      "chunk_id": "record-keeping-standard:1.1:6:1",
+      "words": 41
+    }
+  ],
+  "vectors": {
+    "kyc-cdd-policy:3.1:3.2:1": [
+      -0.030429,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.030429,
+      0.0,
+      0.0
+    ],
+    "data-retention-policy:1.0:3:1": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.149071,
+      0.0
+    ],
+    "card-dispute-handling:1.5:5:1": [
+      0.0,
+      0.0,
+      0.040129,
+      0.0,
+      0.0,
+      -0.040129,
+      0.0,
+      0.0
+    ]
+  },
+  "rankings": {
+    "How often are high risk customers reviewed?": {
+      "bm25": [
+        [
+          "kyc-cdd-policy:3.1:3.2:1",
+          7.174768
+        ],
+        [
+          "kyc-cdd-policy:3.1:4.1:1",
+          6.098833
+        ],
+        [
+          "incident-breach-notification:1.2:4.3:1",
+          5.061658
+        ]
+      ],
+      "dense": [
+        [
+          "kyc-cdd-policy:3.1:3.2:1",
+          0.495559
+        ],
+        [
+          "kyc-cdd-policy:3.1:4.1:1",
+          0.464284
+        ],
+        [
+          "kyc-cdd-policy:3.1:3.1:1",
+          0.416667
+        ]
+      ],
+      "hybrid": [
+        [
+          "kyc-cdd-policy:3.1:3.2:1",
+          0.032787
+        ],
+        [
+          "kyc-cdd-policy:3.1:4.1:1",
+          0.032258
+        ],
+        [
+          "kyc-cdd-policy:3.1:3.1:1",
+          0.031498
+        ]
+      ]
+    },
+    "chargeback time limit card scheme": {
+      "bm25": [
+        [
+          "card-dispute-handling:1.5:4.1:1",
+          17.890382
+        ],
+        [
+          "card-dispute-handling:1.5:4.2:1",
+          8.257534
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:6:1",
+          3.33948
+        ]
+      ],
+      "dense": [
+        [
+          "card-dispute-handling:1.5:4.1:1",
+          0.555975
+        ],
+        [
+          "card-dispute-handling:1.5:4.2:1",
+          0.253966
+        ],
+        [
+          "card-dispute-handling:1.5:3.2:1",
+          0.220655
+        ]
+      ],
+      "hybrid": [
+        [
+          "card-dispute-handling:1.5:4.1:1",
+          0.032787
+        ],
+        [
+          "card-dispute-handling:1.5:4.2:1",
+          0.032258
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:6:1",
+          0.030798
+        ]
+      ]
+    },
+    "personal data breach notification to the supervisory authority": {
+      "bm25": [
+        [
+          "incident-breach-notification:1.2:4.2:1",
+          14.392411
+        ],
+        [
+          "incident-breach-notification:1.2:4.1:1",
+          10.977199
+        ],
+        [
+          "incident-breach-notification:1.2:4.3:1",
+          8.056313
+        ]
+      ],
+      "dense": [
+        [
+          "incident-breach-notification:1.2:4.2:1",
+          0.630734
+        ],
+        [
+          "incident-breach-notification:1.2:4.1:1",
+          0.513705
+        ],
+        [
+          "incident-breach-notification:1.2:1:1",
+          0.310568
+        ]
+      ],
+      "hybrid": [
+        [
+          "incident-breach-notification:1.2:4.2:1",
+          0.032787
+        ],
+        [
+          "incident-breach-notification:1.2:4.1:1",
+          0.032258
+        ],
+        [
+          "incident-breach-notification:1.2:1:1",
+          0.031498
+        ]
+      ]
+    },
+    "deletion run for expired data": {
+      "bm25": [
+        [
+          "data-retention-policy:2.0:3.1:1",
+          9.980532
+        ],
+        [
+          "record-keeping-standard:1.1:1:1",
+          6.744988
+        ],
+        [
+          "data-retention-policy:2.0:1:1",
+          4.205728
+        ]
+      ],
+      "dense": [
+        [
+          "data-retention-policy:2.0:3.1:1",
+          0.671002
+        ],
+        [
+          "data-retention-policy:2.0:1:1",
+          0.352989
+        ],
+        [
+          "incident-breach-notification:1.2:4.2:1",
+          0.328601
+        ]
+      ],
+      "hybrid": [
+        [
+          "data-retention-policy:2.0:3.1:1",
+          0.032787
+        ],
+        [
+          "data-retention-policy:2.0:1:1",
+          0.032002
+        ],
+        [
+          "data-retention-policy:2.0:2.5:1",
+          0.03101
+        ]
+      ]
+    },
+    "exit plan for critical outsourcing": {
+      "bm25": [
+        [
+          "outsourcing-vendor-risk:2.0:6:1",
+          14.757923
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:5:1",
+          9.091633
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:3.2:1",
+          5.973646
+        ]
+      ],
+      "dense": [
+        [
+          "outsourcing-vendor-risk:2.0:6:1",
+          0.591446
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:2:1",
+          0.38077
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:3.2:1",
+          0.33073
+        ]
+      ],
+      "hybrid": [
+        [
+          "outsourcing-vendor-risk:2.0:6:1",
+          0.032787
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:2:1",
+          0.031754
+        ],
+        [
+          "outsourcing-vendor-risk:2.0:5:1",
+          0.031754
+        ]
+      ]
+    }
+  }
+}

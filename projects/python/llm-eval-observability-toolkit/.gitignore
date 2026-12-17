@@ -1,0 +1,23 @@
+# Files git leaves out of the repo.
+#
+# Author: Animesh Kumar Dubey
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Outputs of make demo / make evals
+reports/
+
+# Builder notes
+PROGRESS.md
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

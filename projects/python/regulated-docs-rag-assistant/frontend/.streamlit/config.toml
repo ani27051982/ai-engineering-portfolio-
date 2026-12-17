@@ -1,0 +1,12 @@
+# Streamlit server settings for the Policy Assistant UI.
+#
+# Author: Animesh Kumar Dubey
+[server]
+headless = true
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#1f6f8b"

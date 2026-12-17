@@ -1,0 +1,49 @@
+{
+  "conflicts_409": 1,
+  "idempotent_replays": 49,
+  "key_reused_422": 1,
+  "metrics": {
+    "ledger_idempotency_conflicts_total": {
+      "reason=idempotency_key_reused": 1
+    },
+    "ledger_idempotent_replays_total": {
+      "source=store": 49
+    },
+    "ledger_reconciliation_outcomes_total": {
+      "outcome=already_settled": 3,
+      "outcome=amount_mismatch": 8,
+      "outcome=currency_mismatch": 5,
+      "outcome=duplicate_in_file": 2,
+      "outcome=matched": 137,
+      "outcome=missing_in_file": 135,
+      "outcome=missing_in_ledger": 3
+    },
+    "ledger_reconciliations_total": {
+      "run=new": 2,
+      "run=replayed": 1
+    },
+    "ledger_state_conflicts_total": {
+      "": 1
+    },
+    "ledger_transactions_total": {
+      "type=AUTHORIZE": 192,
+      "type=CAPTURE": 155,
+      "type=REFUND": 30,
+      "type=SETTLE": 137,
+      "type=VOID": 15
+    }
+  },
+  "outbox_published": 737,
+  "payments": 200,
+  "requests": 417,
+  "simulated_timeouts": 49,
+  "states": {
+    "AUTHORIZED": 22,
+    "CAPTURED": 13,
+    "FAILED": 8,
+    "PARTIALLY_REFUNDED": 6,
+    "REFUNDED": 16,
+    "SETTLED": 120,
+    "VOIDED": 15
+  }
+}

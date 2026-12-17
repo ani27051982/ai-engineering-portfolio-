@@ -1,0 +1,65 @@
+# For a local kind cluster: the app from ../../base plus single replica Postgres
+#
+# Author: Animesh Kumar Dubey
+#
+# (pgvector), Redis and Kafka, a topic setup Job and a seed Job. Production would use
+# managed Postgres, Redis and Kafka and a secret manager instead.
+#
+#   docker build -t regulated-docs-rag-assistant:local .
+#   docker build -t regulated-docs-rag-assistant-ui:local frontend
+#   kind load docker-image regulated-docs-rag-assistant:local regulated-docs-rag-assistant-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n regrag port-forward svc/regrag-ui 8501:80    # or the ingress-nginx address
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: regrag
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+  - seed-job.yaml
+images:
+  - name: regulated-docs-rag-assistant
+    newName: regulated-docs-rag-assistant
+    newTag: local
+  - name: regulated-docs-rag-assistant-ui
+    newName: regulated-docs-rag-assistant-ui
+    newTag: local
+# Local-only values; never real credentials.
+secretGenerator:
+  - name: regrag-secrets
+    literals:
+      - DATABASE_URL=postgresql://regrag:regrag-local@postgres:5432/regrag
+      - REGRAG_API_KEY=dev-api-key
+      - POSTGRES_PASSWORD=regrag-local
+replicas:
+  - name: regrag-api
+    count: 1
+  - name: regrag-relay
+    count: 1
+  - name: regrag-stats
+    count: 1
+  - name: regrag-ui
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: Ingress
+      name: regrag
+    patch: |-
+      - op: add
+        path: /spec/ingressClassName
+        value: nginx
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: regrag-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2

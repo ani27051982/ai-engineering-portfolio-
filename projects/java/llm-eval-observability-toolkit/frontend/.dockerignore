@@ -1,0 +1,9 @@
+# Keeps dependencies and build output out of the console image's build context.
+#
+# Author: Animesh Kumar Dubey
+node_modules
+dist
+coverage
+Dockerfile
+.dockerignore
+*.md

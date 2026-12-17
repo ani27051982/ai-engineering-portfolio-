@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/projects/java/regulated-docs-rag-assistant/schemas/regrag.answers.v1.json",
+  "title": "regrag answers v1",
+  "description": "One answered or refused question, published to <prefix>.answers.v1 keyed by request_id. Never contains the question text.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "schema_version", "request_id", "occurred_at", "refused", "refusal_reason", "as_of", "mode", "corpus_version", "generator", "latency_ms", "retrieved", "cited"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "schema_version": {"const": 1},
+    "request_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "refused": {"type": "boolean"},
+    "refusal_reason": {"enum": [null, "PII_DETECTED", "REQUIRES_PROFESSIONAL_ADVICE", "OUT_OF_SCOPE", "NO_EVIDENCE", "UNSUPPORTED_ANSWER"]},
+    "as_of": {"type": "string", "format": "date"},
+    "mode": {"enum": ["hybrid", "bm25", "dense"]},
+    "corpus_version": {"type": "string", "minLength": 1},
+    "generator": {"type": "string", "minLength": 1},
+    "latency_ms": {"type": "number", "minimum": 0},
+    "retrieved": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["chunk_id", "doc_id", "version", "section", "rank"],
+        "properties": {
+          "chunk_id": {"type": "string"},
+          "doc_id": {"type": "string"},
+          "version": {"type": "string"},
+          "section": {"type": "string"},
+          "rank": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "cited": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["chunk_id", "doc_id", "version", "section"],
+        "properties": {
+          "chunk_id": {"type": "string"},
+          "doc_id": {"type": "string"},
+          "version": {"type": "string"},
+          "section": {"type": "string"}
+        }
+      }
+    }
+  }
+}

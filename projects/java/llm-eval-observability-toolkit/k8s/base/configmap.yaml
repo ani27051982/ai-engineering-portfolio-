@@ -1,0 +1,22 @@
+# Non-secret settings shared by the API and the online evaluators. Spring reads them as environment
+# variables. In the cloud overlays the runtime secret also sets REDIS_URL and the KAFKA_* client settings;
+# envFrom lists the Secret after this ConfigMap, so the secret's values win.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmobs-config
+data:
+  REDIS_URL: redis://redis:6379/0
+  REDIS_KEY_PREFIX: "llmobs-java:"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC_PREFIX: llmobs-java
+  # Used only when the service creates its topics itself (KAFKA_CREATE_TOPICS=true).
+  KAFKA_REPLICATION_FACTOR: "3"
+  KAFKA_CREATE_TOPICS: "true"
+  # standin (offline), openai or anthropic; a real judge needs its key in the Secret.
+  LLMOBS_JUDGE: standin
+  # Token bucket per ingest API key: batches per second and burst.
+  LLMOBS_INGEST_RATE: "50"
+  LLMOBS_INGEST_BURST: "100"

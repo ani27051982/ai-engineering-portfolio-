@@ -1,0 +1,142 @@
+{
+  "id" : "rec_8c547aa06bc4cd5d021617a9",
+  "file_sha256" : "6af9f6c3b1cc21a5fbdb3e289a8fd45505da0eab58349130d9eed5c2894ead98",
+  "file_name" : "settlement-2026-12-02.csv",
+  "rows_in_file" : 10,
+  "created_at" : "2026-12-03T06:03:00Z",
+  "summary" : {
+    "matched" : 4,
+    "amount_mismatch" : 1,
+    "currency_mismatch" : 1,
+    "missing_in_ledger" : 2,
+    "missing_in_file" : 1,
+    "duplicate_in_file" : 1,
+    "already_settled" : 1
+  },
+  "settled_by_currency" : {
+    "EUR" : 4999,
+    "USD" : 14800
+  },
+  "rows" : [ {
+    "line" : 2,
+    "outcome" : "matched",
+    "payment_id" : "pay_17610c99e74367bd738597dc",
+    "processor_ref" : "psp_99a851e372f8574f",
+    "file_amount" : 12000,
+    "ledger_amount" : 12000,
+    "file_currency" : "USD",
+    "ledger_currency" : "USD",
+    "ledger_transaction_id" : "ltx_a203c138c1f467dbb329ef8e",
+    "detail" : null
+  }, {
+    "line" : 3,
+    "outcome" : "matched",
+    "payment_id" : "pay_c86c400eff88a1e3eb5910f1",
+    "processor_ref" : "psp_e75e889e0e099e36",
+    "file_amount" : 4999,
+    "ledger_amount" : 4999,
+    "file_currency" : "EUR",
+    "ledger_currency" : "EUR",
+    "ledger_transaction_id" : "ltx_a18ba62f50b95daa11fbfb1d",
+    "detail" : null
+  }, {
+    "line" : 4,
+    "outcome" : "amount_mismatch",
+    "payment_id" : "pay_cc5c83052d68ad16268a478c",
+    "processor_ref" : "psp_eaf793c5cd0179bb",
+    "file_amount" : 2400,
+    "ledger_amount" : 2500,
+    "file_currency" : "EUR",
+    "ledger_currency" : "EUR",
+    "ledger_transaction_id" : null,
+    "detail" : "ledger captured 2500, file 2400 (difference -100)"
+  }, {
+    "line" : 5,
+    "outcome" : "currency_mismatch",
+    "payment_id" : "pay_2c167999289d95fa9661a432",
+    "processor_ref" : "psp_387a9fc80b3de857",
+    "file_amount" : 7300,
+    "ledger_amount" : 7300,
+    "file_currency" : "EUR",
+    "ledger_currency" : "GBP",
+    "ledger_transaction_id" : null,
+    "detail" : "ledger currency GBP, file EUR"
+  }, {
+    "line" : 6,
+    "outcome" : "matched",
+    "payment_id" : "pay_6aed9210c5004375f95a6723",
+    "processor_ref" : "psp_bb9414afbfa72bdb",
+    "file_amount" : 800,
+    "ledger_amount" : 800,
+    "file_currency" : "USD",
+    "ledger_currency" : "USD",
+    "ledger_transaction_id" : "ltx_9255b57757ec51145efaa97c",
+    "detail" : null
+  }, {
+    "line" : 7,
+    "outcome" : "matched",
+    "payment_id" : "pay_3832cc51f32a088c988bd7d5",
+    "processor_ref" : "psp_e29565c709373700",
+    "file_amount" : 2000,
+    "ledger_amount" : 2000,
+    "file_currency" : "USD",
+    "ledger_currency" : "USD",
+    "ledger_transaction_id" : "ltx_4a6c5f0fdf2f3ddb2760b3c7",
+    "detail" : null
+  }, {
+    "line" : 8,
+    "outcome" : "duplicate_in_file",
+    "payment_id" : "pay_3832cc51f32a088c988bd7d5",
+    "processor_ref" : "psp_e29565c709373700",
+    "file_amount" : 2000,
+    "ledger_amount" : 2000,
+    "file_currency" : "USD",
+    "ledger_currency" : "USD",
+    "ledger_transaction_id" : null,
+    "detail" : "payment pay_3832cc51f32a088c988bd7d5 is already in this file"
+  }, {
+    "line" : 9,
+    "outcome" : "missing_in_ledger",
+    "payment_id" : "pay_5c39a9da6fb03cbb6f45f2ea",
+    "processor_ref" : "psp_ced73eb2bd09c67c",
+    "file_amount" : 1000,
+    "ledger_amount" : 0,
+    "file_currency" : "USD",
+    "ledger_currency" : "USD",
+    "ledger_transaction_id" : null,
+    "detail" : "payment is AUTHORIZED; only CAPTURED payments can settle"
+  }, {
+    "line" : 10,
+    "outcome" : "missing_in_ledger",
+    "payment_id" : "pay_000000000000000000000000",
+    "processor_ref" : "psp_0000000000000000",
+    "file_amount" : 4100,
+    "ledger_amount" : null,
+    "file_currency" : "USD",
+    "ledger_currency" : null,
+    "ledger_transaction_id" : null,
+    "detail" : "no payment with this payment_id or processor_ref"
+  }, {
+    "line" : 11,
+    "outcome" : "already_settled",
+    "payment_id" : "pay_ba419d350dfe8af7aee7bbe1",
+    "processor_ref" : "psp_23f382a31dba9286",
+    "file_amount" : 5000,
+    "ledger_amount" : 5000,
+    "file_currency" : "GBP",
+    "ledger_currency" : "GBP",
+    "ledger_transaction_id" : null,
+    "detail" : "settled before, 5000 GBP"
+  }, {
+    "line" : null,
+    "outcome" : "missing_in_file",
+    "payment_id" : "pay_1735c9ecc0a47defcc7229ce",
+    "processor_ref" : "psp_f7b92d92793d4bea",
+    "file_amount" : null,
+    "ledger_amount" : 150000,
+    "file_currency" : null,
+    "ledger_currency" : "INR",
+    "ledger_transaction_id" : null,
+    "detail" : "captured but not in the settlement file"
+  } ]
+}

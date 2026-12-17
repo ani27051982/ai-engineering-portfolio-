@@ -1,0 +1,17 @@
+# Only service/, schemas/ and data/ go into the image.
+#
+# Author: Animesh Kumar Dubey
+**/target
+**/node_modules
+.git
+.github
+.gitignore
+*.md
+docs/
+frontend/
+k8s/
+scripts/
+_repo_extra/
+docker-compose.yml
+Dockerfile
+.dockerignore

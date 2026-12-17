@@ -1,0 +1,36 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate, replacing the
+# base Ingress (UI only, NGINX annotations). Two hosts: the collector and query API (`llmobs serve`,
+# writes guarded by LLMOBS_API_KEYS, health check /healthz through its BackendConfig) on its own host,
+# so apps outside the cluster can send traces; the dashboard on the main host (cookie affinity and a
+# long timeout for its WebSocket sessions).
+#
+# Author: Animesh Kumar Dubey
+- op: replace
+  path: /metadata/annotations
+  value:
+    networking.gke.io/managed-certificates: llmobs
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: gce
+    rules:
+      - host: REPLACE_WITH_API_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: llmobs-api
+                  port:
+                    name: http
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: llmobs-ui
+                  port:
+                    name: http

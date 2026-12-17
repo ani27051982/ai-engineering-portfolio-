@@ -1,0 +1,23 @@
+# Only the UI is published. It reaches the API inside the cluster (ledger-api
+# Service); the cloud overlays add the API's /v1 paths on their own load balancers. Streamlit needs
+# WebSockets, which ingress-nginx passes through by default.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: payments-ledger-py
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ledger-ui
+                port:
+                  name: http

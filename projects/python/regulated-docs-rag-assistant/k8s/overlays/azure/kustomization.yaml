@@ -1,0 +1,54 @@
+# AKS with Azure Database for PostgreSQL Flexible Server (pgvector), Azure Cache for Redis (TLS on
+#
+# Author: Animesh Kumar Dubey
+#
+# 6380) and Event Hubs through its Kafka endpoint (9093). Replace every REPLACE_WITH_... and <...>
+# placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server. The runtime secret holds
+# DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External
+# Secrets Operator syncs it into the Secret regrag-secrets that the pods read.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: regrag
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - kafka-topics-job.yaml
+  - ingress.yaml
+images:
+  - name: regulated-docs-rag-assistant
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/regulated-docs-rag-assistant
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: regulated-docs-rag-assistant-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/regulated-docs-rag-assistant-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: regrag-(api|relay|stats)
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: regrag
+  # Workload identity webhook: inject the federated token into the pods that run under the project's
+  # ServiceAccount (not the web UI).
+  - target:
+      kind: Deployment
+      name: regrag-(api|relay|stats)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"
+  - target:
+      kind: Job
+      name: regrag-kafka-topics
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

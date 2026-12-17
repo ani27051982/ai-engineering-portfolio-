@@ -1,0 +1,84 @@
+# GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS) and Managed Service for
+# Apache Kafka (SASL/PLAIN over TLS). Replace every REPLACE_WITH_... and <...> placeholder (service
+# account email, project id, region, Artifact Registry repository) before applying.
+# This project is not yet in the project list of infra/terraform/<cloud>/variables.tf: add it there to
+# get the workload identity and the runtime secret, or create both by hand with the names used here.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with sslmode=require.
+# To use the Cloud SQL Auth Proxy instead, enable the cloud-sql-proxy-*.yaml patches below and point
+# DATABASE_URL at 127.0.0.1:5432 with sslmode=disable (the proxy encrypts the connection).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: llm-eval-observability-toolkit
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: llm-eval-observability-toolkit
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/llm-eval-observability-toolkit
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-eval-observability-toolkit-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/llm-eval-observability-toolkit-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  # The project's ServiceAccount (serviceaccount.yaml) replaces the base's "llmobs".
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: llmobs
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: llmobs-(api|online-evals)
+  - path: service-account-patch.yaml
+    target:
+      kind: Job
+      name: llmobs-setup
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: llmobs
+  # Managed Kafka with SASL/PLAIN in every container that talks to Kafka.
+  - path: kafka-sasl-plain-deployment.yaml
+    target:
+      kind: Deployment
+      name: llmobs-(api|online-evals)
+  - path: kafka-sasl-plain-job.yaml
+    target:
+      kind: Job
+      name: llmobs-setup
+  - target:
+      kind: Service
+      name: llmobs-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "llmobs-api"}'
+  - target:
+      kind: Service
+      name: llmobs-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "llmobs-ui"}'
+  # - path: cloud-sql-proxy-deployment.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: llmobs-(api|online-evals)
+  # - path: cloud-sql-proxy-job.yaml
+  #   target:
+  #     kind: Job
+  #     name: llmobs-setup

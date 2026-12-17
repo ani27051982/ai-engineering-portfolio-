@@ -1,0 +1,25 @@
+# Only pom.xml, schemas/, config/, data/ and src/ go into the image (the last four are packaged in the jar).
+#
+# Author: Animesh Kumar Dubey
+target/
+reports/
+.git
+.github
+.gitignore
+.idea/
+.vscode/
+*.iml
+*.md
+LICENSE
+Makefile
+PROGRESS.md
+docs/
+frontend/
+k8s/
+_repo_extra/
+docker-compose.yml
+Dockerfile
+.dockerignore
+.env
+data/READY
+data/CHANGES.txt

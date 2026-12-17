@@ -1,0 +1,92 @@
+# Stats consumer: Kafka consumer group on regrag-py.answers.v1 that keeps the per-document
+# and per-refusal-reason counters. Commits offsets after its database write, skips event ids
+# it has seen, and sends a record to the dead letter topic after its retries run out.
+#
+# Author: Animesh Kumar Dubey
+#
+# More replicas than the 3 partitions of the answers topic would sit idle, so it is not
+# autoscaled on CPU.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regrag-stats
+  labels:
+    app.kubernetes.io/name: regrag-stats
+    app.kubernetes.io/component: stats
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: regrag-stats
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: regrag-stats
+        app.kubernetes.io/component: stats
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # SIGTERM: finish the current record, commit, leave the group
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        # Plain numbered SQL migrations; an advisory lock makes concurrent runs safe.
+        - name: migrate
+          image: regulated-docs-rag-assistant
+          command: ["python", "-m", "regrag", "migrate"]
+          envFrom:
+            - configMapRef:
+                name: regrag-config
+            - secretRef:
+                name: regrag-secrets
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: stats
+          image: regulated-docs-rag-assistant
+          command: ["python", "-m", "regrag", "consume-stats"]
+          envFrom:
+            - configMapRef:
+                name: regrag-config
+            - secretRef:
+                name: regrag-secrets
+          # The poll loop touches WORKER_HEARTBEAT_FILE at most every 5 seconds; a file
+          # older than a minute means the loop is stuck, not only that the process died.
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/regrag-worker.heartbeat -mmin -1 2>/dev/null)\""]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/regrag-worker.heartbeat -mmin -1 2>/dev/null)\""]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

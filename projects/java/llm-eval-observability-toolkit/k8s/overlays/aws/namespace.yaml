@@ -1,0 +1,10 @@
+# Namespace of the Java toolkit. Add the project to infra/terraform's projects list and map it to this
+# namespace in project_namespaces, so the workload identity trusts this service account.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llmobs-java
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

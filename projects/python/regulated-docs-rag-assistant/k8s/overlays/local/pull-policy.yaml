@@ -1,0 +1,55 @@
+# kind loads the images into the node (kind load docker-image); never pull them.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regrag-api
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: api
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regrag-relay
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: relay
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regrag-stats
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          imagePullPolicy: IfNotPresent
+      containers:
+        - name: stats
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regrag-ui
+spec:
+  template:
+    spec:
+      containers:
+        - name: ui
+          imagePullPolicy: IfNotPresent

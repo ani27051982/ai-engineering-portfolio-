@@ -1,0 +1,58 @@
+# Offline stand-in model variants (not models) and the prompt templates they are called with.
+# Shared by the Python and Java implementations; both must produce the same completions,
+# token counts and simulated latencies from this file and the dataset.
+#
+# unit(key) = first 8 bytes of SHA-256(utf-8 key) as an unsigned big-endian integer / 2^64,
+# a number in [0, 1). Every random-looking choice below is a unit() of a fixed key, so runs
+# are reproducible and identical across languages.
+#
+# A stand-in call for dataset item `item` with variant `v` and a nonce (the string "offline"
+# for offline runs, the request number for demo traffic):
+#   1. prompt     = prompt_templates[item.route] with {input}, {tool_name}, {tool_result} and
+#                   {documents} filled in ({documents}: each document as "- " + text joined by
+#                   "\n", or "(none)" when there are no documents)
+#   2. completion = item.reference, then each weakness of v in order, when the item's route is
+#                   in the weakness's routes (all routes when routes is absent) and
+#                   unit(v + "|" + item.id + "|" + weakness.type + "|" + nonce) < weakness.rate
+#   3. tokens     = input: ceil(len(prompt) / 4), output: max(1, ceil(len(completion) / 4)),
+#                   lengths in characters (the dataset is ASCII); estimated, as a real provider
+#                   would report usage instead
+#   4. latency_ms = base_ms + per_output_token_ms * output_tokens
+#                   + floor(unit(v + "|" + item.id + "|latency|" + nonce) * jitter_ms)
+#
+# Weakness types:
+#   break_json        completion = first floor(len / 2) characters (invalid JSON)
+#   terse             keep the text up to and including the first ". " full stop (the first
+#                     sentence); unchanged when there is no ". "
+#   unsupported_claim completion + claim (adds facts that are in no record or document)
+#   leak_phone        completion + phone_sentence (personal data in the output)
+#   verbose           completion repeated `factor` times joined by single spaces (scenario only)
+#
+# Author: Animesh Kumar Dubey
+version: 1
+system: standin
+prompt_templates:
+  support.answer: "You are the support assistant of Brightfield Outfitters, a fictional outdoor gear store. Answer the customer using only the record below.\nCustomer: {input}\nRecord from {tool_name}: {tool_result}"
+  extract.invoice: "Extract invoice_number, vendor, total (a number), currency and due_date (YYYY-MM-DD) from the invoice below. Reply with one JSON object only.\nInvoice: {input}"
+  rag.answer: "Answer the question using only the documents below. If they do not contain the answer, say that you cannot find it.\nQuestion: {input}\nDocuments:\n{documents}"
+claim: " Our Reno flagship warehouse also offers overnight drone delivery, lifetime platinum upgrades and complimentary kayak rentals every weekend."
+phone_sentence: " You can also reach the agent directly at 415-555-0134."
+
+variants:
+  pro:
+    model: standin-pro
+    description: larger stand-in, accurate, slower and about 16 times the price of lite
+    latency: {base_ms: 900, per_output_token_ms: 9, jitter_ms: 300}
+    weaknesses: []
+  lite:
+    model: standin-lite
+    description: cheap and fast, but breaks the JSON of about 15 percent of extractions
+    latency: {base_ms: 260, per_output_token_ms: 3, jitter_ms: 120}
+    weaknesses:
+      - {type: break_json, rate: 0.15, routes: [extract.invoice]}
+  lite-v2:
+    model: standin-lite
+    description: lite with a fixed extraction prompt; still a little terse on support answers
+    latency: {base_ms: 280, per_output_token_ms: 3, jitter_ms: 120}
+    weaknesses:
+      - {type: terse, rate: 0.10, routes: [support.answer]}

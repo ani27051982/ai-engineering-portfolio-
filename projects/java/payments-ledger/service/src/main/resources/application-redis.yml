@@ -1,0 +1,17 @@
+# Redis as the idempotency fast path (completed responses, 24h TTL). Switched on by REDIS_URL
+# (redis://host:6379/N), which overrides host, port and database below. rediss:// turns TLS on; REDIS_CA_CERT
+# (PEM text or a file path) adds a private CA as the SSL bundle ledger-redis.
+#
+# Author: Animesh Kumar Dubey
+spring:
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      database: ${REDIS_DATABASE:0}
+      timeout: 200ms
+
+management:
+  health:
+    redis:
+      enabled: true

@@ -1,0 +1,162 @@
+# llmobs with its data stores:
+#   kafka         apache/kafka:3.9.0, single node in KRaft mode
+#   postgres      pgvector/pgvector:pg16: spans, eval results, alerts, offline runs and the outbox
+#   redis         redis:7-alpine: ingest rate limit, alert locks and the judge verdict cache
+#   migrate       one-shot: applies the numbered SQL migrations
+#   topics        one-shot: creates llmobs.spans.v1 (3 partitions), llmobs.alerts.v1 and the DLT
+#   api           collector + query API (POST /v1/traces, GET /v1/...), runs the outbox relay and the
+#                 alert schedule in process, http://localhost:8000
+#   online-evals  consumer group llmobs.online-evals: evaluates sampled llm spans, writes the results
+#   demo          one-shot: sends the synthetic demo day to the API
+#   ui            the Streamlit dashboard (frontend/), http://localhost:8501
+#
+#   docker compose build
+#   docker compose up -d ui online-evals   # starts everything they depend on
+#   docker compose run --rm demo           # one simulated day of traffic through Kafka
+#   docker compose run --rm demo evals run --variant lite-v2 --collector http://api:8000
+#   docker compose down                    # add -v to drop the Postgres volume
+#
+# The judge defaults to the offline stand-in; set LLMOBS_JUDGE and pass a provider key to use a model.
+# From the host: Kafka on localhost:9094, Postgres on localhost:5434, Redis on localhost:6381.
+#
+# Author: Animesh Kumar Dubey
+x-llmobs: &llmobs
+  build: .
+  image: llm-eval-observability-toolkit:local
+  environment: &llmobs-env
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    LLMOBS_KAFKA_PREFIX: llmobs
+    DATABASE_URL: postgresql://llmobs:llmobs-local@postgres:5432/llmobs
+    REDIS_URL: redis://redis:6379/0
+    LLMOBS_JUDGE: ${LLMOBS_JUDGE:-standin}
+    LLMOBS_LOG_LEVEL: INFO
+
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    ports:
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_USER: llmobs
+      POSTGRES_PASSWORD: llmobs-local
+      POSTGRES_DB: llmobs
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llmobs -d llmobs"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # Rate-limit windows, locks and a cache: nothing has to survive a restart, so no RDB or AOF.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb",
+              "--maxmemory-policy", "volatile-lru"]
+    ports:
+      - "6381:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *llmobs
+    command: ["migrate"]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  topics:
+    <<: *llmobs
+    command: ["topics"]
+    healthcheck:
+      disable: true
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  api:
+    <<: *llmobs
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *llmobs-env
+      # The demo profile replays a simulated day and evaluates the alerts at simulated times; the
+      # wall-clock schedule would judge the same alerts at today's (empty) windows and resolve them.
+      # Set LLMOBS_ALERTS_SCHEDULE=true for live traffic.
+      LLMOBS_ALERTS_SCHEDULE: ${LLMOBS_ALERTS_SCHEDULE:-false}
+    ports:
+      - "8000:8000"
+    restart: on-failure
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  online-evals:
+    <<: *llmobs
+    command: ["online-evals"]
+    healthcheck:
+      disable: true
+    restart: on-failure
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      topics:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  demo:
+    <<: *llmobs
+    command: ["demo", "--collector", "http://api:8000", "--out", "reports/demo.json"]
+    healthcheck:
+      disable: true
+    profiles: ["demo"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  ui:
+    build: ./frontend
+    image: llm-eval-observability-toolkit-ui:local
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,17 @@
+# Redis for the ingest rate limit per API key, the judge verdict cache and the alert dedup locks. Switched on by
+# REDIS_URL or SPRING_PROFILES_ACTIVE=redis. Short timeouts: when Redis is slow or down the service degrades
+# (local rate limit, cache miss, store-level dedup) instead of waiting.
+#
+# Author: Animesh Kumar Dubey
+spring:
+  data:
+    redis:
+      host: ${llmobs.derived.redis.host:localhost}
+      port: ${llmobs.derived.redis.port:6379}
+      database: ${llmobs.derived.redis.database:14}
+      username: ${llmobs.derived.redis.username:}
+      password: ${llmobs.derived.redis.password:}
+      ssl:
+        enabled: ${llmobs.derived.redis.ssl:false}
+      timeout: 250ms
+      connect-timeout: 500ms

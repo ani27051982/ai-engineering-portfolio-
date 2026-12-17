@@ -1,0 +1,168 @@
+# The Java toolkit with its data stores:
+#   postgres      pgvector/pgvector:pg16: spans, eval results, alerts, offline runs and the outbox (Flyway)
+#   redis         redis:7-alpine: ingest rate limit per API key, judge verdict cache, alert locks
+#   kafka         apache/kafka:3.9.0, single node in KRaft mode
+#   kafka-init    one-shot: creates llmobs-java.spans.v1, llmobs-java.alerts.v1 and the DLT
+#   api           collector + query API, outbox relay and alert schedule, http://localhost:8080
+#   online-evals  consumer group llmobs-java.online-evals: evaluates sampled llm spans, writes the results
+#   ui            the React console (frontend/), nginx proxying /api/ to the API, http://localhost:4200
+#
+#   docker compose up --build -d          # the API seeds the demo day and three offline runs once
+#   docker compose run --rm api evals run --variant lite-v2 --collector http://api:8080 --api-key ingest-local-key
+#   docker compose down                   # add -v to drop the Postgres and Kafka volumes
+#
+# The judge defaults to the offline stand-in; set LLMOBS_JUDGE and a provider key to use a model.
+# From the host: Postgres on localhost:5435, Redis on localhost:6382, Kafka on localhost:9095.
+# Without Docker, `make run` keeps everything in process memory and needs none of these services.
+#
+# Author: Animesh Kumar Dubey
+x-llmobs-env: &llmobs-env
+  DATABASE_URL: postgresql://llmobs:${POSTGRES_PASSWORD:-llmobs-local}@postgres:5432/llmobs_java
+  REDIS_URL: redis://redis:6379/0
+  KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+  KAFKA_TOPIC_PREFIX: llmobs-java
+  KAFKA_CREATE_TOPICS: "false"   # kafka-init creates them
+  LLMOBS_API_KEYS: ${LLMOBS_API_KEYS:-ingest-local-key}
+  LLMOBS_JUDGE: ${LLMOBS_JUDGE:-standin}
+  # Leave the provider keys empty to run fully offline with the stand-in judge.
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: llmobs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-llmobs-local}
+      POSTGRES_DB: llmobs_java
+    ports:
+      - "5435:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llmobs -d llmobs_java"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # Rate-limit buckets, locks and a verdict cache: nothing has to survive a restart, so no RDB or AOF.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    ports:
+      - "6382:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9095:9095"   # for clients on the host (kafka-console-consumer)
+    environment:
+      CLUSTER_ID: "Lm9ic0phdmFLcmFmdDAwMQ"   # any base64 UUID; fixed so restarts reuse the log dir
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9095,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9095
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  # Spans and alerts: 3 partitions, 7 days. The DLT: 1 partition, 28 days, for an operator to inspect and
+  # replay.
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for spec in llmobs-java.spans.v1:3:604800000 llmobs-java.alerts.v1:3:604800000 llmobs-java.online-evals.dlt:1:2419200000; do
+          name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
+            --config retention.ms="$$retention" --config min.insync.replicas=1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+    restart: "no"
+
+  api:
+    build: .
+    image: llm-eval-observability-toolkit-java:local
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *llmobs-env
+      LLMOBS_RELAY_ENABLED: "true"
+      LLMOBS_CONSUMER_ENABLED: "false"
+      # Plays the demo day and the three offline runs into the empty store at startup.
+      LLMOBS_SEED_DEMO: ${LLMOBS_SEED_DEMO:-true}
+      # The demo day is evaluated at simulated times while it is seeded. The wall-clock schedule would judge
+      # the same rules at today's empty windows, which matters only when you replay the demo through the CLI
+      # (`demo --collector`) against this service; set it to true for live traffic.
+      LLMOBS_ALERTS_ENABLED: ${LLMOBS_ALERTS_ENABLED:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    stop_grace_period: 30s   # SIGTERM: finish requests, relay the outbox, flush the producer
+
+  online-evals:
+    image: llm-eval-observability-toolkit-java:local
+    environment:
+      <<: *llmobs-env
+      LLMOBS_RELAY_ENABLED: "false"
+      LLMOBS_CONSUMER_ENABLED: "true"
+      LLMOBS_ALERTS_ENABLED: "false"
+      LLMOBS_SEED_DEMO: "false"
+    depends_on:
+      api:
+        condition: service_started   # same image; built by the api service
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+
+  # The React console, served by unprivileged nginx, which proxies /api/* to the API service so the browser
+  # talks to one origin and the API needs no CORS.
+  ui:
+    build: ./frontend
+    image: llm-eval-observability-toolkit-java-ui:local
+    ports:
+      - "4200:8080"
+    environment:
+      API_UPSTREAM: api:8080
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  postgres-data:
+  kafka-data:

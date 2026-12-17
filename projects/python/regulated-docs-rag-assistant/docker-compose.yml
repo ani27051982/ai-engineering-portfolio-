@@ -1,0 +1,159 @@
+# The full stack: PostgreSQL with pgvector (system of record: corpus, audit log, outbox,
+# statistics), Redis (answer and embedding cache, ask rate limit), Kafka in KRaft mode, a
+# one-shot topic setup, a one-shot migration and corpus seed, the API, the outbox relay, the
+# statistics consumer and the Policy Assistant UI (Streamlit, http://localhost:8501).
+#
+#   docker compose up --build
+#
+# Without Docker, `make run` keeps everything in memory: no database, cache or broker.
+#
+# Author: Animesh Kumar Dubey
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: regrag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-regrag-local}
+      POSTGRES_DB: regrag
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U regrag -d regrag"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # a cache and a rate limiter: bounded memory, no persistence needed
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru",
+              "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      CLUSTER_ID: "Wq3xkV1rRLyH0bqZb6zN7g"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for spec in regrag-py.answers.v1:3:1209600000 regrag-py.answers.v1.dlt:1:2419200000 \
+                    regrag-py.corpus.v1:3:1209600000; do
+          name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
+            --config retention.ms="$$retention"
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+    restart: "no"
+
+  # Applies the SQL migrations, then seeds the corpus when the database is empty.
+  db-init:
+    build: .
+    image: regulated-docs-rag-assistant:local
+    command: ["sh", "-c", "python -m regrag migrate && python -m regrag ingest"]
+    environment: &regrag-env
+      DATABASE_URL: postgresql://regrag:${POSTGRES_PASSWORD:-regrag-local}@postgres:5432/regrag
+      DB_AUTO_MIGRATE: "false"          # db-init owns the schema
+      SEARCH_BACKEND: postgres          # full-text search and pgvector in SQL
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_CREATE_TOPICS: "false"      # kafka-init owns the topics
+      REGRAG_API_KEY: ${REGRAG_API_KEY:-dev-api-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: regulated-docs-rag-assistant:local
+    ports:
+      - "8000:8000"
+    environment: *regrag-env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+
+  # Publishes the transactional outbox (audit events, corpus events) to Kafka.
+  relay:
+    image: regulated-docs-rag-assistant:local
+    command: ["python", "-m", "regrag", "relay"]
+    environment: *regrag-env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  # Aggregates answers.v1 into document_stats and refusal_stats; commits after each write.
+  stats-consumer:
+    image: regulated-docs-rag-assistant:local
+    command: ["python", "-m", "regrag", "consume-stats"]
+    environment: *regrag-env
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  ui:
+    build: ./frontend
+    image: regulated-docs-rag-assistant-ui:local
+    ports:
+      - "8501:8501"
+    environment:
+      API_BASE_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres-data:

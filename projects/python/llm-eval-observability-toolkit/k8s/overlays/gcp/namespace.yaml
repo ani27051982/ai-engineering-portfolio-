@@ -1,0 +1,9 @@
+# Namespace of the project, with the restricted Pod Security Standard.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm-eval-observability-toolkit
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

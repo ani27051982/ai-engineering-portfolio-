@@ -1,0 +1,12 @@
+# At most one API pod down at a time during voluntary disruptions (node drains, upgrades).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: llmobs-api
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llmobs-api

@@ -1,0 +1,47 @@
+# Applies the migrations and indexes the policy corpus shipped in the image into Postgres,
+# so the API answers right after `kubectl apply -k`. Re-indexing replaces the stored corpus
+# (uploads made through the API since are dropped); the API pods reload it within seconds.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: regrag-seed
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: regulated-docs-rag-assistant
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "python -m regrag migrate && python -m regrag ingest"]
+          envFrom:
+            - configMapRef:
+                name: regrag-config
+            - secretRef:
+                name: regrag-secrets
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

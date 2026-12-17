@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/llm-eval-observability-toolkit/eval.result.v1.schema.json",
+  "title": "Evaluator result",
+  "description": "One evaluator verdict for one span, as stored (unique on span_id + evaluator) and as returned by the API inside a trace. Not published on its own topic: the online-evals consumer writes it to the store and then commits the span offset.",
+  "type": "object",
+  "required": ["span_id", "trace_id", "evaluator", "passed", "score", "reason", "evaluated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "span_id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+    "trace_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "evaluator": {"enum": ["json_schema", "forbidden_content", "pii_leak", "refusal", "groundedness", "latency_slo", "llm_judge", "reference_match"]},
+    "passed": {"type": "boolean"},
+    "score": {"type": ["number", "null"]},
+    "reason": {"type": "string"},
+    "app": {"type": ["string", "null"]},
+    "route": {"type": ["string", "null"]},
+    "model": {"type": ["string", "null"]},
+    "span_end_time": {"type": "string", "format": "date-time"},
+    "evaluated_at": {"type": "string", "format": "date-time"}
+  }
+}

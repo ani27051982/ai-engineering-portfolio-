@@ -1,0 +1,35 @@
+# Creates the payment events topic and its dead-letter topic once Kafka answers
+# (retries until then).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: create-topics
+          image: apache/kafka:3.9.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              for spec in ledger-py.payment-events.v1:6:604800000 \
+                          ledger-py.payment-events.v1.dlt:1:2592000000; do
+                name=${spec%%:*}; rest=${spec#*:}; partitions=${rest%%:*}; retention=${rest#*:}
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create \
+                  --if-not-exists --topic "$name" --partitions "$partitions" \
+                  --replication-factor 1 --config retention.ms="$retention"
+              done
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

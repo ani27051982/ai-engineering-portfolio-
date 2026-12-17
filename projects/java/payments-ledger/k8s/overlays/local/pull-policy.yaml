@@ -1,0 +1,35 @@
+# kind loads the image into the node (kind load docker-image); never pull it.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-worker
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-ui
+spec:
+  template:
+    spec:
+      containers:
+        - name: ui
+          imagePullPolicy: IfNotPresent

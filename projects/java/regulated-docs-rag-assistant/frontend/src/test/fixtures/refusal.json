@@ -1,0 +1,17 @@
+{
+  "request_id": "req-fixture-refusal",
+  "answer": "This asks for legal advice or a decision on a specific case. The policies can be quoted, but the decision belongs to Compliance or Legal.",
+  "citations": [],
+  "refused": true,
+  "refusal_reason": "REQUIRES_PROFESSIONAL_ADVICE",
+  "detail": null,
+  "retrieval": [],
+  "sentences": [],
+  "as_of": "2026-12-17",
+  "mode": "hybrid",
+  "generator": "extractive-stand-in",
+  "generator_stand_in": true,
+  "corpus_version": "efd1862e9126a8de",
+  "cached": false,
+  "latency_ms": 8.315
+}

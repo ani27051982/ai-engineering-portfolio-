@@ -1,0 +1,71 @@
+# GKE with Cloud SQL for PostgreSQL (private IP, pgvector), Memorystore for Redis (TLS) and Managed
+#
+# Author: Animesh Kumar Dubey
+#
+# Service for Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/gcp output -json workloads
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
+#
+# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
+# sslmode=require. To use the Cloud SQL Auth Proxy instead, enable cloud-sql-proxy.yaml below and point
+# DATABASE_URL at 127.0.0.1:5432 with sslmode=disable (the proxy encrypts the connection).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: regrag
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - kafka-topics-job.yaml
+  - ingress.yaml
+images:
+  - name: regulated-docs-rag-assistant
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/regulated-docs-rag-assistant
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: regulated-docs-rag-assistant-ui
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/regulated-docs-rag-assistant-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: regrag-(api|relay|stats)
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: regrag
+  # Managed Kafka with SASL/PLAIN in every container that reads regrag-secrets.
+  - path: kafka-sasl-plain.yaml
+    target:
+      kind: Deployment
+      name: regrag-(api|relay|stats)
+  - path: kafka-sasl-plain-job.yaml
+    target:
+      kind: Job
+      name: regrag-kafka-topics
+  - target:
+      kind: Service
+      name: regrag-api
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "regrag-api"}'
+  - target:
+      kind: Service
+      name: regrag-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          cloud.google.com/neg: '{"ingress": true}'
+          cloud.google.com/backend-config: '{"default": "regrag-ui"}'
+  # After kafka-sasl-plain.yaml, which patches initContainers/0 (migrate) before the proxy goes there.
+  # - path: cloud-sql-proxy.yaml
+  #   target:
+  #     kind: Deployment
+  #     name: regrag-(api|relay|stats)

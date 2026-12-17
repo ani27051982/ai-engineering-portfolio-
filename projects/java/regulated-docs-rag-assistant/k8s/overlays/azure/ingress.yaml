@@ -1,0 +1,32 @@
+# AKS application routing add-on (managed NGINX). /v1 goes to the API (
+# call); everything else goes to the web UI, whose nginx proxies /api/ to the API itself.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: regrag-java
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: regrag-java-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-java-api
+                port:
+                  name: http
+          # everything else is the web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-java-ui
+                port:
+                  name: http

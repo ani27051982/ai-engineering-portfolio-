@@ -1,0 +1,6 @@
+# kind: use the image loaded with kind load, never pull it.
+#
+# Author: Animesh Kumar Dubey
+- op: add
+  path: /spec/template/spec/containers/0/imagePullPolicy
+  value: IfNotPresent

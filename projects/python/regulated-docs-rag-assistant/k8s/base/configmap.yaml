@@ -1,0 +1,27 @@
+# Non-secret settings shared by the API, the outbox relay and the stats consumer.
+#
+# Author: Animesh Kumar Dubey
+#
+# DATABASE_URL and REGRAG_API_KEY come from the Secret "regrag-secrets", which this base
+# names but does not contain (overlays or a secret manager create it).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: regrag-config
+data:
+  SEARCH_BACKEND: postgres            # full-text search and pgvector HNSW in SQL
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC_PREFIX: regrag-py
+  KAFKA_CREATE_TOPICS: "false"        # a Job (or the platform team) owns the topics
+  REDIS_URL: redis://redis:6379/0
+  REDIS_PREFIX: "regrag:"
+  DB_SCHEMA: public
+  DB_POOL_MIN: "1"
+  DB_POOL_MAX: "5"
+  DB_AUTO_MIGRATE: "false"            # the migrate init container owns the schema
+  CACHE_ANSWER_TTL_S: "300"
+  CACHE_EMBEDDING_TTL_S: "86400"
+  ASK_RATE_LIMIT: "120"
+  ASK_RATE_WINDOW_S: "60"
+  LOG_FORMAT: json
+  WORKER_HEARTBEAT_FILE: /tmp/regrag-worker.heartbeat

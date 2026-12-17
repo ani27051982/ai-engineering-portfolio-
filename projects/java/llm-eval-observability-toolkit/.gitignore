@@ -1,0 +1,21 @@
+# Files git leaves out of the repo.
+#
+# Author: Animesh Kumar Dubey
+
+# Maven
+target/
+*.class
+*.log
+
+# Outputs of make evals / make demo
+reports/
+
+# Builder notes
+PROGRESS.md
+
+# Editors and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.env

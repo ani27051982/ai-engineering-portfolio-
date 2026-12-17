@@ -1,0 +1,47 @@
+# Base for the payments ledger: three Deployments (the ledger API, which also runs the
+# outbox relay, the merchant statements consumer and the Ledger Console UI), Services,
+# an HPA, PodDisruptionBudgets and an Ingress that publishes the UI. Postgres, Redis and
+# Kafka are not part of the base: production would use managed services, and the local
+# overlay adds single-replica StatefulSets for kind.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: payments-ledger-py
+    includeSelectors: false
+
+resources:
+  - api-deployment.yaml
+  - api-service.yaml
+  - api-hpa.yaml
+  - api-pdb.yaml
+  - statements-consumer-deployment.yaml
+  - statements-consumer-pdb.yaml
+  - ui-deployment.yaml
+  - ingress.yaml
+
+configMapGenerator:
+  - name: ledger-config
+    literals:
+      - DB_MIGRATE_ON_START=false          # the API's init container migrates
+      - DB_POOL_MAX=10
+      - "REDIS_KEY_PREFIX=ledger-py:"
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - KAFKA_TOPIC_PREFIX=ledger-py
+      - KAFKA_PARTITIONS=6
+      - OUTBOX_RELAY_ENABLED=true          # every replica runs it; an advisory lock keeps one active
+      - DEFAULT_FEE_BPS=290
+      - DEFAULT_FEE_FIXED=30
+      - LOG_LEVEL=INFO
+
+# Named here so every Deployment can reference it; the values are placeholders. An
+# overlay replaces them (secretGenerator behavior: replace) or a secret manager provides
+# a Secret with these keys.
+secretGenerator:
+  - name: ledger-secrets
+    literals:
+      - DATABASE_URL=postgresql://replace-me@replace-me:5432/ledger_py
+      - REDIS_URL=redis://replace-me:6379/11

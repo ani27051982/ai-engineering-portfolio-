@@ -1,0 +1,22 @@
+# Non-secret settings shared by every llmobs container. DATABASE_URL, REDIS_URL, the Kafka credentials,
+# LLMOBS_API_KEYS and any judge provider key (ANTHROPIC_API_KEY, OPENAI_API_KEY) come from the Secret
+# llmobs-secrets, which the base references but does not contain: the overlay or the cluster provides it.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmobs-config
+data:
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  LLMOBS_KAFKA_PREFIX: llmobs
+  LLMOBS_KAFKA_REPLICATION: "3"
+  LLMOBS_KAFKA_CREATE_TOPICS: "true"
+  LLMOBS_DB_SCHEMA: public
+  LLMOBS_REDIS_PREFIX: "llmobs:"
+  LLMOBS_JUDGE: standin
+  LLMOBS_ALERTS_SCHEDULE: "true"
+  LLMOBS_INGEST_RATE_PER_MIN: "600"
+  LLMOBS_MAX_BATCH_SPANS: "1000"
+  LLMOBS_LOG_LEVEL: INFO
+  LLMOBS_HEARTBEAT_FILE: /tmp/llmobs/heartbeat

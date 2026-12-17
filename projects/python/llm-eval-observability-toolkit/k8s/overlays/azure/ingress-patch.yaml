@@ -1,0 +1,29 @@
+# AKS application routing add-on (managed NGINX). The base Ingress stays the dashboard's: it keeps its
+# long NGINX timeouts for the Streamlit WebSocket and gets cookie affinity, the add-on's class, the host
+# and TLS. ingress.yaml adds the collector and query API's Ingress on a host of its own.
+#
+# Author: Animesh Kumar Dubey
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1affinity
+  value: cookie
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1session-cookie-name
+  value: llmobs-ui
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: webapprouting.kubernetes.azure.com
+    tls:
+      - hosts: [REPLACE_WITH_HOSTNAME]
+        secretName: llmobs-ui-tls
+    rules:
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: llmobs-ui
+                  port:
+                    name: http

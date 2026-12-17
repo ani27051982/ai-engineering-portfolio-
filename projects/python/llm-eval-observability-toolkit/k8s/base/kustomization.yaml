@@ -1,0 +1,19 @@
+# Base manifests of llmobs: the collector and query API, the online-evals consumer group, the setup Job
+# (migrations and topics) and the dashboard with its Ingress. Postgres, Redis and Kafka are not part of
+# the base: production uses managed services and puts their addresses in the ConfigMap and the
+# llmobs-secrets Secret; overlays/local adds single-replica StatefulSets for a kind cluster.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: llm-eval-observability-toolkit
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - setup-job.yaml
+  - api.yaml
+  - online-evals.yaml
+  - ui.yaml

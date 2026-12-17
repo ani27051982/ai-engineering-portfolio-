@@ -1,0 +1,202 @@
+{
+  "acme-books": [
+    {
+      "captured_amount": 363613,
+      "currency": "EUR",
+      "day": "2026-12-14",
+      "events": 12,
+      "fees": 10635,
+      "merchant_id": "acme-books",
+      "net_payable": 352978,
+      "payments_captured": 3,
+      "refunded_amount": 0,
+      "settled_amount": 363613
+    },
+    {
+      "captured_amount": 0,
+      "currency": "GBP",
+      "day": "2026-12-14",
+      "events": 2,
+      "fees": 0,
+      "merchant_id": "acme-books",
+      "net_payable": 0,
+      "payments_captured": 0,
+      "refunded_amount": 0,
+      "settled_amount": 0
+    },
+    {
+      "captured_amount": 236746,
+      "currency": "INR",
+      "day": "2026-12-14",
+      "events": 6,
+      "fees": 6896,
+      "merchant_id": "acme-books",
+      "net_payable": 229850,
+      "payments_captured": 1,
+      "refunded_amount": 0,
+      "settled_amount": 236746
+    },
+    {
+      "captured_amount": 4463802,
+      "currency": "USD",
+      "day": "2026-12-14",
+      "events": 165,
+      "fees": 130500,
+      "merchant_id": "acme-books",
+      "net_payable": 3612194,
+      "payments_captured": 35,
+      "refunded_amount": 721108,
+      "settled_amount": 3740077
+    }
+  ],
+  "nimbus-cafe": [
+    {
+      "captured_amount": 3865911,
+      "currency": "EUR",
+      "day": "2026-12-14",
+      "events": 146,
+      "fees": 97374,
+      "merchant_id": "nimbus-cafe",
+      "net_payable": 3442819,
+      "payments_captured": 29,
+      "refunded_amount": 325718,
+      "settled_amount": 3671937
+    },
+    {
+      "captured_amount": 295590,
+      "currency": "GBP",
+      "day": "2026-12-14",
+      "events": 7,
+      "fees": 7439,
+      "merchant_id": "nimbus-cafe",
+      "net_payable": 288151,
+      "payments_captured": 2,
+      "refunded_amount": 0,
+      "settled_amount": 203052
+    },
+    {
+      "captured_amount": 259040,
+      "currency": "INR",
+      "day": "2026-12-14",
+      "events": 8,
+      "fees": 6526,
+      "merchant_id": "nimbus-cafe",
+      "net_payable": 252514,
+      "payments_captured": 2,
+      "refunded_amount": 0,
+      "settled_amount": 0
+    },
+    {
+      "captured_amount": 120119,
+      "currency": "USD",
+      "day": "2026-12-14",
+      "events": 4,
+      "fees": 3028,
+      "merchant_id": "nimbus-cafe",
+      "net_payable": 117091,
+      "payments_captured": 1,
+      "refunded_amount": 0,
+      "settled_amount": 120119
+    }
+  ],
+  "orbit-games": [
+    {
+      "captured_amount": 538201,
+      "currency": "EUR",
+      "day": "2026-12-14",
+      "events": 17,
+      "fees": 18298,
+      "merchant_id": "orbit-games",
+      "net_payable": 441744,
+      "payments_captured": 4,
+      "refunded_amount": 78159,
+      "settled_amount": 538201
+    },
+    {
+      "captured_amount": 5491723,
+      "currency": "GBP",
+      "day": "2026-12-14",
+      "events": 185,
+      "fees": 186718,
+      "merchant_id": "orbit-games",
+      "net_payable": 5022025,
+      "payments_captured": 40,
+      "refunded_amount": 282980,
+      "settled_amount": 5113996
+    },
+    {
+      "captured_amount": 373019,
+      "currency": "INR",
+      "day": "2026-12-14",
+      "events": 9,
+      "fees": 12683,
+      "merchant_id": "orbit-games",
+      "net_payable": 199233,
+      "payments_captured": 2,
+      "refunded_amount": 161103,
+      "settled_amount": 373019
+    },
+    {
+      "captured_amount": 85532,
+      "currency": "USD",
+      "day": "2026-12-14",
+      "events": 9,
+      "fees": 2908,
+      "merchant_id": "orbit-games",
+      "net_payable": 82624,
+      "payments_captured": 1,
+      "refunded_amount": 0,
+      "settled_amount": 85532
+    }
+  ],
+  "zephyr-travel": [
+    {
+      "captured_amount": 302104,
+      "currency": "EUR",
+      "day": "2026-12-14",
+      "events": 8,
+      "fees": 7012,
+      "merchant_id": "zephyr-travel",
+      "net_payable": 295092,
+      "payments_captured": 2,
+      "refunded_amount": 0,
+      "settled_amount": 302104
+    },
+    {
+      "captured_amount": 179770,
+      "currency": "GBP",
+      "day": "2026-12-14",
+      "events": 7,
+      "fees": 4578,
+      "merchant_id": "zephyr-travel",
+      "net_payable": 175192,
+      "payments_captured": 2,
+      "refunded_amount": 0,
+      "settled_amount": 9076
+    },
+    {
+      "captured_amount": 3572306,
+      "currency": "INR",
+      "day": "2026-12-14",
+      "events": 129,
+      "fees": 84090,
+      "merchant_id": "zephyr-travel",
+      "net_payable": 2846524,
+      "payments_captured": 26,
+      "refunded_amount": 641692,
+      "settled_amount": 3430715
+    },
+    {
+      "captured_amount": 597543,
+      "currency": "USD",
+      "day": "2026-12-14",
+      "events": 23,
+      "fees": 14390,
+      "merchant_id": "zephyr-travel",
+      "net_payable": 470610,
+      "payments_captured": 5,
+      "refunded_amount": 112543,
+      "settled_amount": 372456
+    }
+  ]
+}

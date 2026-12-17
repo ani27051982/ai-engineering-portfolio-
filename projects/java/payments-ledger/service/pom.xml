@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Maven build of the idempotent payments ledger service: Spring Boot 3.4 on Java 21, JDBC with Flyway, Redis,
+  Kafka and Prometheus metrics. Unit and regression tests run by default; integration tests need -Pintegration.
+
+  Author: Animesh Kumar Dubey
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.4.13</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>dev.akdubey</groupId>
+    <artifactId>payments-ledger-service</artifactId>
+    <version>0.1.0</version>
+    <name>payments-ledger-service</name>
+    <description>Idempotent payments ledger: double-entry journal, idempotency keys, payment state machine,
+        reconciliation, transactional outbox to Kafka.</description>
+
+    <properties>
+        <java.version>21</java.version>
+        <argLine></argLine>
+        <json-schema-validator.version>1.5.6</json-schema-validator.version>
+        <golden.update>false</golden.update>
+        <!-- Integration tests (JUnit tag "integration") need Postgres, Redis or Kafka and are excluded by default. -->
+        <surefire.groups></surefire.groups>
+        <surefire.excludedGroups>integration</surefire.excludedGroups>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!-- GET /metrics in the Prometheus text format. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <!-- Optional integrations. On the classpath, but only wired when the redis / kafka profiles are active. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
+        <!-- PostgreSQL as system of record (postgres profile / DATABASE_URL): JDBC, Flyway migrations, driver. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- Validates Kafka messages against the JSON Schemas in schemas/ on produce and consume. -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>${json-schema-validator.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../schemas</directory>
+                <targetPath>schemas</targetPath>
+                <includes>
+                    <include>*.schema.json</include>
+                </includes>
+            </resource>
+            <!-- The sample settlement files, so the demo profile and the regression tests read the committed CSVs. -->
+            <resource>
+                <directory>${project.basedir}/../data</directory>
+                <targetPath>data</targetPath>
+                <includes>
+                    <include>*.csv</include>
+                </includes>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- Load Mockito as a Java agent instead of relying on dynamic self attach (deprecated on JDK 21+). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>properties</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar} -Xshare:off</argLine>
+                    <includes>
+                        <include>**/*Test.java</include>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <groups>${surefire.groups}</groups>
+                    <excludedGroups>${surefire.excludedGroups}</excludedGroups>
+                    <systemPropertyVariables>
+                        <!-- Unit tests stay in-memory even when DATABASE_URL / REDIS_URL / KAFKA_BOOTSTRAP_SERVERS are exported. -->
+                        <ledger.env-profiles>false</ledger.env-profiles>
+                        <!-- -Dgolden.update=true rewrites the regression goldens instead of comparing against them. -->
+                        <golden.update>${golden.update}</golden.update>
+                        <golden.dir>${project.basedir}/src/test/resources/golden</golden.dir>
+                        <data.dir>${project.basedir}/../data</data.dir>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <!-- mvn -B verify -Pintegration : runs only the tests tagged "integration" (each one skips itself
+             unless DATABASE_URL, REDIS_URL or KAFKA_BOOTSTRAP_SERVERS is set). -->
+        <profile>
+            <id>integration</id>
+            <properties>
+                <surefire.groups>integration</surefire.groups>
+                <surefire.excludedGroups></surefire.excludedGroups>
+            </properties>
+        </profile>
+    </profiles>
+</project>

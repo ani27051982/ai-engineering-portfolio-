@@ -1,0 +1,34 @@
+# GKE extras: the Google-managed certificate for both hosts and the BackendConfigs (health checks,
+# and cookie affinity with a long timeout for the dashboard's WebSocket sessions).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: llmobs
+spec:
+  domains: [REPLACE_WITH_HOSTNAME, REPLACE_WITH_API_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: llmobs-api
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8000
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: llmobs-ui
+spec:
+  timeoutSec: 3600
+  sessionAffinity:
+    affinityType: GENERATED_COOKIE
+    affinityCookieTtlSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /_stcore/health
+    port: 8501

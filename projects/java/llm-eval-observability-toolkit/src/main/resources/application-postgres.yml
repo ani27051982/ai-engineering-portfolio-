@@ -1,0 +1,23 @@
+# Postgres as the system of record. Switched on by DATABASE_URL or SPRING_PROFILES_ACTIVE=postgres.
+#
+# Author: Animesh Kumar Dubey
+spring:
+  datasource:
+    url: ${llmobs.derived.datasource.url:jdbc:postgresql://localhost:5432/llmobs_java}
+    username: ${llmobs.derived.datasource.username:portfolio}
+    password: ${llmobs.derived.datasource.password:portfolio}
+    hikari:
+      pool-name: llmobs-pg
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db

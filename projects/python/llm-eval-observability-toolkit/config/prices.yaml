@@ -1,0 +1,31 @@
+# Price table used by the collector to compute the cost of every llm span.
+#
+# Prices are USD per 1,000,000 tokens, input and output separately. The model is looked up by
+# exact id: gen_ai.response.model first, then gen_ai.request.model. A model that is not listed
+# gets cost_usd = null and increments llmobs_unpriced_spans_total{model=...} (it is never priced
+# as zero, because a silent zero hides spend).
+#
+# cost_usd = input_tokens * input / 1e6 + output_tokens * output / 1e6, computed in decimal
+# arithmetic and rounded half-even to 8 decimal places (Python Decimal, Java BigDecimal), so
+# both implementations produce identical numbers.
+#
+# The standin-* models are the offline stand-ins of this project (not models). The two real
+# model ids carry illustrative numbers only, not quoted from a provider price list: set them
+# from your provider's current pricing before relying on the cost figures.
+#
+# Author: Animesh Kumar Dubey
+currency: USD
+unit: per_1m_tokens
+models:
+  standin-pro:
+    input: 2.50
+    output: 10.00
+  standin-lite:
+    input: 0.15
+    output: 0.60
+  gpt-4o-mini:
+    input: 0.15
+    output: 0.60
+  claude-sonnet-5-5:
+    input: 3.00
+    output: 15.00

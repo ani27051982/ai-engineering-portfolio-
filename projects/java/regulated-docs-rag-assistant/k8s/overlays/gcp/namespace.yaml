@@ -1,0 +1,9 @@
+# The namespace infra/terraform trusts by default for regulated-docs-rag-assistant (project_namespaces).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: regrag-java
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

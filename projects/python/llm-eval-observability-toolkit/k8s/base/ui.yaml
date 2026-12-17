@@ -1,0 +1,113 @@
+# The LLM Observability dashboard (frontend/, Streamlit). It calls the llmobs-api Service over HTTP
+# (API_BASE_URL) from the server side, so the browser only ever talks to the dashboard.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmobs-ui
+  labels:
+    app.kubernetes.io/name: llmobs-ui
+    app.kubernetes.io/component: ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llmobs-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llmobs-ui
+        app.kubernetes.io/component: ui
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: llm-eval-observability-toolkit-ui:0.1.0
+          ports:
+            - name: http
+              containerPort: 8501
+          env:
+            - name: API_BASE_URL
+              value: http://llmobs-api:80
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Service
+metadata:
+  name: llmobs-ui
+  labels:
+    app.kubernetes.io/name: llmobs-ui
+spec:
+  selector:
+    app.kubernetes.io/name: llmobs-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Publishes the dashboard only; the llmobs API stays cluster-internal here (the cloud overlays add its
+# own host for ingest). Streamlit keeps a websocket open,
+# hence the long proxy timeouts (ingress-nginx annotations; other controllers ignore them).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llmobs
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llmobs-ui
+                port:
+                  name: http

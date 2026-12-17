@@ -1,0 +1,17 @@
+# Redis for the shared answer and embedding caches and the rate-limit windows. Switched on by REDIS_URL or
+# SPRING_PROFILES_ACTIVE=redis. Short timeouts: when Redis is slow or down the service degrades (cache miss,
+# limiter fails open) instead of waiting. rediss:// turns TLS on; REDIS_CA_CERT adds a private CA (see RedisTls).
+#
+# Author: Animesh Kumar Dubey
+spring:
+  data:
+    redis:
+      host: ${regrag.derived.redis.host:localhost}
+      port: ${regrag.derived.redis.port:6379}
+      database: ${regrag.derived.redis.database:12}
+      username: ${regrag.derived.redis.username:}
+      password: ${regrag.derived.redis.password:}
+      ssl:
+        enabled: ${regrag.derived.redis.ssl:false}
+      timeout: 250ms
+      connect-timeout: 500ms

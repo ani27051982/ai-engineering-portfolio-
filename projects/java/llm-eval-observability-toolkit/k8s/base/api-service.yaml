@@ -1,0 +1,16 @@
+# ClusterIP Service of the API (port 8080: /v1/*, /healthz, /readyz, /metrics, /actuator/*).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Service
+metadata:
+  name: llmobs-api
+  labels:
+    app.kubernetes.io/name: llmobs-api
+spec:
+  selector:
+    app.kubernetes.io/name: llmobs-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

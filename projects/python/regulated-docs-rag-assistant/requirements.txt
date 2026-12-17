@@ -1,0 +1,14 @@
+# Runtime dependencies of the API, the CLI, the outbox relay and the stats consumer.
+#
+# Author: Animesh Kumar Dubey
+fastapi==0.168.1
+uvicorn==0.58.0
+pydantic==2.14.4
+numpy==2.5.5
+httpx==0.29.0
+jsonschema==4.26.0
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+pgvector==0.5.1
+redis==8.2.1
+confluent-kafka==2.16.2

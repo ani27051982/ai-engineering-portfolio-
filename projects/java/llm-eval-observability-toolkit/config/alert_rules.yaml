@@ -1,0 +1,76 @@
+# Alert rules, shared by the Python and Java implementations.
+#
+# The alert engine evaluates every rule every evaluation_interval_s at an evaluation time T
+# (wall clock in the service; the simulated clock in the demo). Windows are half-open,
+# (T - window, T], over span end times. Optional selectors (app, route, model) narrow the spans
+# a rule looks at; "requests" are spans of kind llm.
+#
+# State machine per rule (one alert per rule; fingerprint = rule name):
+#   inactive --condition true--> pending (pending_since = T)
+#   pending  --condition true and T - pending_since >= for--> firing  (published)
+#   pending  --condition false--> inactive (never published)
+#   firing   --condition false--> resolved (published); the next breach opens a new alert
+# A rule with for: 0m goes from inactive straight to firing. Only transitions to firing and
+# resolved are stored as alert events and published to <prefix>.alerts.v1; a Redis lock on
+# (fingerprint, transition, alert id) makes two engine replicas publish each transition once.
+#
+# Rule types and their condition:
+#   latency_p95          p95 (nearest rank) of llm span duration in the window > threshold_ms,
+#                        needs at least min_requests spans
+#   error_rate           ERROR spans / llm spans in the window > threshold, needs min_requests
+#   daily_cost           sum of cost_usd of the app's spans since 00:00 UTC of T's day > budget_usd
+#   eval_pass_rate_drop  pass rate of the evaluator in the window is lower than its pass rate in
+#                        the trailing baseline_window that ends where the window starts by more
+#                        than max_drop; both need at least min_samples results
+#   pii_leak_count       failed pii_leak results in the window > threshold
+#
+# Author: Animesh Kumar Dubey
+version: 1
+evaluation_interval_s: 60
+rules:
+  - name: support-p95-latency
+    type: latency_p95
+    route: support.answer
+    window: 15m
+    threshold_ms: 2500
+    min_requests: 3
+    for: 10m
+    severity: warning
+    summary: p95 latency of support answers above 2.5 s for 10 minutes
+
+  - name: invoice-error-rate
+    type: error_rate
+    app: invoice-extractor
+    window: 15m
+    threshold: 0.10
+    min_requests: 3
+    for: 5m
+    severity: critical
+    summary: more than 10 percent of invoice extraction calls fail
+
+  - name: docs-assistant-daily-budget
+    type: daily_cost
+    app: docs-assistant
+    budget_usd: 0.20
+    for: 0m
+    severity: warning
+    summary: docs-assistant spent more than its daily budget
+
+  - name: judge-pass-rate-drop
+    type: eval_pass_rate_drop
+    evaluator: llm_judge
+    window: 2h
+    baseline_window: 12h
+    max_drop: 0.15
+    min_samples: 10
+    for: 10m
+    severity: warning
+    summary: LLM judge pass rate dropped more than 15 points below the trailing 12 hours
+
+  - name: pii-leak
+    type: pii_leak_count
+    window: 1h
+    threshold: 0
+    for: 0m
+    severity: critical
+    summary: a completion contained personal data

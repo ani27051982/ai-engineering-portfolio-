@@ -1,0 +1,16 @@
+# ClusterIP Service of the ledger API, port 80 to the pods' 8080.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger-api
+  labels:
+    app.kubernetes.io/name: ledger-api
+spec:
+  selector:
+    app.kubernetes.io/name: ledger-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

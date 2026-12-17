@@ -1,0 +1,55 @@
+# EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK (SASL/SCRAM over TLS).
+# Replace every REPLACE_WITH_... and <...> placeholder before applying: the namespace and service
+# account are named after the project slug, and the runtime secret (DATABASE_URL with sslmode=require,
+# REDIS_URL rediss://, the KAFKA_* client settings) is synced by External Secrets Operator into the
+# Secret llmobs-secrets that the pods read.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: llm-eval-observability-toolkit
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+images:
+  - name: llm-eval-observability-toolkit
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/llm-eval-observability-toolkit
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-eval-observability-toolkit-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/llm-eval-observability-toolkit-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  # The project's ServiceAccount (serviceaccount.yaml) replaces the base's "llmobs".
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: llmobs
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: llmobs-(api|online-evals)
+  - path: service-account-patch.yaml
+    target:
+      kind: Job
+      name: llmobs-setup
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: llmobs
+  # The dashboard's target group: its own health check and sticky sessions, since a Streamlit session
+  # lives on one replica.
+  - target:
+      kind: Service
+      name: llmobs-ui
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/healthcheck-path: /_stcore/health
+          alb.ingress.kubernetes.io/target-group-attributes: stickiness.enabled=true,stickiness.lb_cookie.duration_seconds=3600

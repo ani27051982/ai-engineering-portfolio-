@@ -1,0 +1,296 @@
+// API responses used by the tests, trimmed from what the Java service returned
+// for the seeded demo day and the three offline runs.
+//
+// Author: Animesh Kumar Dubey
+
+import type {
+  Alert,
+  GateVerdict,
+  MetricsSummary,
+  OfflineRun,
+  RunSummary,
+  Trace,
+  TraceListItem,
+} from '../api/types';
+
+export const summaryByModel: MetricsSummary = {
+  window: '1d',
+  group_by: 'model',
+  start: '2026-11-30T23:59:01.476Z',
+  end: '2026-12-01T23:59:01.476Z',
+  groups: [
+    {
+      key: 'standin-lite',
+      requests: 900,
+      errors: 7,
+      error_rate: 0.0078,
+      latency_ms: { p50: 430, p95: 480, p99: 491 },
+      input_tokens: 50000,
+      output_tokens: 20000,
+      cost_usd: 0.0123,
+      unpriced_requests: 0,
+      evals: {
+        json_schema: { total: 361, passed: 361, pass_rate: 1 },
+        llm_judge: { total: 100, passed: 70, pass_rate: 0.7 },
+      },
+    },
+    {
+      key: 'standin-pro',
+      requests: 540,
+      errors: 0,
+      error_rate: 0,
+      latency_ms: { p50: 1295, p95: 3776, p99: 4682 },
+      input_tokens: 30000,
+      output_tokens: 21000,
+      cost_usd: 0.2813525,
+      unpriced_requests: 2,
+      evals: { groundedness: { total: 156, passed: 156, pass_rate: 1 } },
+    },
+  ],
+};
+
+export const summaryByRoute: MetricsSummary = {
+  ...summaryByModel,
+  group_by: 'route',
+  groups: [
+    {
+      ...(summaryByModel.groups[0] as MetricsSummary['groups'][number]),
+      key: 'extract.invoice',
+      requests: 368,
+    },
+  ],
+};
+
+export const traces: TraceListItem[] = [
+  {
+    trace_id: '9bc9d1f21c2af9709b6b93f146e7cda6',
+    root_span_id: 'abe2aa3df434a5fd',
+    name: 'agent support-bot',
+    kind: 'agent',
+    app: 'support-bot',
+    route: 'support.answer',
+    status: 'OK',
+    start_time: '2026-12-01T23:59:00.000Z',
+    duration_ms: 1476,
+    span_count: 3,
+    cost_usd: 0.000535,
+    models: ['standin-pro'],
+  },
+  {
+    trace_id: '04c526363025777a033152c5f88f9364',
+    root_span_id: 'b88f3eb3ccb4695a',
+    name: 'agent invoice-extractor',
+    kind: 'agent',
+    app: 'invoice-extractor',
+    route: 'extract.invoice',
+    status: 'ERROR',
+    start_time: '2026-12-01T09:03:00.000Z',
+    duration_ms: 120,
+    span_count: 2,
+    cost_usd: null,
+    models: ['standin-lite'],
+  },
+];
+
+export const trace: Trace = {
+  trace_id: '9bc9d1f21c2af9709b6b93f146e7cda6',
+  start_time: '2026-12-01T23:59:00.000Z',
+  duration_ms: 1476,
+  status: 'OK',
+  cost_usd: 0.000535,
+  spans: [
+    {
+      span_id: 'abe2aa3df434a5fd',
+      parent_span_id: null,
+      name: 'agent support-bot',
+      kind: 'agent',
+      depth: 0,
+      offset_ms: 0,
+      start_time: '2026-12-01T23:59:00.000Z',
+      end_time: '2026-12-01T23:59:01.476Z',
+      duration_ms: 1476,
+      status: 'OK',
+      status_message: null,
+      app: 'support-bot',
+      route: 'support.answer',
+      model: null,
+      input_tokens: null,
+      output_tokens: null,
+      cost_usd: null,
+      attributes: { 'app.name': 'support-bot', 'app.route': 'support.answer' },
+      evals: [],
+    },
+    {
+      span_id: 'f94dc6bd3b343db3',
+      parent_span_id: 'abe2aa3df434a5fd',
+      name: 'tool lookup_order',
+      kind: 'tool',
+      depth: 1,
+      offset_ms: 0,
+      start_time: '2026-12-01T23:59:00.000Z',
+      end_time: '2026-12-01T23:59:00.023Z',
+      duration_ms: 23,
+      status: 'OK',
+      status_message: null,
+      app: 'support-bot',
+      route: null,
+      model: null,
+      input_tokens: null,
+      output_tokens: null,
+      cost_usd: null,
+      attributes: { 'tool.name': 'lookup_order' },
+      evals: [],
+    },
+    {
+      span_id: '23f13c53835a8d4e',
+      parent_span_id: 'abe2aa3df434a5fd',
+      name: 'chat standin-pro',
+      kind: 'llm',
+      depth: 1,
+      offset_ms: 23,
+      start_time: '2026-12-01T23:59:00.023Z',
+      end_time: '2026-12-01T23:59:01.471Z',
+      duration_ms: 1448,
+      status: 'OK',
+      status_message: null,
+      app: 'support-bot',
+      route: 'support.answer',
+      model: 'standin-pro',
+      input_tokens: 82,
+      output_tokens: 33,
+      cost_usd: 0.000535,
+      attributes: {
+        'gen_ai.request.model': 'standin-pro',
+        'gen_ai.completion': 'Your order BF-2041 shipped on November 28 with Parcelway.',
+        'gen_ai.usage.input_tokens': 82,
+      },
+      evals: [
+        {
+          span_id: '23f13c53835a8d4e',
+          trace_id: '9bc9d1f21c2af9709b6b93f146e7cda6',
+          evaluator: 'latency_slo',
+          passed: true,
+          score: 1448,
+          reason: '1448 ms within the 2500 ms SLO',
+        },
+        {
+          span_id: '23f13c53835a8d4e',
+          trace_id: '9bc9d1f21c2af9709b6b93f146e7cda6',
+          evaluator: 'llm_judge',
+          passed: false,
+          score: 2,
+          reason: 'judge score 2 below 4',
+        },
+      ],
+    },
+  ],
+};
+
+export const alerts: Alert[] = [
+  {
+    alert_id: '4cbc2f3be0b8c51f87bddf54fcbfaae2',
+    rule: 'docs-assistant-daily-budget',
+    type: 'daily_cost',
+    fingerprint: 'docs-assistant-daily-budget',
+    severity: 'warning',
+    state: 'firing',
+    value: 0.2104,
+    threshold: 0.2,
+    labels: { app: 'docs-assistant' },
+    started_at: '2026-12-01T19:54:00.000Z',
+    fired_at: '2026-12-01T19:54:00.000Z',
+    resolved_at: null,
+    last_evaluated_at: '2026-12-01T20:00:00.000Z',
+    summary: 'docs-assistant spent more than its daily budget',
+  },
+  {
+    alert_id: '666114db7206deae84dca4e7e4cb9126',
+    rule: 'invoice-error-rate',
+    type: 'error_rate',
+    fingerprint: 'invoice-error-rate',
+    severity: 'critical',
+    state: 'resolved',
+    value: null,
+    threshold: 0.1,
+    labels: { app: 'invoice-extractor' },
+    started_at: '2026-12-01T09:01:00.000Z',
+    fired_at: '2026-12-01T09:06:00.000Z',
+    resolved_at: '2026-12-01T09:50:00.000Z',
+    last_evaluated_at: '2026-12-01T09:50:00.000Z',
+    summary: 'more than 10 percent of invoice extraction calls fail',
+  },
+];
+
+function summary(passRate: number, cost: number, p95: number): RunSummary {
+  return {
+    items: 48,
+    items_passed: Math.round(passRate * 48),
+    pass_rate: passRate,
+    evaluators: {},
+    judge_mean_score: 4.5,
+    cost_usd: cost,
+    input_tokens: 4000,
+    output_tokens: 2000,
+    latency_ms: { p50: p95 - 100, p95, p99: p95 + 20 },
+  };
+}
+
+export const runs: OfflineRun[] = [
+  {
+    run_id: 'offline-lite',
+    dataset: 'offline_eval.jsonl',
+    variant: 'lite',
+    model: 'standin-lite',
+    created_at: '2026-12-17T14:40:36.000Z',
+    summary: summary(0.9375, 0.001395, 457),
+  },
+  {
+    run_id: 'offline-pro',
+    dataset: 'offline_eval.jsonl',
+    variant: 'pro',
+    model: 'standin-pro',
+    created_at: '2026-12-17T14:40:35.000Z',
+    summary: summary(1, 0.02371, 1478),
+  },
+];
+
+export const failedGate: GateVerdict = {
+  passed: false,
+  baseline: 'offline-pro',
+  candidate: 'offline-lite',
+  checks: [
+    {
+      name: 'pass_rate',
+      baseline: 1,
+      candidate: 0.9375,
+      change: -0.0625,
+      limit: 0.05,
+      passed: false,
+    },
+    {
+      name: 'evaluator:json_schema',
+      baseline: 1,
+      candidate: 0.8125,
+      change: -0.1875,
+      limit: 0.1,
+      passed: false,
+    },
+    {
+      name: 'cost_usd',
+      baseline: 0.02371,
+      candidate: 0.001395,
+      change: -0.9412,
+      limit: 0.2,
+      passed: true,
+    },
+    {
+      name: 'latency_p95_ms',
+      baseline: 1478,
+      candidate: 457,
+      change: -0.6908,
+      limit: 0.25,
+      passed: true,
+    },
+  ],
+  failures: ['pass_rate', 'evaluator:json_schema'],
+};

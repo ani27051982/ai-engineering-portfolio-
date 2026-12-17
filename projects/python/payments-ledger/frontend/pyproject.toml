@@ -1,0 +1,23 @@
+# Project metadata, pytest and ruff settings for the Ledger Console UI (Streamlit).
+#
+# Author: Animesh Kumar Dubey
+
+[project]
+name = "ledger-console-ui"
+version = "0.1.0"
+description = "Streamlit UI for the Python payments ledger: payments and their timelines, accounts, trial balance, reconciliation."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Animesh Kumar Dubey" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

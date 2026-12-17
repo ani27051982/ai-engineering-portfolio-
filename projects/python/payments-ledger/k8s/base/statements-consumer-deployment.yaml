@@ -1,0 +1,66 @@
+# Kafka consumer group ledger-py.merchant-statements: folds payment events into the daily
+# merchant statement projection in Postgres, deduplicated through processed_events.
+# Replicas share the 6 partitions of ledger-py.payment-events.v1; more than 6 would sit
+# idle. It has no HTTP port: when Postgres is unreachable it stops without committing and
+# Kubernetes restarts it, so the uncommitted records are read again.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: statements-consumer
+  labels:
+    app.kubernetes.io/name: statements-consumer
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: statements-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: statements-consumer
+        app.kubernetes.io/component: worker
+    spec:
+      terminationGracePeriodSeconds: 30   # SIGTERM: finish the batch, commit, leave the group
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: statements-consumer
+          image: payments-ledger-py
+          command: ["python", "-m", "ledger.consumer"]
+          envFrom:
+            - configMapRef:
+                name: ledger-config
+            - secretRef:
+                name: ledger-secrets
+          env:
+            - name: REPLICA_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

@@ -1,0 +1,90 @@
+# Idempotent payments ledger. With no environment variables everything runs in memory. DATABASE_URL, REDIS_URL
+# and KAFKA_BOOTSTRAP_SERVERS switch on the postgres, redis and kafka profiles (PlatformEnvironmentPostProcessor).
+#
+# Author: Animesh Kumar Dubey
+spring:
+  application:
+    name: payments-ledger-java
+  threads:
+    virtual:
+      enabled: true
+  jackson:
+    default-property-inclusion: always
+  # Offline default: no database. The postgres profile replaces this list, which turns the DataSource,
+  # transaction manager and Flyway auto-configuration back on.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration
+      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+  lifecycle:
+    # SIGTERM: stop taking requests, let in-flight ones finish, stop consumers, drain the outbox relay.
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+# GET /healthz (liveness), GET /readyz (readiness: database and Redis when configured) and GET /metrics
+# (Prometheus text format) on the API port.
+management:
+  endpoints:
+    web:
+      base-path: /
+      discovery:
+        enabled: false
+      exposure:
+        include: health,info,prometheus
+      path-mapping:
+        prometheus: metrics
+  endpoint:
+    health:
+      show-components: always
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        liveness:
+          additional-path: "server:/healthz"
+        readiness:
+          include: readinessState,db,redis
+          additional-path: "server:/readyz"
+      validate-group-membership: false
+  health:
+    redis:
+      enabled: false
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
+logging:
+  pattern:
+    # request_id comes from RequestIdFilter. LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs switches to JSON lines.
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p [%t] %-40.40logger{39} rid=%X{request_id:-} %m%n"
+  level:
+    root: INFO
+    org.apache.kafka: WARN
+
+ledger:
+  idempotency:
+    ttl: 24h
+    lock-timeout: 30s
+  processor:
+    max-amount: 5000000
+  redis:
+    key-prefix: "ledger-java:"
+  kafka:
+    topic-prefix: ${KAFKA_TOPIC_PREFIX:ledger-java}
+    partitions: 3
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
+  relay:
+    enabled: true
+    batch-size: 200
+    interval: 200ms
+    ack-timeout: 12s
+    retention: 7d

@@ -1,0 +1,7 @@
+# Test and lint dependencies (the diagram script also needs Pillow).
+#
+# Author: Animesh Kumar Dubey
+-r requirements.txt
+pytest>=8.0
+ruff>=0.5
+pillow>=10.0

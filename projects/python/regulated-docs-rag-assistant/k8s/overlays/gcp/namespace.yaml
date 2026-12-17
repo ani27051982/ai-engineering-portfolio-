@@ -1,0 +1,9 @@
+# Namespace for the assistant on GKE, with the restricted Pod Security standard enforced.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: regrag
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

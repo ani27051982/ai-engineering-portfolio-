@@ -1,0 +1,253 @@
+{
+  "balanced" : true,
+  "generated_at" : null,
+  "currencies" : [ {
+    "currency" : "USD",
+    "total_debits" : 60200,
+    "total_credits" : 60200,
+    "balanced" : true,
+    "accounts" : [ {
+      "account_id" : "acc_a980897f88c51011f0c1",
+      "code" : "auth:holds",
+      "type" : "LIABILITY",
+      "debit_total" : 14800,
+      "credit_total" : 15800,
+      "balance" : 1000
+    }, {
+      "account_id" : "acc_0a30bdd24b4d5a8d8932",
+      "code" : "auth:receivable",
+      "type" : "ASSET",
+      "debit_total" : 15800,
+      "credit_total" : 14800,
+      "balance" : 1000
+    }, {
+      "account_id" : "acc_65be50329efc261fa3f7",
+      "code" : "bank:settlement",
+      "type" : "ASSET",
+      "debit_total" : 14800,
+      "credit_total" : 0,
+      "balance" : 14800
+    }, {
+      "account_id" : "acc_5c3db45c3bca39289938",
+      "code" : "cash:clearing",
+      "type" : "ASSET",
+      "debit_total" : 14800,
+      "credit_total" : 14800,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_6a1ab091c8e098428c60",
+      "code" : "merchant:blue-heron-books",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 12369,
+      "balance" : 12369
+    }, {
+      "account_id" : "acc_58fcd7639f2abc1f11aa",
+      "code" : "merchant:cobalt-cycles",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 1925,
+      "balance" : 1925
+    }, {
+      "account_id" : "acc_876a47064494766f5761",
+      "code" : "merchant:juniper-tea",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 0,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_4022b992ff02ca9041d4",
+      "code" : "revenue:fees",
+      "type" : "REVENUE",
+      "debit_total" : 0,
+      "credit_total" : 506,
+      "balance" : 506
+    } ]
+  }, {
+    "currency" : "EUR",
+    "total_debits" : 37696,
+    "total_credits" : 37696,
+    "balanced" : true,
+    "accounts" : [ {
+      "account_id" : "acc_c8d3f3e40290fb1808d3",
+      "code" : "auth:holds",
+      "type" : "LIABILITY",
+      "debit_total" : 10799,
+      "credit_total" : 10799,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_9fec91a1d6a95576a9bc",
+      "code" : "auth:receivable",
+      "type" : "ASSET",
+      "debit_total" : 10799,
+      "credit_total" : 10799,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_cbd1459dd605873bd49e",
+      "code" : "bank:settlement",
+      "type" : "ASSET",
+      "debit_total" : 4999,
+      "credit_total" : 0,
+      "balance" : 4999
+    }, {
+      "account_id" : "acc_e90bb23eb62f54da28e5",
+      "code" : "cash:clearing",
+      "type" : "ASSET",
+      "debit_total" : 10799,
+      "credit_total" : 5299,
+      "balance" : 5500
+    }, {
+      "account_id" : "acc_13f0b574dc3f256a3980",
+      "code" : "merchant:blue-heron-books",
+      "type" : "LIABILITY",
+      "debit_total" : 300,
+      "credit_total" : 3174,
+      "balance" : 2874
+    }, {
+      "account_id" : "acc_48f4c8032e5a8625cc6a",
+      "code" : "merchant:cobalt-cycles",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 7262,
+      "balance" : 7262
+    }, {
+      "account_id" : "acc_6b1bb57c389886fa63ee",
+      "code" : "merchant:juniper-tea",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 0,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_ae3d46afbe733c729b8b",
+      "code" : "revenue:fees",
+      "type" : "REVENUE",
+      "debit_total" : 0,
+      "credit_total" : 363,
+      "balance" : 363
+    } ]
+  }, {
+    "currency" : "INR",
+    "total_debits" : 450000,
+    "total_credits" : 450000,
+    "balanced" : true,
+    "accounts" : [ {
+      "account_id" : "acc_ff56ec92b0b7c1232a7f",
+      "code" : "auth:holds",
+      "type" : "LIABILITY",
+      "debit_total" : 150000,
+      "credit_total" : 150000,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_e54ca59529fc1d03afcb",
+      "code" : "auth:receivable",
+      "type" : "ASSET",
+      "debit_total" : 150000,
+      "credit_total" : 150000,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_805fca2533a72a861a5d",
+      "code" : "bank:settlement",
+      "type" : "ASSET",
+      "debit_total" : 0,
+      "credit_total" : 0,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_b2b32f6dc58ff51bddbc",
+      "code" : "cash:clearing",
+      "type" : "ASSET",
+      "debit_total" : 150000,
+      "credit_total" : 0,
+      "balance" : 150000
+    }, {
+      "account_id" : "acc_9e0a580d99b1ec546f65",
+      "code" : "merchant:blue-heron-books",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 0,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_a027b04c13e84da3cbd5",
+      "code" : "merchant:cobalt-cycles",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 0,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_ba84351e70b5290a8800",
+      "code" : "merchant:juniper-tea",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 147015,
+      "balance" : 147015
+    }, {
+      "account_id" : "acc_e6f867b311c7cd197d92",
+      "code" : "revenue:fees",
+      "type" : "REVENUE",
+      "debit_total" : 0,
+      "credit_total" : 2985,
+      "balance" : 2985
+    } ]
+  }, {
+    "currency" : "GBP",
+    "total_debits" : 41900,
+    "total_credits" : 41900,
+    "balanced" : true,
+    "accounts" : [ {
+      "account_id" : "acc_cf2eba224333b29947e1",
+      "code" : "auth:holds",
+      "type" : "LIABILITY",
+      "debit_total" : 12300,
+      "credit_total" : 12300,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_c7d3be2827245cf7a74c",
+      "code" : "auth:receivable",
+      "type" : "ASSET",
+      "debit_total" : 12300,
+      "credit_total" : 12300,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_524e0df0e450f1d82689",
+      "code" : "bank:settlement",
+      "type" : "ASSET",
+      "debit_total" : 5000,
+      "credit_total" : 0,
+      "balance" : 5000
+    }, {
+      "account_id" : "acc_b737e7ebe84c07f3192a",
+      "code" : "cash:clearing",
+      "type" : "ASSET",
+      "debit_total" : 12300,
+      "credit_total" : 5000,
+      "balance" : 7300
+    }, {
+      "account_id" : "acc_72563b0d342e8b08ad7f",
+      "code" : "merchant:blue-heron-books",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 4825,
+      "balance" : 4825
+    }, {
+      "account_id" : "acc_2a2398f2f7ff64a233de",
+      "code" : "merchant:cobalt-cycles",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 0,
+      "balance" : 0
+    }, {
+      "account_id" : "acc_10c431e6f94cc18b8d50",
+      "code" : "merchant:juniper-tea",
+      "type" : "LIABILITY",
+      "debit_total" : 0,
+      "credit_total" : 7155,
+      "balance" : 7155
+    }, {
+      "account_id" : "acc_580193960ee0f3632803",
+      "code" : "revenue:fees",
+      "type" : "REVENUE",
+      "debit_total" : 0,
+      "credit_total" : 320,
+      "balance" : 320
+    } ]
+  } ]
+}

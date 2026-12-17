@@ -1,0 +1,2 @@
+2026-12-17 data/SPEC.md: gate wording clarified (recall@5 of the configuration's answer mode, not always hybrid). No chunk ids or golden labels changed.
+2026-12-17 data/SPEC.md + regrag/text.py QUESTION_WORDS: the NO_EVIDENCE support score now ignores generic question words (long, often, quickly, ...); retrieval, tokenizer and embedder unchanged. Measured: false refusal rate 0.2258 -> 0.0968 at MIN_SUPPORT 0.5. No chunk ids or golden labels changed.

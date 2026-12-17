@@ -1,0 +1,122 @@
+{
+  "resource": {
+    "service.name": "python-sdk-fixture",
+    "sdk.name": "llmobs-python",
+    "sdk.version": "0.1.0"
+  },
+  "spans": [
+    {
+      "trace_id": "4876d346054075f8e71725771953ff57",
+      "span_id": "a8ba944acbc28bb3",
+      "parent_span_id": "682c97aa223ffb4e",
+      "name": "retrieve orders",
+      "kind": "retrieval",
+      "start_time_unix_nano": 1796126400000000000,
+      "end_time_unix_nano": 1796126400035000000,
+      "status": {
+        "code": "OK"
+      },
+      "attributes": {
+        "app.name": "support-bot",
+        "app.route": "support.answer",
+        "llmobs.retrieval.documents": [
+          "BF-2041: shipped 2026-11-28 via Parcelway, tracking PW88213."
+        ]
+      }
+    },
+    {
+      "trace_id": "4876d346054075f8e71725771953ff57",
+      "span_id": "9dd21d94576eaadb",
+      "parent_span_id": "682c97aa223ffb4e",
+      "name": "tool lookup_order",
+      "kind": "tool",
+      "start_time_unix_nano": 1796126400035000000,
+      "end_time_unix_nano": 1796126400057000000,
+      "status": {
+        "code": "OK"
+      },
+      "attributes": {
+        "app.name": "support-bot",
+        "app.route": "support.answer",
+        "tool.name": "lookup_order"
+      }
+    },
+    {
+      "trace_id": "4876d346054075f8e71725771953ff57",
+      "span_id": "3c359aa99847ddf6",
+      "parent_span_id": "682c97aa223ffb4e",
+      "name": "chat standin-pro",
+      "kind": "llm",
+      "start_time_unix_nano": 1796126400057000000,
+      "end_time_unix_nano": 1796126400897000000,
+      "status": {
+        "code": "OK"
+      },
+      "attributes": {
+        "app.name": "support-bot",
+        "app.route": "support.answer",
+        "gen_ai.system": "standin",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "standin-pro",
+        "gen_ai.request.max_tokens": 512,
+        "gen_ai.request.temperature": 0.0,
+        "user.id": "092081140b677b45",
+        "llmobs.retrieval.documents": [
+          "BF-2041: shipped 2026-11-28 via Parcelway, tracking PW88213."
+        ],
+        "gen_ai.prompt": "Customer (call me at [REDACTED:PHONE]): where is order BF-2041?",
+        "llmobs.redactions.prompt": 1,
+        "gen_ai.response.model": "standin-pro",
+        "gen_ai.usage.input_tokens": 96,
+        "gen_ai.usage.output_tokens": 31,
+        "gen_ai.response.finish_reasons": [
+          "stop"
+        ],
+        "llmobs.tokens_estimated": true,
+        "gen_ai.completion": "Your order BF-2041 shipped on November 28 under tracking PW88213. We also emailed the details to [REDACTED:EMAIL].",
+        "llmobs.redactions.completion": 1
+      }
+    },
+    {
+      "trace_id": "4876d346054075f8e71725771953ff57",
+      "span_id": "682c97aa223ffb4e",
+      "parent_span_id": null,
+      "name": "agent support-bot",
+      "kind": "agent",
+      "start_time_unix_nano": 1796126400000000000,
+      "end_time_unix_nano": 1796126400902000000,
+      "status": {
+        "code": "OK"
+      },
+      "attributes": {
+        "app.name": "support-bot",
+        "app.route": "support.answer"
+      }
+    },
+    {
+      "trace_id": "37f005af670e49915d772bcf69764b15",
+      "span_id": "ca83528e2a3cfa0c",
+      "parent_span_id": null,
+      "name": "chat standin-lite",
+      "kind": "llm",
+      "start_time_unix_nano": 1796126400902000000,
+      "end_time_unix_nano": 1796126401022000000,
+      "status": {
+        "code": "ERROR",
+        "message": "stand-in provider rate limited the call"
+      },
+      "attributes": {
+        "gen_ai.system": "standin",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "standin-lite",
+        "gen_ai.request.max_tokens": 512,
+        "gen_ai.request.temperature": 0.0,
+        "app.name": "invoice-extractor",
+        "app.route": "extract.invoice",
+        "gen_ai.prompt": "Extract the invoice fields.",
+        "llmobs.redactions.prompt": 0,
+        "error.type": "rate_limit"
+      }
+    }
+  ]
+}

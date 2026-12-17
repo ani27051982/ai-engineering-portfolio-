@@ -1,0 +1,38 @@
+# AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM, routing to the pod IPs.
+# /v1 goes to the API (health check /readyz);
+# everything else goes to the web UI, whose nginx proxies /api/ to the API itself and whose
+# Service sets its own health check (/healthz).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: regrag-java
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
+spec:
+  ingressClassName: alb
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-java-api
+                port:
+                  name: http
+          # everything else is the web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: regrag-java-ui
+                port:
+                  name: http

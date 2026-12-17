@@ -1,0 +1,13 @@
+# Keeps the UI image small: no tests, caches or the venv.
+#
+# Author: Animesh Kumar Dubey
+.git
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+tests/
+Dockerfile
+requirements-dev.txt

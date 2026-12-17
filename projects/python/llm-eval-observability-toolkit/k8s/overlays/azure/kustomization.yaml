@@ -1,0 +1,61 @@
+# AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on 6380) and Event
+# Hubs through its Kafka endpoint (9093, SASL/PLAIN over TLS). Replace every REPLACE_WITH_... and <...>
+# placeholder (workload identity client id, tenant id, Key Vault, ACR) before applying.
+# This project is not yet in the project list of infra/terraform/<cloud>/variables.tf: add it there to
+# get the workload identity and the runtime secret, or create both by hand with the names used here.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: llm-eval-observability-toolkit
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: llm-eval-observability-toolkit
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/llm-eval-observability-toolkit
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: llm-eval-observability-toolkit-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/llm-eval-observability-toolkit-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+patches:
+  # The project's ServiceAccount (serviceaccount.yaml) replaces the base's "llmobs".
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: llmobs
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: llmobs-(api|online-evals)
+  - path: service-account-patch.yaml
+    target:
+      kind: Job
+      name: llmobs-setup
+  - path: configmap-patch.yaml
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: llmobs
+  # Workload identity webhook: inject the federated token into the pods that run under the project's
+  # ServiceAccount (not the dashboard).
+  - target:
+      kind: Deployment
+      name: llmobs-(api|online-evals)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"
+  - target:
+      kind: Job
+      name: llmobs-setup
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

@@ -1,0 +1,231 @@
+{
+  "settled-early" : {
+    "merchant" : "blue-heron-books",
+    "currency" : "GBP",
+    "state" : "SETTLED",
+    "amounts" : {
+      "authorized" : 5000,
+      "captured" : 5000,
+      "fee" : 175,
+      "refunded" : 0,
+      "settled" : 5000
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 5000", "AUTHORIZED -> CAPTURED 5000", "CAPTURED -> SETTLED 5000" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 5000 GBP", "CREDIT auth:holds 5000 GBP" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 5000 GBP", "CREDIT auth:receivable 5000 GBP", "DEBIT cash:clearing 5000 GBP", "CREDIT merchant:blue-heron-books 4825 GBP", "CREDIT revenue:fees 175 GBP" ]
+    }, {
+      "type" : "SETTLEMENT",
+      "postings" : [ "DEBIT bank:settlement 5000 GBP", "CREDIT cash:clearing 5000 GBP" ]
+    } ]
+  },
+  "matched-usd" : {
+    "merchant" : "blue-heron-books",
+    "currency" : "USD",
+    "state" : "SETTLED",
+    "amounts" : {
+      "authorized" : 12000,
+      "captured" : 12000,
+      "fee" : 378,
+      "refunded" : 0,
+      "settled" : 12000
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 12000", "AUTHORIZED -> CAPTURED 12000", "CAPTURED -> SETTLED 12000" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 12000 USD", "CREDIT auth:holds 12000 USD" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 12000 USD", "CREDIT auth:receivable 12000 USD", "DEBIT cash:clearing 12000 USD", "CREDIT merchant:blue-heron-books 11622 USD", "CREDIT revenue:fees 378 USD" ]
+    }, {
+      "type" : "SETTLEMENT",
+      "postings" : [ "DEBIT bank:settlement 12000 USD", "CREDIT cash:clearing 12000 USD" ]
+    } ]
+  },
+  "matched-eur" : {
+    "merchant" : "cobalt-cycles",
+    "currency" : "EUR",
+    "state" : "SETTLED",
+    "amounts" : {
+      "authorized" : 4999,
+      "captured" : 4999,
+      "fee" : 150,
+      "refunded" : 0,
+      "settled" : 4999
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 4999", "AUTHORIZED -> CAPTURED 4999", "CAPTURED -> SETTLED 4999" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 4999 EUR", "CREDIT auth:holds 4999 EUR" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 4999 EUR", "CREDIT auth:receivable 4999 EUR", "DEBIT cash:clearing 4999 EUR", "CREDIT merchant:cobalt-cycles 4849 EUR", "CREDIT revenue:fees 150 EUR" ]
+    }, {
+      "type" : "SETTLEMENT",
+      "postings" : [ "DEBIT bank:settlement 4999 EUR", "CREDIT cash:clearing 4999 EUR" ]
+    } ]
+  },
+  "amount-mismatch" : {
+    "merchant" : "cobalt-cycles",
+    "currency" : "EUR",
+    "state" : "CAPTURED",
+    "amounts" : {
+      "authorized" : 2500,
+      "captured" : 2500,
+      "fee" : 87,
+      "refunded" : 0,
+      "settled" : 0
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 2500", "AUTHORIZED -> CAPTURED 2500" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 2500 EUR", "CREDIT auth:holds 2500 EUR" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 2500 EUR", "CREDIT auth:receivable 2500 EUR", "DEBIT cash:clearing 2500 EUR", "CREDIT merchant:cobalt-cycles 2413 EUR", "CREDIT revenue:fees 87 EUR" ]
+    } ]
+  },
+  "currency-mismatch" : {
+    "merchant" : "juniper-tea",
+    "currency" : "GBP",
+    "state" : "CAPTURED",
+    "amounts" : {
+      "authorized" : 7300,
+      "captured" : 7300,
+      "fee" : 145,
+      "refunded" : 0,
+      "settled" : 0
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 7300", "AUTHORIZED -> CAPTURED 7300" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 7300 GBP", "CREDIT auth:holds 7300 GBP" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 7300 GBP", "CREDIT auth:receivable 7300 GBP", "DEBIT cash:clearing 7300 GBP", "CREDIT merchant:juniper-tea 7155 GBP", "CREDIT revenue:fees 145 GBP" ]
+    } ]
+  },
+  "missing-in-file" : {
+    "merchant" : "juniper-tea",
+    "currency" : "INR",
+    "state" : "CAPTURED",
+    "amounts" : {
+      "authorized" : 150000,
+      "captured" : 150000,
+      "fee" : 2985,
+      "refunded" : 0,
+      "settled" : 0
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 150000", "AUTHORIZED -> CAPTURED 150000" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 150000 INR", "CREDIT auth:holds 150000 INR" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 150000 INR", "CREDIT auth:receivable 150000 INR", "DEBIT cash:clearing 150000 INR", "CREDIT merchant:juniper-tea 147015 INR", "CREDIT revenue:fees 2985 INR" ]
+    } ]
+  },
+  "by-processor-ref" : {
+    "merchant" : "blue-heron-books",
+    "currency" : "USD",
+    "state" : "SETTLED",
+    "amounts" : {
+      "authorized" : 800,
+      "captured" : 800,
+      "fee" : 53,
+      "refunded" : 0,
+      "settled" : 800
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 800", "AUTHORIZED -> CAPTURED 800", "CAPTURED -> SETTLED 800" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 800 USD", "CREDIT auth:holds 800 USD" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 800 USD", "CREDIT auth:receivable 800 USD", "DEBIT cash:clearing 800 USD", "CREDIT merchant:blue-heron-books 747 USD", "CREDIT revenue:fees 53 USD" ]
+    }, {
+      "type" : "SETTLEMENT",
+      "postings" : [ "DEBIT bank:settlement 800 USD", "CREDIT cash:clearing 800 USD" ]
+    } ]
+  },
+  "duplicated" : {
+    "merchant" : "cobalt-cycles",
+    "currency" : "USD",
+    "state" : "SETTLED",
+    "amounts" : {
+      "authorized" : 2000,
+      "captured" : 2000,
+      "fee" : 75,
+      "refunded" : 0,
+      "settled" : 2000
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 2000", "AUTHORIZED -> CAPTURED 2000", "CAPTURED -> SETTLED 2000" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 2000 USD", "CREDIT auth:holds 2000 USD" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 2000 USD", "CREDIT auth:receivable 2000 USD", "DEBIT cash:clearing 2000 USD", "CREDIT merchant:cobalt-cycles 1925 USD", "CREDIT revenue:fees 75 USD" ]
+    }, {
+      "type" : "SETTLEMENT",
+      "postings" : [ "DEBIT bank:settlement 2000 USD", "CREDIT cash:clearing 2000 USD" ]
+    } ]
+  },
+  "authorized-only" : {
+    "merchant" : "juniper-tea",
+    "currency" : "USD",
+    "state" : "AUTHORIZED",
+    "amounts" : {
+      "authorized" : 1000,
+      "captured" : 0,
+      "fee" : 0,
+      "refunded" : 0,
+      "settled" : 0
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 1000" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 1000 USD", "CREDIT auth:holds 1000 USD" ]
+    } ]
+  },
+  "partially-refunded" : {
+    "merchant" : "blue-heron-books",
+    "currency" : "EUR",
+    "state" : "PARTIALLY_REFUNDED",
+    "amounts" : {
+      "authorized" : 3300,
+      "captured" : 3300,
+      "fee" : 126,
+      "refunded" : 300,
+      "settled" : 0
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> AUTHORIZED 3300", "AUTHORIZED -> CAPTURED 3300", "CAPTURED -> PARTIALLY_REFUNDED 300" ],
+    "transactions" : [ {
+      "type" : "AUTHORIZATION",
+      "postings" : [ "DEBIT auth:receivable 3300 EUR", "CREDIT auth:holds 3300 EUR" ]
+    }, {
+      "type" : "CAPTURE",
+      "postings" : [ "DEBIT auth:holds 3300 EUR", "CREDIT auth:receivable 3300 EUR", "DEBIT cash:clearing 3300 EUR", "CREDIT merchant:blue-heron-books 3174 EUR", "CREDIT revenue:fees 126 EUR" ]
+    }, {
+      "type" : "REFUND",
+      "postings" : [ "DEBIT merchant:blue-heron-books 300 EUR", "CREDIT cash:clearing 300 EUR" ]
+    } ]
+  },
+  "declined" : {
+    "merchant" : "cobalt-cycles",
+    "currency" : "INR",
+    "state" : "FAILED",
+    "amounts" : {
+      "authorized" : 0,
+      "captured" : 0,
+      "fee" : 0,
+      "refunded" : 0,
+      "settled" : 0
+    },
+    "history" : [ "- -> CREATED 0", "CREATED -> FAILED 0" ],
+    "transactions" : [ ]
+  }
+}

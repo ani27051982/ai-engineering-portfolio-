@@ -1,0 +1,17 @@
+# Managed Kafka settings for llmobs-config (a plain ConfigMap in the base). The runtime secret's
+# KAFKA_* values take precedence over these (the Secret comes after the ConfigMap in envFrom).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmobs-config
+data:
+  # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection string
+  # (from the secret). Each topic is an event hub: create llmobs.spans.v1 (3 partitions),
+  # llmobs.alerts.v1 (1) and llmobs.online-evals.dlt (1) ahead of time. With
+  # LLMOBS_KAFKA_CREATE_TOPICS=false the setup Job's `topics` container only checks that they exist.
+  KAFKA_BOOTSTRAP_SERVERS: REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+  KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  KAFKA_SASL_MECHANISM: PLAIN
+  LLMOBS_KAFKA_CREATE_TOPICS: "false"

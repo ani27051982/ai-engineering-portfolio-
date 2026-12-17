@@ -1,0 +1,70 @@
+# Payments ledger web UI: the React build served by unprivileged nginx, which proxies /api/* to the ledger-api
+# Service. The browser reaches one origin (this Service), so the API needs no CORS. Expose it with
+# `kubectl port-forward svc/ledger-ui 5173:8080` or the overlay's Ingress.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-ui
+  labels:
+    app.kubernetes.io/name: ledger-ui
+    app.kubernetes.io/component: web-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ledger-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ledger-ui
+        app.kubernetes.io/component: web-ui
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: payments-ledger-java-ui
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # host:port of the ledger API (Service ledger-api, port 80).
+            - {name: API_UPSTREAM, value: "ledger-api:80"}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # nginx writes its pid and temp files to /tmp and the rendered config to /etc/nginx/conf.d.
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: nginx-conf
+          emptyDir:
+            sizeLimit: 1Mi

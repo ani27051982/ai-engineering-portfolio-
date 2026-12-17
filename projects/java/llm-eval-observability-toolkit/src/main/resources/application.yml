@@ -1,0 +1,70 @@
+# LLM eval and observability toolkit (Java): service configuration.
+# The shared rule files (prices, evaluators, alert rules, gate) are read from config/ (LLMOBS_HOME overrides the
+# packaged copies). DATABASE_URL, REDIS_URL and KAFKA_BOOTSTRAP_SERVERS switch on the postgres, redis and kafka
+# profiles (see StoreProfiles); without them everything runs in memory.
+#
+# Author: Animesh Kumar Dubey
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: llm-eval-observability-toolkit
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  threads:
+    virtual:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      service: llm-eval-observability-toolkit
+
+llmobs:
+  # Ingest API keys, comma separated (LLMOBS_API_KEYS). Empty: ingest is open, for local use only.
+  api-keys: ${LLMOBS_API_KEYS:}
+  # Token bucket per API key for POST /v1/traces (batches per second and burst).
+  ingest-rate-per-second: ${LLMOBS_INGEST_RATE:50}
+  ingest-burst: ${LLMOBS_INGEST_BURST:100}
+  # Run the alert engine every evaluation_interval_s of config/alert_rules.yaml on the wall clock.
+  alerts-enabled: ${LLMOBS_ALERTS_ENABLED:true}
+  # Evaluate sampled spans in-process when Kafka is off (with Kafka the online-evals consumer group does it).
+  online-evals-in-process: true
+  online-evals-async: true
+  # standin (offline, default), openai or anthropic. A real judge needs its API key.
+  judge: ${LLMOBS_JUDGE:standin}
+  judge-model: ${LLMOBS_JUDGE_MODEL:}
+  judge-cache-ttl: 7d
+  openai-base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+  anthropic-base-url: ${ANTHROPIC_BASE_URL:https://api.anthropic.com}
+  # Play the demo day and the three offline runs into the store at startup when it is empty (docker compose, k8s).
+  seed-demo: ${LLMOBS_SEED_DEMO:false}
+  redis-key-prefix: ${REDIS_KEY_PREFIX:llmobs-java:}
+  kafka:
+    topic-prefix: ${KAFKA_TOPIC_PREFIX:llmobs-java}
+    partitions: 3
+    # 3 on a managed cluster (the cloud overlays set it); 1 for the single local broker.
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
+    relay-enabled: ${LLMOBS_RELAY_ENABLED:true}
+    consumer-enabled: ${LLMOBS_CONSUMER_ENABLED:true}
+    max-attempts: 3
+    retry-backoff: 200ms
+    relay-interval: 200ms
+    relay-batch-size: 100
+
+logging:
+  pattern:
+    level: "%5p [cid=%X{correlation_id:-}]"
+  level:
+    org.apache.kafka: WARN

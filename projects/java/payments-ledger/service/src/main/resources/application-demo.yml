@@ -1,0 +1,6 @@
+# Demo profile: reproducible ids, so a demo run prints the same payment ids every time.
+#
+# Author: Animesh Kumar Dubey
+ledger:
+  ids:
+    seed: 20261217

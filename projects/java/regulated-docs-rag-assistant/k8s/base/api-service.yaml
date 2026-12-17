@@ -1,0 +1,16 @@
+# ClusterIP Service of the API.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Service
+metadata:
+  name: regrag-java-api
+  labels:
+    app.kubernetes.io/name: regrag-java-api
+spec:
+  selector:
+    app.kubernetes.io/name: regrag-java-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

@@ -1,0 +1,7 @@
+# Paths Prettier leaves alone.
+#
+# Author: Animesh Kumar Dubey
+dist
+coverage
+node_modules
+package-lock.json

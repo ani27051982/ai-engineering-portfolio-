@@ -1,0 +1,22 @@
+# Files git leaves out: caches, the venv, demo output and the build notes.
+#
+# Author: Animesh Kumar Dubey
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv*/
+venv/
+*.egg-info/
+
+# Demo output (generated settlement files and reports)
+out/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Builder notes
+PROGRESS.md

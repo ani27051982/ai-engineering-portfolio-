@@ -1,0 +1,18 @@
+# Build output, local tooling and builder notes.
+#
+# Author: Animesh Kumar Dubey
+target/
+service/target/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+__pycache__/
+*.pyc
+*.log
+.idea/
+.vscode/
+*.iml
+.DS_Store
+.venv/
+PROGRESS.md

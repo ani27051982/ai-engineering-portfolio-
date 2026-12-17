@@ -1,0 +1,10 @@
+{
+  "chunk_id": "kyc-cdd-policy:3.1:3.2:1",
+  "doc_id": "kyc-cdd-policy",
+  "version": "3.1",
+  "section": "3.2",
+  "heading": "Periodic review",
+  "title": "Know Your Customer and Customer Due Diligence Policy",
+  "effective_date": "2025-04-01",
+  "text": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. A review refreshes the identity documents if they have expired, repeats sanctions and adverse media screening and confirms that the account activity matches the stated purpose. An overdue review blocks new outgoing payments after a 30 day grace period."
+}

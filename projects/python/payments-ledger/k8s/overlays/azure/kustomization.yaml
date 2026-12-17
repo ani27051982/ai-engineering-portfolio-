@@ -1,0 +1,69 @@
+# Azure overlay: AKS with Flexible Server, Azure Cache for Redis and Event Hubs (see below).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on
+# 6380) and Event Hubs through its Kafka endpoint (9093).
+# Replace every REPLACE_WITH_... and <...> placeholder with the values from
+#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
+namespace: payments-ledger-py
+resources:
+  - namespace.yaml
+  - ../../base
+  - serviceaccount.yaml
+  - secretstore.yaml
+  - externalsecret.yaml
+  - ingress.yaml
+images:
+  - name: payments-ledger-py
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/payments-ledger-py
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: payments-ledger-py-ui
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/payments-ledger-py-ui
+    newTag: REPLACE_WITH_IMAGE_TAG
+configMapGenerator:
+  - name: ledger-config
+    behavior: merge
+    literals:
+      # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
+      # connection string (from the secret). Each topic is an event hub: create
+      # ledger-py.payment-events.v1 (6 partitions) and ledger-py.payment-events.v1.dlt (1)
+      # with Terraform's kafka_topics, so nothing creates topics here. Event Hubs manages replication itself.
+      - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
+      - KAFKA_SECURITY_PROTOCOL=SASL_SSL
+      - KAFKA_SASL_MECHANISM=PLAIN
+      - "KAFKA_CREATE_TOPICS=false"
+secretGenerator:
+  - name: ledger-secrets
+    behavior: replace
+    options:
+      disableNameSuffixHash: true
+patches:
+  # The Secret ledger-secrets comes from the ExternalSecret: drop the base's
+  # placeholder (generated without a hash suffix first, so the Deployments
+  # reference the plain name that External Secrets Operator writes).
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ledger-secrets
+  - path: service-account-patch.yaml
+    target:
+      kind: Deployment
+      name: (ledger-api|statements-consumer)
+  - path: ingress-patch.yaml
+    target:
+      kind: Ingress
+      name: payments-ledger-py
+  # Workload identity webhook: inject the federated token into the pods that run under
+  # the project's ServiceAccount.
+  - target:
+      kind: Deployment
+      name: (ledger-api|statements-consumer)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

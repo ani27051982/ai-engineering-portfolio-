@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/llm-eval-observability-toolkit/alert.v1.schema.json",
+  "title": "<prefix>.alerts.v1 message",
+  "description": "An alert transition (to firing or to resolved), published through the transactional outbox. Key: fingerprint (the rule name), so the transitions of one alert stay in order. A consumer deduplicates on (alert_id, state).",
+  "type": "object",
+  "required": ["schema_version", "alert_id", "rule", "type", "fingerprint", "state", "severity", "value", "threshold", "started_at", "event_at", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "alert_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "rule": {"type": "string"},
+    "type": {"enum": ["latency_p95", "error_rate", "daily_cost", "eval_pass_rate_drop", "pii_leak_count"]},
+    "fingerprint": {"type": "string"},
+    "state": {"enum": ["firing", "resolved"]},
+    "severity": {"enum": ["info", "warning", "critical"]},
+    "value": {"type": ["number", "null"]},
+    "threshold": {"type": "number"},
+    "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "started_at": {"type": "string", "format": "date-time"},
+    "fired_at": {"type": ["string", "null"], "format": "date-time"},
+    "resolved_at": {"type": ["string", "null"], "format": "date-time"},
+    "event_at": {"type": "string", "format": "date-time"},
+    "summary": {"type": "string"}
+  }
+}

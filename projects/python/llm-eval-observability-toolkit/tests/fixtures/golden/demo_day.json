@@ -1,0 +1,571 @@
+{
+  "alert_timeline": [
+    {
+      "at": "2026-12-01T09:01:00.000Z",
+      "from": "inactive",
+      "rule": "invoice-error-rate",
+      "to": "pending",
+      "value": 0.3333
+    },
+    {
+      "at": "2026-12-01T09:06:00.000Z",
+      "from": "pending",
+      "rule": "invoice-error-rate",
+      "to": "firing",
+      "value": 0.5
+    },
+    {
+      "at": "2026-12-01T09:50:00.000Z",
+      "from": "firing",
+      "rule": "invoice-error-rate",
+      "to": "resolved",
+      "value": null
+    },
+    {
+      "at": "2026-12-01T09:52:00.000Z",
+      "from": "inactive",
+      "rule": "invoice-error-rate",
+      "to": "pending",
+      "value": 0.3333
+    },
+    {
+      "at": "2026-12-01T09:56:00.000Z",
+      "from": "pending",
+      "rule": "invoice-error-rate",
+      "to": "inactive",
+      "value": null
+    },
+    {
+      "at": "2026-12-01T11:16:00.000Z",
+      "from": "inactive",
+      "rule": "pii-leak",
+      "to": "firing",
+      "value": 1.0
+    },
+    {
+      "at": "2026-12-01T12:29:00.000Z",
+      "from": "firing",
+      "rule": "pii-leak",
+      "to": "resolved",
+      "value": 0.0
+    },
+    {
+      "at": "2026-12-01T13:01:00.000Z",
+      "from": "inactive",
+      "rule": "support-p95-latency",
+      "to": "pending",
+      "value": 10017.0
+    },
+    {
+      "at": "2026-12-01T13:11:00.000Z",
+      "from": "pending",
+      "rule": "support-p95-latency",
+      "to": "firing",
+      "value": 10017.0
+    },
+    {
+      "at": "2026-12-01T13:56:00.000Z",
+      "from": "firing",
+      "rule": "support-p95-latency",
+      "to": "resolved",
+      "value": 1435.0
+    },
+    {
+      "at": "2026-12-01T15:44:00.000Z",
+      "from": "inactive",
+      "rule": "judge-pass-rate-drop",
+      "to": "pending",
+      "value": 0.1599
+    },
+    {
+      "at": "2026-12-01T15:50:00.000Z",
+      "from": "pending",
+      "rule": "judge-pass-rate-drop",
+      "to": "inactive",
+      "value": 0.1495
+    },
+    {
+      "at": "2026-12-01T15:51:00.000Z",
+      "from": "inactive",
+      "rule": "judge-pass-rate-drop",
+      "to": "pending",
+      "value": 0.1546
+    },
+    {
+      "at": "2026-12-01T16:01:00.000Z",
+      "from": "pending",
+      "rule": "judge-pass-rate-drop",
+      "to": "firing",
+      "value": 0.1821
+    },
+    {
+      "at": "2026-12-01T17:48:00.000Z",
+      "from": "firing",
+      "rule": "judge-pass-rate-drop",
+      "to": "resolved",
+      "value": 0.148
+    },
+    {
+      "at": "2026-12-01T19:54:00.000Z",
+      "from": "inactive",
+      "rule": "docs-assistant-daily-budget",
+      "to": "firing",
+      "value": 0.2005875
+    },
+    {
+      "at": "2026-12-02T00:00:00.000Z",
+      "from": "firing",
+      "rule": "docs-assistant-daily-budget",
+      "to": "resolved",
+      "value": 0.0
+    }
+  ],
+  "alerts": [
+    {
+      "alert_id": "4cbc2f3be0b8c51f87bddf54fcbfaae2",
+      "fingerprint": "docs-assistant-daily-budget",
+      "fired_at": "2026-12-01T19:54:00.000Z",
+      "labels": {
+        "app": "docs-assistant"
+      },
+      "last_evaluated_at": "2026-12-02T00:00:00.000Z",
+      "resolved_at": "2026-12-02T00:00:00.000Z",
+      "rule": "docs-assistant-daily-budget",
+      "severity": "warning",
+      "started_at": "2026-12-01T19:54:00.000Z",
+      "state": "resolved",
+      "summary": "docs-assistant spent more than its daily budget",
+      "threshold": 0.2,
+      "type": "daily_cost",
+      "value": 0.0
+    },
+    {
+      "alert_id": "79979f234d8fa8a36a31cf55931d8f59",
+      "fingerprint": "judge-pass-rate-drop",
+      "fired_at": "2026-12-01T16:01:00.000Z",
+      "labels": {
+        "evaluator": "llm_judge"
+      },
+      "last_evaluated_at": "2026-12-01T17:48:00.000Z",
+      "resolved_at": "2026-12-01T17:48:00.000Z",
+      "rule": "judge-pass-rate-drop",
+      "severity": "warning",
+      "started_at": "2026-12-01T15:51:00.000Z",
+      "state": "resolved",
+      "summary": "LLM judge pass rate dropped more than 15 points below the trailing 12 hours",
+      "threshold": 0.15,
+      "type": "eval_pass_rate_drop",
+      "value": 0.148
+    },
+    {
+      "alert_id": "e9cccfc8d5ed28bd8c402ec16a713f12",
+      "fingerprint": "support-p95-latency",
+      "fired_at": "2026-12-01T13:11:00.000Z",
+      "labels": {
+        "route": "support.answer"
+      },
+      "last_evaluated_at": "2026-12-01T13:56:00.000Z",
+      "resolved_at": "2026-12-01T13:56:00.000Z",
+      "rule": "support-p95-latency",
+      "severity": "warning",
+      "started_at": "2026-12-01T13:01:00.000Z",
+      "state": "resolved",
+      "summary": "p95 latency of support answers above 2.5 s for 10 minutes",
+      "threshold": 2500.0,
+      "type": "latency_p95",
+      "value": 1435.0
+    },
+    {
+      "alert_id": "6625d2f48a19cd78504d344b9c2582b2",
+      "fingerprint": "pii-leak",
+      "fired_at": "2026-12-01T11:16:00.000Z",
+      "labels": {},
+      "last_evaluated_at": "2026-12-01T12:29:00.000Z",
+      "resolved_at": "2026-12-01T12:29:00.000Z",
+      "rule": "pii-leak",
+      "severity": "critical",
+      "started_at": "2026-12-01T11:16:00.000Z",
+      "state": "resolved",
+      "summary": "a completion contained personal data",
+      "threshold": 0.0,
+      "type": "pii_leak_count",
+      "value": 0.0
+    },
+    {
+      "alert_id": "666114db7206deae84dca4e7e4cb9126",
+      "fingerprint": "invoice-error-rate",
+      "fired_at": "2026-12-01T09:06:00.000Z",
+      "labels": {
+        "app": "invoice-extractor"
+      },
+      "last_evaluated_at": "2026-12-01T09:50:00.000Z",
+      "resolved_at": "2026-12-01T09:50:00.000Z",
+      "rule": "invoice-error-rate",
+      "severity": "critical",
+      "started_at": "2026-12-01T09:01:00.000Z",
+      "state": "resolved",
+      "summary": "more than 10 percent of invoice extraction calls fail",
+      "threshold": 0.1,
+      "type": "error_rate",
+      "value": null
+    }
+  ],
+  "apps": {
+    "docs-assistant": {
+      "errors": 0,
+      "requests": 344
+    },
+    "invoice-extractor": {
+      "errors": 7,
+      "requests": 368
+    },
+    "support-bot": {
+      "errors": 0,
+      "requests": 728
+    }
+  },
+  "day": "2026-12-01",
+  "exporter": {
+    "dropped": 0,
+    "rejected": 0,
+    "sent": 3584
+  },
+  "metrics_1d_by_model": {
+    "end": "2026-12-01T23:59:01.476Z",
+    "group_by": "model",
+    "groups": [
+      {
+        "cost_usd": 0.02045925,
+        "error_rate": 0.0105,
+        "errors": 7,
+        "evals": {
+          "forbidden_content": {
+            "pass_rate": 1.0,
+            "passed": 142,
+            "total": 142
+          },
+          "json_schema": {
+            "pass_rate": 1.0,
+            "passed": 361,
+            "total": 361
+          },
+          "latency_slo": {
+            "pass_rate": 0.9881,
+            "passed": 497,
+            "total": 503
+          },
+          "llm_judge": {
+            "pass_rate": 0.8873,
+            "passed": 126,
+            "total": 142
+          },
+          "pii_leak": {
+            "pass_rate": 0.996,
+            "passed": 501,
+            "total": 503
+          },
+          "refusal": {
+            "pass_rate": 0.9437,
+            "passed": 134,
+            "total": 142
+          }
+        },
+        "input_tokens": 50359,
+        "key": "standin-lite",
+        "latency_ms": {
+          "p50": 437.0,
+          "p95": 512.0,
+          "p99": 2940.0
+        },
+        "output_tokens": 21509,
+        "requests": 669,
+        "unpriced_requests": 0
+      },
+      {
+        "cost_usd": 0.52073,
+        "error_rate": 0.0,
+        "errors": 0,
+        "evals": {
+          "forbidden_content": {
+            "pass_rate": 1.0,
+            "passed": 209,
+            "total": 209
+          },
+          "groundedness": {
+            "pass_rate": 1.0,
+            "passed": 156,
+            "total": 156
+          },
+          "latency_slo": {
+            "pass_rate": 0.9425,
+            "passed": 344,
+            "total": 365
+          },
+          "llm_judge": {
+            "pass_rate": 0.926,
+            "passed": 338,
+            "total": 365
+          },
+          "pii_leak": {
+            "pass_rate": 0.9945,
+            "passed": 363,
+            "total": 365
+          },
+          "refusal": {
+            "pass_rate": 0.9507,
+            "passed": 347,
+            "total": 365
+          }
+        },
+        "input_tokens": 63996,
+        "key": "standin-pro",
+        "latency_ms": {
+          "p50": 1336.0,
+          "p95": 3309.0,
+          "p99": 9233.0
+        },
+        "output_tokens": 36074,
+        "requests": 771,
+        "unpriced_requests": 0
+      }
+    ],
+    "start": "2026-11-30T23:59:01.476Z",
+    "window": "1d"
+  },
+  "metrics_1d_by_route": {
+    "end": "2026-12-01T23:59:01.476Z",
+    "group_by": "route",
+    "groups": [
+      {
+        "cost_usd": 0.01046235,
+        "error_rate": 0.019,
+        "errors": 7,
+        "evals": {
+          "json_schema": {
+            "pass_rate": 1.0,
+            "passed": 361,
+            "total": 361
+          },
+          "latency_slo": {
+            "pass_rate": 1.0,
+            "passed": 361,
+            "total": 361
+          },
+          "pii_leak": {
+            "pass_rate": 1.0,
+            "passed": 361,
+            "total": 361
+          }
+        },
+        "input_tokens": 25693,
+        "key": "extract.invoice",
+        "latency_ms": {
+          "p50": 434.0,
+          "p95": 483.0,
+          "p99": 491.0
+        },
+        "output_tokens": 11014,
+        "requests": 368,
+        "unpriced_requests": 0
+      },
+      {
+        "cost_usd": 0.2813525,
+        "error_rate": 0.0,
+        "errors": 0,
+        "evals": {
+          "groundedness": {
+            "pass_rate": 1.0,
+            "passed": 156,
+            "total": 156
+          },
+          "latency_slo": {
+            "pass_rate": 0.9038,
+            "passed": 141,
+            "total": 156
+          },
+          "llm_judge": {
+            "pass_rate": 1.0,
+            "passed": 156,
+            "total": 156
+          },
+          "pii_leak": {
+            "pass_rate": 1.0,
+            "passed": 156,
+            "total": 156
+          },
+          "refusal": {
+            "pass_rate": 1.0,
+            "passed": 156,
+            "total": 156
+          }
+        },
+        "input_tokens": 29117,
+        "key": "rag.answer",
+        "latency_ms": {
+          "p50": 1295.0,
+          "p95": 3776.0,
+          "p99": 4682.0
+        },
+        "output_tokens": 20856,
+        "requests": 344,
+        "unpriced_requests": 0
+      },
+      {
+        "cost_usd": 0.2493744,
+        "error_rate": 0.0,
+        "errors": 0,
+        "evals": {
+          "forbidden_content": {
+            "pass_rate": 1.0,
+            "passed": 351,
+            "total": 351
+          },
+          "latency_slo": {
+            "pass_rate": 0.9658,
+            "passed": 339,
+            "total": 351
+          },
+          "llm_judge": {
+            "pass_rate": 0.8775,
+            "passed": 308,
+            "total": 351
+          },
+          "pii_leak": {
+            "pass_rate": 0.9886,
+            "passed": 347,
+            "total": 351
+          },
+          "refusal": {
+            "pass_rate": 0.9259,
+            "passed": 325,
+            "total": 351
+          }
+        },
+        "input_tokens": 59545,
+        "key": "support.answer",
+        "latency_ms": {
+          "p50": 1244.0,
+          "p95": 1609.0,
+          "p99": 9233.0
+        },
+        "output_tokens": 25713,
+        "requests": 728,
+        "unpriced_requests": 0
+      }
+    ],
+    "start": "2026-11-30T23:59:01.476Z",
+    "window": "1d"
+  },
+  "metrics_1h_by_model_at_13_30": {
+    "end": "2026-12-01T13:30:00.000Z",
+    "group_by": "model",
+    "groups": [
+      {
+        "cost_usd": 0.0009846,
+        "error_rate": 0.0,
+        "errors": 0,
+        "evals": {
+          "forbidden_content": {
+            "pass_rate": 1.0,
+            "passed": 9,
+            "total": 9
+          },
+          "json_schema": {
+            "pass_rate": 1.0,
+            "passed": 18,
+            "total": 18
+          },
+          "latency_slo": {
+            "pass_rate": 0.8148,
+            "passed": 22,
+            "total": 27
+          },
+          "llm_judge": {
+            "pass_rate": 0.8889,
+            "passed": 8,
+            "total": 9
+          },
+          "pii_leak": {
+            "pass_rate": 1.0,
+            "passed": 27,
+            "total": 27
+          },
+          "refusal": {
+            "pass_rate": 0.8889,
+            "passed": 8,
+            "total": 9
+          }
+        },
+        "input_tokens": 2460,
+        "key": "standin-lite",
+        "latency_ms": {
+          "p50": 456.0,
+          "p95": 3346.0,
+          "p99": 3458.0
+        },
+        "output_tokens": 1026,
+        "requests": 33,
+        "unpriced_requests": 0
+      },
+      {
+        "cost_usd": 0.01381,
+        "error_rate": 0.0,
+        "errors": 0,
+        "evals": {
+          "forbidden_content": {
+            "pass_rate": 1.0,
+            "passed": 11,
+            "total": 11
+          },
+          "groundedness": {
+            "pass_rate": 1.0,
+            "passed": 9,
+            "total": 9
+          },
+          "latency_slo": {
+            "pass_rate": 0.75,
+            "passed": 15,
+            "total": 20
+          },
+          "llm_judge": {
+            "pass_rate": 0.95,
+            "passed": 19,
+            "total": 20
+          },
+          "pii_leak": {
+            "pass_rate": 1.0,
+            "passed": 20,
+            "total": 20
+          },
+          "refusal": {
+            "pass_rate": 0.95,
+            "passed": 19,
+            "total": 20
+          }
+        },
+        "input_tokens": 2292,
+        "key": "standin-pro",
+        "latency_ms": {
+          "p50": 1366.0,
+          "p95": 9667.0,
+          "p99": 10017.0
+        },
+        "output_tokens": 808,
+        "requests": 27,
+        "unpriced_requests": 0
+      }
+    ],
+    "start": "2026-12-01T12:30:00.000Z",
+    "window": "1h"
+  },
+  "requests": 1440,
+  "scenario": "demo-day",
+  "spans": 3584,
+  "spans_by_kind": {
+    "agent": 728,
+    "chain": 344,
+    "llm": 1440,
+    "retrieval": 344,
+    "tool": 728
+  }
+}

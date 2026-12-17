@@ -1,0 +1,36 @@
+# AKS application routing add-on (managed NGINX). /v1 goes to the ledger API; everything else goes to
+# the payments ledger web UI, whose nginx proxies /api/ to the API itself. The service has no
+# authentication of its own, so NGINX only admits the CIDRs in whitelist-source-range (your office or
+# VPN ranges); put your own access control in front before widening it.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: payments-ledger-java
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_HOSTNAME]
+      secretName: payments-ledger-java-tls
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: ledger-api
+                port:
+                  name: http
+          # everything else is the payments ledger web UI
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ledger-ui
+                port:
+                  name: http

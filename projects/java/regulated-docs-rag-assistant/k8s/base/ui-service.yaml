@@ -1,0 +1,16 @@
+# ClusterIP Service of the web UI.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: Service
+metadata:
+  name: regrag-java-ui
+  labels:
+    app.kubernetes.io/name: regrag-java-ui
+spec:
+  selector:
+    app.kubernetes.io/name: regrag-java-ui
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

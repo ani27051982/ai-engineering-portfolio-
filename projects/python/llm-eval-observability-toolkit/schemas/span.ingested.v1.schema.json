@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/llm-eval-observability-toolkit/span.ingested.v1.schema.json",
+  "title": "<prefix>.spans.v1 message",
+  "description": "One stored span, published after the collector committed it (through the transactional outbox). Key: trace_id, so every span of a trace lands on one partition in order. The span object is the span as accepted by POST /v1/traces (span.v1.schema.json, $defs/span) with the batch resource merged into its attributes.",
+  "type": "object",
+  "required": ["schema_version", "span", "app", "route", "model", "cost_usd", "duration_ms", "received_at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "span": {"type": "object", "required": ["trace_id", "span_id", "name", "kind", "start_time_unix_nano", "end_time_unix_nano", "status", "attributes"]},
+    "app": {"type": ["string", "null"]},
+    "route": {"type": ["string", "null"]},
+    "model": {"type": ["string", "null"]},
+    "cost_usd": {"type": ["number", "null"]},
+    "duration_ms": {"type": "number", "minimum": 0},
+    "received_at": {"type": "string", "format": "date-time"}
+  }
+}

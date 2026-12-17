@@ -1,0 +1,43 @@
+# Demo traffic scenario: one simulated day of traffic from three fictional apps, with four
+# incidents that should make alerts fire. Shared by the Python and Java implementations.
+#
+# Request i (0 <= i < requests) starts at day 00:00:00 UTC + floor(i * 86400 / requests) seconds.
+# Choices use unit() from data/variants.yaml with these keys:
+#   app      cumulative traffic weights, in file order, against unit("demo|" + i + "|app")
+#   variant  cumulative variant weights, in file order, against unit("demo|" + i + "|variant")
+#   item     the route's dataset items in file order, index floor(unit("demo|" + i + "|item") * n)
+#   user     "user-" + (floor(unit("demo|" + i + "|user") * users) + 1)
+# The stand-in call uses nonce = str(i). An incident applies when its app matches and the
+# request's start time is in [from, to):
+#   latency_spike  multiply the llm span latency by multiplier (after the variant's latency)
+#   errors         when unit("demo|" + i + "|error") < rate the llm call fails: status ERROR,
+#                  error.type rate_limit, latency error_latency_ms, no completion, no usage
+#   verbose        apply the verbose weakness with factor (output tokens and cost go up)
+#   weakness       apply the given weakness at the given rate, keyed like a variant weakness
+#                  with v = "incident"
+# Span shapes per app (child spans start when the previous sibling ends):
+#   support-bot        agent "agent support-bot" > tool "tool <tool name>" (20 + floor(unit(
+#                      "demo|" + i + "|tool") * 20) ms) > llm "chat <model>"; the agent span
+#                      ends 5 ms after the llm span
+#   invoice-extractor  one llm span "chat <model>"
+#   docs-assistant     chain "rag docs-assistant" > retrieval "retrieve kestrel-docs" (30 +
+#                      floor(unit("demo|" + i + "|retrieval") * 30) ms, documents attached)
+#                      > llm "chat <model>" with llmobs.retrieval.documents; chain ends 5 ms later
+# Alerts are evaluated every 60 simulated seconds from 00:01 to 24:00 inclusive.
+#
+# Author: Animesh Kumar Dubey
+version: 1
+name: demo-day
+day: "2026-12-01"
+requests: 1440
+users: 40
+traffic:
+  - {app: support-bot, route: support.answer, weight: 0.5, variants: {pro: 0.6, lite-v2: 0.4}}
+  - {app: invoice-extractor, route: extract.invoice, weight: 0.25, variants: {lite-v2: 1.0}}
+  - {app: docs-assistant, route: rag.answer, weight: 0.25, variants: {pro: 1.0}}
+incidents:
+  - {type: errors, app: invoice-extractor, from: "09:00", to: "09:45", rate: 0.6, error_latency_ms: 120}
+  - {type: weakness, app: support-bot, from: "11:00", to: "11:30", weakness: {type: leak_phone, rate: 0.5}}
+  - {type: latency_spike, app: support-bot, from: "13:00", to: "13:45", multiplier: 7.0}
+  - {type: weakness, app: support-bot, from: "15:00", to: "17:00", weakness: {type: unsupported_claim, rate: 0.7}}
+  - {type: verbose, app: docs-assistant, from: "18:00", to: "21:00", factor: 12}

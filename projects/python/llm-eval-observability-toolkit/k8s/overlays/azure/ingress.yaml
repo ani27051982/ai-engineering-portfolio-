@@ -1,0 +1,25 @@
+# The collector and query API (`llmobs serve`) on its own host, so instrumented apps outside the cluster
+# can send traces. Every write endpoint needs the X-API-Key header when LLMOBS_API_KEYS is set (from
+# the operator-managed secret); reads and /healthz, /readyz are open.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llmobs-api
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  tls:
+    - hosts: [REPLACE_WITH_API_HOSTNAME]
+      secretName: llmobs-api-tls
+  rules:
+    - host: REPLACE_WITH_API_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llmobs-api
+                port:
+                  name: http

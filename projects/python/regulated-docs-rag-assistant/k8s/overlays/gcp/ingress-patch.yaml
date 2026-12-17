@@ -1,0 +1,34 @@
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate, replacing the
+# base Ingress (NGINX annotations). Two hosts: the Streamlit UI on the main host (it calls the API
+# inside the cluster) and the API itself (X-API-Key) on a host of its own for programmatic clients.
+#
+# Author: Animesh Kumar Dubey
+- op: replace
+  path: /metadata/annotations
+  value:
+    networking.gke.io/managed-certificates: regrag
+- op: replace
+  path: /spec
+  value:
+    ingressClassName: gce
+    rules:
+      - host: REPLACE_WITH_API_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: regrag-api
+                  port:
+                    name: http
+      - host: REPLACE_WITH_HOSTNAME
+        http:
+          paths:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: regrag-ui
+                  port:
+                    name: http

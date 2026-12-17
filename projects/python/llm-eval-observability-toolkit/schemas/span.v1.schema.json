@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/llm-eval-observability-toolkit/span.v1.schema.json",
+  "title": "llmobs span batch v1",
+  "description": "Body of POST /v1/traces: a simplified, OTLP-JSON-like batch of spans. Attribute names follow the OpenTelemetry GenAI semantic conventions (gen_ai.*) plus llmobs.* and app.* tags. Validation is per span: one bad span is rejected with reasons and the rest of the batch is accepted. Checks the schema cannot express are applied in code with the same reasons in both implementations: end_time_unix_nano >= start_time_unix_nano, parent_span_id != span_id, gen_ai.usage.* present when status is OK on an llm span.",
+  "type": "object",
+  "required": [
+    "spans"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "resource": {
+      "description": "Who sent the batch. Copied onto every span as resource attributes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "service.name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sdk.name": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sdk.version": {
+          "type": "string",
+          "maxLength": 32
+        }
+      }
+    },
+    "spans": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/$defs/span"
+      }
+    }
+  },
+  "$defs": {
+    "hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "hex16": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "attrValue": {
+      "oneOf": [
+        {
+          "type": "string",
+          "maxLength": 32768
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        }
+      ]
+    },
+    "span": {
+      "type": "object",
+      "required": [
+        "trace_id",
+        "span_id",
+        "name",
+        "kind",
+        "start_time_unix_nano",
+        "end_time_unix_nano",
+        "status",
+        "attributes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "trace_id": {
+          "$ref": "#/$defs/hex32"
+        },
+        "span_id": {
+          "$ref": "#/$defs/hex16"
+        },
+        "parent_span_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hex16"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "enum": [
+            "llm",
+            "tool",
+            "retrieval",
+            "agent",
+            "chain"
+          ]
+        },
+        "start_time_unix_nano": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_time_unix_nano": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "object",
+          "required": [
+            "code"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "UNSET",
+                "OK",
+                "ERROR"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          }
+        },
+        "attributes": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*$",
+            "maxLength": 128
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/attrValue"
+          },
+          "properties": {
+            "gen_ai.system": {
+              "type": "string",
+              "description": "Provider: openai, anthropic or standin."
+            },
+            "gen_ai.operation.name": {
+              "type": "string",
+              "description": "chat, embeddings, ..."
+            },
+            "gen_ai.request.model": {
+              "type": "string"
+            },
+            "gen_ai.response.model": {
+              "type": "string"
+            },
+            "gen_ai.request.temperature": {
+              "type": "number"
+            },
+            "gen_ai.request.max_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "gen_ai.usage.input_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "gen_ai.usage.output_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "gen_ai.response.finish_reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "gen_ai.prompt": {
+              "type": "string",
+              "description": "Prompt text, PII redacted by the SDK before export."
+            },
+            "gen_ai.completion": {
+              "type": "string",
+              "description": "Completion text, PII redacted by the SDK before export."
+            },
+            "llmobs.redactions.prompt": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "PII items the SDK redacted from the prompt."
+            },
+            "llmobs.redactions.completion": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "PII items the SDK redacted from the completion (a leak by the model)."
+            },
+            "llmobs.retrieval.documents": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Retrieved context the completion should be grounded in."
+            },
+            "llmobs.variant": {
+              "type": "string",
+              "description": "Offline run variant, if any."
+            },
+            "llmobs.run_id": {
+              "type": "string",
+              "description": "Offline run id, if any."
+            },
+            "app.name": {
+              "type": "string"
+            },
+            "app.route": {
+              "type": "string"
+            },
+            "user.id": {
+              "type": "string",
+              "description": "Pseudonymous user id (the SDK hashes it)."
+            },
+            "tool.name": {
+              "type": "string"
+            },
+            "error.type": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "llm"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "attributes": {
+                "required": [
+                  "gen_ai.system",
+                  "gen_ai.operation.name",
+                  "gen_ai.request.model"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

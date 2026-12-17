@@ -1,0 +1,33 @@
+# GKE ManagedCertificate and BackendConfigs (health checks, UI session affinity).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: payments-ledger-py
+spec:
+  domains: [REPLACE_WITH_HOSTNAME]
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: ledger-api
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8000
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: ledger-ui
+spec:
+  timeoutSec: 3600
+  sessionAffinity:
+    affinityType: GENERATED_COOKIE
+    affinityCookieTtlSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /_stcore/health
+    port: 8501

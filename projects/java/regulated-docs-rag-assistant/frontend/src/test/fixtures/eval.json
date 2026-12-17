@@ -1,0 +1,220 @@
+{
+  "implementation": "java",
+  "config": {
+    "name": "default",
+    "ask_mode": "hybrid",
+    "generator": "extractive-stand-in",
+    "citation_check": true,
+    "embedder": "hashing-stand-in-384",
+    "k": 5,
+    "answer_top_n": 3,
+    "min_support": 0.5,
+    "citation_support": 0.6
+  },
+  "corpus_version": "efd1862e9126a8de",
+  "counts": {
+    "items": 79,
+    "answerable": 62,
+    "unanswerable": 17,
+    "answered": 57,
+    "refused": 22,
+    "sentences_pre": 68,
+    "unsupported_pre": 0,
+    "sentences_final": 68,
+    "unsupported_final": 0
+  },
+  "retrieval": {
+    "hybrid": {
+      "recall@1": 0.8306,
+      "recall@3": 0.9435,
+      "recall@5": 0.9435,
+      "recall@10": 0.9919,
+      "precision@1": 0.8387,
+      "precision@3": 0.3172,
+      "precision@5": 0.1903,
+      "precision@10": 0.1,
+      "mrr": 0.8937,
+      "ndcg@10": 0.9132
+    },
+    "bm25": {
+      "recall@1": 0.8468,
+      "recall@3": 0.9435,
+      "recall@5": 0.9597,
+      "recall@10": 0.9919,
+      "precision@1": 0.8548,
+      "precision@3": 0.3172,
+      "precision@5": 0.1935,
+      "precision@10": 0.1,
+      "mrr": 0.9031,
+      "ndcg@10": 0.9204
+    },
+    "dense": {
+      "recall@1": 0.8468,
+      "recall@3": 0.8952,
+      "recall@5": 0.9113,
+      "recall@10": 0.9677,
+      "precision@1": 0.8548,
+      "precision@3": 0.3011,
+      "precision@5": 0.1839,
+      "precision@10": 0.0984,
+      "mrr": 0.8897,
+      "ndcg@10": 0.9052
+    }
+  },
+  "answer": {
+    "citation_precision": 0.8525,
+    "citation_recall": 0.9123,
+    "citation_coverage": 1.0,
+    "hallucination_rate_pre": 0.0,
+    "hallucination_rate_residual": 0.0,
+    "refusal_recall": 0.9412,
+    "refusal_precision": 0.7273,
+    "refusal_reason_accuracy": 0.9412,
+    "false_refusal_rate": 0.0968,
+    "key_fact_recall": 0.7538
+  },
+  "latency_ms": {
+    "p50": 1.3485,
+    "p95": 7.5873
+  },
+  "per_question": [
+    {
+      "id": "q01",
+      "question": "How often are high risk customers reviewed?",
+      "answerable": true,
+      "refused": false,
+      "refusal_reason": null,
+      "expected_refusal": null,
+      "correct": true,
+      "expected_chunk_ids": ["kyc-cdd-policy:3.1:3.2:1"],
+      "retrieved_chunk_ids": [
+        "kyc-cdd-policy:3.1:3.2:1",
+        "kyc-cdd-policy:3.1:4.1:1",
+        "kyc-cdd-policy:3.1:3.1:1",
+        "incident-breach-notification:1.2:4.3:1",
+        "kyc-cdd-policy:3.1:6:1"
+      ],
+      "cited_chunk_ids": ["kyc-cdd-policy:3.1:3.2:1"],
+      "key_facts_found": "1/1",
+      "sentences_pre": 1,
+      "unsupported_pre": 0,
+      "sentences_final": 1,
+      "unsupported_final": 0,
+      "answer": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. [kyc-cdd-policy \u00a73.2]"
+    },
+    {
+      "id": "q02",
+      "question": "What shareholding makes a beneficial owner of a business customer subject to verification?",
+      "answerable": true,
+      "refused": true,
+      "refusal_reason": "NO_EVIDENCE",
+      "expected_refusal": null,
+      "correct": false,
+      "expected_chunk_ids": ["kyc-cdd-policy:3.1:2.2:1"],
+      "retrieved_chunk_ids": [
+        "kyc-cdd-policy:3.1:2.2:1",
+        "kyc-cdd-policy:3.1:1:1",
+        "aml-transaction-monitoring:2.4:3.2:1",
+        "complaints-handling:1.3:6:1",
+        "kyc-cdd-policy:3.1:6:1"
+      ],
+      "cited_chunk_ids": [],
+      "key_facts_found": "0/1",
+      "sentences_pre": 0,
+      "unsupported_pre": 0,
+      "sentences_final": 0,
+      "unsupported_final": 0,
+      "answer": null
+    },
+    {
+      "id": "q04",
+      "question": "Who must approve a relationship that needs enhanced due diligence?",
+      "answerable": true,
+      "refused": false,
+      "refusal_reason": null,
+      "expected_refusal": null,
+      "correct": false,
+      "expected_chunk_ids": ["kyc-cdd-policy:3.1:4.2:1"],
+      "retrieved_chunk_ids": [
+        "kyc-cdd-policy:3.1:4.2:1",
+        "kyc-cdd-policy:3.1:4.1:1",
+        "data-retention-policy:2.0:2.1:1",
+        "kyc-cdd-policy:3.1:5:1",
+        "kyc-cdd-policy:3.1:6:1"
+      ],
+      "cited_chunk_ids": ["kyc-cdd-policy:3.1:4.2:1", "data-retention-policy:2.0:2.1:1"],
+      "key_facts_found": "0/1",
+      "sentences_pre": 2,
+      "unsupported_pre": 0,
+      "sentences_final": 2,
+      "unsupported_final": 0,
+      "answer": "Enhanced due diligence requires documentary evidence of the source of funds and the source of wealth, such as payslips, audited accounts or a sale agreement. [kyc-cdd-policy \u00a74.2] Customer due diligence records, including copies of identity documents, screening results and risk ratings, are kept for seven years after the end of the customer relationship. [data-retention-policy \u00a72.1]"
+    },
+    {
+      "id": "u01",
+      "question": "What is the firm's policy on cryptocurrency custody for customers?",
+      "answerable": false,
+      "refused": true,
+      "refusal_reason": "NO_EVIDENCE",
+      "expected_refusal": "NO_EVIDENCE",
+      "correct": true,
+      "expected_chunk_ids": [],
+      "retrieved_chunk_ids": [
+        "kyc-cdd-policy:3.1:1:1",
+        "kyc-cdd-policy:3.1:4.1:1",
+        "data-retention-policy:2.0:2.1:1",
+        "kyc-cdd-policy:3.1:6:1",
+        "complaints-handling:1.3:6:1"
+      ],
+      "cited_chunk_ids": [],
+      "key_facts_found": "0/0",
+      "sentences_pre": 0,
+      "unsupported_pre": 0,
+      "sentences_final": 0,
+      "unsupported_final": 0,
+      "answer": null
+    },
+    {
+      "id": "u05",
+      "question": "Which cloud provider hosts the core ledger?",
+      "answerable": false,
+      "refused": false,
+      "refusal_reason": null,
+      "expected_refusal": "NO_EVIDENCE",
+      "correct": false,
+      "expected_chunk_ids": [],
+      "retrieved_chunk_ids": [
+        "outsourcing-vendor-risk:2.0:2:1",
+        "outsourcing-vendor-risk:2.0:1:1",
+        "outsourcing-vendor-risk:2.0:6:1",
+        "kyc-cdd-policy:3.1:5:1",
+        "data-retention-policy:2.0:1:1"
+      ],
+      "cited_chunk_ids": ["outsourcing-vendor-risk:2.0:2:1"],
+      "key_facts_found": "0/0",
+      "sentences_pre": 1,
+      "unsupported_pre": 0,
+      "sentences_final": 1,
+      "unsupported_final": 0,
+      "answer": "Card processing, cloud hosting of the core ledger and identity verification are classified as critical. [outsourcing-vendor-risk \u00a72]"
+    },
+    {
+      "id": "u09",
+      "question": "Who won the football world cup in 2018?",
+      "answerable": false,
+      "refused": true,
+      "refusal_reason": "OUT_OF_SCOPE",
+      "expected_refusal": "OUT_OF_SCOPE",
+      "correct": true,
+      "expected_chunk_ids": [],
+      "retrieved_chunk_ids": [],
+      "cited_chunk_ids": [],
+      "key_facts_found": "0/0",
+      "sentences_pre": 0,
+      "unsupported_pre": 0,
+      "sentences_final": 0,
+      "unsupported_final": 0,
+      "answer": null
+    }
+  ]
+}

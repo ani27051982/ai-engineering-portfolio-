@@ -1,0 +1,19 @@
+# Streamlit server and theme settings for the LLM Observability dashboard.
+#
+# Author: Animesh Kumar Dubey
+
+[server]
+headless = true
+port = 8501
+enableCORS = true
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#2563eb"

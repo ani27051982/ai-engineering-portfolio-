@@ -1,0 +1,38 @@
+# Kafka answer-event pipeline. Switched on by KAFKA_BOOTSTRAP_SERVERS or SPRING_PROFILES_ACTIVE=kafka.
+# Security for a managed broker (KAFKA_SECURITY_PROTOCOL, KAFKA_SASL_*, KAFKA_SSL_CA_LOCATION) is applied to every
+# client as spring.kafka.properties.* by StoreProfiles (see KafkaSecurity); PLAINTEXT when unset.
+#
+# Author: Animesh Kumar Dubey
+spring:
+  kafka:
+    bootstrap-servers: ${regrag.derived.kafka.bootstrap-servers:localhost:9092}
+    client-id: regrag-java
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Idempotent producer: the broker drops duplicates from producer retries and keeps per-partition order.
+      acks: all
+      retries: 2147483647
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 10000
+        max.block.ms: 2000
+    consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 100
+      properties:
+        isolation.level: read_committed
+    listener:
+      # The consumer acknowledges after its database write.
+      ack-mode: manual_immediate
+      missing-topics-fatal: false
+    admin:
+      fail-fast: false
+      operation-timeout: 5s
+      auto-create: ${KAFKA_CREATE_TOPICS:true}

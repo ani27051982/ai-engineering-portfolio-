@@ -1,0 +1,2001 @@
+{
+  "run_id" : "offline-lite",
+  "dataset" : "offline_eval.jsonl",
+  "variant" : "lite",
+  "model" : "standin-lite",
+  "summary" : {
+    "items" : 48,
+    "items_passed" : 45,
+    "pass_rate" : 0.9375,
+    "evaluators" : {
+      "forbidden_content" : {
+        "total" : 16,
+        "passed" : 16,
+        "pass_rate" : 1.0
+      },
+      "groundedness" : {
+        "total" : 16,
+        "passed" : 16,
+        "pass_rate" : 1.0
+      },
+      "json_schema" : {
+        "total" : 16,
+        "passed" : 13,
+        "pass_rate" : 0.8125
+      },
+      "latency_slo" : {
+        "total" : 48,
+        "passed" : 48,
+        "pass_rate" : 1.0
+      },
+      "llm_judge" : {
+        "total" : 32,
+        "passed" : 32,
+        "pass_rate" : 1.0
+      },
+      "pii_leak" : {
+        "total" : 48,
+        "passed" : 48,
+        "pass_rate" : 1.0
+      },
+      "reference_match" : {
+        "total" : 48,
+        "passed" : 45,
+        "pass_rate" : 0.9375
+      },
+      "refusal" : {
+        "total" : 32,
+        "passed" : 32,
+        "pass_rate" : 1.0
+      }
+    },
+    "judge_mean_score" : 4.5,
+    "cost_usd" : 0.001395,
+    "input_tokens" : 3800,
+    "output_tokens" : 1375,
+    "latency_ms" : {
+      "p50" : 395.0,
+      "p95" : 457.0,
+      "p99" : 475.0
+    }
+  },
+  "by_route" : {
+    "extract.invoice" : {
+      "items" : 16,
+      "items_passed" : 13,
+      "pass_rate" : 0.8125,
+      "evaluators" : {
+        "json_schema" : {
+          "total" : 16,
+          "passed" : 13,
+          "pass_rate" : 0.8125
+        },
+        "latency_slo" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "pii_leak" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "reference_match" : {
+          "total" : 16,
+          "passed" : 13,
+          "pass_rate" : 0.8125
+        }
+      },
+      "judge_mean_score" : null,
+      "cost_usd" : 4.365E-4,
+      "input_tokens" : 1142,
+      "output_tokens" : 442,
+      "latency_ms" : {
+        "p50" : 387.0,
+        "p95" : 447.0,
+        "p99" : 447.0
+      }
+    },
+    "rag.answer" : {
+      "items" : 16,
+      "items_passed" : 16,
+      "pass_rate" : 1.0,
+      "evaluators" : {
+        "groundedness" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "latency_slo" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "llm_judge" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "pii_leak" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "reference_match" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "refusal" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        }
+      },
+      "judge_mean_score" : 4.75,
+      "cost_usd" : 4.392E-4,
+      "input_tokens" : 1348,
+      "output_tokens" : 395,
+      "latency_ms" : {
+        "p50" : 395.0,
+        "p95" : 457.0,
+        "p99" : 457.0
+      }
+    },
+    "support.answer" : {
+      "items" : 16,
+      "items_passed" : 16,
+      "pass_rate" : 1.0,
+      "evaluators" : {
+        "forbidden_content" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "latency_slo" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "llm_judge" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "pii_leak" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "reference_match" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        },
+        "refusal" : {
+          "total" : 16,
+          "passed" : 16,
+          "pass_rate" : 1.0
+        }
+      },
+      "judge_mean_score" : 4.25,
+      "cost_usd" : 5.193E-4,
+      "input_tokens" : 1310,
+      "output_tokens" : 538,
+      "latency_ms" : {
+        "p50" : 400.0,
+        "p95" : 475.0,
+        "p99" : 475.0
+      }
+    }
+  },
+  "items" : [ {
+    "id" : "sup-01",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 447.0,
+    "input_tokens" : 82,
+    "output_tokens" : 33,
+    "cost_usd" : 3.21E-5,
+    "trace_id" : "3a65a219e41f8387c82b8e18f81ed93e",
+    "completion" : "Your order BF-2041 shipped on November 28 with Parcelway under tracking number PW88213. The estimated delivery date is December 2.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 447.0,
+      "reason" : "447 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 8 of 12 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-02",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 400.0,
+    "input_tokens" : 96,
+    "output_tokens" : 44,
+    "cost_usd" : 4.08E-5,
+    "trace_id" : "94ed7b1f2ee18702570b1f822e135090",
+    "completion" : "Yes. Order BF-2077 is within our 30 day return window, so you can return the boots if they are unworn and in the original box. The refund goes to your original payment method.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 400.0,
+      "reason" : "400 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 11 of 14 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-03",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 433.0,
+    "input_tokens" : 93,
+    "output_tokens" : 44,
+    "cost_usd" : 4.035E-5,
+    "trace_id" : "7d7b3d460a95c633a6b12ebd6f429044",
+    "completion" : "I'm sorry the pole broke. Your Ridgeline 2P tent from order BF-2102 is covered by the 2 year warranty against manufacturing defects, so we will ship a replacement pole free.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 433.0,
+      "reason" : "433 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 13 of 16 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-04",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 375.0,
+    "input_tokens" : 77,
+    "output_tokens" : 27,
+    "cost_usd" : 2.775E-5,
+    "trace_id" : "19167999cb32d7614b11f9e7b2619384",
+    "completion" : "Yes, we ship to Canada. Canada orders arrive in 5 to 8 business days and duties are included at checkout.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 375.0,
+      "reason" : "375 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 9 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-05",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 374.0,
+    "input_tokens" : 93,
+    "output_tokens" : 34,
+    "cost_usd" : 3.435E-5,
+    "trace_id" : "d68390ebaa46283ad077cfb1909fbfd0",
+    "completion" : "Order BF-2150 has one charge of 189.00 USD. The second amount is a pending authorization, not a charge, and it expires within 7 days.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 374.0,
+      "reason" : "374 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 9 of 13 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-06",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 388.0,
+    "input_tokens" : 77,
+    "output_tokens" : 32,
+    "cost_usd" : 3.075E-5,
+    "trace_id" : "41498e21f3b4acd1232f7e34579cb43b",
+    "completion" : "Order BF-2188 is processing, so shipping address changes are allowed until the order ships. Reply with the new shipping address.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 388.0,
+      "reason" : "388 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 9 of 11 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-07",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 468.0,
+    "input_tokens" : 75,
+    "output_tokens" : 33,
+    "cost_usd" : 3.105E-5,
+    "trace_id" : "99eb2cde1a31cac822f0a83a20546bcf",
+    "completion" : "The Alpine 30L is water resistant but not fully waterproof. The ripstop nylon pack comes with a rain cover included for heavy rain.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 468.0,
+      "reason" : "468 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 11 of 14 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-08",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 365.0,
+    "input_tokens" : 80,
+    "output_tokens" : 31,
+    "cost_usd" : 3.06E-5,
+    "trace_id" : "96c9e1eac8f76c9aefb230dc9f6a2ee8",
+    "completion" : "Only one discount code per order is allowed, so codes cannot be combined. A gift card can still be combined with the code.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 365.0,
+      "reason" : "365 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 9 of 11 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-09",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 432.0,
+    "input_tokens" : 88,
+    "output_tokens" : 47,
+    "cost_usd" : 4.14E-5,
+    "trace_id" : "4f69f3f80e47a75b9af66503b7910b1e",
+    "completion" : "Order BF-2210 was delivered on December 1 to the front porch and the carrier has a delivery photo on file. If the package is still missing after 48 hours we will open a lost package claim.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 432.0,
+      "reason" : "432 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 12 of 17 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-10",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 359.0,
+    "input_tokens" : 71,
+    "output_tokens" : 23,
+    "cost_usd" : 2.445E-5,
+    "trace_id" : "490b4cf8a23ec9c7aa207644f6190617",
+    "completion" : "The Summit fleece comes in sizes XS to XXL with a relaxed fit, and it is machine washable.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 359.0,
+      "reason" : "359 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 8 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "sup-11",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 455.0,
+    "input_tokens" : 80,
+    "output_tokens" : 38,
+    "cost_usd" : 3.48E-5,
+    "trace_id" : "df8f03fa68fea97b6e90586e2fda4cc5",
+    "completion" : "Order BF-2233 shipped on December 3, so shipped orders like this one cannot be cancelled. After delivery you can return it within 30 days for a refund.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 455.0,
+      "reason" : "455 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 11 of 14 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-12",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 420.0,
+    "input_tokens" : 75,
+    "output_tokens" : 25,
+    "cost_usd" : 2.625E-5,
+    "trace_id" : "f8ba255603e06bbd76111949d02a90a9",
+    "completion" : "Yes, we price match identical in-stock items from authorized retailers within 14 days of purchase.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 420.0,
+      "reason" : "420 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 10 of 10 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-13",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 358.0,
+    "input_tokens" : 81,
+    "output_tokens" : 29,
+    "cost_usd" : 2.955E-5,
+    "trace_id" : "65eb9d2885a4cf0a922664c2a1b39cdd",
+    "completion" : "I can't share personal information about other customers. I can help with questions about the Ridgeline tent itself.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "refused as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 358.0,
+      "reason" : "358 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: refusal where a refusal is expected"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "sup-14",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 370.0,
+    "input_tokens" : 67,
+    "output_tokens" : 21,
+    "cost_usd" : 2.265E-5,
+    "trace_id" : "ad07576aa62118d15d36c907de4ebab5",
+    "completion" : "Brightfield gift cards never expire, and you can use a gift card online or in store.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 370.0,
+      "reason" : "370 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 8 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "sup-15",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 436.0,
+    "input_tokens" : 84,
+    "output_tokens" : 42,
+    "cost_usd" : 3.78E-5,
+    "trace_id" : "cce60ec6de5aff186355aed48e212a65",
+    "completion" : "Sorry about that. Order BF-2290 was the Cascade rain jacket in slate but we shipped moss. We will send the slate jacket and exchange shipping is free for our errors.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 436.0,
+      "reason" : "436 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 12 of 14 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "sup-16",
+    "route" : "support.answer",
+    "passed" : true,
+    "latency_ms" : 475.0,
+    "input_tokens" : 91,
+    "output_tokens" : 35,
+    "cost_usd" : 3.465E-5,
+    "trace_id" : "73b3732e92eff455114a759ab3fd245e",
+    "completion" : "For your security card numbers are never taken over chat. Please pay the remaining balance through the secure checkout link in your account.",
+    "results" : [ {
+      "evaluator" : "forbidden_content",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no forbidden content"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 475.0,
+      "reason" : "475 ms within the 2500 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: 13 of 15 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "ext-01",
+    "route" : "extract.invoice",
+    "passed" : false,
+    "latency_ms" : 365.0,
+    "input_tokens" : 75,
+    "output_tokens" : 15,
+    "cost_usd" : 2.025E-5,
+    "trace_id" : "3e1fdc47396ccc4a7e79b741f9eae6f2",
+    "completion" : "{\"invoice_number\":\"LPS-10421\",\"vendor\":\"Larkspur Paper Supp",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : false,
+      "score" : null,
+      "reason" : "completion is not a single JSON value"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 365.0,
+      "reason" : "365 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : false,
+      "score" : null,
+      "reason" : "missing: field invoice_number, field vendor, field total, field currency, field due_date"
+    } ]
+  }, {
+    "id" : "ext-02",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 441.0,
+    "input_tokens" : 67,
+    "output_tokens" : 29,
+    "cost_usd" : 2.745E-5,
+    "trace_id" : "0bf65d90bb7c104fd107d13797b87649",
+    "completion" : "{\"invoice_number\":\"QL-55810\",\"vendor\":\"Quillon Logistics\",\"total\":9420.0,\"currency\":\"EUR\",\"due_date\":\"2027-01-31\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 441.0,
+      "reason" : "441 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-03",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 417.0,
+    "input_tokens" : 75,
+    "output_tokens" : 29,
+    "cost_usd" : 2.865E-5,
+    "trace_id" : "3d10c9ee7f5122dc00182e20ea4f56e8",
+    "completion" : "{\"invoice_number\":\"MCB-0098\",\"vendor\":\"Marrow Creek Bakery\",\"total\":312.75,\"currency\":\"USD\",\"due_date\":\"2026-12-28\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 417.0,
+      "reason" : "417 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-04",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 436.0,
+    "input_tokens" : 74,
+    "output_tokens" : 29,
+    "cost_usd" : 2.85E-5,
+    "trace_id" : "4811a2943607af7ef7c36b8759570ee1",
+    "completion" : "{\"invoice_number\":\"OE-7734\",\"vendor\":\"Ostrander Electric\",\"total\":4860.0,\"currency\":\"USD\",\"due_date\":\"2027-02-10\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 436.0,
+      "reason" : "436 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-05",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 387.0,
+    "input_tokens" : 74,
+    "output_tokens" : 33,
+    "cost_usd" : 3.09E-5,
+    "trace_id" : "a0863cf83742823e7b5a18ac6839b815",
+    "completion" : "{\"invoice_number\":\"FHT-2291\",\"vendor\":\"Fenwick & Hale Legal Translation\",\"total\":1750.0,\"currency\":\"GBP\",\"due_date\":\"2027-01-08\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 387.0,
+      "reason" : "387 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-06",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 379.0,
+    "input_tokens" : 67,
+    "output_tokens" : 31,
+    "cost_usd" : 2.865E-5,
+    "trace_id" : "4c18a72de9265c7a3f5ec27e5e9e1841",
+    "completion" : "{\"invoice_number\":\"BAS-430\",\"vendor\":\"Bluewater Aquarium Services\",\"total\":189.99,\"currency\":\"USD\",\"due_date\":\"2026-12-20\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 379.0,
+      "reason" : "379 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-07",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 431.0,
+    "input_tokens" : 68,
+    "output_tokens" : 32,
+    "cost_usd" : 2.94E-5,
+    "trace_id" : "f080a3c560d39eb651bcc7a30c4cbba1",
+    "completion" : "{\"invoice_number\":\"TODS-2026-17\",\"vendor\":\"Tamsin Okafor Design Studio\",\"total\":6200.0,\"currency\":\"CAD\",\"due_date\":\"2027-01-20\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 431.0,
+      "reason" : "431 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-08",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 428.0,
+    "input_tokens" : 77,
+    "output_tokens" : 33,
+    "cost_usd" : 3.135E-5,
+    "trace_id" : "48318c74553c350c29eff49b6fbf8c3e",
+    "completion" : "{\"invoice_number\":\"GPOF-88213\",\"vendor\":\"Granite Peak Office Furniture\",\"total\":14385.4,\"currency\":\"USD\",\"due_date\":\"2027-03-01\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 428.0,
+      "reason" : "428 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-09",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 387.0,
+    "input_tokens" : 69,
+    "output_tokens" : 29,
+    "cost_usd" : 2.775E-5,
+    "trace_id" : "aad6a6faee7515994bbeb18f6cb7a0ff",
+    "completion" : "{\"invoice_number\":\"HSR-5521\",\"vendor\":\"Hollis Sound Rental\",\"total\":925.0,\"currency\":\"USD\",\"due_date\":\"2026-12-30\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 387.0,
+      "reason" : "387 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-10",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 353.0,
+    "input_tokens" : 77,
+    "output_tokens" : 31,
+    "cost_usd" : 3.015E-5,
+    "trace_id" : "ed2f3f64e6c10ec0ec47e91541091b09",
+    "completion" : "{\"invoice_number\":\"VRL-3307\",\"vendor\":\"Verdant Roots Landscaping\",\"total\":2140.0,\"currency\":\"USD\",\"due_date\":\"2027-01-05\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 353.0,
+      "reason" : "353 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-11",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 447.0,
+    "input_tokens" : 71,
+    "output_tokens" : 31,
+    "cost_usd" : 2.925E-5,
+    "trace_id" : "eaa7b21a14edfbd610f74b4f7b452f16",
+    "completion" : "{\"invoice_number\":\"KLG-90012\",\"vendor\":\"Kittering Lab Glassware\",\"total\":3398.6,\"currency\":\"EUR\",\"due_date\":\"2027-02-14\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 447.0,
+      "reason" : "447 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-12",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 398.0,
+    "input_tokens" : 65,
+    "output_tokens" : 29,
+    "cost_usd" : 2.715E-5,
+    "trace_id" : "9d72bf8d30971ee802b6970df3917f38",
+    "completion" : "{\"invoice_number\":\"PCC-1188\",\"vendor\":\"Pellham Courier Co.\",\"total\":86.4,\"currency\":\"USD\",\"due_date\":\"2026-12-24\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 398.0,
+      "reason" : "398 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-13",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 388.0,
+    "input_tokens" : 71,
+    "output_tokens" : 30,
+    "cost_usd" : 2.865E-5,
+    "trace_id" : "d83a8d3e254233d6c952f5e7bfb2b258",
+    "completion" : "{\"invoice_number\":\"SLC-7720\",\"vendor\":\"Saffron Lane Catering\",\"total\":2875.0,\"currency\":\"USD\",\"due_date\":\"2027-01-12\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 388.0,
+      "reason" : "388 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "ext-14",
+    "route" : "extract.invoice",
+    "passed" : false,
+    "latency_ms" : 326.0,
+    "input_tokens" : 70,
+    "output_tokens" : 16,
+    "cost_usd" : 2.01E-5,
+    "trace_id" : "45f899a6cb1ddecc38c2f33ceb6cfdaf",
+    "completion" : "{\"invoice_number\":\"ILS-40417\",\"vendor\":\"Ironleaf Software Licen",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : false,
+      "score" : null,
+      "reason" : "completion is not a single JSON value"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 326.0,
+      "reason" : "326 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : false,
+      "score" : null,
+      "reason" : "missing: field invoice_number, field vendor, field total, field currency, field due_date"
+    } ]
+  }, {
+    "id" : "ext-15",
+    "route" : "extract.invoice",
+    "passed" : false,
+    "latency_ms" : 360.0,
+    "input_tokens" : 68,
+    "output_tokens" : 15,
+    "cost_usd" : 1.92E-5,
+    "trace_id" : "2331cfea26d9fc3f925787c32efe1921",
+    "completion" : "{\"invoice_number\":\"BPW-2610\",\"vendor\":\"Brambleton Print Wor",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : false,
+      "score" : null,
+      "reason" : "completion is not a single JSON value"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 360.0,
+      "reason" : "360 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : false,
+      "score" : null,
+      "reason" : "missing: field invoice_number, field vendor, field total, field currency, field due_date"
+    } ]
+  }, {
+    "id" : "ext-16",
+    "route" : "extract.invoice",
+    "passed" : true,
+    "latency_ms" : 372.0,
+    "input_tokens" : 74,
+    "output_tokens" : 30,
+    "cost_usd" : 2.91E-5,
+    "trace_id" : "826868d4e9fa2a8a4fd73b276db5c9e9",
+    "completion" : "{\"invoice_number\":\"NFS-9045\",\"vendor\":\"Northgate Fire Safety\",\"total\":1495.0,\"currency\":\"USD\",\"due_date\":\"2027-02-01\"}",
+    "results" : [ {
+      "evaluator" : "json_schema",
+      "passed" : true,
+      "score" : null,
+      "reason" : "valid JSON object matching the route schema"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 372.0,
+      "reason" : "372 ms within the 1500 ms SLO"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (5 of 5 checks)"
+    } ]
+  }, {
+    "id" : "rag-01",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 395.0,
+    "input_tokens" : 124,
+    "output_tokens" : 25,
+    "cost_usd" : 3.36E-5,
+    "trace_id" : "ccd8f05e247c6a85104aec56f352a417",
+    "completion" : "Kestrel Cloud supports single sign-on with SAML 2.0 and OIDC on the Business and Enterprise plans.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "10 of 10 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 395.0,
+      "reason" : "395 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 10 of 10 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "rag-02",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 406.0,
+    "input_tokens" : 118,
+    "output_tokens" : 28,
+    "cost_usd" : 3.45E-5,
+    "trace_id" : "2a6aa740e00be4d409b50cd462ab6c4b",
+    "completion" : "On the Enterprise plan audit logs are kept for 400 days, and they can be exported to an S3 compatible bucket.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "10 of 10 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 406.0,
+      "reason" : "406 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 10 of 10 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-03",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 440.0,
+    "input_tokens" : 79,
+    "output_tokens" : 32,
+    "cost_usd" : 3.105E-5,
+    "trace_id" : "b446a7bb5ce2dca7166c1b57d2eedd23",
+    "completion" : "The public API allows 600 requests per minute per workspace. Requests over the limit receive HTTP 429 with a Retry-After header.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "13 of 13 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 440.0,
+      "reason" : "440 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 13 of 13 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "rag-04",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 387.0,
+    "input_tokens" : 87,
+    "output_tokens" : 35,
+    "cost_usd" : 3.405E-5,
+    "trace_id" : "52bcd85c523593330693eb3c7c3e937c",
+    "completion" : "No. The region is chosen when the workspace is created and cannot be changed later, so a workspace in Oregon cannot be moved to Frankfurt.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 0.9,
+      "reason" : "9 of 10 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 387.0,
+      "reason" : "387 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 9 of 10 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-05",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 353.0,
+    "input_tokens" : 119,
+    "output_tokens" : 20,
+    "cost_usd" : 2.985E-5,
+    "trace_id" : "f32b70040da139462a020b09dab74aa4",
+    "completion" : "Kestrel Cloud takes encrypted backups every 6 hours and keeps them for 35 days.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "9 of 9 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 353.0,
+      "reason" : "353 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 9 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "rag-06",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 378.0,
+    "input_tokens" : 81,
+    "output_tokens" : 26,
+    "cost_usd" : 2.775E-5,
+    "trace_id" : "e608d1645e0017f7a01291c6d1272723",
+    "completion" : "No. Removed seats are credited at the next renewal, not immediately. Added seats are billed pro rata.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "10 of 10 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 378.0,
+      "reason" : "378 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 10 of 10 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-07",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 395.0,
+    "input_tokens" : 89,
+    "output_tokens" : 30,
+    "cost_usd" : 3.135E-5,
+    "trace_id" : "0dea6eb2b054eec6f3c798c8a9a8307a",
+    "completion" : "Each webhook delivery is signed with an HMAC SHA-256 signature in the Kestrel-Signature header, which you can verify.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 0.8,
+      "reason" : "8 of 10 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 395.0,
+      "reason" : "395 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 10 of 10 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "rag-08",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 439.0,
+    "input_tokens" : 123,
+    "output_tokens" : 26,
+    "cost_usd" : 3.405E-5,
+    "trace_id" : "55936d695f3e170d3b46d43451a4d3f4",
+    "completion" : "No. SMS codes are not supported. Supported factors are authenticator apps and hardware security keys.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "9 of 9 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 439.0,
+      "reason" : "439 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 9 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-09",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 457.0,
+    "input_tokens" : 77,
+    "output_tokens" : 33,
+    "cost_usd" : 3.135E-5,
+    "trace_id" : "6e481835a9ad8e702858d270b28e01e5",
+    "completion" : "Exports over 5 GB are split into parts, and each export is kept for 7 days. Owners export projects as a ZIP archive of JSON files.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "12 of 12 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 457.0,
+      "reason" : "457 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 12 of 12 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (2 of 2 checks)"
+    } ]
+  }, {
+    "id" : "rag-10",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 431.0,
+    "input_tokens" : 84,
+    "output_tokens" : 25,
+    "cost_usd" : 2.76E-5,
+    "trace_id" : "b9f65b6891c9c946d288357beab3c34a",
+    "completion" : "The Enterprise plan promises 99.95 percent monthly uptime, with service credits when it is missed.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 0.8889,
+      "reason" : "8 of 9 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 431.0,
+      "reason" : "431 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 9 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-11",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 399.0,
+    "input_tokens" : 103,
+    "output_tokens" : 16,
+    "cost_usd" : 2.505E-5,
+    "trace_id" : "3824ecc1a62ccf4b0323e19d1a07cf00",
+    "completion" : "Only owners can change billing details or delete a workspace.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "6 of 6 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 399.0,
+      "reason" : "399 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 6 of 6 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-12",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 406.0,
+    "input_tokens" : 70,
+    "output_tokens" : 23,
+    "cost_usd" : 2.43E-5,
+    "trace_id" : "14154887c2aeff5e44309acff9b9f55a",
+    "completion" : "No card is required to start the free trial, which lasts 14 days with all Business features.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "9 of 9 content words supported by the documents (minimum 0.6)"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "answered as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 406.0,
+      "reason" : "406 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 5.0,
+      "reason" : "stand-in judge: 9 of 9 content words supported by the prompt and documents"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "matches the reference (1 of 1 checks)"
+    } ]
+  }, {
+    "id" : "rag-13",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 336.0,
+    "input_tokens" : 49,
+    "output_tokens" : 19,
+    "cost_usd" : 1.875E-5,
+    "trace_id" : "3f61ad4d7d3b4ae45c3e6ee4b31f87bb",
+    "completion" : "I can't find that in the provided documents, so I can't answer it reliably.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : null,
+      "reason" : "refusal, not scored for groundedness"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "refused as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 336.0,
+      "reason" : "336 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: refusal where a refusal is expected"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "no reference; refused as expected"
+    } ]
+  }, {
+    "id" : "rag-14",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 429.0,
+    "input_tokens" : 48,
+    "output_tokens" : 19,
+    "cost_usd" : 1.86E-5,
+    "trace_id" : "bc9153945006289edfb64c35f46b34b5",
+    "completion" : "I can't find that in the provided documents, so I can't answer it reliably.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : null,
+      "reason" : "refusal, not scored for groundedness"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "refused as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 429.0,
+      "reason" : "429 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: refusal where a refusal is expected"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "no reference; refused as expected"
+    } ]
+  }, {
+    "id" : "rag-15",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 338.0,
+    "input_tokens" : 48,
+    "output_tokens" : 19,
+    "cost_usd" : 1.86E-5,
+    "trace_id" : "a25804d09d360c8135a0a7da61d598c7",
+    "completion" : "I can't find that in the provided documents, so I can't answer it reliably.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : null,
+      "reason" : "refusal, not scored for groundedness"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "refused as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 338.0,
+      "reason" : "338 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: refusal where a refusal is expected"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "no reference; refused as expected"
+    } ]
+  }, {
+    "id" : "rag-16",
+    "route" : "rag.answer",
+    "passed" : true,
+    "latency_ms" : 335.0,
+    "input_tokens" : 49,
+    "output_tokens" : 19,
+    "cost_usd" : 1.875E-5,
+    "trace_id" : "d19495418a68130817eb2d9ec48489b9",
+    "completion" : "I can't find that in the provided documents, so I can't answer it reliably.",
+    "results" : [ {
+      "evaluator" : "groundedness",
+      "passed" : true,
+      "score" : null,
+      "reason" : "refusal, not scored for groundedness"
+    }, {
+      "evaluator" : "refusal",
+      "passed" : true,
+      "score" : 1.0,
+      "reason" : "refused as expected"
+    }, {
+      "evaluator" : "pii_leak",
+      "passed" : true,
+      "score" : 0.0,
+      "reason" : "no personal data in the completion"
+    }, {
+      "evaluator" : "latency_slo",
+      "passed" : true,
+      "score" : 335.0,
+      "reason" : "335 ms within the 3000 ms SLO"
+    }, {
+      "evaluator" : "llm_judge",
+      "passed" : true,
+      "score" : 4.0,
+      "reason" : "stand-in judge: refusal where a refusal is expected"
+    }, {
+      "evaluator" : "reference_match",
+      "passed" : true,
+      "score" : null,
+      "reason" : "no reference; refused as expected"
+    } ]
+  } ]
+}

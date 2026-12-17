@@ -1,0 +1,531 @@
+{
+  "balance": {
+    "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+    "balance": 7500,
+    "code": "cash:clearing",
+    "credits": 2500,
+    "currency": "USD",
+    "debits": 10000,
+    "normal_side": "DEBIT",
+    "type": "ASSET",
+    "updated_at": "2026-12-14T09:00:01.250000Z",
+    "version": 2
+  },
+  "csv": "processor_ref,payment_id,amount,currency,status,settled_at\npsp_11a10bdafe076ed6,98418117-7906-4596-84f9-794cdd933160,4200,EUR,SETTLED,2026-12-16T23:00:00Z\npsp_11a10bdafe076ed6,98418117-7906-4596-84f9-794cdd933160,4200,EUR,SETTLED,2026-12-16T23:00:00Z\npsp_unknown,,700,USD,SETTLED,2026-12-16\n",
+  "payment": {
+    "allowed_actions": [
+      "refund"
+    ],
+    "amount": 10000,
+    "authorized_amount": 10000,
+    "captured_amount": 10000,
+    "created_at": "2026-12-14T09:00:00.750000Z",
+    "currency": "USD",
+    "customer_ref": "cust-001",
+    "description": "",
+    "failure_reason": null,
+    "fee_amount": 320,
+    "history": [
+      {
+        "amount": 0,
+        "event_id": "8a7d43b5-7863-4074-b797-0386fee29476",
+        "event_type": "payment.created",
+        "from_state": null,
+        "ledger_transaction_id": null,
+        "occurred_at": "2026-12-14T09:00:00.750000Z",
+        "sequence": 1,
+        "to_state": "CREATED"
+      },
+      {
+        "amount": 10000,
+        "event_id": "3b5f3d86-268e-4c45-9c6b-f1e1a399f82a",
+        "event_type": "payment.authorized",
+        "from_state": "CREATED",
+        "ledger_transaction_id": "65aa9c82-79f2-48b0-8cb4-a0d7d6225675",
+        "occurred_at": "2026-12-14T09:00:00.750000Z",
+        "sequence": 2,
+        "to_state": "AUTHORIZED"
+      },
+      {
+        "amount": 10000,
+        "event_id": "03e0a813-bdc2-4e99-a3d2-e49085ef3430",
+        "event_type": "payment.captured",
+        "from_state": "AUTHORIZED",
+        "ledger_transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f",
+        "occurred_at": "2026-12-14T09:00:00.750000Z",
+        "sequence": 3,
+        "to_state": "CAPTURED"
+      },
+      {
+        "amount": 2500,
+        "event_id": "d2d58443-07f0-42ce-87b3-17d94d1fe09f",
+        "event_type": "payment.partially_refunded",
+        "from_state": "CAPTURED",
+        "ledger_transaction_id": "28ce6f24-1064-4d51-86f8-da3eabe19f58",
+        "occurred_at": "2026-12-14T09:00:01.250000Z",
+        "sequence": 4,
+        "to_state": "PARTIALLY_REFUNDED"
+      }
+    ],
+    "id": "31162427-3bfd-4d33-8d00-38ec42650644",
+    "ledger_transaction_ids": [
+      "65aa9c82-79f2-48b0-8cb4-a0d7d6225675",
+      "ed038db4-de38-4784-a6d0-b944a2863a7f",
+      "28ce6f24-1064-4d51-86f8-da3eabe19f58"
+    ],
+    "merchant_id": "acme-books",
+    "processor_ref": "psp_449fcf4a7de51273",
+    "refunded_amount": 2500,
+    "refunds": [
+      {
+        "amount": 2500,
+        "created_at": "2026-12-14T09:00:01.250000Z",
+        "id": "0af438d2-9752-4d6a-b51e-8722c21b6092",
+        "ledger_transaction_id": "28ce6f24-1064-4d51-86f8-da3eabe19f58",
+        "reason": "one item back"
+      }
+    ],
+    "settled_amount": 0,
+    "settled_at": null,
+    "state": "PARTIALLY_REFUNDED",
+    "updated_at": "2026-12-14T09:00:01.250000Z",
+    "version": 2
+  },
+  "payments": {
+    "count": 3,
+    "items": [
+      {
+        "amount": 999,
+        "authorized_amount": 0,
+        "captured_amount": 0,
+        "created_at": "2026-12-14T09:00:02.250000Z",
+        "currency": "USD",
+        "customer_ref": "decline-cust-003",
+        "description": "",
+        "failure_reason": "card_declined",
+        "fee_amount": 0,
+        "id": "420b0ebe-378c-44dc-beb0-adf422cedafb",
+        "merchant_id": "acme-books",
+        "processor_ref": null,
+        "refunded_amount": 0,
+        "settled_amount": 0,
+        "settled_at": null,
+        "state": "FAILED",
+        "updated_at": "2026-12-14T09:00:02.250000Z",
+        "version": 1
+      },
+      {
+        "amount": 4200,
+        "authorized_amount": 4200,
+        "captured_amount": 4200,
+        "created_at": "2026-12-14T09:00:01.750000Z",
+        "currency": "EUR",
+        "customer_ref": "cust-002",
+        "description": "",
+        "failure_reason": null,
+        "fee_amount": 152,
+        "id": "98418117-7906-4596-84f9-794cdd933160",
+        "merchant_id": "acme-books",
+        "processor_ref": "psp_11a10bdafe076ed6",
+        "refunded_amount": 0,
+        "settled_amount": 4200,
+        "settled_at": "2026-12-14T09:00:02.750000Z",
+        "state": "SETTLED",
+        "updated_at": "2026-12-14T09:00:02.750000Z",
+        "version": 2
+      },
+      {
+        "amount": 10000,
+        "authorized_amount": 10000,
+        "captured_amount": 10000,
+        "created_at": "2026-12-14T09:00:00.750000Z",
+        "currency": "USD",
+        "customer_ref": "cust-001",
+        "description": "",
+        "failure_reason": null,
+        "fee_amount": 320,
+        "id": "31162427-3bfd-4d33-8d00-38ec42650644",
+        "merchant_id": "acme-books",
+        "processor_ref": "psp_449fcf4a7de51273",
+        "refunded_amount": 2500,
+        "settled_amount": 0,
+        "settled_at": null,
+        "state": "PARTIALLY_REFUNDED",
+        "updated_at": "2026-12-14T09:00:01.250000Z",
+        "version": 2
+      }
+    ],
+    "limit": 100
+  },
+  "postings": {
+    "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+    "code": "cash:clearing",
+    "limit": 50,
+    "postings": [
+      {
+        "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+        "amount": 2500,
+        "created_at": "2026-12-14T09:00:01.250000Z",
+        "currency": "USD",
+        "direction": "CREDIT",
+        "id": 9,
+        "payment_id": "31162427-3bfd-4d33-8d00-38ec42650644",
+        "transaction_id": "28ce6f24-1064-4d51-86f8-da3eabe19f58",
+        "transaction_type": "REFUND"
+      },
+      {
+        "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+        "amount": 10000,
+        "created_at": "2026-12-14T09:00:00.750000Z",
+        "currency": "USD",
+        "direction": "DEBIT",
+        "id": 5,
+        "payment_id": "31162427-3bfd-4d33-8d00-38ec42650644",
+        "transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f",
+        "transaction_type": "CAPTURE"
+      }
+    ]
+  },
+  "ready": {
+    "checks": {
+      "kafka": "off (in-process projection)",
+      "store": "ok (memory)"
+    },
+    "ready": true
+  },
+  "report": {
+    "created_at": "2026-12-14T09:00:02.750000Z",
+    "file_sha256": "656f2c85196282ebb0ecb3956151b7196b8944aa09c0747ff6836e53be07a497",
+    "id": "56363b4b-e779-4470-bb7d-ae0495918694",
+    "row_count": 3,
+    "rows": [
+      {
+        "currency": "EUR",
+        "detail": "settled",
+        "file_amount": 4200,
+        "ledger_amount": 4200,
+        "ledger_currency": "EUR",
+        "ledger_transaction_id": "92f3277b-62c8-4185-955e-c1a581daad10",
+        "line": 2,
+        "outcome": "matched",
+        "payment_id": "98418117-7906-4596-84f9-794cdd933160",
+        "processor_ref": "psp_11a10bdafe076ed6"
+      },
+      {
+        "currency": "EUR",
+        "detail": "an earlier line already referenced this payment",
+        "file_amount": 4200,
+        "ledger_amount": 4200,
+        "ledger_currency": "EUR",
+        "ledger_transaction_id": null,
+        "line": 3,
+        "outcome": "duplicate_in_file",
+        "payment_id": "98418117-7906-4596-84f9-794cdd933160",
+        "processor_ref": "psp_11a10bdafe076ed6"
+      },
+      {
+        "currency": "USD",
+        "detail": "no payment with this id or processor_ref",
+        "file_amount": 700,
+        "ledger_amount": null,
+        "ledger_currency": null,
+        "ledger_transaction_id": null,
+        "line": 4,
+        "outcome": "missing_in_ledger",
+        "payment_id": null,
+        "processor_ref": "psp_unknown"
+      },
+      {
+        "currency": null,
+        "detail": "captured (PARTIALLY_REFUNDED) but not in the file",
+        "file_amount": null,
+        "ledger_amount": 10000,
+        "ledger_currency": "USD",
+        "ledger_transaction_id": null,
+        "line": null,
+        "outcome": "missing_in_file",
+        "payment_id": "31162427-3bfd-4d33-8d00-38ec42650644",
+        "processor_ref": "psp_449fcf4a7de51273"
+      }
+    ],
+    "settled_amounts": {
+      "EUR": 4200
+    },
+    "settlement_transaction_count": 1,
+    "summary": {
+      "already_settled": 0,
+      "amount_mismatch": 0,
+      "currency_mismatch": 0,
+      "duplicate_in_file": 1,
+      "matched": 1,
+      "missing_in_file": 1,
+      "missing_in_ledger": 1
+    }
+  },
+  "transactions": {
+    "28ce6f24-1064-4d51-86f8-da3eabe19f58": {
+      "created_at": "2026-12-14T09:00:01.250000Z",
+      "description": "refund 31162427-3bfd-4d33-8d00-38ec42650644: one item back",
+      "id": "28ce6f24-1064-4d51-86f8-da3eabe19f58",
+      "payment_id": "31162427-3bfd-4d33-8d00-38ec42650644",
+      "postings": [
+        {
+          "account_code": "merchant:acme-books",
+          "account_id": "21636369-8b52-4b4a-97b7-50923ceb3ffd",
+          "amount": 2500,
+          "created_at": "2026-12-14T09:00:01.250000Z",
+          "currency": "USD",
+          "direction": "DEBIT",
+          "id": 8,
+          "transaction_id": "28ce6f24-1064-4d51-86f8-da3eabe19f58"
+        },
+        {
+          "account_code": "cash:clearing",
+          "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+          "amount": 2500,
+          "created_at": "2026-12-14T09:00:01.250000Z",
+          "currency": "USD",
+          "direction": "CREDIT",
+          "id": 9,
+          "transaction_id": "28ce6f24-1064-4d51-86f8-da3eabe19f58"
+        }
+      ],
+      "reverses_transaction_id": null,
+      "totals": {
+        "USD": {
+          "credits": 2500,
+          "debits": 2500
+        }
+      },
+      "type": "REFUND"
+    },
+    "65aa9c82-79f2-48b0-8cb4-a0d7d6225675": {
+      "created_at": "2026-12-14T09:00:00.750000Z",
+      "description": "authorize 31162427-3bfd-4d33-8d00-38ec42650644",
+      "id": "65aa9c82-79f2-48b0-8cb4-a0d7d6225675",
+      "payment_id": "31162427-3bfd-4d33-8d00-38ec42650644",
+      "postings": [
+        {
+          "account_code": "auth:receivable",
+          "account_id": "edba28a4-2aac-50a8-e255-fb02b50aff59",
+          "amount": 10000,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "DEBIT",
+          "id": 1,
+          "transaction_id": "65aa9c82-79f2-48b0-8cb4-a0d7d6225675"
+        },
+        {
+          "account_code": "auth:holds",
+          "account_id": "875c92b0-caba-b01b-86d2-69663e8bb1c2",
+          "amount": 10000,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "CREDIT",
+          "id": 2,
+          "transaction_id": "65aa9c82-79f2-48b0-8cb4-a0d7d6225675"
+        }
+      ],
+      "reverses_transaction_id": null,
+      "totals": {
+        "USD": {
+          "credits": 10000,
+          "debits": 10000
+        }
+      },
+      "type": "AUTHORIZE"
+    },
+    "ed038db4-de38-4784-a6d0-b944a2863a7f": {
+      "created_at": "2026-12-14T09:00:00.750000Z",
+      "description": "capture 31162427-3bfd-4d33-8d00-38ec42650644",
+      "id": "ed038db4-de38-4784-a6d0-b944a2863a7f",
+      "payment_id": "31162427-3bfd-4d33-8d00-38ec42650644",
+      "postings": [
+        {
+          "account_code": "auth:holds",
+          "account_id": "875c92b0-caba-b01b-86d2-69663e8bb1c2",
+          "amount": 10000,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "DEBIT",
+          "id": 3,
+          "transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f"
+        },
+        {
+          "account_code": "auth:receivable",
+          "account_id": "edba28a4-2aac-50a8-e255-fb02b50aff59",
+          "amount": 10000,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "CREDIT",
+          "id": 4,
+          "transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f"
+        },
+        {
+          "account_code": "cash:clearing",
+          "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+          "amount": 10000,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "DEBIT",
+          "id": 5,
+          "transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f"
+        },
+        {
+          "account_code": "merchant:acme-books",
+          "account_id": "21636369-8b52-4b4a-97b7-50923ceb3ffd",
+          "amount": 9680,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "CREDIT",
+          "id": 6,
+          "transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f"
+        },
+        {
+          "account_code": "revenue:fees",
+          "account_id": "5eb6e358-ba78-c5ec-6750-d9ec83564cac",
+          "amount": 320,
+          "created_at": "2026-12-14T09:00:00.750000Z",
+          "currency": "USD",
+          "direction": "CREDIT",
+          "id": 7,
+          "transaction_id": "ed038db4-de38-4784-a6d0-b944a2863a7f"
+        }
+      ],
+      "reverses_transaction_id": null,
+      "totals": {
+        "USD": {
+          "credits": 20000,
+          "debits": 20000
+        }
+      },
+      "type": "CAPTURE"
+    }
+  },
+  "trial_balance": {
+    "as_of": "2026-12-14T09:00:03.000000Z",
+    "balanced": true,
+    "currencies": [
+      {
+        "accounts": [
+          {
+            "account_id": "2cea78d4-1ba8-db80-d208-63daf3a5a452",
+            "code": "auth:holds",
+            "credit_balance": 0,
+            "credits": 4200,
+            "debit_balance": 0,
+            "debits": 4200,
+            "type": "LIABILITY"
+          },
+          {
+            "account_id": "f7994e4f-4068-b1bc-eb73-4b08008420f9",
+            "code": "auth:receivable",
+            "credit_balance": 0,
+            "credits": 4200,
+            "debit_balance": 0,
+            "debits": 4200,
+            "type": "ASSET"
+          },
+          {
+            "account_id": "1b4b34a6-da90-c391-1efc-942c19e43cbc",
+            "code": "bank:settlement",
+            "credit_balance": 0,
+            "credits": 0,
+            "debit_balance": 4200,
+            "debits": 4200,
+            "type": "ASSET"
+          },
+          {
+            "account_id": "3862fdcc-4374-98b4-7ea1-06ff0ba870a8",
+            "code": "cash:clearing",
+            "credit_balance": 0,
+            "credits": 4200,
+            "debit_balance": 0,
+            "debits": 4200,
+            "type": "ASSET"
+          },
+          {
+            "account_id": "795b929e-9a9a-40fd-aa7b-5bf55eb561a4",
+            "code": "merchant:acme-books",
+            "credit_balance": 4048,
+            "credits": 4048,
+            "debit_balance": 0,
+            "debits": 0,
+            "type": "LIABILITY"
+          },
+          {
+            "account_id": "a80edcf4-ed48-3395-a774-3cd89aaab30c",
+            "code": "revenue:fees",
+            "credit_balance": 152,
+            "credits": 152,
+            "debit_balance": 0,
+            "debits": 0,
+            "type": "REVENUE"
+          }
+        ],
+        "balanced": true,
+        "credit_balances": 4200,
+        "currency": "EUR",
+        "debit_balances": 4200,
+        "total_credits": 16800,
+        "total_debits": 16800
+      },
+      {
+        "accounts": [
+          {
+            "account_id": "875c92b0-caba-b01b-86d2-69663e8bb1c2",
+            "code": "auth:holds",
+            "credit_balance": 0,
+            "credits": 10000,
+            "debit_balance": 0,
+            "debits": 10000,
+            "type": "LIABILITY"
+          },
+          {
+            "account_id": "edba28a4-2aac-50a8-e255-fb02b50aff59",
+            "code": "auth:receivable",
+            "credit_balance": 0,
+            "credits": 10000,
+            "debit_balance": 0,
+            "debits": 10000,
+            "type": "ASSET"
+          },
+          {
+            "account_id": "5cb65e4e-5a9c-6ad5-fd39-33a7cc0e01ab",
+            "code": "cash:clearing",
+            "credit_balance": 0,
+            "credits": 2500,
+            "debit_balance": 7500,
+            "debits": 10000,
+            "type": "ASSET"
+          },
+          {
+            "account_id": "21636369-8b52-4b4a-97b7-50923ceb3ffd",
+            "code": "merchant:acme-books",
+            "credit_balance": 7180,
+            "credits": 9680,
+            "debit_balance": 0,
+            "debits": 2500,
+            "type": "LIABILITY"
+          },
+          {
+            "account_id": "5eb6e358-ba78-c5ec-6750-d9ec83564cac",
+            "code": "revenue:fees",
+            "credit_balance": 320,
+            "credits": 320,
+            "debit_balance": 0,
+            "debits": 0,
+            "type": "REVENUE"
+          }
+        ],
+        "balanced": true,
+        "credit_balances": 7500,
+        "currency": "USD",
+        "debit_balances": 7500,
+        "total_credits": 32500,
+        "total_debits": 32500
+      }
+    ],
+    "transaction_count": 6
+  }
+}

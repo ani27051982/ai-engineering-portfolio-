@@ -1,0 +1,113 @@
+# Consumer group llmobs.online-evals on llmobs.spans.v1: evaluates the sampled llm spans and writes
+# the results to Postgres, committing each offset after the write. Nothing listens on a port: the probes
+# read the heartbeat file the poll loop touches (`llmobs healthcheck`).
+#
+# Author: Animesh Kumar Dubey
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmobs-online-evals
+  labels:
+    app.kubernetes.io/name: llmobs-online-evals
+    app.kubernetes.io/component: online-evals
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llmobs-online-evals
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llmobs-online-evals
+        app.kubernetes.io/component: online-evals
+    spec:
+      serviceAccountName: llmobs
+      automountServiceAccountToken: false
+      # On SIGTERM the consumer finishes the message in hand, commits and leaves the group; a judge call
+      # to a model provider can take a while, so allow more than the default 30 s.
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: online-evals
+          image: llm-eval-observability-toolkit:0.1.0
+          args: ["online-evals"]
+          envFrom:
+            - configMapRef:
+                name: llmobs-config
+            - secretRef:
+                name: llmobs-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          readinessProbe:
+            exec:
+              command: ["python", "-m", "llmobs", "healthcheck", "--max-age", "30"]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 10
+          livenessProbe:
+            exec:
+              # 330 s: one message may block the loop for up to max.poll.interval.ms (300 s).
+              command: ["python", "-m", "llmobs", "healthcheck", "--max-age", "330"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# llmobs.spans.v1 has 3 partitions: a fourth consumer would sit idle, hence maxReplicas 3.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: llmobs-online-evals
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: llmobs-online-evals
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      # Every scale-down is a consumer-group rebalance; do not flap.
+      stabilizationWindowSeconds: 300
+---
+# Author: Animesh Kumar Dubey
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: llmobs-online-evals
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llmobs-online-evals

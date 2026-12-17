@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ani27051982/ai-engineering-portfolio-/regulated-docs-rag-assistant/answers.v1.json",
+  "title": "answers.v1",
+  "description": "One audited question, answered or refused. Key: request_id. The question text is never part of the event; only its SHA-256 is.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["event_id", "event_type", "schema_version", "occurred_at", "request_id", "refused",
+               "refusal_reason", "mode", "as_of", "top_doc_id", "cited_doc_ids", "cited_chunk_ids",
+               "retrieved_chunk_ids", "latency_ms", "generator", "corpus_version", "question_sha256"],
+  "properties": {
+    "event_id": {"type": "string", "minLength": 1, "maxLength": 80},
+    "event_type": {"const": "answer.recorded"},
+    "schema_version": {"const": 1},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "refused": {"type": "boolean"},
+    "refusal_reason": {
+      "enum": [null, "NO_EVIDENCE", "OUT_OF_SCOPE", "REQUIRES_PROFESSIONAL_ADVICE", "PII_DETECTED", "UNSUPPORTED_ANSWER"]
+    },
+    "mode": {"enum": ["hybrid", "bm25", "dense"]},
+    "as_of": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "top_doc_id": {"type": ["string", "null"]},
+    "cited_doc_ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "cited_chunk_ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "retrieved_chunk_ids": {"type": "array", "items": {"type": "string"}},
+    "latency_ms": {"type": "number", "minimum": 0},
+    "generator": {"type": "string"},
+    "corpus_version": {"type": "string"},
+    "question_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

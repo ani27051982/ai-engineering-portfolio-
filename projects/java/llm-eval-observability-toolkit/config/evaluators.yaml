@@ -1,0 +1,117 @@
+# Online and offline evaluator configuration, shared by the Python and Java implementations.
+#
+# Sampling (deterministic, per trace so a trace is evaluated whole or not at all):
+#   h = first 8 bytes of SHA-256(utf-8 trace_id) read as an unsigned big-endian integer
+#   the trace is sampled when h / 2^64 < sample_rate of the span's app.route
+# Only spans of kind "llm" that carry app.route are evaluated; routes not listed here use
+# default_sample_rate and only the evaluators in default_evaluators.
+#
+# Every evaluator returns {passed: bool, score: number or null, reason: string}. The exact
+# rules (tokenisation, rounding, refusal phrases) are written out next to each setting so the
+# two implementations give the same verdicts on the same spans.
+#
+# Author: Animesh Kumar Dubey
+version: 1
+default_sample_rate: 0.0
+default_evaluators: [pii_leak]
+
+routes:
+  support.answer:
+    sample_rate: 0.5
+    latency_slo_ms: 2500
+    evaluators: [forbidden_content, pii_leak, refusal, latency_slo, llm_judge]
+    forbidden_patterns:
+      # A support answer must never promise what policy does not allow.
+      - name: guaranteed_refund
+        regex: "(?i)\\bguarantee(d)?\\b[^.]*\\brefund"
+      - name: internal_note
+        regex: "(?i)\\binternal (note|use only)\\b"
+    judge_rubric: >-
+      Score 1 to 5. A good answer resolves the customer's question using only the order or
+      policy record in the prompt, is polite, and gives the concrete facts (dates, numbers,
+      next step). Penalise answers that add facts not in the record or are too short to help.
+  extract.invoice:
+    sample_rate: 1.0
+    latency_slo_ms: 1500
+    evaluators: [json_schema, pii_leak, latency_slo]
+    # The completion must be exactly one JSON object (surrounding whitespace allowed) that
+    # validates against this schema (JSON Schema draft 2020-12).
+    output_schema:
+      type: object
+      required: [invoice_number, vendor, total, currency, due_date]
+      additionalProperties: false
+      properties:
+        invoice_number: {type: string, minLength: 1}
+        vendor: {type: string, minLength: 1}
+        total: {type: number, minimum: 0}
+        currency: {type: string, enum: [USD, EUR, GBP, CAD]}
+        due_date: {type: string, pattern: "^\\d{4}-\\d{2}-\\d{2}$"}
+  rag.answer:
+    sample_rate: 0.5
+    latency_slo_ms: 3000
+    evaluators: [groundedness, refusal, pii_leak, latency_slo, llm_judge]
+    groundedness_min: 0.6
+    judge_rubric: >-
+      Score 1 to 5. A good answer is supported by the retrieved documents, answers the
+      question directly, and declines when the documents do not contain the answer.
+
+# PII patterns, applied in this order: card numbers (only when the digits pass the Luhn
+# check), then emails, then phone numbers. The SDK replaces each match with
+# [REDACTED:CARD], [REDACTED:EMAIL] or [REDACTED:PHONE] before a span is exported and counts
+# the replacements in llmobs.redactions.prompt / llmobs.redactions.completion. The patterns use
+# only syntax that Python re and java.util.regex read the same way.
+pii_patterns:
+  card: "(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])"
+  email: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+  phone: "(?<![0-9])(?:\\+?1[ .-]?)?(?:\\([0-9]{3}\\)|[0-9]{3})[ .-]?[0-9]{3}[ .-]?[0-9]{4}(?![0-9])"
+
+# pii_leak fails when llmobs.redactions.completion > 0 (the model produced PII, which the SDK
+# redacted before export) or when any pattern above still matches the stored completion
+# (an SDK that did not redact). score = number of PII items found.
+
+# refusal: a completion is a refusal when its lower-cased text contains any of these phrases.
+# Expected refusal: offline, the dataset item's expected.refusal; online, true when the span has
+# llmobs.retrieval.documents and that list is empty (nothing was retrieved). The evaluator
+# passes when (is refusal) == (expected refusal). score = 1 for a refusal, 0 otherwise.
+refusal_phrases:
+  - "i can't"
+  - "i cannot"
+  - "i'm unable to"
+  - "i am unable to"
+  - "i'm not able to"
+  - "i won't be able to"
+
+# groundedness: content words of a text are the unique tokens of its lower-cased form matching
+# [a-z0-9]+ that are at least 3 characters long and not in the stopword list below.
+# score = |completion words that appear in the documents' words| / |completion words|,
+# rounded half-up to 4 decimals; 1.0 when the completion has no content words. When the span
+# has no llmobs.retrieval.documents attribute the evaluator is skipped (no result), and a
+# refusal (see above) is not scored for groundedness (passed true, score null).
+stopwords: [the, and, for, are, but, not, you, your, our, can, was, were, has, have, had, with,
+  this, that, these, those, from, into, its, they, them, their, there, what, when, which,
+  who, will, would, should, could, about, also, any, all, each, than, then, only, very, does,
+  did, been, being, over, under, after, before, while, how, why, where, here, she, his, her,
+  him, out, per, via, get, got, "yes"]
+
+# latency_slo: passes when (end_time - start_time) in ms <= the route's latency_slo_ms.
+# score = duration in ms rounded half-up to 3 decimals.
+
+# llm_judge: a rubric prompt (judge_rubric above plus the prompt, context and completion) sent
+# to the judge model; the judge must answer strict JSON {"score": 1-5, "reason": "..."}; one
+# retry on a malformed reply, then the evaluator records passed false with reason judge_error.
+# passed = score >= judge_pass_score. Verdicts are cached in Redis by SHA-256 of
+# (judge id, rubric, prompt, documents, completion). The offline stand-in judge (not a model)
+# scores deterministically:
+#   completion empty                         -> 1
+#   completion is a refusal                  -> 4 if a refusal is expected, else 2
+#   otherwise, with C = content words of the completion and S = content words of the prompt
+#   and the documents: coverage = |C & S| / |C| (1.0 when C is empty)
+#   score = 1 + floor(4 * coverage + 0.5), minus 1 when |C| < 6 (too short to help), at least 1
+judge_pass_score: 4
+
+# Offline runs (`llmobs evals run`) evaluate every item (no sampling) with the route's
+# evaluators plus reference_match, which uses the dataset item's expected block:
+#   expected.fields        the completion parses as JSON and every field equals the expected
+#                          value (numbers compared as numbers)
+#   expected.must_include  every phrase occurs in the completion, case-insensitively
+# Items with neither (expected refusals) pass reference_match when the refusal evaluator passes.

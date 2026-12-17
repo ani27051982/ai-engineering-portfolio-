@@ -1,0 +1,14 @@
+# Runtime dependencies of the llmobs service, SDK and CLI.
+#
+# Author: Animesh Kumar Dubey
+pydantic>=2.6
+pyyaml>=6.0
+jsonschema>=4.21
+httpx>=0.27
+confluent-kafka>=2.4
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
+redis>=5.0
+fastapi>=0.110
+uvicorn>=0.29
+prometheus-client>=0.20

@@ -1,0 +1,34 @@
+# GKE extras for the Ingress: a Google-managed certificate for both hosts and BackendConfigs.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: regrag
+spec:
+  domains: [REPLACE_WITH_HOSTNAME, REPLACE_WITH_API_HOSTNAME]
+---
+# Health checks on the pods' own endpoints. The API gets a 120 s backend timeout (evaluation
+# runs, answers from a hosted model); the UI 3600 s, because the backend timeout also caps how
+# long Streamlit's websocket stays open.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: regrag-api
+spec:
+  timeoutSec: 120
+  healthCheck:
+    type: HTTP
+    requestPath: /readyz
+    port: 8000
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: regrag-ui
+spec:
+  timeoutSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /_stcore/health
+    port: 8501

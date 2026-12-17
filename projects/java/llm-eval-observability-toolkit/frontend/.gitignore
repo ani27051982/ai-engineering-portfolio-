@@ -1,0 +1,7 @@
+# Console files git leaves out of the repo.
+#
+# Author: Animesh Kumar Dubey
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo

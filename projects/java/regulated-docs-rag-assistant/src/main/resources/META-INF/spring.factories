@@ -1,0 +1,3 @@
+org.springframework.boot.env.EnvironmentPostProcessor=\
+dev.akdubey.regrag.config.StoreProfiles$Activation,\
+dev.akdubey.regrag.config.StoreProfiles$Exclusions

@@ -1,0 +1,70 @@
+# For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector image), Redis and
+# Kafka (KRaft), and a Job that creates the three topics. The API seeds the demo day and the three offline
+# runs at startup, so the console has traces, alerts and run comparisons to show. Production uses managed
+# Postgres, Redis and Kafka and a secret manager instead (overlays/aws, azure, gcp).
+#
+#   docker build -t llm-eval-observability-toolkit-java:local .
+#   docker build -t llm-eval-observability-toolkit-java-ui:local frontend
+#   kind load docker-image llm-eval-observability-toolkit-java:local llm-eval-observability-toolkit-java-ui:local
+#   kubectl apply -k k8s/overlays/local
+#   kubectl -n llmobs-java port-forward svc/llmobs-ui 4200:8080   # http://localhost:4200
+#
+# Author: Animesh Kumar Dubey
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: llmobs-java
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - kafka-topics-job.yaml
+images:
+  - name: llm-eval-observability-toolkit-java
+    newName: llm-eval-observability-toolkit-java
+    newTag: local
+  - name: llm-eval-observability-toolkit-java-ui
+    newName: llm-eval-observability-toolkit-java-ui
+    newTag: local
+# Local-only values; never real credentials. Provider keys stay empty, so the stand-in judge answers.
+secretGenerator:
+  - name: llmobs-secrets
+    literals:
+      - DATABASE_URL=postgresql://llmobs:llmobs-local@postgres:5432/llmobs_java
+      - POSTGRES_PASSWORD=llmobs-local
+      - LLMOBS_API_KEYS=ingest-local-key
+      - OPENAI_API_KEY=
+      - ANTHROPIC_API_KEY=
+replicas:
+  - name: llmobs-api
+    count: 1
+  - name: llmobs-online-evals
+    count: 1
+patches:
+  - path: pull-policy.yaml
+  - target:
+      kind: ConfigMap
+      name: llmobs-config
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_REPLICATION_FACTOR
+        value: "1"
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: llmobs-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2
+  # Seed the demo day once (the seeder skips a store that already holds spans).
+  - target:
+      kind: Deployment
+      name: llmobs-api
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: LLMOBS_SEED_DEMO, value: "true"}
