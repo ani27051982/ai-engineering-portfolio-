@@ -109,8 +109,14 @@ jobs:
         run: |
           cargo llvm-cov --locked --features integration --lcov --output-path lcov.info
           cargo llvm-cov report --summary-only
-      - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report lcov.info --name rust-llm-guardrail-proxy --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
+      - name: Coverage gate (90% of lines)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report lcov.info --name rust-llm-guardrail-proxy-api --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-api
+          path: projects/rust/llm-guardrail-proxy/lcov.info
+          if-no-files-found: error
       - name: End to end (serve and consume, Kafka into Postgres, Redis limits)
         env:
           DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/guardproxy
@@ -140,8 +146,16 @@ jobs:
         run: npm run format:check
       - name: Typecheck
         run: npm run typecheck
-      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
-        run: npm test
+      - name: Unit tests with coverage (Vitest, jsdom, API mocked with MSW)
+        run: npm run test:coverage -- --maxWorkers=2
+      - name: Coverage gate (90% of lines)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/lcov.info --name rust-llm-guardrail-proxy-ui --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ui
+          path: projects/rust/llm-guardrail-proxy/frontend/coverage/lcov.info
+          if-no-files-found: error
       - name: Production build
         run: npm run build
 
@@ -166,3 +180,31 @@ jobs:
             echo "rendering $dir"
             kubectl kustomize "$dir" > /dev/null
           done
+
+  # The coverage badges: the API's and the UI's line coverage, and both added together for
+  # the README. Each module's job already failed if it was below 90%.
+  coverage:
+    needs: [integration, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Coverage gate (90%) and badges
+        env:
+          COV: ${{ runner.temp }}/coverage
+        run: |
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/lcov.info" --name rust-llm-guardrail-proxy-api --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-ui/lcov.info" --name rust-llm-guardrail-proxy-ui --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/lcov.info" --report "$COV/coverage-ui/lcov.info" --name rust-llm-guardrail-proxy --out .coverage-badges
+      - name: Publish coverage badges
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

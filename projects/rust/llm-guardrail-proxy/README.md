@@ -1,6 +1,7 @@
 # LLM Guardrail Proxy: PII Tokenisation, Injection Scoring and Streaming Output Checks in Rust
 
 [![rust / llm-guardrail-proxy](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-llm-guardrail-proxy.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-llm-guardrail-proxy.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/rust-llm-guardrail-proxy.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-llm-guardrail-proxy.yml)
 ![Rust](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust&logoColor=white)
 ![Axum](https://img.shields.io/badge/Axum-Tokio-000000?logo=rust&logoColor=white)
 ![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-rdkafka-231F20?logo=apachekafka&logoColor=white)

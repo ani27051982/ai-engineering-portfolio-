@@ -1,6 +1,7 @@
 # Vector Search Engine: Hand-written HNSW, Collections API and Cited RAG Answers in Rust
 
 [![rust / vector-search-engine](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-vector-search-engine.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-vector-search-engine.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/rust-vector-search-engine.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/rust-vector-search-engine.yml)
 ![Rust](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust&logoColor=white)
 ![HNSW](https://img.shields.io/badge/HNSW-Hand--written-8B5CF6)
 ![Axum](https://img.shields.io/badge/Axum-Tokio-000000?logo=rust&logoColor=white)
