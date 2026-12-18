@@ -1,6 +1,7 @@
 # LLM Eval and Observability Toolkit (Python): Traces, Online Evaluators, Alerts and an Offline Gate
 
 [![python / llm-eval-observability-toolkit](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-llm-eval-observability-toolkit.yml/badge.svg)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-llm-eval-observability-toolkit.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/python-llm-eval-observability-toolkit.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-llm-eval-observability-toolkit.yml)
 ![Python 3.12 | 3.13](https://img.shields.io/badge/Python-3.12%20|%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI API](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![pydantic v2](https://img.shields.io/badge/pydantic-v2-E92063?logo=pydantic&logoColor=white)
