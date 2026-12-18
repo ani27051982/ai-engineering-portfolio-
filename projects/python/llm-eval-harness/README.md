@@ -1,6 +1,7 @@
 # LLM Eval Harness: Rule Checks, LLM-as-Judge and a CI Regression Gate for AI Agents
 
 [![python / llm-eval-harness](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-llm-eval-harness.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-llm-eval-harness.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/python-llm-eval-harness.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-llm-eval-harness.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B?logo=streamlit&logoColor=white)
