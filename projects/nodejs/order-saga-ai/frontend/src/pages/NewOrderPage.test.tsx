@@ -108,6 +108,105 @@ describe('NewOrderPage', () => {
     expect(screen.getByText('$227.00')).toBeInTheDocument();
   });
 
+  it('sends every edited field and lists the validation issues of a 400', async () => {
+    const { calls } = mockApi({
+      'GET /api/catalog': { products },
+      'POST /api/orders': {
+        status: 400,
+        body: {
+          error: 'invalid order',
+          issues: [
+            { path: 'customerId', message: 'Too small' },
+            { path: 'shippingAddress.country', message: 'Unknown country' },
+          ],
+        },
+      },
+    });
+    render();
+    await screen.findAllByRole('option', { name: /TENT-2P/ });
+    const user = userEvent.setup();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Product 1' }), 'STOVE-MINI');
+    const quantity = screen.getAllByRole('spinbutton', { name: 'Quantity' })[0]!;
+    await user.clear(quantity);
+    await user.type(quantity, '3');
+    await user.click(screen.getAllByRole('button', { name: 'Remove' })[1]!);
+    // one line left: it cannot be removed
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
+    expect(screen.getByText('$147.00')).toBeInTheDocument();
+
+    const field = (name: string) => screen.getByRole('textbox', { name });
+    await user.clear(field('Customer id'));
+    await user.type(field('Customer id'), 'c');
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Payment token' }),
+      'tok_processor_down',
+    );
+    await user.clear(field('Recipient'));
+    await user.type(field('Recipient'), 'Ada Lovelace');
+    await user.clear(field('Street'));
+    await user.type(field('Street'), '1 Analytical Way');
+    await user.clear(field('City'));
+    await user.type(field('City'), 'London');
+    await user.clear(field('Postal code'));
+    await user.type(field('Postal code'), '00000');
+    await user.clear(field('Country (ISO code)'));
+    await user.type(field('Country (ISO code)'), 'gb');
+    expect(field('Country (ISO code)')).toHaveValue('GB');
+    await user.type(field('Customer note (optional)'), 'x');
+    await user.clear(field('Customer note (optional)'));
+    await user.type(field('Customer note (optional)'), 'leave at the door');
+
+    await user.click(screen.getByRole('button', { name: 'Place order' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('HTTP 400');
+    expect(alert).toHaveTextContent('invalid order');
+    expect(alert).toHaveTextContent('customerId: Too small');
+    expect(alert).toHaveTextContent('shippingAddress.country: Unknown country');
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      customerId: 'c',
+      paymentToken: 'tok_processor_down',
+      lines: [{ sku: 'STOVE-MINI', quantity: 3 }],
+      shippingAddress: {
+        name: 'Ada Lovelace',
+        street: '1 Analytical Way',
+        city: 'London',
+        postalCode: '00000',
+        country: 'GB',
+      },
+      note: 'leave at the door',
+    });
+  });
+
+  it('drops an emptied note and takes a new key on request', async () => {
+    const keys: string[] = [];
+    const bodies: unknown[] = [];
+    mockApi({
+      'GET /api/catalog': { products },
+      'POST /api/orders': (call: RecordedCall) => {
+        keys.push(call.headers['idempotency-key']!);
+        bodies.push(call.body);
+        return { status: 422, body: {} };
+      },
+    });
+    render();
+    await screen.findAllByRole('option', { name: /TENT-2P/ });
+    const user = userEvent.setup();
+    const note = screen.getByRole('textbox', { name: 'Customer note (optional)' });
+    await user.type(note, 'hi');
+    await user.clear(note);
+    await user.click(screen.getByRole('button', { name: 'Place order' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The order was not accepted');
+    expect(bodies[0]).not.toHaveProperty('note');
+
+    await user.click(screen.getByRole('button', { name: 'New key' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Place order' }));
+    await screen.findByRole('alert');
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
   it('shows an error when the catalog cannot be loaded', async () => {
     mockApi({ 'GET /api/catalog': { status: 503, body: {} } });
     render();

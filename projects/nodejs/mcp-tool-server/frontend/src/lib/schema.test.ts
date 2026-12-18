@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { statusTool, summaryTool, ticketTool } from '../test/fixtures';
-import { describeFields, exampleArgs } from './schema';
+import { describeFields, exampleArgs, exampleValue } from './schema';
 
 describe('schema helpers', () => {
   it('builds arguments that fill required fields and show defaults', () => {
@@ -51,5 +51,24 @@ describe('schema helpers', () => {
       'max length 120',
     ]);
     expect(rows.find((r) => r.name === 'dry_run')?.constraints).toEqual(['default true']);
+  });
+});
+
+describe('exampleValue', () => {
+  it('uses the first enum value, emails, empty arrays, nested objects and null', () => {
+    expect(exampleValue('level', { type: 'string', enum: ['low', 'high'] })).toBe('low');
+    expect(exampleValue('contact', { type: 'string', format: 'email' })).toBe(
+      'someone@example.com',
+    );
+    expect(exampleValue('tags', { type: 'array' })).toEqual([]);
+    expect(exampleValue('ratio', { type: ['null', 'number'] })).toBe(0);
+    expect(
+      exampleValue('meta', {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+      }),
+    ).toEqual({ name: 'x' });
+    expect(exampleValue('anything', {})).toBeNull();
   });
 });
