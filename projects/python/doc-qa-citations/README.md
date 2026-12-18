@@ -1,6 +1,7 @@
 # Document QA with Citations: Hybrid Retrieval, Page Level Citations and Refusals
 
 [![python / doc-qa-citations](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-doc-qa-citations.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-doc-qa-citations.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/python-doc-qa-citations.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-doc-qa-citations.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
