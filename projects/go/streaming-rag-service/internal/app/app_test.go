@@ -1,5 +1,5 @@
-// Tests for app wiring: URL credential redaction, in-memory setup and the Redis
-// CA certificate.
+// Tests for app wiring: URL credential redaction, in-memory setup, the Redis
+// CA certificate and the provider factories.
 //
 // Author: Animesh Kumar Dubey
 
@@ -9,9 +9,14 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/config"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/embed"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/llm"
 )
 
 func TestRedactURL(t *testing.T) {
@@ -74,5 +79,46 @@ func TestRedisCACert(t *testing.T) {
 	}
 	if _, err := OpenRedis(context.Background(), cfg, log); err == nil {
 		t.Fatal("invalid PEM accepted")
+	}
+}
+
+func TestProviderFactories(t *testing.T) {
+	cfg := config.Config{EmbeddingDim: 32, HTTPTimeout: time.Second}
+	if e, ok := NewEmbedder(cfg).(*embed.Hashing); !ok || e.Dim() != 32 {
+		t.Fatalf("default embedder: %T", NewEmbedder(cfg))
+	}
+	cfg.EmbeddingsProvider = "openai"
+	cfg.OpenAIEmbedModel = "text-embedding-3-small"
+	if e, ok := NewEmbedder(cfg).(*embed.OpenAI); !ok || e.Model != "text-embedding-3-small" || e.D != 32 {
+		t.Fatalf("openai embedder: %#v", NewEmbedder(cfg))
+	}
+
+	if _, ok := NewGenerator(cfg).(*llm.Extractive); !ok {
+		t.Fatalf("default generator: %T", NewGenerator(cfg))
+	}
+	cfg.LLMProvider = "openai"
+	if _, ok := NewGenerator(cfg).(*llm.OpenAI); !ok {
+		t.Fatalf("openai generator: %T", NewGenerator(cfg))
+	}
+	cfg.LLMProvider = "anthropic"
+	anthropic := NewGenerator(cfg)
+	if _, ok := anthropic.(*llm.Anthropic); !ok {
+		t.Fatalf("anthropic generator: %T", anthropic)
+	}
+
+	if r, err := NewRewriter(cfg, anthropic); r != nil || err != nil {
+		t.Fatalf("rewrite off: %v %v", r, err)
+	}
+	cfg.QueryRewrite = "llm"
+	if r, err := NewRewriter(cfg, anthropic); err != nil || r == nil {
+		t.Fatalf("llm rewriter: %v %v", r, err)
+	}
+	if _, err := NewRewriter(cfg, &llm.Extractive{}); err == nil || !strings.Contains(err.Error(), "QUERY_REWRITE=llm needs") {
+		t.Fatalf("llm rewriter on the stand-in: %v", err)
+	}
+	cfg.QueryRewrite = "standin"
+	cfg.GlossaryFile = filepath.Join(t.TempDir(), "missing.json")
+	if _, err := NewRewriter(cfg, anthropic); err == nil {
+		t.Fatal("a missing glossary file must be an error")
 	}
 }
