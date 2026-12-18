@@ -5,7 +5,15 @@
 
 import { HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { fromUtcInput, newTransactionId, toUtcInput } from '../features/score/score';
-import { formatInt, formatMoney, formatMs, formatPercent, formatScore } from '../shared/format';
+import {
+  formatInt,
+  formatMoney,
+  formatMs,
+  formatPercent,
+  formatScore,
+  formatTime,
+} from '../shared/format';
+import { DECISIONS } from './api.models';
 import { toApiProblem } from './api-error';
 import { describeReason, ruleHits } from './reasons';
 
@@ -81,6 +89,20 @@ describe('format helpers', () => {
     expect(formatMs(250)).toBe('250 ms');
     expect(formatPercent(1, 4)).toBe('25.0 %');
     expect(formatPercent(1, 0)).toBeNull();
+  });
+
+  it('shows a dash for missing values and keeps an unreadable time as given', () => {
+    expect(formatInt(null)).toBe('–');
+    expect(formatMoney(undefined, 'EUR')).toBe('–');
+    expect(formatMs(null)).toBe('–');
+    expect(formatTime(null)).toBe('–');
+    expect(formatTime('')).toBe('–');
+    expect(formatTime('not a time')).toBe('not a time');
+    expect(formatTime('2026-12-16T10:05:31Z')).toMatch(/2026/);
+  });
+
+  it('lists the three decisions from the mildest', () => {
+    expect(DECISIONS).toEqual(['APPROVE', 'REVIEW', 'DECLINE']);
   });
 });
 

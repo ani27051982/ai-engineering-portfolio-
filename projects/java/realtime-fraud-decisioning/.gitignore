@@ -9,3 +9,5 @@ training/data/
 *.iml
 .DS_Store
 .venv/
+training/.coverage
+training/coverage.xml
