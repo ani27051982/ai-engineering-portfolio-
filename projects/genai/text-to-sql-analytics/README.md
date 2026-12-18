@@ -1,6 +1,7 @@
 # Text-to-SQL Analytics Agent: Schema RAG, a SQL Guard, Read-only Execution and Self-correction
 
 [![genai / text-to-sql-analytics](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-text-to-sql-analytics.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-text-to-sql-analytics.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/genai-text-to-sql-analytics.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-text-to-sql-analytics.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![sqlglot](https://img.shields.io/badge/sqlglot-SQL%20Guard-8B5CF6)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)

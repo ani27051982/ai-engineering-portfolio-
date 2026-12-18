@@ -11,3 +11,10 @@ dist/
 .env
 *.duckdb
 *.duckdb.wal
+
+# Coverage output (CI only)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+coverage/

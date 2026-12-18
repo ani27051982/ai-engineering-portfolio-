@@ -174,7 +174,7 @@ def function_name(node: exp.Func) -> str:
         return str(node.name).lower()
     try:
         return node.sql_name().lower()
-    except Exception:  # pragma: no cover - every sqlglot Func has a name
+    except Exception:  # every sqlglot Func has a name; this is a safety net
         return type(node).__name__.lower()
 
 

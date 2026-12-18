@@ -225,5 +225,5 @@ class Runtime:
             if close is not None:
                 try:
                     close()
-                except Exception:  # pragma: no cover - shutdown best effort
+                except Exception:  # shutdown is best effort
                     pass
