@@ -137,12 +137,12 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Apply migrations
         run: python -m docqa migrate
-      # Line coverage of docqa: the offline suite first (without the service variables, as
+      # Line coverage of docqa and scripts: the offline suite first (without the service variables, as
       # in the test job), then the integration tests, added to the same data file.
       - name: Offline tests with coverage
-        run: env -u DATABASE_URL -u REDIS_URL -u KAFKA_BOOTSTRAP_SERVERS python -m pytest --cov=docqa --cov-report=
+        run: env -u DATABASE_URL -u REDIS_URL -u KAFKA_BOOTSTRAP_SERVERS python -m pytest --cov=docqa --cov=scripts --cov-report=
       - name: Integration tests against Postgres, Redis and Kafka
-        run: python -m pytest -m "postgres or redis or kafka" --cov=docqa --cov-append --cov-report=term --cov-report=xml:coverage.xml
+        run: python -m pytest -m "postgres or redis or kafka" --cov=docqa --cov=scripts --cov-append --cov-report=term --cov-report=xml:coverage.xml
       - name: Coverage gate (90%)
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name python-doc-qa-citations-api --out /tmp/coverage-gate
       - name: Keep the coverage report for the badge
