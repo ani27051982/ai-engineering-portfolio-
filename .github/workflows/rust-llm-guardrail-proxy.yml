@@ -107,10 +107,10 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Integration tests against Postgres, Redis and Kafka
         run: |
-          cargo llvm-cov --locked --features integration --cobertura --output-path coverage.xml
+          cargo llvm-cov --locked --features integration --lcov --output-path lcov.info
           cargo llvm-cov report --summary-only
       - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name rust-llm-guardrail-proxy --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report lcov.info --name rust-llm-guardrail-proxy --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
       - name: End to end (serve and consume, Kafka into Postgres, Redis limits)
         env:
           DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/guardproxy
