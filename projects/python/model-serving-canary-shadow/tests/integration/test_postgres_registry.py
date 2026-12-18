@@ -126,3 +126,26 @@ def test_train_script_seeds_postgres_once(pg_url, tmp_path, capsys):
     assert main(args + ["--if-empty"]) == 0
     out = capsys.readouterr().out
     assert "registered v2" in out and "registry already has 2 versions" in out
+
+
+def test_migrate_command_applies_then_reports_up_to_date(pg_url, capsys):
+    from app import migrate as migrate_cmd
+
+    assert migrate_cmd.main(["--database-url", pg_url]) == 0
+    first = capsys.readouterr().out.splitlines()
+    assert first[0].startswith("applied: 001") and first[1].startswith("schema version: ")
+    assert migrate_cmd.main(["--database-url", pg_url]) == 0
+    again = capsys.readouterr().out.splitlines()
+    assert again[0] == "applied: nothing (up to date)" and again[1] == first[1]
+
+
+def test_pipeline_register_step_migrates_and_uses_postgres(pg_url, tmp_path):
+    from pipelines.steps import register_step, train_step
+
+    trained = train_step(str(tmp_path / "work"))
+    first = register_step(trained, str(tmp_path / "unused"), "m", database_url=pg_url)
+    assert first["bootstrapped_baseline"] == "v1" and first["candidate_version"] == "v2"
+    second = register_step(trained, str(tmp_path / "unused"), "m", database_url=pg_url)
+    assert second["bootstrapped_baseline"] is None and second["candidate_version"] == "v3"
+    assert second["production_version"] == "v1"
+    assert not (tmp_path / "unused").exists()  # nothing written to the file registry

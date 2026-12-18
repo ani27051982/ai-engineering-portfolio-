@@ -14,3 +14,10 @@ mlruns/
 .idea/
 .vscode/
 .DS_Store
+
+# Coverage output (CI only)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+coverage/

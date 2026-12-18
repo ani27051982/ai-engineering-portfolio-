@@ -1,6 +1,7 @@
 # Model Serving Gateway: Shadow Testing, Canary Releases, Promotion and Rollback
 
 [![python / model-serving-canary-shadow](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-model-serving-canary-shadow.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-model-serving-canary-shadow.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/python-model-serving-canary-shadow.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-model-serving-canary-shadow.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![Scikit-learn](https://img.shields.io/badge/Scikit--learn-ML-F7931E?logo=scikitlearn&logoColor=white)

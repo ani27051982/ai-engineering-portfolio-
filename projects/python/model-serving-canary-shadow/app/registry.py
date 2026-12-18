@@ -192,7 +192,7 @@ class MlflowRegistry:
     production pointer is the MLflow alias ``production``; the rollback history is kept
     as a JSON list in the registered model tag ``production_history``.
 
-    This adapter is illustrative and is not exercised by the test suite.
+    The tests run it against an in-memory stand-in for the mlflow package, not a real server.
     """
 
     ALIAS = "production"
