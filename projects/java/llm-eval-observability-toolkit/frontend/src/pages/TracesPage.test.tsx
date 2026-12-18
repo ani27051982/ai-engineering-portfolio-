@@ -4,9 +4,11 @@
 // Author: Animesh Kumar Dubey
 
 import { screen, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { renderApp } from '../test/render';
+import { server } from '../test/server';
 
 describe('TracesPage', () => {
   it('lists traces and filters by status', async () => {
@@ -17,6 +19,41 @@ describe('TracesPage', () => {
     await user.click(screen.getByRole('button', { name: 'Apply filters' }));
     expect(await screen.findByText('1 traces')).toBeInTheDocument();
     expect(screen.queryByText('agent support-bot')).not.toBeInTheDocument();
+  });
+
+  it('sends the route and the minimum latency and says when nothing matches', async () => {
+    const asked: string[] = [];
+    server.use(
+      http.get('/api/v1/traces', ({ request }) => {
+        asked.push(new URL(request.url).search);
+        return asked.length === 1 ? undefined : HttpResponse.json({ traces: [] });
+      }),
+    );
+    const { user } = renderApp('/traces');
+    expect(await screen.findByText('2 traces')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Route'), 'rag.answer');
+    await user.type(screen.getByLabelText('Min latency (ms)'), '250');
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(await screen.findByText('No traces match these filters')).toBeInTheDocument();
+    const last = new URLSearchParams(asked[asked.length - 1]);
+    expect(last.get('route')).toBe('rag.answer');
+    expect(last.get('min_latency_ms')).toBe('250');
+  });
+
+  it('shows the API error and loads again on retry', async () => {
+    let calls = 0;
+    server.use(
+      http.get('/api/v1/traces', () => {
+        calls += 1;
+        return calls === 1
+          ? HttpResponse.json({ error: 'collector unavailable', status: 503 }, { status: 503 })
+          : undefined;
+      }),
+    );
+    const { user } = renderApp('/traces');
+    expect(await screen.findByText(/collector unavailable/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('2 traces')).toBeInTheDocument();
   });
 
   it('opens a trace with its waterfall and the evaluator verdicts', async () => {
