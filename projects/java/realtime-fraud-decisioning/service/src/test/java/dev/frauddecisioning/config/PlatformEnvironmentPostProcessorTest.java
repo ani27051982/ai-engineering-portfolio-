@@ -27,6 +27,8 @@ class PlatformEnvironmentPostProcessorTest {
     /** The surefire run sets fraud.env-profiles=false as a system property; these maps take precedence over it. */
     private static StandardEnvironment env(Map<String, Object> vars) {
         StandardEnvironment env = new StandardEnvironment();
+        // Only the variables under test: the real environment (CI sets DATABASE_URL, REDIS_URL, ...) stays out.
+        env.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
         Map<String, Object> withDefault = new java.util.HashMap<>(vars);
         withDefault.putIfAbsent("fraud.env-profiles", "true");
         env.getPropertySources().addFirst(new MapPropertySource("test-vars", withDefault));
