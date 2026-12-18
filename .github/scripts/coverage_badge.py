@@ -5,10 +5,12 @@ Usage:
   python3 .github/scripts/coverage_badge.py --report coverage.xml --name dsa-python
   python3 .github/scripts/coverage_badge.py --report target/site/jacoco/jacoco.xml --name api
   python3 .github/scripts/coverage_badge.py --percent 93.4 --name r-tutorials
+  python3 .github/scripts/coverage_badge.py --group java --name java --label "java coverage (lowest)" --out DIR
 
 Reads line coverage from Cobertura XML (pytest-cov, coverage.py, cargo-llvm-cov,
 cargo-tarpaulin), JaCoCo XML, LCOV (c8, nyc, jest, covr), Istanbul
 json-summary, or a Go cover profile. Several --report files are merged.
+With --group, the figure is the lowest of the <group>--*.json badges in --out.
 Writes <out>/<name>.json (a shields.io endpoint file) and <out>/<name>.svg,
 adds a line to the GitHub job summary, and exits 1 when coverage is below
 --fail-under (default 90).
@@ -133,7 +135,20 @@ def main(argv=None):
     p.add_argument("--label", default="coverage")
     p.add_argument("--fail-under", type=float, default=90.0)
     p.add_argument("--out", default=".coverage-badges")
+    p.add_argument("--group", help="write <out>/<name>.* with the lowest figure among <out>/<group>--*.json")
     args = p.parse_args(argv)
+
+    if args.group:
+        figures = []
+        prefix = f"{args.group}--"
+        for fname in sorted(os.listdir(args.out)):
+            if fname.startswith(prefix) and fname.endswith(".json"):
+                with open(os.path.join(args.out, fname), encoding="utf-8") as fh:
+                    figures.append(float(json.load(fh)["message"].rstrip("%")))
+        if not figures:
+            print(f"No badges for group {args.group}.", file=sys.stderr)
+            return 1
+        args.percent = min(figures)
 
     if args.percent is not None:
         pct = args.percent

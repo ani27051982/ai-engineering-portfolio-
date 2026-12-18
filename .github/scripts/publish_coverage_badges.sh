@@ -4,6 +4,8 @@
 # Runs only for pushes to the default branch. The job needs
 #   permissions: contents: write
 # and an actions/checkout step (it reuses the checkout's credentials).
+# With BADGE_GROUP=java set, it also refreshes java.json/java.svg on the
+# branch with the lowest figure among the java--*.json badges there.
 # Author: Animesh Kumar Dubey
 set -euo pipefail
 
@@ -37,6 +39,10 @@ for attempt in 1 2 3 4 5 6; do
     printf '# Coverage badges\n\nWritten by CI on every push to the default branch. Do not edit by hand.\n' > "$WORK/b/README.md"
   fi
   cp "$SRC"/* "$WORK/b/"
+  if [ -n "${BADGE_GROUP:-}" ]; then
+    python3 "$ROOT/.github/scripts/coverage_badge.py" --group "$BADGE_GROUP" --name "$BADGE_GROUP" \
+      --label "${BADGE_GROUP_LABEL:-coverage (lowest)}" --fail-under 0 --out "$WORK/b" >/dev/null
+  fi
   (
     cd "$WORK/b"
     git add -A
