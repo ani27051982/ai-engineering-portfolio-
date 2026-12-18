@@ -1,6 +1,7 @@
 # Incident Response Agents: a Hand-Written Agent Graph with Policy, Approvals and Crash-Safe Checkpoints
 
 [![agentic / incident-response-agents](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-incident-response-agents.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-incident-response-agents.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/agentic-incident-response-agents.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-incident-response-agents.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
