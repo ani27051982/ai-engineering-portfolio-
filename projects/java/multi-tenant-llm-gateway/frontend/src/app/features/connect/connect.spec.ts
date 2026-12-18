@@ -81,4 +81,26 @@ describe('ConnectPage', () => {
     await settle();
     expect(TestBed.inject(CredentialsStore).hasAdminKey()).toBe(false);
   });
+
+  it('asks for an admin key before calling and shows why the gateway refused one', async () => {
+    const { http, el, settle } = await render(ConnectPage);
+    const form = byTestId<HTMLInputElement>(el, 'admin-key-input').form as HTMLFormElement;
+    form.dispatchEvent(new Event('submit'));
+    await settle();
+    http.expectNone('/api/v1/admin/pipeline');
+
+    typeInto(byTestId<HTMLInputElement>(el, 'admin-key-input'), 'wrong');
+    form.dispatchEvent(new Event('submit'));
+    await settle();
+    http
+      .expectOne('/api/v1/admin/pipeline')
+      .flush(
+        { error: 'invalid_admin_key', message: 'Admin key not recognised' },
+        { status: 401, statusText: 'Unauthorized' },
+      );
+    await settle();
+    expect(text(el)).toContain('The gateway did not accept this admin key');
+    expect(text(el)).toContain('HTTP 401 · invalid_admin_key');
+    expect(TestBed.inject(CredentialsStore).hasAdminKey()).toBe(false);
+  });
 });

@@ -5,7 +5,7 @@
 
 import { TenantProfile } from '../../core/api.models';
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
-import { DocumentsPage } from './documents';
+import { DocumentsPage, MAX_DOCUMENT_CHARS } from './documents';
 
 const tenant: TenantProfile = {
   tenantId: 'alpha',
@@ -95,5 +95,81 @@ describe('DocumentsPage', () => {
     await settle();
     expect(text(byTestId(el, 'sources-table'))).toContain('handbook');
     expect(text(el)).toContain('Refunds within 30 days.');
+  });
+
+  /** Picks a local file in the page's file input, as the browser would after the file dialog. */
+  async function pickFile(el: HTMLElement, file: File | null, settle: () => Promise<void>) {
+    const input = el.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) {
+      throw new Error('no file input');
+    }
+    Object.defineProperty(input, 'files', { value: file ? [file] : [], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    // file.text() resolves on a later task.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+  }
+
+  it('reads a local file into the form and derives the document id from its name', async () => {
+    const { el, settle } = await ready([]);
+    await pickFile(el, new File(['Refunds within 30 days.'], 'Refund policy (v2).md'), settle);
+    expect(byTestId<HTMLInputElement>(el, 'document-id').value).toBe('Refund-policy--v2-');
+    expect(byTestId<HTMLTextAreaElement>(el, 'document-text').value).toBe(
+      'Refunds within 30 days.',
+    );
+    expect(text(el)).toContain('Refund policy (v2).md: 23 characters');
+  });
+
+  it('keeps a typed document id and truncates a file over the size limit', async () => {
+    const { el, settle } = await ready([]);
+    typeInto(byTestId<HTMLInputElement>(el, 'document-id'), 'handbook');
+    await pickFile(el, new File(['x'.repeat(MAX_DOCUMENT_CHARS + 5)], 'big.txt'), settle);
+    expect(byTestId<HTMLInputElement>(el, 'document-id').value).toBe('handbook');
+    expect(byTestId<HTMLTextAreaElement>(el, 'document-text').value).toHaveLength(
+      MAX_DOCUMENT_CHARS,
+    );
+    expect(text(el)).toContain('big.txt: truncated to 200,000 characters');
+  });
+
+  it('does nothing when the file dialog is cancelled', async () => {
+    const { el, settle } = await ready([]);
+    await pickFile(el, null, settle);
+    expect(byTestId<HTMLTextAreaElement>(el, 'document-text').value).toBe('');
+  });
+
+  it('shows the problem when the gateway refuses an ingest', async () => {
+    const { http, el, settle } = await ready([]);
+    typeInto(byTestId<HTMLInputElement>(el, 'document-id'), 'handbook');
+    typeInto(byTestId<HTMLTextAreaElement>(el, 'document-text'), 'text');
+    byTestId<HTMLButtonElement>(el, 'ingest').click();
+    await settle();
+    http
+      .expectOne((r) => r.method === 'POST')
+      .flush(
+        { error: 'document_too_large', message: 'document too large' },
+        { status: 413, statusText: 'Payload Too Large' },
+      );
+    await settle();
+    expect(text(el)).toContain('document too large');
+    expect(byTestId<HTMLButtonElement>(el, 'ingest').disabled).toBe(false);
+  });
+
+  it('asks for a question before a retrieval check and shows a failed one', async () => {
+    const { http, el, settle } = await ready();
+    byTestId<HTMLButtonElement>(el, 'retrieve').click();
+    await settle();
+    http.expectNone('/api/v1/chat');
+
+    typeInto(byTestId<HTMLInputElement>(el, 'query'), 'refunds?');
+    byTestId<HTMLButtonElement>(el, 'retrieve').click();
+    await settle();
+    http
+      .expectOne('/api/v1/chat')
+      .flush(
+        { error: 'rate_limited', message: 'rate limit exceeded' },
+        { status: 429, statusText: 'Too Many Requests' },
+      );
+    await settle();
+    expect(text(el)).toContain('rate limit exceeded');
   });
 });

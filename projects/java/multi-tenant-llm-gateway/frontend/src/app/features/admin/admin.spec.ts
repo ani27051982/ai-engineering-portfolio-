@@ -82,4 +82,50 @@ describe('AdminPage', () => {
     await settle();
     expect(text(byTestId(el, 'issued-key'))).toBe('gw_synthetic_example');
   });
+
+  it('copies the issued key to the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { http, el, settle } = await render(AdminPage, { adminKey: 'admin-key' });
+    http.expectOne('/api/v1/admin/pipeline').flush({});
+    http.expectOne((r) => r.url === '/api/v1/admin/audit').flush([]);
+    await settle();
+    typeInto(byTestId<HTMLInputElement>(el, 'issue-tenant'), 'beta');
+    byTestId<HTMLButtonElement>(el, 'issue').click();
+    await settle();
+    http
+      .expectOne('/api/v1/admin/tenants/beta/api-keys')
+      .flush({ tenantId: 'beta', keyId: 'key-9', apiKey: 'gw_synthetic_example' });
+    await settle();
+
+    const copy = byTestId(el, 'issued-key').nextElementSibling as HTMLButtonElement;
+    copy.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith('gw_synthetic_example');
+    expect(copy.textContent).toContain('Copied');
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('needs a tenant before issuing a key and shows a refused issue', async () => {
+    const { http, el, settle } = await render(AdminPage, { adminKey: 'admin-key' });
+    http.expectOne('/api/v1/admin/pipeline').flush({});
+    http.expectOne((r) => r.url === '/api/v1/admin/audit').flush([]);
+    await settle();
+    byTestId<HTMLButtonElement>(el, 'issue').click();
+    await settle();
+    http.expectNone((r) => r.method === 'POST');
+
+    typeInto(byTestId<HTMLInputElement>(el, 'issue-tenant'), 'ghost');
+    byTestId<HTMLButtonElement>(el, 'issue').click();
+    await settle();
+    http
+      .expectOne('/api/v1/admin/tenants/ghost/api-keys')
+      .flush(
+        { error: 'unknown_tenant', message: "Tenant 'ghost' does not exist" },
+        { status: 404, statusText: 'Not Found' },
+      );
+    await settle();
+    expect(text(el)).toContain("Tenant 'ghost' does not exist");
+    expect(el.querySelector('[data-testid="issued-key"]')).toBeNull();
+  });
 });

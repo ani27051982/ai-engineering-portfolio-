@@ -123,4 +123,69 @@ describe('PlaygroundPage', () => {
     await harness.settle();
     expect(text(harness.el)).toContain("Model 'smart' is not allowed");
   });
+
+  it('sends the system prompt, history, RAG and tools, sends on Ctrl+Enter and clears the conversation', async () => {
+    const harness = await ready();
+    const { http, el, settle } = harness;
+    const calculator = el.querySelector<HTMLInputElement>('mat-checkbox input');
+    const rag = el.querySelector<HTMLButtonElement>('mat-slide-toggle button');
+    const system = el.querySelector<HTMLTextAreaElement>('textarea:not([data-testid])');
+    if (!calculator || !rag || !system) {
+      throw new Error('missing a control');
+    }
+    calculator.click();
+    rag.click();
+    typeInto(system, '  Answer briefly.  ');
+    await sendHello(harness);
+    const first = http.expectOne('/api/v1/chat');
+    expect(first.request.body).toEqual({
+      model: 'fast',
+      messages: [
+        { role: 'system', content: 'Answer briefly.' },
+        { role: 'user', content: 'hello' },
+      ],
+      useRag: true,
+      tools: ['calculator'],
+    });
+    first.flush(response);
+    await settle();
+    // The ledger cannot be read: the cost is reported as unavailable.
+    http
+      .expectOne((r) => r.url === '/api/v1/usage/records')
+      .flush({ error: 'internal', message: 'down' }, { status: 500, statusText: 'Server Error' });
+    await settle();
+    expect(text(byTestId(el, 'cost'))).toBe('unavailable');
+
+    // Untick the tool, then send the follow-up with Ctrl+Enter; plain Enter does not send.
+    calculator.click();
+    const input = byTestId<HTMLTextAreaElement>(el, 'message-input');
+    typeInto(input, 'and again');
+    await settle();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    http.expectNone('/api/v1/chat');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }));
+    await settle();
+    const second = http.expectOne('/api/v1/chat');
+    expect(second.request.body.tools).toEqual([]);
+    expect(second.request.body.messages).toEqual([
+      { role: 'system', content: 'Answer briefly.' },
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'echo: hello' },
+      { role: 'user', content: 'and again' },
+    ]);
+    second.flush({ ...response, id: 'req-2', content: 'echo: and again' });
+    await settle();
+
+    const clear = Array.from(el.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Clear conversation'),
+    ) as HTMLButtonElement;
+    clear.click();
+    await settle();
+    expect(text(el)).not.toContain('echo: and again');
+    expect(el.querySelector('[data-testid="result-badges"]')).toBeNull();
+    // The cost lookup of the cleared response is ignored when it answers.
+    http.expectOne((r) => r.url === '/api/v1/usage/records').flush([record('req-2', 1)]);
+    await settle();
+  });
 });

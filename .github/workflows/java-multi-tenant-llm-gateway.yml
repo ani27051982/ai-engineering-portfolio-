@@ -53,15 +53,21 @@ jobs:
         run: npm run format:check
       - name: Typecheck
         run: npm run typecheck
-      - name: Unit tests (Vitest, jsdom)
-        run: npm test
+      - name: Unit tests with coverage (Vitest, jsdom)
+        run: npm run test:coverage
+      - name: Coverage gate (90% of lines)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/gateway-console/lcov.info --name java-multi-tenant-llm-gateway-ui --out /tmp/coverage-gate --fail-under 90
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ui
+          path: projects/java/multi-tenant-llm-gateway/frontend/coverage/gateway-console/lcov.info
+          if-no-files-found: error
       - name: Production build
         run: npm run build
 
   integration:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -112,13 +118,14 @@ jobs:
           cache-dependency-path: projects/java/multi-tenant-llm-gateway/pom.xml
       - name: Unit and integration tests against Postgres, Redis and Kafka (with coverage)
         run: mvn -B verify -Dsurefire.excludedGroups=
-      - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-multi-tenant-llm-gateway --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 90
-      - name: Publish the coverage badge
-        working-directory: ${{ github.workspace }}
-        run: bash .github/scripts/publish_coverage_badges.sh
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      - name: Coverage gate (90% of lines)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-multi-tenant-llm-gateway-api --out /tmp/coverage-gate --fail-under 90
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-api
+          path: projects/java/multi-tenant-llm-gateway/target/site/jacoco/jacoco.xml
+          if-no-files-found: error
 
   container:
     runs-on: ubuntu-latest
@@ -134,3 +141,31 @@ jobs:
         run: |
           kubectl kustomize k8s/base > /dev/null
           for overlay in local aws azure gcp; do kubectl kustomize "k8s/overlays/$overlay" > /dev/null; done
+
+  # The badges: the service (-api) and the web UI (-ui) separately, and the project
+  # figure, which is the line coverage of all of them added together. Each module's job already failed below 90%.
+  coverage:
+    needs: [integration, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Coverage gate (90%) and badges
+        run: |
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/jacoco.xml" --name java-multi-tenant-llm-gateway-api --out .coverage-badges --fail-under 90
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-ui/lcov.info" --name java-multi-tenant-llm-gateway-ui --out .coverage-badges --fail-under 90
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/jacoco.xml" --report "$COV/coverage-ui/lcov.info" --name java-multi-tenant-llm-gateway --out .coverage-badges --fail-under 90
+        env:
+          COV: ${{ runner.temp }}/coverage
+      - name: Publish coverage badges
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

@@ -71,4 +71,62 @@ describe('UsagePage', () => {
     expect(el.querySelector('[data-testid="records-table"]')).toBeNull();
     expect(text(el)).toContain('No billable requests');
   });
+
+  it('downloads the listed records as a CSV file', async () => {
+    const created: Blob[] = [];
+    const createObjectURL = vi.fn((blob: Blob) => {
+      created.push(blob);
+      return 'blob:usage';
+    });
+    const revokeObjectURL = vi.fn();
+    const original = { ...Object.getOwnPropertyDescriptors(URL) };
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      expect(this.download).toBe('usage-records.csv');
+      expect(this.href).toBe('blob:usage');
+    });
+    const { http, el, settle } = await render(UsagePage, { apiKey: 'k' });
+    http.expectOne((r) => r.url === '/api/v1/usage/records').flush(records);
+    await settle();
+
+    const csvButton = Array.from(el.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('CSV'),
+    ) as HTMLButtonElement;
+    csvButton.click();
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:usage');
+    expect(created[0]?.type).toBe('text/csv');
+    const csv = await created[0]?.text();
+    expect(csv?.split('\n')[1]).toContain('req-2');
+    for (const name of ['createObjectURL', 'revokeObjectURL'] as const) {
+      const before = original[name];
+      if (before) {
+        Object.defineProperty(URL, name, before);
+      } else {
+        Reflect.deleteProperty(URL, name);
+      }
+    }
+  });
+
+  it('does not offer a download where the browser cannot make one', async () => {
+    const original = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    Object.defineProperty(URL, 'createObjectURL', { value: undefined, configurable: true });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+    const { http, el, settle } = await render(UsagePage, { apiKey: 'k' });
+    http.expectOne((r) => r.url === '/api/v1/usage/records').flush(records);
+    await settle();
+    const csvButton = Array.from(el.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('CSV'),
+    ) as HTMLButtonElement;
+    csvButton.click();
+    expect(click).not.toHaveBeenCalled();
+    if (original) {
+      Object.defineProperty(URL, 'createObjectURL', original);
+    } else {
+      Reflect.deleteProperty(URL, 'createObjectURL');
+    }
+  });
 });
