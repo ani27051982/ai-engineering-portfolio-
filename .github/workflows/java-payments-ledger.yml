@@ -67,6 +67,8 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -120,7 +122,12 @@ jobs:
         run: mvn -B verify -Dsurefire.excludedGroups=
       - name: Coverage gate (90% of lines) and badge
         working-directory: projects/java/payments-ledger/service
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-payments-ledger --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-payments-ledger --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 90
+      - name: Publish the coverage badge
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   container:
     runs-on: ubuntu-latest

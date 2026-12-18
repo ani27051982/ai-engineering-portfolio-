@@ -1,6 +1,7 @@
 # Real-time Fraud Decisioning Service
 
 [![java / realtime-fraud-decisioning](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/java-realtime-fraud-decisioning.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml)
 ![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.13%20Training-3776AB?logo=python&logoColor=white)

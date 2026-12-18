@@ -1,6 +1,7 @@
 # LLM Eval and Observability Toolkit (Java): Traces, Online Evaluators, Alerts and an Offline Gate
 
 [![java / llm-eval-observability-toolkit](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-llm-eval-observability-toolkit.yml/badge.svg)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-llm-eval-observability-toolkit.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/java-llm-eval-observability-toolkit.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-llm-eval-observability-toolkit.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot 3.4](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
 ![Maven build](https://img.shields.io/badge/Maven-build-C71A36?logo=apachemaven&logoColor=white)

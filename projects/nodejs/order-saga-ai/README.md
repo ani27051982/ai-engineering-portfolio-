@@ -1,6 +1,7 @@
 # Order Saga with a Guarded AI Issue Agent
 
 [![nodejs / order-saga-ai](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-order-saga-ai.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-order-saga-ai.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/nodejs-order-saga-ai.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-order-saga-ai.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-22-5FA04E?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Typed-3178C6?logo=typescript&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)

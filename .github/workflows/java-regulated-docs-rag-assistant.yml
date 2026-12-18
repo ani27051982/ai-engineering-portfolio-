@@ -81,6 +81,8 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -132,7 +134,12 @@ jobs:
       - name: Unit and integration tests against Postgres, Redis and Kafka (with coverage)
         run: mvn -B verify -Dsurefire.excludedGroups=
       - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-regulated-docs-rag-assistant --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-regulated-docs-rag-assistant --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 90
+      - name: Publish the coverage badge
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   container:
     runs-on: ubuntu-latest

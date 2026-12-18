@@ -1,6 +1,7 @@
 # Regulated Documents RAG Assistant (Java): Hybrid Search, Cited Answers, Refusals and an Eval Gate
 
 [![java / regulated-docs-rag-assistant](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-regulated-docs-rag-assistant.yml/badge.svg)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-regulated-docs-rag-assistant.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/java-regulated-docs-rag-assistant.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-regulated-docs-rag-assistant.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot 3.4](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
 ![Maven build](https://img.shields.io/badge/Maven-build-C71A36?logo=apachemaven&logoColor=white)

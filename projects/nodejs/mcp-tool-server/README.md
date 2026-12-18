@@ -1,6 +1,7 @@
 # MCP Tool Server: Scoped, Rate Limited and Audited Tools for AI Assistants
 
 [![nodejs / mcp-tool-server](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-mcp-tool-server.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-mcp-tool-server.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/nodejs-mcp-tool-server.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/nodejs-mcp-tool-server.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-22-5FA04E?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Typed-3178C6?logo=typescript&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-TypeScript%20SDK-000000?logo=modelcontextprotocol&logoColor=white)

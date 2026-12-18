@@ -13,6 +13,9 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
+      // Process entry points that only read settings, wire the services and start a server or a
+      // consumer; the services they wire are tested directly (and stdio.ts end to end in cli.test.ts).
+      exclude: ['src/main.ts', 'src/stdio.ts', 'src/workers/verifier.ts', 'src/workers/ticketWorker.ts'],
       reporter: ['text', 'text-summary', 'lcov'],
     },
   },

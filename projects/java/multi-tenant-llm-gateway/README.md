@@ -1,6 +1,7 @@
 # Multi-Tenant LLM Gateway
 
 [![java / multi-tenant-llm-gateway](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-multi-tenant-llm-gateway.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-multi-tenant-llm-gateway.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/java-multi-tenant-llm-gateway.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-multi-tenant-llm-gateway.yml)
 ![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
 ![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)
