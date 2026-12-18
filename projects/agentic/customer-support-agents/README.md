@@ -1,6 +1,7 @@
 # Customer Support Agents: Supervisor, Specialists, Policy Checks, Approvals and Human Handoff
 
 [![agentic / customer-support-agents](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-customer-support-agents.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-customer-support-agents.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/agentic-customer-support-agents.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/agentic-customer-support-agents.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-22-5FA04E?logo=nodedotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Typed-3178C6?logo=typescript&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)

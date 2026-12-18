@@ -179,9 +179,19 @@ jobs:
           npm run migrate
       # Postgres stores, the audit chain under concurrent appends, pgvector search, Redis locks and
       # pub/sub, the Kafka worker (ordering, commit after the write, dead-letter topic) and a crash
-      # resumed from the Postgres checkpoint.
-      - name: Integration tests against Postgres, Redis and Kafka
-        run: npm run test:integration
+      # resumed from the Postgres checkpoint. The offline unit tests run in the same Vitest run (one
+      # file at a time, without the service variables; the integration tests' defaults are the
+      # services above), so the line coverage of src/ counts both.
+      - name: Unit and integration tests against Postgres, Redis and Kafka, with coverage
+        run: env -u DATABASE_URL -u REDIS_URL -u KAFKA_BOOTSTRAP_SERVERS npm run test:coverage
+      - name: Coverage gate (90%)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/lcov.info --name agentic-customer-support-agents-api --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-api
+          path: projects/agentic/customer-support-agents/coverage/lcov.info
+          if-no-files-found: error
 
   frontend:
     runs-on: ubuntu-latest
@@ -203,8 +213,16 @@ jobs:
         run: npm run format:check
       - name: Typecheck
         run: npm run typecheck
-      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
-        run: npm test
+      - name: Unit tests with coverage (Vitest, jsdom, API mocked with MSW)
+        run: npm run test:coverage
+      - name: Coverage gate (90%)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/lcov.info --name agentic-customer-support-agents-ui --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ui
+          path: projects/agentic/customer-support-agents/frontend/coverage/lcov.info
+          if-no-files-found: error
       - name: Production build
         run: npm run build
 
@@ -227,3 +245,31 @@ jobs:
             kubectl kustomize "k8s/$overlay" > /dev/null
             echo "k8s/$overlay renders"
           done
+
+  # Badges for the API, the UI and the project (both added together). Each module's job
+  # already failed if it was below 90%.
+  coverage:
+    needs: [integration, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Coverage gate (90%) and badges (API, UI and both together)
+        run: |
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/lcov.info" --name agentic-customer-support-agents-api --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-ui/lcov.info" --name agentic-customer-support-agents-ui --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/lcov.info" --report "$COV/coverage-ui/lcov.info" --name agentic-customer-support-agents --out .coverage-badges
+        env:
+          COV: ${{ runner.temp }}/coverage
+      - name: Publish coverage badge
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

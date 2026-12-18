@@ -32,5 +32,14 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     css: false,
     restoreMocks: true,
+    // user-event typing is slow on shared CI runners, more so with coverage on
+    testTimeout: 20000,
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      // main.tsx only mounts <App /> into the page; test helpers are not product code.
+      exclude: ['src/main.tsx', 'src/test/**', 'src/**/*.test.{ts,tsx}'],
+      reporter: ['text', 'lcov'],
+    },
   },
 });
