@@ -61,8 +61,6 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -115,8 +113,14 @@ jobs:
           pkgs=$(go list ./... | grep -v -e /internal/testenv -e /internal/store/storetest | paste -sd, -)
           go test -race -tags integration -count=1 -timeout 10m -coverpkg="$pkgs" -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | awk '$NF != "100.0%"'
-      - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-realtime-embedding-pipeline --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 90
+      - name: Coverage gate (90% of lines)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-realtime-embedding-pipeline-api --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-api
+          path: projects/go/realtime-embedding-pipeline/coverage.out
+          if-no-files-found: error
       - name: Build
         run: go build -trimpath -o bin/embedpipe ./cmd/embedpipe
       - name: End to end through Kafka - produce, run the pipeline, evaluate the Postgres index
@@ -127,11 +131,6 @@ jobs:
           REDIS_KEY_PREFIX: "emb:ci:"
           EMB_PIPELINE_ADDR: 127.0.0.1:9090
         run: scripts/ci-kafka-e2e.sh
-      - name: Publish the coverage badge
-        working-directory: ${{ github.workspace }}
-        run: bash .github/scripts/publish_coverage_badges.sh
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   frontend:
     runs-on: ubuntu-latest
@@ -153,8 +152,16 @@ jobs:
         run: npm run format:check
       - name: Typecheck
         run: npm run typecheck
-      - name: Unit tests (Vitest, jsdom, API mocked with MSW)
-        run: npm test
+      - name: Unit tests with coverage (Vitest, jsdom, API mocked with MSW)
+        run: npm run test:coverage -- --maxWorkers=2
+      - name: Coverage gate (90% of lines)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/lcov.info --name go-realtime-embedding-pipeline-ui --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ui
+          path: projects/go/realtime-embedding-pipeline/frontend/coverage/lcov.info
+          if-no-files-found: error
       - name: Production build
         run: npm run build
 
@@ -177,3 +184,31 @@ jobs:
           kubectl kustomize k8s/overlays/aws > /dev/null
           kubectl kustomize k8s/overlays/azure > /dev/null
           kubectl kustomize k8s/overlays/gcp > /dev/null
+
+  # The coverage badges: the API's and the UI's line coverage, and both added together for
+  # the README. Each module's job already failed if it was below 90%.
+  coverage:
+    needs: [integration, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Coverage gate (90%) and badges
+        env:
+          COV: ${{ runner.temp }}/coverage
+        run: |
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/coverage.out" --name go-realtime-embedding-pipeline-api --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-ui/lcov.info" --name go-realtime-embedding-pipeline-ui --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/coverage.out" --report "$COV/coverage-ui/lcov.info" --name go-realtime-embedding-pipeline --out .coverage-badges
+      - name: Publish coverage badges
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
