@@ -5,9 +5,12 @@
  * @author Animesh Kumar Dubey
  */
 import { screen, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { answer } from '../test/fixtures';
 import { renderApp } from '../test/render';
+import { server } from '../test/server';
 
 describe('AskPage', () => {
   it('shows the answer and opens the cited section from its chip', async () => {
@@ -44,10 +47,71 @@ describe('AskPage', () => {
     expect(screen.queryByTestId('answer')).not.toBeInTheDocument();
   });
 
-  it('passes the as-of date and explains the rate limit', async () => {
+  it('passes the as-of date to the service and shows it with the answer', async () => {
+    const { user } = renderApp('/');
+    await user.click(
+      screen.getByRole('button', { name: 'How often are high risk customers reviewed?' }),
+    );
+    await user.type(screen.getByLabelText('As of (optional)'), '2024-06-30');
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByText('as of 2024-06-30')).toBeInTheDocument();
+  });
+
+  it('explains the rate limit', async () => {
     const { user } = renderApp('/');
     await user.type(screen.getByLabelText('Question'), 'please slow down');
     await user.click(screen.getByRole('button', { name: 'Ask' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many questions in a minute');
+  });
+
+  it('opens a retrieved section without a quote and shows when it cannot be loaded', async () => {
+    const { user } = renderApp('/');
+    await user.click(
+      screen.getByRole('button', { name: 'How often are high risk customers reviewed?' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    await screen.findByTestId('answer');
+
+    // The section the answer cites: full text, nothing highlighted without a quote.
+    await user.click(
+      screen.getByRole('button', { name: /^1\. kyc-cdd-policy §3\.2 Periodic review/ }),
+    );
+    const panel = await screen.findByRole('complementary', { name: 'Cited section' });
+    expect(
+      await within(panel).findByText(/A review refreshes the identity documents/),
+    ).toBeInTheDocument();
+    expect(panel.querySelector('mark')).toBeNull();
+
+    // A section the fixture API does not know: the panel keeps its id and shows the error.
+    await user.click(screen.getByRole('button', { name: /^2\. kyc-cdd-policy §4\.1/ }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('no chunk');
+    expect(within(panel).getByText('kyc-cdd-policy:3.1:4.1:1')).toBeInTheDocument();
+  });
+
+  it('marks unsupported sentences, plain markers and a cached answer', async () => {
+    const [sentence] = answer.sentences;
+    if (!sentence) throw new Error('no sentence in the fixture');
+    server.use(
+      http.post('/api/v1/ask', () =>
+        HttpResponse.json({
+          ...answer,
+          cached: true,
+          generator_stand_in: false,
+          citations: [],
+          retrieval: [],
+          sentences: [{ ...sentence, markers: ['[unknown §9]'], supported: false }],
+        }),
+      ),
+    );
+    const { user } = renderApp('/');
+    await user.type(screen.getByLabelText('Question'), 'x');
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    const text = await screen.findByTestId('answer');
+    expect(within(text).getByText('[unknown §9]')).toBeInTheDocument();
+    expect(within(text).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(text).getByText('unsupported')).toBeInTheDocument();
+    expect(screen.getByText('cached')).toBeInTheDocument();
+    expect(screen.queryByText(/offline stand-in/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Retrieved sections')).not.toBeInTheDocument();
   });
 });

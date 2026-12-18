@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../test/server';
-import { ApiError, ask, getChunk, lastEval, search } from './client';
+import { ApiError, ask, getChunk, lastEval, runEval, search } from './client';
 
 describe('client', () => {
   it('sends the question with a null as-of date when none is given', async () => {
@@ -49,5 +49,35 @@ describe('client', () => {
 
   it('treats a missing eval report as null', async () => {
     expect(await lastEval()).toBeNull();
+  });
+
+  it('reports an unreachable API as offline', async () => {
+    server.use(http.post('/api/v1/ask', () => HttpResponse.error()));
+    const err = (await ask('q', '2025-01-01').catch((e: unknown) => e)) as ApiError;
+    expect(err.status).toBe(0);
+    expect(err.offline).toBe(true);
+    expect(err.message).toContain('cannot be reached');
+  });
+
+  it('keeps the status line when the error body is not the service JSON', async () => {
+    server.use(
+      http.post('/api/v1/eval/run', () =>
+        HttpResponse.json({ error: 42, message: ['not', 'a', 'string'] }, { status: 500 }),
+      ),
+    );
+    const err = (await runEval('default').catch((e: unknown) => e)) as ApiError;
+    expect(err.status).toBe(500);
+    expect(err.code).toBeNull();
+    expect(err.offline).toBe(false);
+    expect(err.message).toMatch(/^500/);
+  });
+
+  it('passes on any eval error other than a missing report', async () => {
+    server.use(
+      http.get('/api/v1/eval/last', () =>
+        HttpResponse.json({ error: 'internal', message: 'store failed' }, { status: 500 }),
+      ),
+    );
+    await expect(lastEval()).rejects.toMatchObject({ status: 500, message: 'store failed' });
   });
 });

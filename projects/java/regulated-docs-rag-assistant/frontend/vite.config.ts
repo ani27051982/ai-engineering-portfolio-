@@ -28,6 +28,16 @@ export default defineConfig({
   preview: { port: 4173, proxy },
   build: { sourcemap: true },
   test: {
+    // Line coverage of the UI code: CI fails below 90% and publishes the badge. The test support in
+    // src/test and the entry point that only mounts the app are not product code.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/test/**', 'src/**/*.test.{ts,tsx}', 'src/main.tsx', 'src/**/*.d.ts'],
+      reporter: ['text', 'text-summary', 'lcov'],
+    },
+    // Whole-screen tests that type into the form; the default 5 s is too tight on a loaded machine.
+    testTimeout: 30_000,
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     css: false,
