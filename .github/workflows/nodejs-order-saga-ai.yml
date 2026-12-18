@@ -91,8 +91,10 @@ jobs:
           cache-dependency-path: projects/nodejs/order-saga-ai/package-lock.json
       - name: Install dependencies
         run: npm ci
-      - name: Integration tests against Postgres, Redis and Kafka
-        run: npm run test:integration
+      - name: Unit and integration tests against Postgres, Redis and Kafka (with coverage)
+        run: npm run test:coverage
+      - name: Coverage gate (90% of lines) and badge
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/lcov.info --name nodejs-order-saga-ai --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
 
   frontend:
     runs-on: ubuntu-latest

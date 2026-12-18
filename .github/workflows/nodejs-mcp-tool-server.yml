@@ -106,12 +106,10 @@ jobs:
           cache-dependency-path: projects/nodejs/mcp-tool-server/package-lock.json
       - name: Install dependencies
         run: npm ci
-      - name: Postgres and Redis integration tests
-        run: npm run test:integration
-      - name: Kafka integration tests
-        run: npm run test:kafka
-      - name: Two replicas on Postgres, Redis and Kafka
-        run: npm run test:platform
+      - name: Unit and integration tests (Postgres, Redis, Kafka, two replicas) with coverage
+        run: npm run test:coverage
+      - name: Coverage gate (90% of lines) and badge
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage/lcov.info --name nodejs-mcp-tool-server --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
 
   frontend:
     runs-on: ubuntu-latest

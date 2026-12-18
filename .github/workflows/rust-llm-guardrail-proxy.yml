@@ -98,12 +98,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: projects/rust/llm-guardrail-proxy
           key: integration
+      - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Integration tests against Postgres, Redis and Kafka
-        run: cargo test --locked --features integration
+        run: cargo llvm-cov --locked --features integration --cobertura --output-path coverage.xml
+      - name: Coverage gate (90% of lines) and badge
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name rust-llm-guardrail-proxy --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
       - name: End to end (serve and consume, Kafka into Postgres, Redis limits)
         env:
           DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/guardproxy

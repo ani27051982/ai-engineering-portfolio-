@@ -14,6 +14,7 @@
     "start": "node dist/src/main.js",
     "dev": "tsx src/main.ts",
     "test": "vitest run",
+    "test:coverage": "vitest run --no-file-parallelism --coverage",
     "test:integration": "vitest run --no-file-parallelism tests/postgres.integration.test.ts tests/redis.integration.test.ts tests/kafka.integration.test.ts tests/e2e.integration.test.ts",
     "test:kafka": "vitest run tests/kafka.integration.test.ts",
     "test:e2e": "vitest run tests/e2e.integration.test.ts",
@@ -28,6 +29,7 @@
   "devDependencies": {
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

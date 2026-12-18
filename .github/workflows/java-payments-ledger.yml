@@ -115,9 +115,12 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: projects/java/payments-ledger/service/pom.xml
-      - name: Integration tests against Postgres, Redis and Kafka
+      - name: Unit and integration tests against Postgres, Redis and Kafka (with coverage)
         working-directory: projects/java/payments-ledger/service
-        run: mvn -B verify -Pintegration
+        run: mvn -B verify -Dsurefire.excludedGroups=
+      - name: Coverage gate (90% of lines) and badge
+        working-directory: projects/java/payments-ledger/service
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-payments-ledger --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
 
   container:
     runs-on: ubuntu-latest

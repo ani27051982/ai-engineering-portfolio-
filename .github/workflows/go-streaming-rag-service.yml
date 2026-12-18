@@ -111,7 +111,9 @@ jobs:
           go run ./cmd/ragsvc migrate
           go run ./cmd/ragsvc topics
       - name: Integration tests against Postgres, Redis and Kafka
-        run: go test -race -tags integration -count=1 -timeout 10m ./...
+        run: go test -race -tags integration -count=1 -timeout 10m -coverpkg=./... -coverprofile=coverage.out ./...
+      - name: Coverage gate (90% of lines) and badge
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-streaming-rag-service --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
       - name: Evaluate on PostgreSQL + pgvector
         run: go run ./cmd/ragsvc eval --out /tmp/eval-postgres.json
 

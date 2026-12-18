@@ -24,6 +24,7 @@
     "clients": "tsx src/db/cli.ts",
     "kafka:topics": "tsx src/kafka/cli.ts create-topics",
     "test": "vitest run",
+    "test:coverage": "vitest run --no-file-parallelism --coverage",
     "test:kafka": "vitest run test/kafka.integration.test.ts",
     "test:integration": "vitest run test/postgres.integration.test.ts test/redis.integration.test.ts",
     "test:platform": "vitest run test/platform.integration.test.ts",
@@ -46,6 +47,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

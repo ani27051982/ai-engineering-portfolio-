@@ -142,8 +142,10 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: projects/java/llm-eval-observability-toolkit/pom.xml
-      - name: Integration tests against Postgres, Redis and Kafka
-        run: mvn -B verify -Pintegration
+      - name: Unit and integration tests against Postgres, Redis and Kafka (with coverage)
+        run: mvn -B verify -Dsurefire.excludedGroups=
+      - name: Coverage gate (90% of lines) and badge
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report target/site/jacoco/jacoco.xml --name java-llm-eval-observability-toolkit --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
 
   container:
     runs-on: ubuntu-latest

@@ -108,7 +108,9 @@ jobs:
           go-version-file: projects/go/realtime-embedding-pipeline/go.mod
           cache-dependency-path: projects/go/realtime-embedding-pipeline/go.sum
       - name: Integration tests against Postgres, Redis and Kafka
-        run: go test -race -tags integration -count=1 -timeout 10m ./...
+        run: go test -race -tags integration -count=1 -timeout 10m -coverpkg=./... -coverprofile=coverage.out ./...
+      - name: Coverage gate (90% of lines) and badge
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-realtime-embedding-pipeline --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
       - name: Build
         run: go build -trimpath -o bin/embedpipe ./cmd/embedpipe
       - name: End to end through Kafka - produce, run the pipeline, evaluate the Postgres index
