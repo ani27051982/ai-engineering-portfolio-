@@ -105,16 +105,11 @@ jobs:
           key: integration
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Integration tests against Postgres, Redis and Kafka
-        run: cargo llvm-cov --locked --features integration --cobertura --output-path coverage.xml
+        run: |
+          cargo llvm-cov --locked --features integration --cobertura --output-path coverage.xml
+          cargo llvm-cov report --summary-only
       - name: Coverage gate (90% of lines) and badge
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name rust-vector-search-engine --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
-      - name: Upload the coverage report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: rust-vector-search-engine-coverage
-          path: projects/rust/vector-search-engine/coverage.xml
-          retention-days: 7
       - name: Migrations, then ask and evaluate against Postgres (pgvector row included)
         env:
           DATABASE_URL: postgresql://portfolio:portfolio@localhost:5432/vectorsearch
