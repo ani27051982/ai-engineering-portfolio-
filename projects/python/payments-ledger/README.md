@@ -1,6 +1,7 @@
 # Payments Ledger (Python): Double-Entry Journal, Idempotent Payments, Reconciliation
 
 [![python / payments-ledger](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-payments-ledger.yml/badge.svg)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-payments-ledger.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/python-payments-ledger.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/python-payments-ledger.yml)
 ![Python 3.12 | 3.13](https://img.shields.io/badge/Python-3.12%20|%203.13-3776AB?logo=python&logoColor=white)
 ![FastAPI API](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![pydantic v2](https://img.shields.io/badge/pydantic-v2-E92063?logo=pydantic&logoColor=white)

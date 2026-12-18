@@ -123,3 +123,31 @@ def test_open_stored_report(api, bodies, page):
     at = page("pages/reconciliation.py")
     at.text_input(key="lookup").input(bodies["report"]["id"]).run()
     assert any("stored report" in i for i in texts(at.info))
+
+
+def test_accounts_and_trial_balance_when_the_api_is_offline(page):
+    with respx.mock(base_url=BASE) as mock:
+        mock.get(url__regex=r".*").mock(side_effect=httpx.ConnectError("refused"))
+        accounts = page("pages/accounts.py")
+        trial = page("pages/trial_balance.py")
+    assert any("offline" in e for e in texts(accounts.error))
+    assert any("offline" in e for e in texts(trial.error))
+
+
+def test_empty_ledger_has_no_accounts_and_no_postings(api, bodies, page):
+    tb = bodies["trial_balance"]
+    tb["currencies"] = []
+    api.get("/v1/ledger/trial-balance").respond(json=tb)
+    accounts = page("pages/accounts.py")
+    assert "No account has postings yet." in texts(accounts.info)
+    trial = page("pages/trial_balance.py")
+    assert "No postings yet." in texts(trial.info)
+
+
+def test_account_balance_error_is_shown(api, page):
+    api.get(url__regex=r".*/v1/accounts/[^/]+/balance$").respond(
+        404, json={"code": "not_found", "message": "no such account"}
+    )
+    at = page("pages/accounts.py")
+    assert not at.exception
+    assert at.error and not at.metric

@@ -145,3 +145,13 @@ def test_seeded_demo_on_postgres_matches_the_memory_goldens(pg_url):
         assert rec.json() == golden2
     finally:
         rt.store.close()
+
+
+def test_migrate_command_applies_then_reports_up_to_date(pg_url, capsys):
+    from ledger import migrate as migrate_cmd
+
+    assert migrate_cmd.main(["--database-url", pg_url]) == 0
+    first = capsys.readouterr().out.splitlines()
+    assert first[0].startswith("applied: ") and first[1].startswith("schema version: ")
+    assert migrate_cmd.main(["--database-url", pg_url]) == 0
+    assert capsys.readouterr().out.splitlines() == ["applied: nothing (up to date)", first[1]]

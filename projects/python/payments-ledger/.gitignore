@@ -20,3 +20,10 @@ out/
 
 # Builder notes
 PROGRESS.md
+
+# Coverage output (CI only)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+coverage/
