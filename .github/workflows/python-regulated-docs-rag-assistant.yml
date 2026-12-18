@@ -72,7 +72,15 @@ jobs:
       - name: Compile check
         run: python -m compileall -q app.py rag_ui pages tests
       - name: Unit and page tests (AppTest, API client mocked with respx)
-        run: python -m pytest
+        run: python -m pytest --cov=rag_ui --cov=pages --cov=app --cov-report=term --cov-report=xml:coverage.xml
+      - name: Coverage gate (90%)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name python-regulated-docs-rag-assistant-ui --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ui
+          path: projects/python/regulated-docs-rag-assistant/frontend/coverage.xml
+          if-no-files-found: error
 
   integration:
     runs-on: ubuntu-latest
@@ -128,10 +136,47 @@ jobs:
         run: python -m regrag migrate
       - name: Create the Kafka topics
         run: python -m regrag topics
+      # Line coverage of regrag and scripts: the offline suite first (without the service variables, as
+      # in the test job), then the integration tests, added to the same data file.
+      - name: Offline tests with coverage
+        run: env -u DATABASE_URL -u REDIS_URL -u KAFKA_BOOTSTRAP_SERVERS python -m pytest --cov=regrag --cov=scripts --cov-report=
       - name: Integration tests against Postgres, Redis and Kafka
-        run: python -m pytest -m integration
+        run: python -m pytest -m integration --cov=regrag --cov=scripts --cov-append --cov-report=term --cov-report=xml:coverage.xml
+      - name: Coverage gate (90%)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name python-regulated-docs-rag-assistant-api --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-api
+          path: projects/python/regulated-docs-rag-assistant/coverage.xml
+          if-no-files-found: error
       - name: Evaluation on the Postgres backend (full-text search and pgvector in SQL)
         run: DB_SCHEMA=regrag python -m regrag eval run --backend postgres --summary-only
+
+  # One badge for the project: the line coverage of every module above, added together.
+  # Each module's job already failed if it was below 90%.
+  coverage:
+    needs: [integration, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Coverage gate (90%) and badge
+        run: python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/coverage.xml" --report "$COV/coverage-ui/coverage.xml" --name python-regulated-docs-rag-assistant --out .coverage-badges
+        env:
+          COV: ${{ runner.temp }}/coverage
+      - name: Publish coverage badge
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   container:
     runs-on: ubuntu-latest

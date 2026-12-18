@@ -4,6 +4,7 @@
 #
 # Author: Animesh Kumar Dubey
 
+import json
 from datetime import date
 
 import psycopg
@@ -156,3 +157,31 @@ def test_evaluation_on_postgres(pg_url, pg_schema):
     assert report["retrieval"]["dense"]["recall@5"] > 0.8
     assert report["answers"]["refusal_recall"] > 0.9
     a.store.close()
+
+
+def test_cli_migrate_then_stats(pg_url, pg_schema, monkeypatch, capsys):
+    from regrag import cli
+
+    monkeypatch.setenv("DATABASE_URL", pg_url)
+    monkeypatch.setenv("DB_SCHEMA", pg_schema)
+    monkeypatch.delenv("KAFKA_BOOTSTRAP_SERVERS", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    assert cli.main(["migrate"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("applied  001_") and out[-1] == f"schema {pg_schema}: 3 migrations applied, 3 new"
+    assert cli.main(["migrate"]) == 0
+    assert capsys.readouterr().out.strip() == f"schema {pg_schema}: 3 migrations applied, 0 new"
+    assert cli.main(["stats"]) == 0
+    stats = json.loads(capsys.readouterr().out)
+    assert stats == {"document_stats": [], "refusal_stats": {}, "outbox_pending": 0}
+
+
+def test_a_migration_edited_after_it_was_applied_is_refused(pg_url, pg_schema, tmp_path):
+    from regrag.migrate import MigrationError
+
+    sql_file = tmp_path / "001_widgets.sql"
+    sql_file.write_text("-- widgets\nCREATE TABLE widgets (id integer PRIMARY KEY);\n", encoding="utf-8")
+    assert [m.name for m in migrate(pg_url, pg_schema, tmp_path)] == ["widgets"]
+    sql_file.write_text("-- widgets\nCREATE TABLE widgets (id bigint PRIMARY KEY);\n", encoding="utf-8")
+    with pytest.raises(MigrationError, match="001_widgets changed after it was applied"):
+        migrate(pg_url, pg_schema, tmp_path)

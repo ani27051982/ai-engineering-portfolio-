@@ -92,3 +92,13 @@ def test_cli_eval_gate_exit_codes(clean_env, capsys, tmp_path):
 def test_cli_service_commands_need_their_variables(clean_env, capsys):
     assert cli.main(["migrate"]) == 2 and cli.main(["topics"]) == 2 and cli.main(["relay", "--once"]) == 2
     assert "DATABASE_URL is not set" in capsys.readouterr().err
+
+
+def test_migration_discovery_rejects_bad_files(tmp_path):
+    (tmp_path / "001_one.sql").write_text("-- one\n", encoding="utf-8")
+    (tmp_path / "001_again.sql").write_text("-- again\n", encoding="utf-8")
+    with pytest.raises(MigrationError, match="share a version number"):
+        discover(tmp_path)
+    (tmp_path / "second.sql").write_text("-- no number\n", encoding="utf-8")
+    with pytest.raises(MigrationError, match="not NNN_name.sql: second.sql"):
+        discover(tmp_path)
