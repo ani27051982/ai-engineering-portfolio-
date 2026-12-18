@@ -5,6 +5,7 @@
 package index
 
 import (
+	"container/heap"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -98,5 +99,19 @@ func TestFlatMatchesBruteForce(t *testing.T) {
 		if s.Pos%2 != 1 {
 			t.Fatal("keep filter ignored")
 		}
+	}
+}
+
+func TestMinHeapKeepsTheWorstAtTheRoot(t *testing.T) {
+	h := &minHeap{}
+	for i, s := range []float64{0.5, 0.9, 0.1, 0.7} {
+		heap.Push(h, Scored{Pos: i, Score: s})
+	}
+	var order []float64
+	for h.Len() > 0 {
+		order = append(order, heap.Pop(h).(Scored).Score)
+	}
+	if len(order) != 4 || order[0] != 0.1 || order[3] != 0.9 {
+		t.Fatalf("pop order %v", order)
 	}
 }

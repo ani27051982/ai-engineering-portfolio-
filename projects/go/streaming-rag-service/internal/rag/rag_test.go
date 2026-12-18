@@ -429,3 +429,25 @@ func TestSearchFiltersAndRewrite(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestMarkFailedAndValidationErrors(t *testing.T) {
+	s := newService(t)
+	ctx := context.Background()
+	if err := s.MarkFailed(ctx, tenant, "missing", "h", "boom"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing document: %v", err)
+	}
+	res := submit(t, s, DocumentInput{ID: "doc-1", Title: "Leave", Text: "Employees get 25 days of annual leave."})
+	if err := s.MarkFailed(ctx, tenant, "doc-1", "other-hash", "boom"); !errors.Is(err, domain.ErrStale) {
+		t.Fatalf("stale hash: %v", err)
+	}
+	if err := s.MarkFailed(ctx, tenant, "doc-1", res.Document.ContentHash, "embedder down"); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.Store.GetDocument(ctx, tenant, "doc-1"); err != nil || d.Status != domain.StatusFailed || d.Error != "embedder down" {
+		t.Fatalf("%v %+v", err, d)
+	}
+	var verr *ValidationError
+	if !errors.As(invalid("bad %s", "id"), &verr) || verr.Error() != "bad id" {
+		t.Fatalf("validation error %v", verr)
+	}
+}

@@ -71,3 +71,15 @@ func TestLoadRejectsCorruptSnapshot(t *testing.T) {
 		t.Fatal("unknown snapshot version accepted")
 	}
 }
+
+func TestSaveFailsUnderAFile(t *testing.T) {
+	s := New()
+	defer s.Close()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(filepath.Join(file, "kb.json")); err == nil {
+		t.Fatal("save under a file")
+	}
+}

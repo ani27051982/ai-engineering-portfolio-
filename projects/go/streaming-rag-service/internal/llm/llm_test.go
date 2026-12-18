@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/guard"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/httpx"
@@ -211,5 +212,42 @@ func TestExtractiveRefusesAndSkipsInjectedSentences(t *testing.T) {
 	text, _, _ := Collect(context.Background(), e, req)
 	if strings.Contains(text, "email") {
 		t.Fatalf("stand-in repeated an injected instruction: %q", text)
+	}
+}
+
+func TestExtractiveHelpers(t *testing.T) {
+	if h, body := splitHeading("## Leave > Annual\nEmployees get 25 days."); h != "Leave > Annual" || body != "Employees get 25 days." {
+		t.Fatalf("%q %q", h, body)
+	}
+	if h, body := splitHeading("plain text"); h != "" || body != "plain text" {
+		t.Fatalf("%q %q", h, body)
+	}
+	if got := cleanSentence("12. **Bold** step"); got != "Bold step" {
+		t.Fatalf("%q", got)
+	}
+	if got := cleanSentence("1x. keep the marker"); got != "1x. keep the marker" {
+		t.Fatalf("%q", got)
+	}
+	if isDigits("") || !isDigits("42") {
+		t.Fatal("isDigits")
+	}
+}
+
+func TestExtractiveStreamStops(t *testing.T) {
+	req := Request{Question: "How many days of annual leave do employees get?", Sources: []Source{
+		{N: 1, Text: "## Leave\nEmployees get 25 days of annual leave per year."}}}
+	stop := errors.New("client went away")
+	if _, err := (&Extractive{}).Stream(context.Background(), req, func(string) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("callback error: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (&Extractive{}).Stream(ctx, req, func(string) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := (&Extractive{TokenDelay: time.Second}).Stream(ctx, req, func(string) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow stream: %v", err)
 	}
 }

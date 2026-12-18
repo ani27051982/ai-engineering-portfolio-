@@ -333,3 +333,18 @@ func TestWorkerRunStopsOnCancel(t *testing.T) {
 		t.Fatalf("beats %d", beats)
 	}
 }
+
+func TestMemoryConsumerCloseAndPoisonUnwrap(t *testing.T) {
+	b := NewMemoryBus()
+	c := b.Consumer("g", "t")
+	c.AllowRebalance()
+	c.Close()
+	if _, err := c.Poll(context.Background()); err == nil {
+		t.Fatal("poll after close")
+	}
+	b.Producer().Close()
+	base := errors.New("bad schema")
+	if err := (poisonError{base}); !errors.Is(err, base) || err.Error() != "bad schema" {
+		t.Fatalf("poison error %v", err)
+	}
+}
