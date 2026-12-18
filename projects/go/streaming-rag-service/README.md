@@ -1,6 +1,7 @@
 # Streaming RAG Service in Go: Hybrid Retrieval, Streamed Cited Answers and Kafka Ingestion
 
 [![go / streaming-rag-service](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-streaming-rag-service.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-streaming-rag-service.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/go-streaming-rag-service.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-streaming-rag-service.yml)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
 ![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-franz--go-231F20?logo=apachekafka&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)

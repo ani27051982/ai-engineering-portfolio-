@@ -60,6 +60,8 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -117,9 +119,14 @@ jobs:
           go test -race -tags integration -count=1 -timeout 10m -coverpkg="$pkgs" -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | awk '$NF != "100.0%"'
       - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-streaming-rag-service --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-streaming-rag-service --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 90
       - name: Evaluate on PostgreSQL + pgvector
         run: go run ./cmd/ragsvc eval --out /tmp/eval-postgres.json
+      - name: Publish the coverage badge
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   frontend:
     runs-on: ubuntu-latest

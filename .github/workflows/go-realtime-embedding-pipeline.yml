@@ -61,6 +61,8 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -114,7 +116,7 @@ jobs:
           go test -race -tags integration -count=1 -timeout 10m -coverpkg="$pkgs" -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | awk '$NF != "100.0%"'
       - name: Coverage gate (90% of lines) and badge
-        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-realtime-embedding-pipeline --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 0
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.out --name go-realtime-embedding-pipeline --out "$GITHUB_WORKSPACE/.coverage-badges" --fail-under 90
       - name: Build
         run: go build -trimpath -o bin/embedpipe ./cmd/embedpipe
       - name: End to end through Kafka - produce, run the pipeline, evaluate the Postgres index
@@ -125,6 +127,11 @@ jobs:
           REDIS_KEY_PREFIX: "emb:ci:"
           EMB_PIPELINE_ADDR: 127.0.0.1:9090
         run: scripts/ci-kafka-e2e.sh
+      - name: Publish the coverage badge
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   frontend:
     runs-on: ubuntu-latest

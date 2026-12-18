@@ -1,6 +1,7 @@
 # Real-time Embedding Pipeline in Go: Kafka Change Events to a Fresh pgvector Index, with LLM Enrichment and a Query API
 
 [![go / realtime-embedding-pipeline](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-realtime-embedding-pipeline.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-realtime-embedding-pipeline.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/go-realtime-embedding-pipeline.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/go-realtime-embedding-pipeline.yml)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
 ![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-franz--go-231F20?logo=apachekafka&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)
