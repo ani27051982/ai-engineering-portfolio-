@@ -9,3 +9,10 @@ var/
 build/
 dist/
 .env
+
+# Coverage output (CI only)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+coverage/

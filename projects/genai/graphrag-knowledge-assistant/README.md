@@ -1,6 +1,7 @@
 # GraphRAG Knowledge Assistant: Entity Graphs, Community Reports and Cited Multi-hop Answers
 
 [![genai / graphrag-knowledge-assistant](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-graphrag-knowledge-assistant.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-graphrag-knowledge-assistant.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/genai-graphrag-knowledge-assistant.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/genai-graphrag-knowledge-assistant.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![GraphRAG](https://img.shields.io/badge/GraphRAG-From%20Scratch-8B5CF6)
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)

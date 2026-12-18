@@ -338,7 +338,7 @@ def create_app(
         return JSONResponse(data)
 
     @app.exception_handler(Exception)
-    async def unhandled(request: Request, exc: Exception) -> JSONResponse:  # pragma: no cover - safety net
+    async def unhandled(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("unhandled error on %s", request.url.path)
         return JSONResponse({"detail": "internal error"}, status_code=500)
 

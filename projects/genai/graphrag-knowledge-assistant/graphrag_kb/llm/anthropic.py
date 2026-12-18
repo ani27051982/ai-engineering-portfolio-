@@ -52,7 +52,7 @@ class AnthropicChat:
         try:
             text = "".join(block.get("text", "") for block in body["content"] if block.get("type") == "text")
             usage = body.get("usage") or {}
-        except (KeyError, TypeError) as exc:
+        except (AttributeError, KeyError, TypeError) as exc:
             raise LLMError("unexpected Anthropic response shape") from exc
         return LLMResponse(
             text=text,

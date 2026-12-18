@@ -77,7 +77,15 @@ jobs:
       - name: Compile check
         run: python -m compileall -q app.py kg_ui pages tests
       - name: Unit and page tests (AppTest, respx)
-        run: python -m pytest
+        run: python -m pytest --cov=kg_ui --cov=pages --cov=app --cov-report=term --cov-report=xml:coverage.xml
+      - name: Coverage gate (90%)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name genai-graphrag-knowledge-assistant-ui --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ui
+          path: projects/genai/graphrag-knowledge-assistant/frontend/coverage.xml
+          if-no-files-found: error
 
   integration:
     runs-on: ubuntu-latest
@@ -132,8 +140,20 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Apply migrations
         run: python -m graphrag_kb migrate
+      # Line coverage of graphrag_kb and scripts: the offline suite first (without the service
+      # variables, as in the test job), then the integration tests, added to the same data file.
+      - name: Offline tests with coverage
+        run: env -u DATABASE_URL -u REDIS_URL -u KAFKA_BOOTSTRAP_SERVERS python -m pytest --cov=graphrag_kb --cov=scripts --cov-report=
       - name: Integration tests against Postgres, Redis and Kafka
-        run: python -m pytest -m "postgres or redis or kafka"
+        run: python -m pytest -m "postgres or redis or kafka" --cov=graphrag_kb --cov=scripts --cov-append --cov-report=term --cov-report=xml:coverage.xml
+      - name: Coverage gate (90%)
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --report coverage.xml --name genai-graphrag-knowledge-assistant-api --out /tmp/coverage-gate
+      - name: Keep the coverage report for the badge
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-api
+          path: projects/genai/graphrag-knowledge-assistant/coverage.xml
+          if-no-files-found: error
       - name: Evaluate on Postgres (recursive CTE local search)
         env:
           DB_SCHEMA: ci_eval
@@ -177,3 +197,31 @@ jobs:
         run: |
           kubectl kustomize k8s/base > /dev/null
           for overlay in local aws azure gcp; do kubectl kustomize "k8s/overlays/$overlay" > /dev/null; done
+
+  # Badges for the API, the UI and the project (both added together). Each module's job
+  # already failed if it was below 90%.
+  coverage:
+    needs: [integration, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Coverage gate (90%) and badges (API, UI and both together)
+        run: |
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/coverage.xml" --name genai-graphrag-knowledge-assistant-api --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-ui/coverage.xml" --name genai-graphrag-knowledge-assistant-ui --out .coverage-badges
+          python3 .github/scripts/coverage_badge.py --report "$COV/coverage-api/coverage.xml" --report "$COV/coverage-ui/coverage.xml" --name genai-graphrag-knowledge-assistant --out .coverage-badges
+        env:
+          COV: ${{ runner.temp }}/coverage
+      - name: Publish coverage badge
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
