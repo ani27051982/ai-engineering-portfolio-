@@ -81,3 +81,13 @@ func TestLimitedWaitsForTokens(t *testing.T) {
 		t.Fatal("the token bucket never made a call wait")
 	}
 }
+
+func TestOpenAINameAndDim(t *testing.T) {
+	o := &OpenAI{Model: "text-embedding-3-small", D: 256}
+	if o.Name() != "openai:text-embedding-3-small" || o.Dim() != 256 {
+		t.Fatal(o.Name(), o.Dim())
+	}
+	if v, err := o.Embed(t.Context(), nil); err != nil || v != nil {
+		t.Fatal(v, err)
+	}
+}

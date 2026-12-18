@@ -97,3 +97,22 @@ func TestOtherValidation(t *testing.T) {
 		t.Fatalf("%q %v", m, err)
 	}
 }
+
+func TestTypedSettingsReportBadValues(t *testing.T) {
+	for key, val := range map[string]string{
+		"RATE_LIMIT_RPS":      "fast",
+		"KAFKA_CREATE_TOPICS": "maybe",
+		"DB_AUTO_MIGRATE":     "sometimes",
+		"DRAIN_TIMEOUT":       "-1s",
+		"DB_MAX_CONNS":        "0",
+	} {
+		_, err := load(map[string]string{key: val})
+		if err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s=%s: %v", key, val, err)
+		}
+	}
+	c, err := load(map[string]string{"RATE_LIMIT_RPS": "2.5", "KAFKA_CREATE_TOPICS": "true"})
+	if err != nil || c.RateLimitRPS != 2.5 || !c.Kafka.CreateTopics {
+		t.Fatalf("%v %+v", err, c)
+	}
+}

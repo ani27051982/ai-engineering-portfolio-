@@ -89,3 +89,9 @@ func TestTransientModelErrorsAreRetried(t *testing.T) {
 		t.Fatalf("%d %+v", r.Attempts, r.Enrichment)
 	}
 }
+
+func TestStandInName(t *testing.T) {
+	if (StandIn{}).Name() != StandInName {
+		t.Fatal(StandIn{}.Name())
+	}
+}
