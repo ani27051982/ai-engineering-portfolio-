@@ -47,6 +47,7 @@ flowchart LR
     end
     API --> W
     CLI --> W
+    CLI -->|"bench"| BF
     W -->|"embed"| MOD["model adapters (reqwest)<br/>OpenAI, Anthropic,<br/>hashing + extractive stand-ins"]
     W -->|"1. one transaction, version + 1"| PG[("PostgreSQL + pgvector<br/>collections, documents,<br/>chunks(vector), index_snapshots")]
     W -->|"2. apply"| IDX

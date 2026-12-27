@@ -48,4 +48,28 @@ class D:
         s.d.rounded_rectangle((20,y+105,1780,y+170),radius=12,fill=C['green'][1],outline=C['green'][0],width=2)
         s.d.text((40,y+122),result,font=f(22 if len(result)<110 else 20,True),fill=(4,120,87))
         s.d.text((40,y+192),footer,font=f(19 if len(footer)<140 else 17),fill=quiet)
+    def key(s,boxes,lines):
+        # Color key under the footer. boxes: [(kind or 'band', meaning)]; lines: [('solid', 'dash' or 'both', meaning)].
+        W,H=s.img.size; fn=f(18); X0,XR=130,W-40; rows=[]
+        def flow(items,lead):
+            out=[[]]; x=X0
+            for k,t in items:
+                w=lead+s.d.textlength(t,font=fn)+30
+                if x+w-30>XR and out[-1]: out.append([]); x=X0
+                out[-1].append((x,k,t)); x+=w
+            return out
+        rb=flow(boxes,42); rl=flow(lines,62); h=52+32*(len(rb)+len(rl))+10
+        im=Image.new('RGB',(W,H+h+14),'white'); im.paste(s.img,(0,0)); s.img=im; s.d=ImageDraw.Draw(im); y=H
+        s.d.rounded_rectangle((20,y,W-20,y+h),radius=12,fill=(249,250,251),outline=(209,213,219),width=2)
+        s.d.text((40,y+12),'Color key',font=f(20,True),fill=ink); y+=48
+        for name,rs in (('Boxes',rb),('Lines',rl)):
+            s.d.text((40,y),name,font=f(18,True),fill=quiet)
+            for r in rs:
+                for x,k,t in r:
+                    if name=='Boxes':
+                        st,fl=C[k] if k in C else ((209,213,219),(243,244,246))
+                        s.d.rounded_rectangle((x,y,x+32,y+21),radius=6,outline=st,fill=fl,width=3); s.d.text((x+42,y),t,font=fn,fill=ink)
+                    else:
+                        s.arrow([(x+(1 if k!='both' else 0),y+11),(x+50,y+11)],both=k=='both',dash=k=='dash'); s.d.text((x+62,y),t,font=fn,fill=ink)
+                y+=32
     def save(s,p): s.img.save(p)

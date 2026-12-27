@@ -70,6 +70,9 @@ flowchart LR
     GOLD["golden.jsonl<br/>79 questions"] --> EVAL["eval run<br/>3 retrieval modes,<br/>answer metrics"]
     EVAL --> GATEB{"eval gate vs<br/>baselines/baseline.json"}
     UI["React UI<br/>Ask, Search debug,<br/>Evaluation"] -->|"/api via nginx"| API["Spring Boot<br/>/v1/ask, /v1/search,<br/>/v1/eval/run"]
+    API -->|"/v1/ask"| Q
+    API -->|"/v1/eval/run"| EVAL
+    EVAL -->|"each question,<br/>answer cache off"| Q
 ```
 
 </details>
@@ -273,7 +276,7 @@ The dense side gives the same cosine scores in SQL as in memory; the keyword sid
 
 ```bash
 make ui-install ui   # http://localhost:5173, with the API from `make run`
-make ui-check        # lint, format check, typecheck, 12 Vitest tests, production build
+make ui-check        # lint, format check, typecheck, 25 Vitest tests, production build
 ```
 
 The tests render each screen with Testing Library in jsdom against an API mocked with MSW.
@@ -406,10 +409,10 @@ Pipeline constants (`min-support` 0.5, `citation-support` 0.6, `candidates` 50, 
 
 | Kind | Tests | Command (local result) |
 |------|------:|------------------------|
-| unit | 83 | `mvn -B verify` (with the regression tests: 88 run, 0 failures) |
+| unit | 89 | `mvn -B verify` (with the regression tests: 94 tests) |
 | regression | 5 | part of `mvn -B verify` |
 | integration | 7 | `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/regrag_java REDIS_URL=redis://localhost:6379/12 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration` (7 run, 0 failures) |
-| web UI | 12 | `cd frontend && npm test` (12 passed in 5 files) |
+| web UI | 25 | `cd frontend && npm test` (25 tests in 6 files) |
 
 * **Unit** (offline): front matter, sections, chunk ids, chunk overlap and versions in force; the tokenizer, question words, BM25, the hashing embedder and RRF; the guard (Luhn and IBAN checks, emails, phones, National Insurance numbers, advice, scope); the evidence gate; citation parsing and the support check; both stand-in generators and the OpenAI and Anthropic clients over a fake transport (request shape, JSON parsing, malformed output becoming a refusal); the engine's ask and search paths and as_of; the metric functions, the evaluator and the gate; the in-memory stores, event building and the stats update; the store profiles, Kafka security and Redis TLS settings; every API endpoint with errors, and the rate limit.
 * **Regression** (`src/test/java/dev/akdubey/regrag/regression/`, 5 tests): the evaluation reports of the default and the degraded configuration must match `src/test/resources/golden/eval_default.json` and `eval_degraded.json` (latency aside), the default run must pass and the degraded run fail the gate against `baselines/baseline.json`, and the top 10 rankings of all three modes for all 79 golden questions must equal `python_rankings.json`, dumped from the Python build with `scripts/python_parity_dump.py`. `make goldens` rewrites the report fixtures.
@@ -460,7 +463,7 @@ Dockerfile, docker-compose.yml, Makefile, pom.xml
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and number in this README was produced by running the code in this repository locally: the offline tests and evaluations, the HTTP walkthroughs in memory and with PostgreSQL and Redis, the web UI tests, and the integration tests against a local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9. Not run here: Docker image builds, docker compose, Kubernetes and any real OpenAI or Anthropic call.
+This project was developed with Claude Code as an AI coding assistant. Every command and number in this README (test counts aside) was produced by running the code in this repository locally: the offline tests and evaluations, the HTTP walkthroughs in memory and with PostgreSQL and Redis, the web UI tests, and the integration tests against a local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9. Not run here: Docker image builds, docker compose, Kubernetes and any real OpenAI or Anthropic call.
 
 ## License
 

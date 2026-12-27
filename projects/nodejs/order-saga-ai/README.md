@@ -291,7 +291,7 @@ npm run build && npm start     # HTTP API on http://localhost:3000, data in data
 # with the real stores (a local run of each of these is shown below)
 export DATABASE_URL=postgresql://user:pass@localhost:5432/order_saga REDIS_URL=redis://localhost:6379/7
 npm run migrate                # node-pg-migrate up (the app also migrates on start unless DB_MIGRATE=false)
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration   # 16 tests against all three
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092 npm run test:integration   # 17 tests against all three
 docker compose up --build      # Postgres, Redis, Kafka, migrations, API, 2 workers and the UI on :8080 (not run here)
 
 # the web UI against the API on :3000 (a second terminal)
@@ -584,7 +584,7 @@ npm run dev
 npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
-`npm test` in `frontend/` runs 38 tests in 11 files (a local run: `Test Files 11 passed (11)`, `Tests 38 passed (38)`): the HTTP client (offline and gateway errors), the saga helpers, the header, and every page, including the timeline's compensation steps, the idempotent replay and 409 on the order form, the guardrail reasons on the agent page, resolving a review, replaying a dead letter and the offline error state. With the API and the Vite dev server running locally, the catalog, order placement, the order list, the decisions list and the stats were also fetched through the dev proxy.
+`npm test` in `frontend/` runs 45 tests in 13 files (an earlier local run: `Test Files 11 passed (11)`, `Tests 38 passed (38)`): the HTTP client (offline and gateway errors), the saga helpers, the header, and every page, including the timeline's compensation steps, the idempotent replay and 409 on the order form, the guardrail reasons on the agent page, resolving a review, replaying a dead letter and the offline error state. With the API and the Vite dev server running locally, the catalog, order placement, the order list, the decisions list and the stats were also fetched through the dev proxy.
 
 In Docker Compose the `ui` service builds `frontend/Dockerfile` (a Node 22 build stage, then `nginxinc/nginx-unprivileged:1.27-alpine` running as uid 101 on port 8080 with a `HEALTHCHECK` on `/healthz`) and serves the app on http://localhost:8080. nginx serves the build with a fallback to `index.html` for client-side routes, long caching for hashed assets, gzip, and security headers (a Content-Security-Policy that allows only the page's own origin, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`), and proxies `/api/` to `API_UPSTREAM` (default `api:3000`, the Compose service), so the browser needs no CORS. In Kubernetes the same image runs as `order-saga-ui` with `API_UPSTREAM=order-saga-api:80`.
 
@@ -756,7 +756,7 @@ npm test                  # offline: SQLite, the database queue and the in-memor
 npm run test:integration  # Postgres, Redis and Kafka; each file is skipped when its variables are missing
 ```
 
-111 tests in 14 files (vitest). 94 run offline and need nothing; 17 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 10 passed | 4 skipped (14)` and `Tests 94 passed | 17 skipped (111)`. The web UI's 38 tests are described in [Web UI](#web-ui). Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
+111 tests in 14 files (vitest). 94 run offline and need nothing; 17 in four `*.integration.test.ts` files need real services and are skipped (with `describe.skipIf`) unless their variables are set. A local `npm test` run reports `Test Files 10 passed | 4 skipped (14)` and `Tests 94 passed | 17 skipped (111)`. The web UI's 45 tests are described in [Web UI](#web-ui). Most offline tests use a manual clock instead of sleeps; the Kafka transport tests run on the system clock with backoff shortened to milliseconds.
 
 * `broker.test.ts` (7): delivery and ack, redelivery after the visibility timeout, backoff bounds with jitter, retry scheduling, dead-lettering with the hook in the same transaction, replay, duplicate injection.
 * `reliability.test.ts` (7): a handler that fails mid-transaction leaves neither the state change nor the event; events survive a crash before the relay runs; a crash between publish and mark republishes and the effect still happens once; every message delivered twice still reserves, charges and ships once; a consumer crash recovers after the lease; five orders reach the same final states under 30 percent duplicates and transient failures; a step that keeps failing is dead-lettered and compensated in reverse.
@@ -860,7 +860,7 @@ frontend/              Order Operations web UI (React, Vite, TanStack Query, Tai
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker images (API and UI), `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local API; it was not opened in a browser. No real model API was called.
+This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker images (API and UI), `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local API; it was not opened in a browser. No real model API was called.
 
 ## License
 

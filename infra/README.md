@@ -318,7 +318,7 @@ validation are unverified.
 
 ### Client compatibility
 
-The managed Kafka services all require SASL over TLS. All fifteen projects read
+The managed Kafka services all require SASL over TLS. All twenty-one projects read
 `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`, accept
 `rediss://` Redis URLs with an optional `REDIS_CA_CERT`, and honour `sslmode` in `DATABASE_URL`; each has
 `aws`, `azure` and `gcp` overlays. OAUTHBEARER (MSK IAM mode and Google Cloud) also needs a token provider in

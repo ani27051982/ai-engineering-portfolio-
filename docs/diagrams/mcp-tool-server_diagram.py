@@ -3,8 +3,8 @@
 #
 # Author: Animesh Kumar Dubey
 
-import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f
-g=D(1800,2090,"MCP Tool Server: scoped, rate limited, audited tools","TypeScript • MCP SDK • Streamable HTTP and stdio • zod • PostgreSQL • Redis • Kafka • React admin UI • one tools/call, client to audited result")
+import sys; from PIL import Image, ImageDraw; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f
+g=D(1800,2146,"MCP Tool Server: scoped, rate limited, audited tools","TypeScript • MCP SDK • Streamable HTTP and stdio • zod • PostgreSQL • Redis • Kafka • React admin UI • one tools/call, client to audited result")
 
 # The web UI band sits on top; every band of the original drawing moves down by O.
 O=200
@@ -27,9 +27,9 @@ g.arrow([(520,237),(578,237)],"/api",(527,205))
 g.arrow([(1010,237),(1098,237)],"/admin",(1022,205))
 
 h.band("Request path",140,320,0); h.band("Policy pipeline",340,560,1); h.band("Tools and synthetic data",580,780,0)
-h.band("Data stores (DATABASE_URL, REDIS_URL)",800,1040,1)
-h.band("",1060,1465,0); h.text((80,1068),"Kafka (KAFKA_ENABLED)",font=f(18,True),fill=(75,85,99))
-h.band("Deployment",1485,1630,1)
+h.band("Data stores (DATABASE_URL, REDIS_URL)",830,1070,1)
+h.band("",1090,1495,0); h.text((80,1098),"Kafka (KAFKA_ENABLED)",font=f(18,True),fill=(75,85,99))
+h.band("Deployment",1530,1702,1)
 Y0,Y1=170,305
 h.box(40,Y0,330,Y1,"AI client",["MCP SDK client or","desktop app; sends","Bearer API key"],'gray')
 h.box(390,Y0,760,Y1,"Auth at /mcp",["SHA-256 of the key, looked","up in Postgres (cached in","Redis) or the clients file"],'blue',w=4,step=1)
@@ -53,42 +53,57 @@ h.box(1410,Y0,1760,Y1,"LLM adapter",["stub stand-in by default;","OpenAI or Anth
 h.arrow([(1280,535),(1280,570),(330,570),(330,613)]); h.arrow([(705,570),(705,613)]); h.arrow([(1155,570),(1155,613)])
 h.arrow([(1350,690),(1408,690)])
 # Data stores
-Y0,Y1=835,1025
+Y0,Y1=865,1055
 h.box(90,Y0,600,Y1,"PostgreSQL (pgvector image)",["clients: key digest, scopes, revoked","audit_log: append-only hash chain,","gapless seq, link check in a trigger","incident_tickets, ticket_requests","(unique request_id), verifier state"],'blue',w=4,step=8)
 h.box(650,Y0,900,Y1,"Redis",["token buckets","client cache 60 s","ticket dedupe","SET NX EX"],'red')
 h.box(960,Y0,1350,Y1,"verify-audit",["file or --db: same chain","check, plus each client's","chain and the head row;","exit 1 on tampering"],'amber')
 h.box(1410,Y0,1760,Y1,"/health and /metrics",["audit head hash, store","status; /livez for liveness;","Prometheus counters"],'gray')
-h.arrow([(40,520),(12,520),(12,930),(88,930)],dash=True); h.arrow([(12,930),(12,1360),(88,1360)],dash=True); h.text((72,537),"every call, every outcome",font=f(18),fill=(75,85,99))
-h.arrow([(600,930),(648,930)],both=True)
+h.arrow([(40,520),(12,520),(12,960),(88,960)],dash=True); h.arrow([(12,960),(12,1390),(88,1390)],dash=True); h.text((72,537),"every call, every outcome",font=f(18),fill=(75,85,99))
+h.arrow([(600,960),(648,960)],both=True)
+# verify-audit --db reads audit_log; /health reads the audit head and the client count
+h.arrow([(1155,865),(1155,812),(560,812),(560,863)],"read the audit chain",(690,789))
+h.arrow([(1585,865),(1585,812),(560,812),(560,863)],"audit head, client count",(1330,789))
 # Kafka band, row A: asynchronous tickets
-Y0,Y1=1095,1235
+Y0,Y1=1125,1265
 h.box(90,Y0,450,Y1,"mcp.incident-commands",["incident.requested,","key = service name;","awaited, acks=all"],'teal')
 h.box(510,Y0,900,Y1,"Ticket worker",["Redis dedupe, then insert","in Postgres: unique","request_id, retry, DLQ"],'blue',w=4)
 h.box(960,Y0,1350,Y1,"mcp.incident-events",["incident.created or","incident.failed,","key = service name"],'teal')
 h.box(1410,Y0,1760,Y1,"get_ticket_request",["each replica reads both","topics: queued, created,","failed (own group)"],'green')
-for x in (450,900,1350): h.arrow([(x,1165),(x+58,1165)])
-h.arrow([(900,735),(930,735),(930,1047),(400,1047),(400,1093)])
-h.text((940,782),"dry_run false",font=f(16),fill=(75,85,99))
+for x in (450,900,1350): h.arrow([(x,1195),(x+58,1195)])
+h.arrow([(900,735),(930,735),(930,1077),(400,1077),(400,1123)])
+h.text((940,787),"dry_run false",font=f(16),fill=(75,85,99))
 # Kafka band, row B: audit events and verification
-Y0,Y1=1290,1430
+Y0,Y1=1320,1460
 h.box(90,Y0,450,Y1,"mcp.tool-calls",["tool.called, key = client id;","hash chain + client_seq;","buffered, never blocks"],'teal')
 h.box(510,Y0,900,Y1,"Audit verifier",["per-client chain check;","chain heads and usage","counts in Postgres"],'red',w=4)
 h.box(960,Y0,1350,Y1,"mcp.alerts",["audit.alert: hash_mismatch,","chain_broken, chain_gap,","repeated_denials"],'amber')
 h.box(1410,Y0,1760,Y1,"Dead-letter topics",["poison or failed records","with origin and error","headers; then committed"],'gray')
-for x in (450,900): h.arrow([(x,1360),(x+58,1360)])
-h.arrow([(800,1430),(800,1450),(1585,1450),(1585,1432)])
-h.arrow([(840,1235),(840,1263),(1585,1263),(1585,1288)])
-h.text((1000,1432),"unparseable",font=f(16),fill=(75,85,99))
-h.text((1000,1241),"failed after retries",font=f(16),fill=(75,85,99))
+for x in (450,900): h.arrow([(x,1390),(x+58,1390)])
+h.arrow([(800,1460),(800,1485),(1585,1485),(1585,1462)])
+h.arrow([(840,1265),(840,1293),(1585,1293),(1585,1318)])
+h.text((1000,1462),"unparseable",font=f(16),fill=(75,85,99))
+h.text((1000,1271),"failed after retries",font=f(16),fill=(75,85,99))
 # Deployment
-Y0,Y1=1515,1620
+Y0,Y1=1560,1665
 h.box(90,Y0,600,Y1,"Docker image",["server image runs all processes;","UI image: nginx, non-root, port 8080"],'gray')
 h.box(650,Y0,1160,Y1,"docker compose",["Postgres, Redis, Kafka, db-init, server,","verifier, ticket worker, ui"],'gray')
 h.box(1210,Y0,1760,Y1,"Kubernetes (kustomize)",["base: 4 Deployments with the UI, HPA,","PDBs; local overlay adds the stores"],'gray')
-h.foot(1650,"1 authenticate  •  2 per-client server  •  3 authorize  •  4 rate limit  •  5 validate  •  6 run  •  7 check output  •  8 audit",
+h.arrow([(600,1612),(648,1612)],dash=True); h.text((604,1583),"image",font=f(14),fill=(75,85,99))
+h.arrow([(345,1665),(345,1688),(1485,1688),(1485,1667)],dash=True); h.text((1497,1671),"image",font=f(16),fill=(75,85,99))
+# compose starts the verifier (and the rest of the stack)
+h.arrow([(700,1560),(700,1462)],"runs",(712,1503),dash=True)
+h.foot(1720,"1 authenticate  •  2 per-client server  •  3 authorize  •  4 rate limit  •  5 validate  •  6 run  •  7 check output  •  8 audit",
        "Without DATABASE_URL and REDIS_URL: clients file, JSON Lines audit log, in-memory buckets  •  Redis is a fast path with fallbacks",
        "Every tool call is authorized, rate limited across replicas, validated, audited in one chain and verifiable",
-       "Synthetic data for a fictional carrier. Runs offline by default. 115 offline tests; 26 more run against real Postgres, Redis and Kafka; 33 UI tests.")
+       "Synthetic data for a fictional carrier. Runs offline by default. 134 offline tests; 32 more run against real Postgres, Redis and Kafka; 39 UI tests.")
 # Drawn last so the bands below do not cover it: the playground calls tools through /mcp.
 g.arrow([(680,305),(680,368)],"playground: POST /mcp",(692,318))
+g.key([('blue',"UI, authentication, per-client server, ticket worker, Postgres"),('red',"authorization, audit verifier, Redis"),
+       ('amber',"rate limit, write tool, audit check and alerts"),('purp',"input check, AI summary, LLM"),('teal',"running tools, read tools, Kafka topics"),
+       ('green',"admin API, output check, results, ticket status"),('gray',"client, nginx, health, dead letters, deployment"),('band',"layer")],
+      [('solid',"request, data or event"),('both',"client records cached from Postgres in Redis"),('dash',"audit of every call; deployment (image, what it runs)")])
+# The Kubernetes base has four Deployments (UI, server, verifier, ticket worker): lines in added white space.
+im=Image.new('RGB',(g.img.width+80,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
+g.arrow([(1760,1812),(1812,1812),(1812,230),(1782,230)],"runs",(1822,1150),dash=True)
+for y in (430,650,890,1495): g.arrow([(1812,y),(1782,y)],dash=True)
 g.save(sys.argv[1])

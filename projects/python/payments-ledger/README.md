@@ -289,25 +289,25 @@ Settlement file columns: `processor_ref`, `payment_id`, `amount`, `currency`, `s
 make test             # offline: python -m pytest
 ```
 
-Offline: **188 passed, 14 skipped** (local run). The 14 integration tests skip themselves without services, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service.
+Offline: **209 run, 15 skipped**. The 15 integration tests skip themselves without services, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service.
 
 | Kind | Where | Count | What it covers |
 |------|-------|-------|----------------|
-| Unit | `tests/unit` | 182 | money and fee rounding, the state machine, every ledger effect, balanced and unbalanced transactions, the API with every error code, idempotency (replay, 422, 409, takeover after 30 s, 4xx stored and 5xx released, 20 concurrent identical requests on the memory store, Redis fast path and Redis outage with a fake), reconciliation outcomes and parsing, the event codec and schema, the relay and the consumer with fake Kafka clients (broker down, buffer full, poison records, retries, stop without commit), settings, logging and metrics |
+| Unit | `tests/unit` | 203 | money and fee rounding, the state machine, every ledger effect, balanced and unbalanced transactions, the API with every error code, idempotency (replay, 422, 409, takeover after 30 s, 4xx stored and 5xx released, 20 concurrent identical requests on the memory store, Redis fast path and Redis outage with a fake), reconciliation outcomes and parsing, the event codec and schema, the relay and the consumer with fake Kafka clients (broker down, buffer full, poison records, retries, stop without commit), settings, logging and metrics |
 | Regression | `tests/regression` | 6 | goldens in `tests/fixtures/golden/` for both reconciliation reports, the trial balance, the demo summary, the statements and a fee table, plus the committed CSVs in `data/` |
-| Integration | `tests/integration` | 14 | on real Postgres, Redis and Kafka (below) |
-| Web UI | `frontend/tests` | 25 | the HTTP client against a mocked API (respx), the table builders, and every page with `streamlit.testing.v1.AppTest` |
+| Integration | `tests/integration` | 15 | on real Postgres, Redis and Kafka (below) |
+| Web UI | `frontend/tests` | 28 | the HTTP client against a mocked API (respx), the table builders, and every page with `streamlit.testing.v1.AppTest` |
 
 Regenerate the goldens after an intended change with `make update-goldens` (`UPDATE_GOLDENS=1 python -m pytest tests/regression`) and review the diff; `make data` rewrites the sample CSVs.
 
 Integration tests are selected by the `integration` marker (with `postgres`, `redis` and `kafka` markers per need). Each test uses its own Postgres schema, its own Redis key prefix and its own Kafka topics, and removes them afterwards.
 
-| Command | Needs | Result (local run) |
+| Command | Needs | Tests |
 |---------|-------|--------------------|
-| `make integration` (`DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=... python -m pytest tests/integration`) | PostgreSQL, Redis, Kafka | 14 passed |
-| `make test-all` (all three variables, `python -m pytest`) | all three | 202 passed |
+| `make integration` (`DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=... python -m pytest tests/integration`) | PostgreSQL, Redis, Kafka | 15 |
+| `make test-all` (all three variables, `python -m pytest`) | all three | 224 |
 
-They cover the full payment flow with cached balances equal to the postings, system account ids equal across stores, the database rejecting an unbalanced or single-posting transaction written around the service, the append-only triggers, migrations applied once with checksums, pooled connections keeping their row factory, the seeded demo on Postgres reproducing the in-memory goldens exactly, 20 concurrent identical requests, racing captures with different keys (one 200, nine 409), 16 concurrent payments and refunds on shared accounts with no deadlock or drift, the Redis cache and Redis failure, and the outbox through a live broker to the statements consumer with order per payment and a poison record in the DLT. They were run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9 on localhost. `ruff check` and `ruff format --check` pass for the service and the UI. GitHub Actions runs the offline suite and the demo on Python 3.12 and 3.13, the UI tests, the integration tests with service containers, and the container checks.
+They cover the full payment flow with cached balances equal to the postings, system account ids equal across stores, the database rejecting an unbalanced or single-posting transaction written around the service, the append-only triggers, migrations applied once with checksums, pooled connections keeping their row factory, the seeded demo on Postgres reproducing the in-memory goldens exactly, 20 concurrent identical requests, racing captures with different keys (one 200, nine 409), 16 concurrent payments and refunds on shared accounts with no deadlock or drift, the Redis cache and Redis failure, and the outbox through a live broker to the statements consumer with order per payment and a poison record in the DLT. An earlier set of 14 was run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9 on localhost. `ruff check` and `ruff format --check` pass for the service and the UI. GitHub Actions runs the offline suite and the demo on Python 3.12 and 3.13, the UI tests, the integration tests with service containers, and the container checks.
 
 ## Limitations
 
@@ -349,7 +349,7 @@ Dockerfile, docker-compose.yml, Makefile, pyproject.toml, requirements.txt, requ
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every number in this README was produced by running the code in this repository locally on synthetic data, with PostgreSQL, Redis and Kafka on localhost for the shared mode. The Docker and Kubernetes commands were not run here.
+This project was developed with Claude Code as an AI coding assistant. Every number in this README (test counts aside) was produced by running the code in this repository locally on synthetic data, with PostgreSQL, Redis and Kafka on localhost for the shared mode. The Docker and Kubernetes commands were not run here.
 
 ## License
 

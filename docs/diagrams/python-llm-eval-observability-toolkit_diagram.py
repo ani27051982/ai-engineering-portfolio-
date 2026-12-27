@@ -4,7 +4,16 @@
 # Author: Animesh Kumar Dubey
 
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f
-g=D(1800,2220,"LLM Eval and Observability Toolkit: traces, online evals, alerts, gate","Python • FastAPI • pydantic • httpx • psycopg 3 (Postgres) • redis-py • confluent-kafka • OpenTelemetry GenAI attribute names • Streamlit")
+g=D(1800,2290,"LLM Eval and Observability Toolkit: traces, online evals, alerts, gate","Python • FastAPI • pydantic • httpx • psycopg 3 (Postgres) • redis-py • confluent-kafka • OpenTelemetry GenAI attribute names • Streamlit")
+# The lower bands sit further down than their numbers say, to leave room for the connecting lines between the bands.
+def sy(y): return y if y<345 else y+14 if y<590 else y+44 if y<1860 else y+74
+_box,_arrow,_band,_foot=g.box,g.arrow,g.band,g.foot
+g.box=lambda x0,y0,x1,y1,*a,**k: _box(x0,sy(y0),x1,sy(y1),*a,**k)
+g.band=lambda n,y0,y1,i: _band(n,sy(y0),sy(y1),i)
+g.foot=lambda y,*a: _foot(sy(y),*a)
+def _shift_arrow(pts,label=None,lp=None,**k):
+    return _arrow([(x,sy(y)) for x,y in pts],label,(lp[0],sy(lp[1])) if lp else None,**k)
+g.arrow=_shift_arrow
 g.band("Instrumented app (in-process SDK, package llmobs.sdk)",140,345,0); g.band("Collector: POST /v1/traces",365,585,1)
 g.band("Online evaluation",605,850,0)
 g.band("Query, metrics and alerts",870,1100,1); g.band("Offline evaluation runs and the CI gate",1120,1340,0)
@@ -21,43 +30,59 @@ g.box(40,Y0,420,Y1,"Validate per span",["span.v1 JSON Schema; a bad","span is re
 g.box(470,Y0,820,Y1,"Price",["config/prices.yaml, USD","per 1M tokens; unknown","model: cost null + metric"],'amber')
 g.box(870,Y0,1290,Y1,"Store + outbox (one txn)",["INSERT ... ON CONFLICT","(span_id) DO NOTHING; only","new spans get an outbox row"],'blue',w=4,step=5)
 g.box(1340,Y0,1760,Y1,"Outbox relay",["publishes rows in id order to","llmobs-py.spans.v1, key trace_id;","idempotent producer, acks=all"],'amber')
-g.arrow([(1655,330),(1655,352),(360,352),(360,398)],"HTTP JSON, X-API-Key, rate limit per key (Redis)",(420,330))
+g.arrow([(1655,330),(1655,352),(360,352),(360,398)],"HTTP JSON, X-API-Key, rate limit per key (Redis)",(420,340))
 g.arrow([(420,485),(468,485)]); g.arrow([(820,485),(868,485)]); g.arrow([(1290,485),(1338,485)])
 Y0,Y1=640,835
 g.box(40,Y0,400,Y1,"Sampling",["group llmobs-py.online-evals","(or in-process bus); rate","per route, deterministic","hash of the trace id"],'blue',step=6)
-g.box(450,Y0,1000,Y1,"Evaluators (config/evaluators.yaml)",["json_schema (declared route schema),","forbidden_content (regex), pii_leak,","refusal, groundedness (content words","in retrieved context), latency_slo"],'teal',w=4,step=7)
-g.box(1050,Y0,1380,Y1,"LLM-as-judge",["rubric, strict JSON 1-5,","retry once; stand-in","judge; cached in Redis","by SHA-256"],'teal')
+g.box(450,Y0,992,Y1,"Evaluators (config/evaluators.yaml)",["json_schema (declared route schema),","forbidden_content (regex), pii_leak,","refusal, groundedness (content words","in retrieved context), latency_slo"],'teal',w=4,step=7)
+g.box(1034,Y0,1380,Y1,"LLM-as-judge",["rubric, strict JSON 1-5,","retry once; stand-in","judge; cached in Redis","by SHA-256"],'teal')
 g.box(1430,Y0,1760,Y1,"Commit after write",["results keyed (span_id,","evaluator); 3 attempts","with backoff, then","llmobs-py.online-evals.dlt"],'red')
-g.arrow([(1550,570),(1550,596),(260,596),(260,638)])
-g.arrow([(400,737),(448,737)]); g.arrow([(1000,737),(1048,737)]); g.arrow([(1380,737),(1428,737)])
+g.arrow([(1550,570),(1550,593),(260,593),(260,638)])
+_arrow([(1080,584),(1080,605),(10,605),(10,1550),(38,1550)],"spans and outbox rows",(1096,590))
+_arrow([(1595,879),(1595,904),(10,904),(10,1550),(38,1550)],"evaluator results",(1611,886))
+g.arrow([(400,737),(448,737)]); g.arrow([(992,737),(1032,737)]); g.arrow([(1380,737),(1428,737)])
 Y0,Y1=905,1085
 g.box(40,Y0,560,Y1,"Aggregation (query API)",["window 5m / 1h / 1d, by model or route:","requests, error rate, p50/p95/p99","(nearest rank), tokens, cost,","pass rate per evaluator"],'green',step=8)
 g.box(610,Y0,1000,Y1,"Prometheus /metrics",["same counters and","histograms: spans,","rejects, drops, evals,","alerts, unpriced"],'green')
-g.box(1050,Y0,1760,Y1,"Alert engine (config/alert_rules.yaml)",["p95 latency for N min, error rate, daily cost per app,","judge pass-rate drop vs trailing 12 h, PII leak > 0;","inactive > pending > firing > resolved; Redis SET NX","dedup lock; transition + alert.v1 in one outbox txn"],'red',w=4,step=9)
+g.box(1090,Y0,1744,Y1,"Alert engine (config/alert_rules.yaml)",["p95 latency for N min, error rate, daily cost per app,","judge pass-rate drop vs trailing 12 h, PII leak > 0;","inactive > pending > firing > resolved; Redis SET NX","dedup lock; transition + alert.v1 in one outbox txn"],'red',w=4,step=9)
 g.arrow([(560,995),(608,995)])
 Y0,Y1=1155,1325
-g.box(40,Y0,400,Y1,"Dataset (JSONL)",["48 synthetic items:","support, invoice JSON,","RAG answer (16 each)"],'gray',step=10)
-g.box(450,Y0,860,Y1,"Variants (stand-ins)",["pro: baseline; lite: cheap,","breaks JSON; lite-v2: cheap,","fixed JSON (data/variants.yaml)"],'purp')
+g.box(40,Y0,380,Y1,"Dataset (JSONL)",["48 synthetic items:","support, invoice JSON,","RAG answer (16 each)"],'gray',step=10)
+g.box(478,Y0,860,Y1,"Variants (stand-ins)",["pro: baseline; lite: cheap,","breaks JSON; lite-v2: cheap,","fixed JSON (data/variants.yaml)"],'purp')
 g.box(910,Y0,1290,Y1,"Run through the SDK",["same evaluators plus","reference_match; runs show","up as traces when sent"],'blue',w=4)
-g.box(1340,Y0,1760,Y1,"evals gate",["vs baseline: pass rate -0.05,","evaluator -0.10, cost +20%,","p95 +25%; exit 0 pass, 1 fail"],'red',w=4,step=11)
-g.arrow([(400,1240),(448,1240)]); g.arrow([(860,1240),(908,1240)]); g.arrow([(1290,1240),(1338,1240)])
+g.box(1340,Y0,1744,Y1,"evals gate",["vs baseline: pass rate -0.05,","evaluator -0.10, cost +20%,","p95 +25%; exit 0 pass, 1 fail"],'red',w=4,step=11)
+g.arrow([(380,1240),(476,1240)]); g.arrow([(860,1240),(908,1240)]); g.arrow([(1290,1240),(1338,1240)])
 Y0,Y1=1395,1615
 g.box(40,Y0,640,Y1,"Postgres (DATABASE_URL), system of record",["spans (indexes on llm end time), eval_results,","alerts + alert_events, offline_runs, outbox;","numbered SQL migrations, advisory lock,","checksums; every write idempotent","(memory store with the same contract by default)"],'blue',w=4)
 g.box(690,Y0,1170,Y1,"Redis (REDIS_URL, index 15)",["ingest rate limit per API key","(INCR + EXPIRE per minute),","alert dedup locks (SET NX EX),","judge verdict cache; Redis down","never stops ingest"],'red')
 g.box(1220,Y0,1760,Y1,"Kafka topics (prefix llmobs-py)",["spans.v1: 3 partitions, key trace_id","alerts.v1: 1 partition, key fingerprint","online-evals.dlt: poison + errors in","headers; JSON Schema per message","(schemas/*.json)"],'amber')
-g.arrow([(1760,995),(1771,995),(1771,1375),(1600,1375),(1600,1393)],"alerts.v1 via the outbox relay",(1330,1342))
+g.arrow([(1744,995),(1762,995),(1762,1367),(1600,1367),(1600,1393)],"alerts.v1 via the outbox relay",(1310,1354))
+g.arrow([(445,1395),(445,1087)],"spans and results of the window",(461,1100))
+g.arrow([(1055,835),(1055,1110),(885,1110),(885,1393)],"verdict cache",(1069,876),both=True)
+g.arrow([(1120,1110),(1120,1087)]); g.d.line([(1055,sy(1110)),(1122,sy(1110))],fill=(120,130,145),width=4)
+g.d.text((1136,sy(1101)),"dedup lock",font=f(18),fill=(75,85,99))
+g.arrow([(1195,1325),(1195,1683)],"with --collector: spans, report",(1212,1331),dash=True)
 Y0,Y1=1685,1835
 g.box(40,Y0,380,Y1,"Engineer",["browser; API base URL","from API_BASE_URL"],'gray')
 g.box(430,Y0,1060,Y1,"Dashboard (Streamlit, 4 pages)",["overview per model/route, trace explorer with","span waterfall and evaluator results, alerts,","offline run comparison and gate verdict"],'purp',w=4)
 g.box(1110,Y0,1760,Y1,"llmobs serve (FastAPI)",["GET /v1/traces, /v1/traces/{id}, /v1/metrics/summary,","/v1/alerts, /v1/offline/runs, /v1/offline/compare;","POST /v1/traces; /healthz, /readyz, /metrics"],'blue',w=4)
 g.arrow([(380,1760),(428,1760)]); g.arrow([(1060,1760),(1108,1760)])
 g.arrow([(340,1615),(340,1640),(1435,1640),(1435,1683)],"SELECT",(1450,1645))
-g.d.rounded_rectangle((20,1870,1780,1965),radius=12,fill=(243,244,246))
-g.d.text((34,1878),"Deployment (files only, not run here)",font=f(18,True),fill=(75,85,99))
-g.d.text((40,1905),"Docker: multi-stage, non-root, health check  •  compose: kafka, postgres (pgvector), redis, migrate, topics, api, online-evals, demo, ui",font=f(18),fill=(31,41,55))
-g.d.text((40,1933),"Kubernetes (kustomize): base = api (HPA, PDB), online-evals, setup Job, ui, Ingress; overlays local (Postgres, Redis, Kafka), aws, azure, gcp",font=f(18),fill=(31,41,55))
+g.d.rounded_rectangle((20,sy(1870),1780,sy(1965)),radius=12,fill=(243,244,246))
+g.d.text((34,sy(1878)),"Deployment (files only, not run here)",font=f(18,True),fill=(75,85,99))
+g.d.text((40,sy(1905)),"Docker: multi-stage, non-root, health check  •  compose: kafka, postgres (pgvector), redis, migrate, topics, api, online-evals, demo, ui",font=f(18),fill=(31,41,55))
+g.d.text((40,sy(1933)),"Kubernetes (kustomize): base = api (HPA, PDB), online-evals, setup Job, ui, Ingress; overlays local (Postgres, Redis, Kafka), aws, azure, gcp",font=f(18),fill=(31,41,55))
+_arrow([(700,1942),(700,1881)],"runs the ui image",(716,1905))
+_arrow([(1435,1942),(1435,1881)],"runs the api",(1451,1905))
+_arrow([(1780,1990),(1790,1990),(1790,781),(1762,781)],"runs online-evals",(1622,1905))
 g.foot(1985,"1 app  •  2 trace  •  3 export  •  4 validate  •  5 store + outbox  •  6 sample  •  7 evaluate  •  8 aggregate  •  9 alert  •  10 dataset  •  11 gate",
        "Commands: llmobs serve | demo | evals run | evals gate | alerts evaluate | online-evals | relay | migrate | topics | healthcheck | sdk-fixture",
        "Demo day: 1,440 requests, 3,584 spans, all 5 alert rules fire and resolve; gate: lite-v2 passes, lite fails (JSON 13 of 16)",
-       "Synthetic data, stand-in models and judge (not models). Tests run here: 95 unit, 9 regression, 10 integration (Postgres, Redis, Kafka), 34 dashboard.")
+       "Synthetic data, stand-in models and judge (not models). Tests: 106 unit, 9 regression, 10 integration (Postgres, Redis, Kafka), 34 dashboard.")
+g.arrow=_arrow
+g.key([('blue','SDK and API steps, sampling, Postgres'),('teal','checks: span validation, evaluators, judge'),
+       ('amber','price table, outbox relay, Kafka topics'),('purp','LLM client, variants, web UI'),('green','metrics'),
+       ('red','redaction, result commit, alerts, gate, Redis'),('gray','inputs: app, dataset, engineer'),('band','one layer')],
+      [('solid','call or data (from deployment: what it runs), in the arrow\'s direction'),('both','read and write'),
+       ('dash','only when the option --collector is given')])
 g.save(sys.argv[1])

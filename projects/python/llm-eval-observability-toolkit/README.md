@@ -98,7 +98,7 @@ Requires Python 3.12 or 3.13.
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-make test          # 104 passed, 10 skipped (the integration tests need the services)
+make test          # 115 tests, 10 skipped (the integration tests need the services)
 make demo          # the demo day in memory: reports/demo.json
 make evals         # three offline runs, then the gate: lite-v2 passes, lite fails
 make serve-demo    # API on http://localhost:8000 with the demo day and the offline runs preloaded
@@ -360,11 +360,11 @@ The configuration files are validated when they load, so a typo stops the proces
 
 ## Tests
 
-148 tests in total, all run here: 95 unit, 9 regression, 10 integration and 34 for the dashboard.
+159 tests in total: 106 unit, 9 regression, 10 integration and 34 for the dashboard.
 
 ```bash
-python -m pytest                                    # 104 passed, 10 skipped (unit + regression; make test)
-python -m pytest -m "not integration and not regression"   # 95 passed (make unit)
+python -m pytest                                    # 115 tests, 10 skipped (unit + regression; make test)
+python -m pytest -m "not integration and not regression"   # 106 tests (make unit)
 python -m pytest -m regression                      # 9 passed (make regression)
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/llmobs_py REDIS_URL=redis://localhost:6379/15 \
   KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m integration   # 10 passed in 23 s (make integration)
@@ -372,7 +372,7 @@ cd frontend && python -m pytest                     # 34 passed (make ui-test)
 python -m ruff check .                              # clean, also in frontend/ with ruff format --check
 ```
 
-* **Unit (95):** `test_core.py` (19: unit() hashing, rounding, percentiles, config validation, settings), `test_sdk.py` (18: context propagation across nested spans, GenAI attributes, redaction with Luhn, the exporter's batching, retries and drop-oldest counting, both HTTP adapters against `httpx.MockTransport`), `test_evaluators.py` (17: every evaluator, sampling, the judge's strict JSON, retry and `judge_error`, the cache), `test_collector.py` (22: per-span validation, pricing and unpriced models, idempotency, outbox, the online handler, the in-process bus and the DLT path with a fake consumer, the alert state machine and locks), `test_api.py` (9: every endpoint, API keys, 400/401/404/413/429), `test_offline_cli.py` (10: reproducible offline runs, offline spans as traces, gate pass and fail with exit codes, the demo plan, the CLI, missing services, the SDK fixture, the heartbeat).
+* **Unit (106):** `test_core.py` (19: unit() hashing, rounding, percentiles, config validation, settings), `test_sdk.py` (18: context propagation across nested spans, GenAI attributes, redaction with Luhn, the exporter's batching, retries and drop-oldest counting, both HTTP adapters against `httpx.MockTransport`), `test_evaluators.py` (17: every evaluator, sampling, the judge's strict JSON, retry and `judge_error`, the cache), `test_collector.py` (22: per-span validation, pricing and unpriced models, idempotency, outbox, the online handler, the in-process bus and the DLT path with a fake consumer, the alert state machine and locks), `test_api.py` (9: every endpoint, API keys, 400/401/404/413/429), `test_offline_cli.py` (10: reproducible offline runs, offline spans as traces, gate pass and fail with exit codes, the demo plan, the CLI, missing services, the SDK fixture, the heartbeat), `test_cli_commands.py` (11).
 * **Regression (9, `tests/regression/`):** goldens in `tests/fixtures/golden/` pin the three offline reports, both gate verdicts, the demo day (alert timeline, alerts, metrics by route and by model) and one full trace, with wall-clock fields removed. Any change in behaviour fails CI. To regenerate them after an intended change: `make goldens` (`python -m tests.regression.golden`), then review the diff.
 * **Integration (10, marker `integration`):** against the real services, each test in its own random Postgres schema, Redis key prefix and Kafka topic prefix, removed afterwards: migrations apply once and refuse an edited file; the Postgres store contract; one open alert per rule enforced by the database; the demo day on Postgres equals the in-memory golden; the Redis rate limiter, locks and judge cache; the API rate limit shared through Redis; the outbox relay publishing keyed span events; the online-evals consumer committing after the write and dead-lettering a poison message; the full stack from `POST /v1/traces` to the alert topic; the designed partition counts.
 * **Dashboard (34, `frontend/tests`):** the client (6), the view helpers (10) and every page through `streamlit.testing.v1.AppTest` (18), with data, without data, with the API offline and with errors.
@@ -420,7 +420,7 @@ Dockerfile, docker-compose.yml, Makefile
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the synthetic sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost for the integration tests and the services walkthrough. Not run here: building the Docker images, Docker Compose and the Kubernetes manifests (no Docker daemon or cluster); `docker compose config` and `kustomize build` were run on them.
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost for the integration tests and the services walkthrough. Not run here: building the Docker images, Docker Compose and the Kubernetes manifests (no Docker daemon or cluster); `docker compose config` and `kustomize build` were run on them.
 
 ## License
 

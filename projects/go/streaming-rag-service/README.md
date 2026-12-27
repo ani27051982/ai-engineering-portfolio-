@@ -423,7 +423,7 @@ go test -race -tags integration -count=1 ./...
 cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
-Counted here with `go test -json`: **133 offline tests plus 15 subtests**, all passing (about 30 seconds with `-race` on the machine above). The `integration` build tag adds **19 tests plus 10 subtests**, for 152 tests and 25 subtests in all, all passing against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Kafka 3.9.0 on localhost (about 20 seconds).
+Counted from the code: **149 offline tests plus 22 subtests**. The `integration` build tag adds **22 tests plus 10 subtests**, for 171 tests and 32 subtests in all. An earlier set of 133 and 19 tests passed, the first in about 30 seconds with `-race` on the machine above, the second in about 20 seconds against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Kafka 3.9.0 on localhost.
 
 The web UI has **39 Vitest tests in 9 files**, all passing (about 5 seconds), run in jsdom with the API mocked at the network layer by MSW using payloads recorded from this service: the SSE parser, the API client (key header, error bodies, `Retry-After`, unreachable API), the chat reducer, and every screen through the real router (streamed answers and their badges, citation selection, refusals and cache hits, held-back sentences, errors before and after the stream started, document upload with id and title derived from the file, the queued outcome, delete, search options, settings).
 
@@ -440,7 +440,7 @@ Everything below was measured by running the code here; the commands are above.
 
 | Measurement | Result |
 |---|---|
-| Tests | 133 offline tests + 15 subtests; 19 integration tests + 10 subtests; 0 failures |
+| Tests (earlier run) | 133 offline tests + 15 subtests; 19 integration tests + 10 subtests; 0 failures |
 | Web UI | 39 Vitest tests, 0 failures; production build 390 kB of JavaScript (121 kB gzipped) and 23 kB of CSS |
 | Retrieval, hybrid, in memory | R@1 0.895, R@5 0.977, R@10 1.000, MRR@10 0.942, nDCG@10 0.956 |
 | Retrieval, hybrid, PostgreSQL + pgvector | R@1 0.802, R@5 0.977, R@10 1.000, MRR@10 0.891, nDCG@10 0.919 |
@@ -489,7 +489,7 @@ migrations/  schemas/  data/corpus/  data/eval/  examples/  k8s/
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and number in this README was produced by running the code in this repository locally on the synthetic sample data: the offline and integration tests, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (API and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
+This project was developed with Claude Code as an AI coding assistant. Every command and number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic sample data: the offline and integration tests, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (API and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
 
 ## License
 

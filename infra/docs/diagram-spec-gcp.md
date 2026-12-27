@@ -23,13 +23,13 @@ A large box "GKE Autopilot, regional (Workload Identity, Shielded nodes)" contai
 
 | Id | Box | Sub-label |
 |---|---|---|
-| K1 | Namespace per project | 15 namespaces, as in the project overlays |
+| K1 | Namespace per project | 21 namespaces, as in the project overlays |
 | K2 | App pods | API and worker Deployments; service account = project slug |
 | K3 | External Secrets Operator | SecretStore per namespace (gcpsm, workloadIdentity) |
 | K4 | Kubernetes Secret | <project>-secrets: DATABASE_URL, REDIS_URL, REDIS_CA_CERT, KAFKA_* |
 | K5 | db-bootstrap Job | namespace platform-bootstrap; grants, CREATE EXTENSION vector |
 
-Draw K1 as a container around K2 and K4, with "x11" in its corner.
+Draw K1 as a container around K2 and K4, with "x21" in its corner.
 
 ## Band 3: Managed data services
 

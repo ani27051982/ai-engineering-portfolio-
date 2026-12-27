@@ -513,15 +513,15 @@ Every overlay renders with `kubectl kustomize` (base 9 objects, local 18, aws 14
 ## Tests
 
 ```bash
-python3 -m pytest -q training/tests                 # 6 tests
+python3 -m pytest -q training/tests                 # 13 tests
 cd service && mvn -B verify                         # 83 tests, no services needed
-cd frontend && npm test                             # 24 web UI tests, no browser needed
+cd frontend && npm test                             # 32 web UI tests, no browser needed
 # integration tests (tag "integration"); each class is skipped unless its variables are set
 cd service && DATABASE_URL=postgresql://user:pass@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
   KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration      # 20 tests
 ```
 
-Offline (83 Java, 6 Python, 24 web UI):
+Offline (83 Java, 13 Python, 32 web UI):
 
 * Python: export format and array lengths, parity samples against the plain logistic formula, metrics file, rejection of malformed exports, seeded and imbalanced generator, validity of the committed model.
 * `RulesEngineTest` (13): blocked country, amount limit, threshold band edges, invalid thresholds, rules only fallback.
@@ -539,7 +539,7 @@ Offline (83 Java, 6 Python, 24 web UI):
 * `RedisTlsTest` (4): `REDIS_CA_CERT` as PEM text or file, rejected without `rediss://` or without a certificate, TLS with the CA bundle reaching the Lettuce connection factory.
 * `ApiExceptionHandlerTest` (1): an unreachable store is a 503 with `Retry-After`.
 * `ModelInfoApiTest` (2): `GET /v1/model` reports the loaded model, the configured thresholds next to the exported one, the rule settings, no stores and fault injection off; the reason code for each model feature.
-* Web UI (24, Vitest with jsdom, in 6 files): problem details and unreachable-service mapping, reason code labels and rule hit sorting, formatters, the transaction id and UTC time helpers; the live page (counters, newest-first stream with rule hits, fallback and resolutions, polling every 2 s, pause, decision filter, recovery after the service was unreachable); the scoring page (request body from a scenario, decision with rule hits, latency and account features, idempotent replay on resend, invalid input never sent, 400 field errors shown); the review queue (list, resolve with a note and reload, 409 explained, resolved tab); the model page (thresholds, rules, features by weight, configured versus exported threshold, fault injection switch, retry); the app shell. All 24 passed in a local run, as did lint, the format check, the typecheck and the production build.
+* Web UI (32, Vitest with jsdom, in 7 files): problem details and unreachable-service mapping, reason code labels and rule hit sorting, formatters, the transaction id and UTC time helpers; the live page (counters, newest-first stream with rule hits, fallback and resolutions, polling every 2 s, pause, decision filter, recovery after the service was unreachable); the scoring page (request body from a scenario, decision with rule hits, latency and account features, idempotent replay on resend, invalid input never sent, 400 field errors shown); the review queue (list, resolve with a note and reload, 409 explained, resolved tab); the model page (thresholds, rules, features by weight, configured versus exported threshold, fault injection switch, retry); the app shell. An earlier set of 24 passed in a local run, as did lint, the format check, the typecheck and the production build.
 
 Integration (20), run here against local Postgres 16.16, Redis 7.0.15 and the local Kafka broker, each with its own schema (`it_<run>`), key prefix (`fraud:it-<run>:`), topics (`it-<run>.fraud.*`) and consumer groups, all removed afterwards:
 

@@ -5,11 +5,13 @@
 Usage: python docs/diagrams/cloud_diagram.py aws|azure|gcp infra/docs/<cloud>.png
 The boxes follow infra/docs/diagram-spec-<cloud>.md.
 """
-import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
+import sys; from PIL import Image, ImageDraw; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 q=(75,85,99)
 
 CLOUDS={
 'aws':dict(
+  key_gray="clients, operators, NAT, network rules, KMS key, overlay, and the optional LLM path",
+  key_dash="identity, secrets, images, encryption keys, deployment, and model calls when Bedrock is enabled",
   title="AWS deployment: EKS with RDS, ElastiCache and Amazon MSK",
   sub="infra/terraform/aws • VPC across three AZs • per project: a namespace, database, Redis index and Kafka user",
   ingress=("AWS Load Balancer",["public subnets; created by the","Kubernetes ingress or Service"]),
@@ -31,6 +33,8 @@ CLOUDS={
   tests="terraform fmt, validate and test pass for this module (3 plan-only test runs); nothing was applied to a real account.",
   cost="Rough dev cost about $420 to $480 per month at list price (infra/README.md). Placeholders in the overlays come from terraform output."),
 'azure':dict(
+  key_gray="clients, operators, outbound, network rules, AKS identities, overlay, and the optional LLM path",
+  key_dash="identity, secrets, images, deployment, and model calls when Azure OpenAI is enabled",
   title="Azure deployment: AKS with Flexible Server, Azure Cache and Event Hubs",
   sub="infra/terraform/azure • private networking • per project: a namespace, database, Redis index and Event Hubs namespace",
   ingress=("Azure Load Balancer",["Standard SKU; created by the","Kubernetes ingress or Service"]),
@@ -52,6 +56,8 @@ CLOUDS={
   tests="terraform fmt, validate and test pass for this module (3 plan-only test runs); nothing was applied to a real subscription.",
   cost="Rough dev cost about $730 to $800 per month at list price, mostly one Event Hubs namespace per project (infra/README.md)."),
 'gcp':dict(
+  key_gray="clients, operators, NAT, network, optional KMS key, overlay, and the optional LLM path",
+  key_dash="identity, secrets, images, optional encryption keys, deployment, and model calls when Vertex AI is enabled",
   title="GCP deployment: GKE Autopilot with Cloud SQL, Memorystore and Managed Kafka",
   sub="infra/terraform/gcp • private VPC • per project: a namespace, database and user, Redis index, Kafka topics and a service account",
   ingress=("Cloud Load Balancing",["created by GKE Ingress","or Gateway"]),
@@ -74,19 +80,25 @@ CLOUDS={
   cost="Rough dev cost about $650 to $780 per month at list price (infra/README.md)."),
 }
 
+def widen(g,px):
+    """Adds white space on the right, for the lines that run beside the panels."""
+    im=Image.new('RGB',(g.img.width+px,g.img.height),'white'); im.paste(g.img,(0,0))
+    g.img=im; g.d=ImageDraw.Draw(im)
+
 def draw(cloud,out):
     c=CLOUDS[cloud]
-    g=D(1800,1375,c['title'],c['sub'])
+    g=D(1800,1503,c['title'],c['sub'])
     def panel(x0,y0,x1,y1,label,i,right=False):
         g.d.rounded_rectangle((x0,y0,x1,y1),radius=12,fill=(249,250,251) if i%2==0 else (243,244,246))
         if label:
             tx=x1-14-g.d.textlength(label,font=_f(18,True)) if right else x0+14
             g.d.text((tx,y0+8),label,font=_f(18,True),fill=q)
+    def small(xy,t,s=15): g.d.text(xy,t,font=_f(s),fill=q)
     panel(20,140,1780,300,"Users and ingress",0)
-    panel(20,320,580,950,"Identity, secrets and registry",0)
-    panel(600,320,1780,650,c['cluster'],1,right=True)
-    panel(600,670,1780,950,None,1)
-    panel(20,970,1780,1125,"Deployment overlay and LLM endpoint",0)
+    panel(20,350,580,1020,"Identity, secrets and registry",0)
+    panel(600,350,1780,680,c['cluster'],1,right=True)
+    panel(600,740,1780,1020,None,1)
+    panel(20,1070,1780,1262,"Deployment overlay and LLM endpoint",0)
 
     Y0,Y1=172,288
     g.box(40,Y0,440,Y1,"Clients and AI assistants",["HTTPS and MCP to each","project's API and web UI"],'gray')
@@ -96,46 +108,62 @@ def draw(cloud,out):
     g.arrow([(440,230),(468,230)])
 
     # cluster
-    g.box(620,352,1240,472,"App pods: API, workers and web UI",["Deployments; service account = project slug;","nginx UI pod proxies /api/ to the API"],'teal',w=4)
-    g.box(1280,352,1760,472,"Namespace per project",["15 namespaces, one per","project overlay"],'teal')
-    g.box(620,500,920,630,"External Secrets",["one SecretStore per","namespace"],'purp')
-    g.box(950,500,1240,630,"Kubernetes Secret",["DATABASE_URL, REDIS_*,","KAFKA_* (envFrom)"],'purp')
-    g.box(1280,500,1760,630,"db-bootstrap Job",["platform-bootstrap namespace: roles,","grants, CREATE EXTENSION vector"],'teal')
-    g.arrow([(760,288),(760,350)],"ingress",(772,302))
-    g.arrow([(1305,288),(1305,350)],"kubectl apply -k",(1317,302),dash=True)
-    g.arrow([(920,565),(948,565)])
-    g.arrow([(1080,500),(1080,474)],"envFrom",(1092,476))
+    g.box(620,382,1240,502,"App pods: API, workers and web UI",["Deployments; service account = project slug;","nginx UI pod proxies /api/ to the API"],'teal',w=4)
+    g.box(1280,382,1760,502,"Namespace per project",["21 namespaces, one per","project overlay"],'teal')
+    g.box(620,530,920,660,"External Secrets",["one SecretStore per","namespace"],'purp')
+    g.box(950,530,1240,660,"Kubernetes Secret",["DATABASE_URL, REDIS_*,","KAFKA_* (envFrom)"],'purp')
+    g.box(1280,530,1760,660,"db-bootstrap Job",["platform-bootstrap namespace: roles,","grants, CREATE EXTENSION vector"],'teal')
+    g.arrow([(760,288),(760,380)],"ingress",(772,316))
+    g.arrow([(1305,288),(1305,380)],"kubectl apply -k",(1317,332),dash=True)
+    g.arrow([(920,595),(948,595)])
+    g.arrow([(1080,530),(1080,504)],"envFrom",(1092,506))
+    # outbound traffic of the pods
+    g.arrow([(1240,412),(1260,412),(1260,322),(1560,322),(1560,290)],"egress",(1572,304))
 
     # data
-    xs=(800,1180,1570)
-    g.box(620,705,980,840,*c['db'],'blue',w=4)
-    g.box(1000,705,1360,840,*c['redis'],'red',w=4)
-    g.box(1380,705,1760,840,*c['kafka'],'amber',w=4)
-    g.box(620,860,1760,930,c['net'],[],'gray')
-    g.arrow([(1240,412),(1260,412),(1260,660)])
-    g.d.line([(xs[0],660),(xs[2],660)],fill=(120,130,145),width=4)
-    for x,p in zip(xs,c['ports']):
-        g.arrow([(x,660),(x,703)])
-        g.d.text((x+12,672),p,font=_f(17),fill=q)
+    g.box(620,775,980,910,*c['db'],'blue',w=4)
+    g.box(1000,775,1360,910,*c['redis'],'red',w=4)
+    g.box(1380,775,1760,910,*c['kafka'],'amber',w=4)
+    g.box(620,930,1760,1000,c['net'],[],'gray')
+    xs=(870,1180,1570)
+    g.arrow([(1240,452),(1260,452),(1260,722),(xs[0],722),(xs[0],773)])
+    g.arrow([(xs[1],722),(xs[1],773)])
+    g.arrow([(1260,722),(xs[2],722),(xs[2],773)])
+    for x,p in zip(xs,c['ports']): small((x+12,746),p,17)
+    # the bootstrap Job runs psql against the database server
+    g.arrow([(1400,660),(1400,694),(690,694),(690,773)],"roles, grants",(702,744))
 
     # identity column, ordered so each box sits beside what uses it
-    g.box(40,352,560,472,*c['registry'],'green')
-    g.box(40,500,560,620,*c['identity'],'purp')
-    g.box(40,650,560,770,*c['secrets'],'purp')
-    g.box(40,800,560,925,*c['other'],'gray')
-    g.arrow([(618,412),(562,412)],dash=True); g.d.text((566,382),"image",font=_f(15),fill=q)
-    g.arrow([(620,545),(562,545)],dash=True); g.d.text((566,515),"token",font=_f(15),fill=q)
-    g.arrow([(620,610),(590,610),(590,705),(562,705)],dash=True)
+    g.box(40,382,560,502,*c['registry'],'green')
+    g.box(40,530,560,650,*c['identity'],'purp')
+    g.box(40,680,560,800,*c['secrets'],'purp')
+    g.box(40,850,560,975,*c['other'],'gray')
+    g.arrow([(618,442),(562,442)],dash=True); small((566,412),"image")
+    g.arrow([(620,575),(562,575)],dash=True); small((566,545),"token")
+    g.arrow([(620,640),(590,640),(590,735),(562,735)],dash=True)
+    if cloud=='azure':
+        # the kubelet identity has AcrPull on the registry; the control plane identity runs the cluster
+        g.arrow([(40,912),(10,912),(10,442),(38,442)],"AcrPull",(20,506),dash=True)
+    else:
+        g.arrow([(300,850),(300,802)],"encrypts",(312,815),dash=True)
+        g.arrow([(560,880),(618,880)],dash=True); small((563,890),"encrypts",12)
 
     # overlay and LLM
-    g.box(40,1000,560,1110,"Project overlay",[f"{c['overlay']}: images, identity, secrets"],'gray')
-    g.box(620,1000,1100,1110,*c['llm1'],'gray')
-    g.box(1140,1000,1760,1110,*c['llm2'],'gray')
-    g.arrow([(1100,1055),(1138,1055)])
+    g.box(40,1100,560,1210,"Project overlay",[f"{c['overlay']}: images, identity, secrets"],'gray')
+    g.box(620,1100,1100,1210,*c['llm1'],'gray')
+    g.box(1140,1100,1760,1210,*c['llm2'],'gray')
+    g.arrow([(1100,1155),(1138,1155)])
 
-    g.foot(1145,"Solid arrow: request or data flow  •  Dashed arrow: identity, secret or image flow  •  Gray boxes: optional or supporting",
+    g.foot(1278,"Solid arrow: request or data flow  •  Dashed arrow: identity, secret, image, deployment or optional flow  •  Gray boxes: optional or supporting",
            "App pods reach every data service over TLS; credentials come from the cloud secret store through External Secrets, never from the image",
            c['tests'],c['cost'])
+    g.key([('gray',c['key_gray']),('blue',"load balancer and PostgreSQL"),
+           ('teal',"what runs in the cluster"),('purp',"identity and secrets"),('green',"image registry"),('red',"Redis"),('amber',"Kafka"),('band',"group of related parts")],
+          [('solid',"request or data flow"),('dash',c['key_dash'])])
+    # the lines beside the panels, in added space on the right
+    widen(g,60)
+    g.arrow([(1570,722),(1802,722),(1802,1044),(860,1044),(860,1098)],"model calls, only when enabled",(872,1048),dash=True)
+    g.arrow([(300,1210),(300,1230),(1830,1230),(1830,442),(1762,442)],"defines the namespace and what runs in it",(600,1236),dash=True)
     g.save(out)
 
 if __name__=='__main__':

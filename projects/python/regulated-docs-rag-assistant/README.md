@@ -68,6 +68,9 @@ flowchart LR
     GOLD["golden.jsonl<br/>79 questions"] --> EVAL["eval run<br/>3 retrieval modes,<br/>answer metrics"]
     EVAL --> GATEB{"eval gate vs<br/>baselines/baseline.json"}
     UI["Streamlit UI<br/>Ask, Search,<br/>Evaluation, Documents"] -->|"HTTP"| API["FastAPI<br/>/v1/ask, /v1/search,<br/>/v1/eval/run"]
+    API -->|"/v1/ask"| Q
+    API -->|"/v1/eval/run"| EVAL
+    EVAL -->|"each question,<br/>answer cache off"| Q
 ```
 
 </details>

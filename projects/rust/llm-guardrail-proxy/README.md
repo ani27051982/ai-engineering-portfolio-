@@ -39,14 +39,14 @@ flowchart LR
   subgraph Proxy[guard serve]
     api[HTTP API] --> auth[Auth, rate limit, budget]
     auth --> input[Input guardrails<br/>PII tokenise, injection, topics, size]
-    input --> call[Upstream call<br/>retry, breaker, fallback]
-    call --> output[Output guardrails<br/>SSE parser, stream scanner, JSON Schema]
+    input --> upstream[Upstream call<br/>retry, breaker, fallback]
+    upstream --> output[Output guardrails<br/>SSE parser, stream scanner, JSON Schema]
     output --> reply[Reply<br/>placeholders restored]
     reply --> rec[Recorder]
   end
   policy[(policies.yaml<br/>hot reload)] --> auth
   auth <--> redis[(Redis DB 13<br/>guard:)]
-  call --> up[OpenAI / Anthropic / stand-in]
+  upstream --> up[OpenAI / Anthropic / stand-in]
   rec --> topic[[guard.decisions]]
   topic --> consumer[guard consume]
   consumer --> pg[(PostgreSQL<br/>guardproxy)]
@@ -296,7 +296,7 @@ Every overlay renders with `kubectl kustomize` (base 15 objects, local 25, aws 1
 ```bash
 # offline: unit tests and HTTP API tests against the in-process stand-in
 make test
-# 140 passed: 130 in the library, 10 HTTP API tests (tests/api.rs)
+# 147 tests: 130 in the library, 10 HTTP API tests (tests/api.rs), 7 command-line tests (tests/cli.rs)
 
 # integration: PostgreSQL, Redis (database 13) and Kafka on localhost
 make test-integration
@@ -314,7 +314,7 @@ make smoke
 
 # web UI (Node 22)
 make ui-check
-# lint, Prettier, typecheck; 43 Vitest tests passed in 10 files; production build
+# lint, Prettier, typecheck; 58 Vitest tests in 14 files; production build
 # 407 kB of JavaScript (125 kB gzipped)
 ```
 
@@ -357,7 +357,7 @@ tests/                 HTTP API tests, integration tests against real services
 
 ## Built with AI assistance
 
-This project was written with the help of an AI coding assistant. Every number in this README comes from running the code as described above.
+This project was written with the help of an AI coding assistant. Every number in this README (test counts aside) comes from running the code as described above.
 
 ## License
 

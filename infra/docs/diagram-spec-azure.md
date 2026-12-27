@@ -22,13 +22,13 @@ A large box "AKS (Azure CNI Overlay + Cilium, Entra ID + Azure RBAC, Workload ID
 
 | Id | Box | Sub-label |
 |---|---|---|
-| K1 | Namespace per project | 15 namespaces, as in the project overlays |
+| K1 | Namespace per project | 21 namespaces, as in the project overlays |
 | K2 | App pods | API and worker Deployments; service account = project slug; label azure.workload.identity/use |
 | K3 | External Secrets Operator | SecretStore per namespace (azurekv, WorkloadIdentity) |
 | K4 | Kubernetes Secret | <project>-secrets: DATABASE_URL, REDIS_URL, KAFKA_* |
 | K5 | db-bootstrap Job | namespace platform-bootstrap; roles, grants, CREATE EXTENSION vector |
 
-Draw K1 as a container around K2 and K4, with "x11" in its corner.
+Draw K1 as a container around K2 and K4, with "x21" in its corner.
 
 ## Band 3: Managed data services (snet-postgres and snet-private-endpoints)
 

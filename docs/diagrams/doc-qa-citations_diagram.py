@@ -3,7 +3,7 @@
 # Author: Animesh Kumar Dubey
 
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
-g=D(1800,2470,"Document QA with citations: hybrid retrieval, cited answers, refusals","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • SQLite offline • React UI • Docker • Kubernetes; OpenAI or Anthropic optional")
+g=D(1800,2515,"Document QA with citations: hybrid retrieval, cited answers, refusals","Python • FastAPI • PostgreSQL + pgvector • Redis • Kafka • SQLite offline • React UI • Docker • Kubernetes; OpenAI or Anthropic optional")
 _f=__import__('dlib').f
 g.band("Ingestion: POST /documents (default, synchronous) or python -m docqa ingest",140,330,0)
 g.band("Kafka mode (INGEST_MODE=kafka): 202, then a worker ingests",350,640,1)
@@ -13,7 +13,7 @@ g.band("Answer: POST /ask",1250,1460,0)
 g.band("Analytics: every POST /ask publishes question.answered without waiting",1480,1660,1)
 g.band("Evaluation: python -m docqa eval",1680,1860,0)
 g.band("Web UI: Document Q&A (frontend/, a separate image; talks to the API over HTTP only)",1880,2080,1)
-g.band("Deployment (not run here: no Docker daemon or cluster)",2100,2215,0)
+g.band("Deployment (not run here: no Docker daemon or cluster)",2145,2260,0)
 
 # ingestion
 Y0,Y1=172,315
@@ -35,16 +35,17 @@ g.arrow([(330,485),(388,485)])
 g.arrow([(760,485),(818,485)],"poll",(770,450))
 g.arrow([(1180,437),(1238,437)])
 g.arrow([(1180,545),(1238,545)])
-g.arrow([(1000,405),(1000,317)],"same parse, chunk, embed, store",(1012,362))
+g.arrow([(1000,405),(1000,317)],"same parse, chunk, embed, store",(680,329))
 g.d.text((40,578),"JSON Schema per event, checked on produce and on consume  •  with Postgres the API and the worker share only the database",font=_f(17),fill=(75,85,99))
 g.d.text((40,604),"At least once: the offset is committed after the store transaction; the content hash makes a redelivered record a no-op",font=_f(17),fill=(75,85,99))
 
 # data stores
 Y0,Y1=692,885
 g.box(40,Y0,500,Y1,"Redis 7 (REDIS_URL)",["answer:<hash>, EX 300 s","emb:<model>:<hash>, EX 1 day","corpus:rev, INCR per write","upload limit per key (Lua)","down: no cache, no limit"],'red')
-g.box(560,Y0,860,Y1,"SQLite (default)",["offline, one file;","float32 vectors;","same store interface"],'amber')
-g.box(920,Y0,1760,Y1,"PostgreSQL 16 + pgvector: system of record",["chunks: vector(1024) HNSW cosine, tsvector GIN, terms[] GIN","documents, pages, corpus_state (revision, embedder)","ingest_jobs, upload_blobs: shared by the API and the worker","question_events + question_daily view (analytics sink)","numbered SQL migrations, advisory lock; psycopg pool"],'blue',w=4)
-g.arrow([(1610,315),(1610,336),(1788,336),(1788,790),(1762,790)],"DATABASE_URL set",(1600,646))
+g.box(1460,Y0,1760,Y1,"SQLite (default)",["offline, one file;","float32 vectors;","same store interface"],'amber')
+g.box(560,Y0,1400,Y1,"PostgreSQL 16 + pgvector: system of record",["chunks: vector(1024) HNSW cosine, tsvector GIN, terms[] GIN","documents, pages, corpus_state (revision, embedder)","ingest_jobs, upload_blobs: shared by the API and the worker","question_events + question_daily view (analytics sink)","numbered SQL migrations, advisory lock; psycopg pool"],'blue',w=4)
+g.arrow([(1500,315),(1500,336),(1212,336),(1212,650),(1300,650),(1300,690)],"DATABASE_URL set",(1316,655))
+g.arrow([(1700,315),(1700,336),(1788,336),(1788,790),(1762,790)],"DATABASE_URL unset",(1578,655),dash=True)
 
 # retrieval
 g.box(40,1000,300,1135,"Question",["POST /ask or","POST /search"],'gray')
@@ -60,6 +61,7 @@ g.arrow([(660,1010),(718,1010)]); g.arrow([(660,1120),(718,1120)])
 g.d.text((664,1068),"miss",font=_f(17),fill=(75,85,99))
 g.arrow([(1180,1007),(1210,1007),(1210,1060),(1238,1060)]); g.arrow([(1180,1147),(1210,1147),(1210,1080),(1238,1080)])
 g.arrow([(1480,1067),(1528,1067)])
+g.arrow([(1505,885),(1505,1180),(1182,1180)],"chunks",(1521,900),dash=True)
 
 # answer
 Y0,Y1=1285,1445
@@ -87,25 +89,40 @@ g.box(920,Y0,1300,Y1,"Retrieval metrics",["recall@1, 3 and 5,","MRR@10, nDCG@5,"
 g.box(1360,Y0,1760,Y1,"Answer metrics",["valid citations, cited page","precision, refusals, and a","support threshold sweep"],'amber')
 g.arrow([(400,1780),(458,1780)]); g.arrow([(860,1780),(918,1780)]); g.arrow([(1300,1780),(1358,1780)])
 
+# the eval runner searches in every mode and asks every question
+g.arrow([(660,1712),(660,1670),(1790,1670),(1790,1067),(1762,1067)],"search in every mode, ask every question",(676,1677))
+g.arrow([(1790,1365),(1762,1365)])
+
 # web UI
 Y0,Y1=1915,2065
 g.box(40,Y0,330,Y1,"Browser",["Ask, Documents,","Search, System;","API key per tab"],'gray')
 g.box(390,Y0,860,Y1,"Document Q&A (React 19, TS)",["[n] buttons highlight citations","(title, page, snippet); refusal","with its reason; mode picker"],'teal',w=4)
 g.box(920,Y0,1300,Y1,"nginx, port 8080",["static build, SPA fallback,","/api/ proxied to the API,","security headers, /healthz"],'gray')
 g.box(1360,Y0,1760,Y1,"FastAPI (docqa.api)",["/health lists the modes;","/documents, /search, /ask;","queued uploads polled"],'green')
+# the API takes uploads and questions and serves GET /health: one line up the left margin
+g.arrow([(1560,1915),(1560,1870),(10,1870),(10,243),(38,243)],"the API takes uploads and questions and serves /health",(960,1878))
+g.arrow([(10,485),(38,485)]); g.arrow([(10,1067),(38,1067)]); g.arrow([(10,1580),(38,1580)])
 g.arrow([(330,1990),(388,1990)]); g.arrow([(860,1990),(918,1990)]); g.arrow([(1300,1990),(1358,1990)])
 
-# deployment
-Y0,Y1=2132,2205
-g.box(40,Y0,560,Y1,"Docker",[],'gray')
-g.d.text((190,Y0+18),"multi-stage, non-root, HEALTHCHECK",font=_f(19),fill=(75,85,99))
-g.box(620,Y0,1160,Y1,"compose",[],'gray')
-g.d.text((780,Y0+18),"pgvector, redis, kafka, init jobs, ui",font=_f(19),fill=(75,85,99))
-g.box(1220,Y0,1760,Y1,"Kubernetes",[],'gray')
-g.d.text((1410,Y0+18),"base (+ UI, Ingress) + kind",font=_f(19),fill=(75,85,99))
+# deployment: compose and Kubernetes both start the containers, joined by one line below the web UI
+Y0,Y1=2177,2250
+g.box(40,Y0,560,Y1,"compose",[],'gray')
+g.d.text((182,Y0+18),"pgvector, redis, kafka, init jobs, ui",font=_f(19),fill=(75,85,99))
+g.box(660,Y0,1160,Y1,"Docker",[],'gray')
+g.d.text((780,Y0+18),"multi-stage, non-root, HEALTHCHECK",font=_f(19),fill=(75,85,99))
+g.box(1260,Y0,1760,Y1,"Kubernetes",[],'gray')
+g.d.text((1438,Y0+18),"base (+ UI, Ingress) + kind",font=_f(19),fill=(75,85,99))
+g.arrow([(660,2214),(562,2214)],"images",(588,2187)); g.arrow([(1160,2214),(1258,2214)],"images",(1176,2187))
+g.arrow([(40,2214),(10,2214),(10,2118),(1110,2118),(1110,2067)]); g.arrow([(1560,2177),(1560,2067)])
+g.d.line([(1108,2118),(1560,2118)],fill=(120,130,145),width=4)
+g.d.text((200,2091),"compose and Kubernetes each run the UI, the API and the ingest worker of Kafka mode",font=_f(18),fill=(75,85,99))
 
-g.foot(2230,"1 upload  •  2 parse  •  3 chunk  •  4 embed and store  •  5 keyword and vector search  •  6 fuse  •  7 support gate  •  8 generate  •  9 check citations",
+g.foot(2275,"1 upload  •  2 parse  •  3 chunk  •  4 embed and store  •  5 keyword and vector search  •  6 fuse  •  7 support gate  •  8 generate  •  9 check citations",
        "Every answer sentence must cite a retrieved source [n]; each [n] maps to a title and page  •  Kafka, Postgres and Redis are off by default (SQLite, no cache)",
        "Answers are grounded or refused: unsupported questions get Not found in the documents",
-       "Synthetic sample corpus; runs offline with no API key or server. 111 offline tests; 26 integration tests (Postgres 16, Redis 6, Kafka 3, all three 1) pass locally; 34 web UI tests.")
+       "Synthetic sample corpus; runs offline with no API key or server. 171 offline tests; 29 integration tests (Postgres 18, Redis 6, Kafka 4, all three 1); 34 web UI tests.")
+g.key([('gray','inputs, uploads, event publisher, nginx, deployment'),('blue','parse, chunk, worker, SQL search, fusion, retrieval metrics, Postgres'),
+       ('purp','embedding, generation'),('amber','store step, SQLite, analytics, answer metrics'),('teal','Kafka topics, in-process search, eval runner, web UI'),
+       ('red','Redis and its cache, support and citation checks, dead letters'),('green','results, health, API'),('band','one layer')],
+      [('solid','call or data (from deployment: what it builds or runs), in the arrow\'s direction'),('both','read and write'),('dash','only when DATABASE_URL is unset')])
 g.save(sys.argv[1])

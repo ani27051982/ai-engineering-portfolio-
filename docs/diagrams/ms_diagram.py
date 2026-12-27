@@ -3,7 +3,7 @@
 #
 # Author: Animesh Kumar Dubey
 
-import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
+import sys; from PIL import Image, ImageDraw; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f
 DY=210  # height of the web UI band added on top; everything below it is drawn shifted down by DY
 
@@ -25,7 +25,7 @@ class _Shifted:
     def __getattr__(self, name): return getattr(self._d, name)
 
 
-g=D(1800,1790+DY,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
+g=D(1800,1810+DY,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
 # web UI band (unshifted)
 g.band("Operators: Release Control web UI (frontend/, Streamlit)",140,330,1)
 Y0,Y1=172,315
@@ -40,8 +40,8 @@ g.band("Request path: stateless gateway replicas",140,330,0)
 g.band("Candidate and Kafka log",350,650,1)
 g.band("Shared state",670,900,0)
 g.band("Compare and release",920,1180,1)
-g.band("Training pipeline",1200,1400,0)
-g.band("Deployment (not run here: no Docker daemon or cluster)",1420,1525,1)
+g.band("Training pipeline",1230,1430,0)
+g.band("Deployment (not run here: no Docker daemon or cluster)",1450,1555,1)
 
 # request path
 Y0,Y1=172,315
@@ -94,20 +94,33 @@ g.d.text((1058,1136),"model.promoted with the gate evidence, model.rolled_back",
 g.arrow([(1215,1085),(1215,1098)]); g.arrow([(1605,1085),(1605,1098)])
 
 # training pipeline
-Y0,Y1=1230,1385
+Y0,Y1=1260,1415
 g.box(40,Y0,450,Y1,"Run it",["make pipeline, the Airflow","DAG, or the seed job","(train.py --if-empty)"],'gray')
 g.box(510,Y0,980,Y1,"Train",["logistic regression or","random forest (scikit-learn),","held-out ROC AUC saved"],'purp')
 g.box(1040,Y0,1390,Y1,"Model registry",["Postgres with DATABASE_URL,","else local files;","MLflow when configured"],'purp',w=4)
 g.box(1450,Y0,1760,Y1,"Start shadow",["POST /admin/router on","any replica; all of","them switch at once"],'gray')
-g.arrow([(450,1307),(508,1307)]); g.arrow([(980,1307),(1038,1307)],"register",(972,1206)); g.arrow([(1390,1307),(1448,1307)])
+g.arrow([(450,1337),(508,1337)]); g.arrow([(980,1337),(1038,1337)],"register",(972,1236)); g.arrow([(1390,1337),(1448,1337)])
 
 # deployment
-g.d.text((40,1452),"Docker: multi-stage image, non-root, HEALTHCHECK. Compose: Postgres (pgvector image), Redis, Kafka (KRaft) + topic init,",font=_f(18),fill=(31,41,55))
-g.d.text((40,1478),"seed job, gateway-a, gateway-b, log-consumer, release-ui. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB,",font=_f(18),fill=(31,41,55))
-g.d.text((40,1500),"log-consumer, seed Job, release-ui, Ingress; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind",font=_f(18),fill=(31,41,55))
+g.d.text((40,1482),"Docker: multi-stage image, non-root, HEALTHCHECK. Compose: Postgres (pgvector image), Redis, Kafka (KRaft) + topic init,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1508),"seed job, gateway-a, gateway-b, log-consumer, release-ui. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1530),"log-consumer, seed Job, release-ui, Ingress; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind",font=_f(18),fill=(31,41,55))
 
-g.foot(1545,"1 route  •  2 production serves  •  3 candidate scores  •  4 publish  •  5 write the log  •  6 compare  •  7 gates  •  8 promote  •  9 roll back",
+g.foot(1575,"1 route  •  2 production serves  •  3 candidate scores  •  4 publish  •  5 write the log  •  6 compare  •  7 gates  •  8 promote  •  9 roll back",
        "Admin endpoints need X-Admin-Token  •  with no DATABASE_URL, REDIS_URL or Kafka it runs as one process with local files and memory",
        "Releases are gated: a candidate is promoted only when every gate passes, and rollback is one call",
-       "Demo model on scikit-learn's breast cancer dataset. 136 tests: 113 offline, 23 against local Postgres, Redis and Kafka; web UI: 61 tests.")
+       "Demo model on scikit-learn's breast cancer dataset. 198 tests: 171 offline, 27 against local Postgres, Redis and Kafka; web UI: 61 tests.")
+g.key([('blue',"UI, gateway, production model, log consumer, Postgres"),('purp',"candidate model, training, model registry"),('teal',"Kafka topics, comparison"),
+       ('red',"dead letters, promotion gates, Redis"),('green',"response, promotion"),('amber',"roll back"),
+       ('gray',"people, clients, ingress, pipeline start and end"),('band',"layer")],
+      [('solid',"request, record or data"),('both',"router state read and written"),('dash',"shadow copy or canary share; what the deployment runs")])
+# From here in the coordinates of the page: lines in added white space on the right.
+im=Image.new('RGB',(g.img.width+120,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
+# register_step writes the version and its artifact to the Postgres registry
+g.arrow([(1300,1470),(1300,1415),(1810,1415),(1810,1000),(1762,1000)],"version, metrics, artifact",(1312,1419))
+# start_shadow_step calls the admin API of any gateway replica
+g.arrow([(1760,1547),(1900,1547),(1900,356),(720,356),(720,380)],"POST /admin/router",(1240,333))
+# compose and the Kubernetes base run release-ui, the gateways, the log consumer and the seed job
+g.arrow([(1780,1712),(1838,1712),(1838,235),(1782,235)],"runs",(1846,1100),dash=True)
+for y in (453,660,1610): g.arrow([(1838,y),(1782,y)],dash=True)
 g.save(sys.argv[1])

@@ -102,7 +102,7 @@ One jar plays three roles: the API (collector, queries, outbox relay and the ale
 Requires JDK 21 and Maven 3.9; the console needs Node 22.
 
 ```bash
-make test          # mvn -B verify: 96 tests (86 unit, 10 regression)
+make test          # mvn -B verify: 99 tests (89 unit, 10 regression)
 make demo          # the demo day in memory: reports/demo.json
 make gate-good     # three offline runs, then lite-v2 vs pro: the gate passes (exit 0)
 make gate-bad      # lite vs pro: the gate fails (the CLI exits 1, so make stops with Error 1)
@@ -205,7 +205,7 @@ make run-demo                       # API on :8080 with the demo day and offline
 cd frontend && npm ci && npm run dev   # http://localhost:5173
 ```
 
-Its 23 tests (Vitest with Testing Library, the API mocked with msw, which fails on any unmocked request) use response bodies trimmed from the seeded service. `npm run build` produced a 379.72 kB bundle (116.44 kB gzip).
+Its 32 tests (Vitest with Testing Library, the API mocked with msw, which fails on any unmocked request) use response bodies trimmed from the seeded service. `npm run build` produced a 379.72 kB bundle (116.44 kB gzip).
 
 ## HTTP API
 
@@ -348,20 +348,20 @@ The rule files are validated when they load, so a typo stops the process at star
 
 ## Tests
 
-128 tests in total, all run here: 86 unit, 10 regression, 9 integration and 23 for the console.
+140 tests in total: 89 unit, 10 regression, 9 integration and 32 for the console.
 
 ```bash
-mvn -B verify                    # 96 tests (86 unit + 10 regression), BUILD SUCCESS (make test)
+mvn -B verify                    # 99 tests (89 unit + 10 regression) (make test)
 DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/llmobs_java REDIS_URL=redis://localhost:6379/14 \
   KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration   # 9 tests, BUILD SUCCESS (make integration)
-cd frontend && npm test          # 23 tests in 6 files (make ui-test)
+cd frontend && npm test          # 32 tests in 7 files (make ui-test)
 cd frontend && npm run typecheck && npm run lint && npm run format:check   # clean (make ui-check)
 ```
 
-* **Unit (86):** `SdkTest` (8: context propagation across nested spans, exceptions, redaction with Luhn, hash values and ids equal to the Python build's, the wire batch), `ExporterTest` (6: batching, drop-oldest counting, retries with backoff, no retry on 4xx, close waiting for the batch in flight), `ProvidersTest` (6: both HTTP adapters against a mocked transport, the GenAI attributes of the instrumented client, the stand-in model), `WireCompatTest` (2: a batch from the Python SDK ingests here, and this SDK's batch validates against the shared schema), `IngestTest` (9: per-span validation, pricing and unpriced models, idempotency, the outbox message, metrics), `EvaluatorsTest` (11: every evaluator, sampling, the judge's strict JSON, retry and `judge_error`, the cache), `AlertEngineTest` (7: the state machine, a pending alert that clears, the minimum request guard, every rule type, two replicas publishing each transition once, the alert schema), `QueriesTest` (4: trace list filters, the span tree, summaries, nearest-rank percentiles), `OfflineTest` (5: reproducible runs, one trace per item, gate pass and fail, bad input), `CliTest` (2: exit codes), `ApiTest` (5: every endpoint, API keys, 400/401/404/429), `KafkaUnitTest` (3: poison detection, the relay marks only acknowledged messages, the consumer acknowledges after evaluating), `StoreProfilesTest` (7), `KafkaSecurityTest` (7), `RedisTlsTest` (4).
+* **Unit (89):** `SdkTest` (8: context propagation across nested spans, exceptions, redaction with Luhn, hash values and ids equal to the Python build's, the wire batch), `ExporterTest` (6: batching, drop-oldest counting, retries with backoff, no retry on 4xx, close waiting for the batch in flight), `ProvidersTest` (6: both HTTP adapters against a mocked transport, the GenAI attributes of the instrumented client, the stand-in model), `WireCompatTest` (2: a batch from the Python SDK ingests here, and this SDK's batch validates against the shared schema), `IngestTest` (9: per-span validation, pricing and unpriced models, idempotency, the outbox message, metrics), `EvaluatorsTest` (11: every evaluator, sampling, the judge's strict JSON, retry and `judge_error`, the cache), `AlertEngineTest` (7: the state machine, a pending alert that clears, the minimum request guard, every rule type, two replicas publishing each transition once, the alert schema), `QueriesTest` (4: trace list filters, the span tree, summaries, nearest-rank percentiles), `OfflineTest` (5: reproducible runs, one trace per item, gate pass and fail, bad input), `CliTest` (2: exit codes), `CliAgainstCollectorTest` (3), `ApiTest` (5: every endpoint, API keys, 400/401/404/429), `KafkaUnitTest` (3: poison detection, the relay marks only acknowledged messages, the consumer acknowledges after evaluating), `StoreProfilesTest` (7), `KafkaSecurityTest` (7), `RedisTlsTest` (4).
 * **Regression (10, `RegressionTest`):** goldens in `src/test/resources/golden/` pin the three offline reports, both gate verdicts, the demo day (alert timeline, alerts, metrics by route and by model) and one full trace, compared exactly with this build's goldens and number for number with the Python build's (`golden/python/`); a further three check that the offline reports are unchanged after the demo day has filled the judge cache. Any change in behaviour fails CI. To regenerate this build's goldens after an intended change: `make goldens` (`mvn -B test -Dtest=RegressionTest -Dllmobs.updateGoldens=true`), then review the diff.
 * **Integration (9, profile `integration`):** against the real services, each run in its own Postgres schema, Redis key prefix and Kafka topic prefix (under `llmobs-java`), removed afterwards: `PostgresIntegrationTest` (4: ingest is idempotent and queries read Postgres, offline runs are stored and compared, an alert transition is recorded once across two engine replicas, the demo day on Postgres equals the in-memory golden; 41 s), `RedisIntegrationTest` (3: replicas share one token bucket per key, the judge cache is shared and expires, the alert lock lets one replica publish), `KafkaIntegrationTest` (2: spans flow through the outbox to the online evaluators, poison messages go to the dead-letter topic).
-* **Console (23, `frontend/src`):** the formatting helpers (5), the API client (5) and the four pages (Overview 3, Traces 4, Alerts 3, Offline runs 3), with data, without data and with API errors.
+* **Console (32, `frontend/src`):** the formatting helpers (5), the API client (5), the query client (3) and the four pages (Overview 3, Traces 6, Alerts 3, Offline runs 7), with data, without data and with API errors.
 
 CI (`.github/workflows/java-llm-eval-observability-toolkit.yml`): `build` (`mvn -B verify`, the three offline runs, the gate, which must pass for `lite-v2` and exit 1 for `lite`, and the demo day), `frontend` (lint, format check, typecheck, tests, production build), `integration` (Postgres, Redis and Kafka service containers, `mvn -B verify -Pintegration`) and `container` (both images built, the CLI run inside the API image, `docker compose config`, every kustomization rendered).
 
@@ -405,7 +405,7 @@ Dockerfile, docker-compose.yml, Makefile
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally on the synthetic sample data, with the stand-in model and judge. Postgres 16.15, Redis 7.0.15 and Apache Kafka 3.9.0 ran on localhost for the integration tests and the services walkthrough. Not run here: building the Docker images, Docker Compose and applying the Kubernetes manifests (no Docker daemon or cluster); `kustomize build` was run on the manifests.
+This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic sample data, with the stand-in model and judge. Postgres 16.15, Redis 7.0.15 and Apache Kafka 3.9.0 ran on localhost for the integration tests and the services walkthrough. Not run here: building the Docker images, Docker Compose and applying the Kubernetes manifests (no Docker daemon or cluster); `kustomize build` was run on the manifests.
 
 ## License
 

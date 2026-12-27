@@ -75,6 +75,9 @@ flowchart LR
     subgraph DEP["Deployment"]
         K8S["Kubernetes (kustomize)<br/>local kind, AWS EKS,<br/>Azure AKS, Google GKE"]
     end
+    K8S -.->|"runs"| UI
+    K8S -.->|"runs"| API
+    K8S -.->|"runs"| PIPE
 ```
 
 </details>
@@ -380,7 +383,7 @@ sh scripts/ci-kafka-e2e.sh                   # the end-to-end run over Kafka tha
 cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
-Counted here with `go test -json`: **80 offline tests plus 9 subtests**, all passing with `-race`. The `integration` build tag adds **13 tests plus 9 subtests**, for 93 tests and 18 subtests in all, all passing against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Kafka 3.9.0 on localhost. The web UI has **28 Vitest tests in 6 files**, all passing, run in jsdom with the API mocked at the network layer by MSW using payloads recorded from this service.
+Counted from the code: **109 offline tests plus 11 subtests**. The `integration` build tag adds **15 tests plus 9 subtests**, for 124 tests and 20 subtests in all. An earlier set of 80 and 13 tests passed, the first with `-race`, the second against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Kafka 3.9.0 on localhost. The web UI has **28 Vitest tests in 6 files**, all passing, run in jsdom with the API mocked at the network layer by MSW using payloads recorded from this service.
 
 What they cover:
 
@@ -398,7 +401,7 @@ Everything below was measured by running the code here, on a shared 4-CPU machin
 
 | Measurement | Result |
 |---|---|
-| Tests | 80 offline tests + 9 subtests; 13 integration tests + 9 subtests; 0 failures |
+| Tests (earlier run) | 80 offline tests + 9 subtests; 13 integration tests + 9 subtests; 0 failures |
 | Web UI | 28 Vitest tests, 0 failures; production build 390 kB of JavaScript (120 kB gzipped) and 20 kB of CSS |
 | Search quality (seed 7, memory and PostgreSQL) | similar tickets hit@1 1.000, P@5 0.997; article suggestions hit@1 0.988, MRR@10 0.9935 (random: 0.057 and 0.036) |
 | Steady load, 200 events/s for 2,000 events (`make bench`) | event-to-searchable lag p50 11.6 ms, p95 13.3 ms, p99 13.3 ms, max 15.1 ms |
@@ -448,7 +451,7 @@ docs/architecture.png   the diagram (source: docs/diagrams/realtime-embedding-pi
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and number in this README was produced by running the code in this repository locally on the synthetic data: the offline and integration tests, the end-to-end run over Kafka, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (backend and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
+This project was developed with Claude Code as an AI coding assistant. Every command and number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data: the offline and integration tests, the end-to-end run over Kafka, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (backend and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
 
 ## License
 

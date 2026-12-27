@@ -23,13 +23,13 @@ A large box "Amazon EKS (managed node group, IMDSv2, KMS-encrypted Secrets)" con
 
 | Id | Box | Sub-label |
 |---|---|---|
-| K1 | Namespace per project | 15 namespaces: llm-gateway, fraud-decisioning, model-serving, llm-eval-harness, docqa, mcp-tool-server, order-saga, streaming-rag-service, vector-search-engine, graphrag-knowledge-assistant, incident-response-agents, realtime-embedding-pipeline, llm-guardrail-proxy, text-to-sql-analytics, customer-support-agents |
+| K1 | Namespace per project | 21 namespaces: llm-gateway, fraud-decisioning, model-serving, llm-eval-harness, docqa, mcp-tool-server, order-saga, streaming-rag-service, vector-search-engine, graphrag-knowledge-assistant, incident-response-agents, realtime-embedding-pipeline, llm-guardrail-proxy, text-to-sql-analytics, customer-support-agents, payments-ledger-java, payments-ledger-py, regrag-java, regrag, llmobs-java, llm-eval-observability-toolkit |
 | K2 | App pods | API and worker Deployments, HPA, PDB; service account = project slug |
 | K3 | External Secrets Operator | SecretStore per namespace |
 | K4 | Kubernetes Secret | <project>-secrets: DATABASE_URL, REDIS_URL, KAFKA_* |
 | K5 | db-bootstrap Job | namespace platform-bootstrap; creates roles, databases, CREATE EXTENSION vector |
 
-Draw K1 as a container around K2 and K4, with "x11" in its corner.
+Draw K1 as a container around K2 and K4, with "x21" in its corner.
 
 ## Band 3: Managed data services (isolated database subnets and private subnets)
 

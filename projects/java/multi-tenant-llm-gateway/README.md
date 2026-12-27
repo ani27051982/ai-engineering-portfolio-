@@ -532,7 +532,7 @@ With no keys set those targets are reported as `SKIPPED` and the router falls th
 mvn -B verify
 ```
 
-103 offline tests (JUnit 5, Spring Boot Test with MockMvc, AssertJ) run with no database, Redis or broker, using the `test` profile in `src/test/resources/application-test.yml`. In a local run they all passed. They cover:
+112 offline tests (JUnit 5, Spring Boot Test with MockMvc, AssertJ) run with no database, Redis or broker, using the `test` profile in `src/test/resources/application-test.yml`. They cover:
 
 * 401 for missing and unknown keys, 403 for disallowed model and tool, 400 for invalid bodies and unknown tools
 * 429 with `Retry-After` for the per-minute quota and for the monthly token budget
@@ -570,7 +570,7 @@ All 15 passed in a local run against PostgreSQL 16 with pgvector 0.6.0, Redis 7 
 
 ### Web UI tests
 
-38 unit tests in 9 files (`cd frontend && npm test`) cover the key store and the interceptor (which key goes to which path, never to another origin), error mapping, the route guard, the formatters and CSV export, and every page against a mocked API: requests carry the right key and body, results render (provider, stand-in label, fallback attempts, sources, cost), the cost lookup retries while the ledger trails, invalid input never reaches the API, and empty and unreachable-backend states. All 38 passed in a local run, as did lint, the format check, the typecheck and the production build.
+58 unit tests in 10 files (`cd frontend && npm test`) cover the key store and the interceptor (which key goes to which path, never to another origin), error mapping, the route guard, the formatters and CSV export, and every page against a mocked API: requests carry the right key and body, results render (provider, stand-in label, fallback attempts, sources, cost), the cost lookup retries while the ledger trails, invalid input never reaches the API, and empty and unreachable-backend states. An earlier set of 38 passed in a local run, as did lint, the format check, the typecheck and the production build.
 
 The workflow `.github/workflows/java-multi-tenant-llm-gateway.yml` at the repository root runs `mvn -B verify` on JDK 21, the integration tests against service containers, a `frontend` job (`npm ci`, lint, format check, typecheck, unit tests, production build) and a `container` job that builds both images and renders the compose file and manifests, for every push and pull request that touches the project.
 

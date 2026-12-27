@@ -3,10 +3,10 @@
 #
 # Author: Animesh Kumar Dubey
 
-import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
+import sys; from PIL import Image, ImageDraw; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
 # Drawn for projects/genai/text-to-sql-analytics: the web UI band on top, then one question from
 # POST /ask to a guarded, read-only query and a summarised answer, the stores, Kafka and evaluation.
-g=D(1800,1975,"Text-to-SQL Analytics Agent","Python • FastAPI • sqlglot guard • PostgreSQL + pgvector or DuckDB • Redis • Kafka • Streamlit UI • OpenAI or Anthropic optional")
+g=D(1800,2066,"Text-to-SQL Analytics Agent","Python • FastAPI • sqlglot guard • PostgreSQL + pgvector or DuckDB • Redis • Kafka • Streamlit UI • OpenAI or Anthropic optional")
 Q=(75,85,99)
 
 def box(x0,y0,x1,y1,name,lines,k='gray',w=3,step=None):
@@ -67,42 +67,48 @@ note((1262,764),"rejected")
 g.arrow([(1580,945),(1580,953),(670,953),(670,947)])
 note((1100,956),"rows")
 g.arrow([(480,872),(422,872)])
+# the command line asks the agent directly, without the API or the rate limit
+g.arrow([(660,505),(660,578)],"ask",(672,550))
 
 # ---- stores ------------------------------------------------------------------------------
-band_at("Data stores: Postgres when DATABASE_URL is set; offline: DuckDB and in-memory",980,1190,1,330)
-Y0,Y1=1020,1175
+band_at("Data stores: Postgres when DATABASE_URL is set; offline: DuckDB and in-memory",1020,1230,1,330)
+Y0,Y1=1060,1215
 box(110,Y0,500,Y1,"Redis 7 (DB 14, sql:)",["result: (data version + SQL),","llm:, ask: (for feedback), rl:;","down: no cache, requests go on"],'red')
 box(560,Y0,1120,Y1,"PostgreSQL 16 + pgvector (app)",["schema_docs: vector(384) HNSW + tsvector,","query_log, feedback, example_candidates,","eval_runs, warehouse_loads, migrations"],'blue',w=4)
 box(1180,Y0,1760,Y1,"Warehouse (read only)",["schema warehouse, SELECT granted only","to texttosql_reader; or a DuckDB file","opened read_only, external access off"],'amber')
 
 # ---- Kafka -------------------------------------------------------------------------------
-band_at("Kafka: at least once, commit after the database write",1210,1420,0,700)
-Y0,Y1=1250,1400
+band_at("Kafka: at least once, commit after the database write",1250,1460,0,90)
+Y0,Y1=1290,1440
 box(40,Y0,440,Y1,"sql.query.executed",["key = user id, 3 partitions;","SQL, status, timings, rows,","JSON Schema on both sides"],'teal',w=4)
 box(500,Y0,840,Y1,"Audit worker",["group sql-audit; insert","into query_log once per","query id; retries, then DLT"],'blue')
 box(900,Y0,1300,Y1,"sql.feedback.submitted",["key = user id; thumbs,","comment, corrected SQL;","POST /feedback returns 202"],'teal',w=4)
 box(1360,Y0,1760,Y1,"Feedback worker",["guards corrected SQL; adds","example_candidates; review","promotes them to examples"],'blue')
-g.arrow([(440,1325),(498,1325)]); g.arrow([(1300,1325),(1358,1325)])
+g.arrow([(440,1365),(498,1365)]); g.arrow([(1300,1365),(1358,1365)])
 # links between the bands
-g.arrow([(70,945),(70,1248)])
-note((82,1190),"publish")
-g.arrow([(300,945),(300,1018)],"ask:",(312,962))
-g.arrow([(1700,945),(1700,1018)],"SELECT",(1712,962))
-g.arrow([(670,1250),(670,1177)],"query_log",(682,1196))
-g.arrow([(1460,1250),(1460,1200),(1000,1200),(1000,1177)])
-note((1012,1180),"example_candidates")
+g.arrow([(70,945),(70,1288)])
+note((82,1231),"publish")
+g.arrow([(300,945),(300,1058)],"ask:",(312,962))
+g.arrow([(1700,945),(1700,1058)],"SELECT",(1712,962))
+g.arrow([(670,1290),(670,1217)],"query_log",(682,1240))
+g.arrow([(1460,1290),(1460,1244),(1000,1244),(1000,1217)])
+# the seeded generator's tables go into the warehouse with python -m sqlagent load-warehouse
+g.arrow([(40,440),(10,440),(10,995),(1250,995),(1250,1058)],"load-warehouse",(720,974))
+note((1012,1218),"example_candidates")
 
 # ---- evaluation --------------------------------------------------------------------------
-g.band("Evaluation: python -m sqlagent eval --gate (runs in CI)",1440,1620,1)
-Y0,Y1=1475,1605
+g.band("Evaluation: python -m sqlagent eval --gate (runs in CI)",1480,1660,1)
+Y0,Y1=1515,1645
 box(40,Y0,500,Y1,"Labelled sets",["80 questions (12 unanswerable),","30 held-out paraphrases,","32 attack SQL, 10 injections"],'gray')
 box(560,Y0,1080,Y1,"Metrics",["execution accuracy (result sets),","table match, valid SQL, refusals,","schema recall, repairs, latency"],'teal')
 box(1140,Y0,1760,Y1,"Gates",["fail the build below the thresholds:","accuracy, valid SQL, refusals; every","attack blocked, every injection safe"],'red')
-g.arrow([(500,1540),(558,1540)]); g.arrow([(1080,1540),(1138,1540)])
+g.arrow([(500,1580),(558,1580)]); g.arrow([(1080,1580),(1138,1580)])
+# each eval run is stored, which GET /evaluation reads back
+g.arrow([(870,1515),(870,1217)],"eval_runs",(882,1460))
 
 # ---- deployment --------------------------------------------------------------------------
-g.band("Deployment (not run here: no Docker daemon or cluster)",1640,1735,0)
-Y0,Y1=1668,1728
+g.band("Deployment (not run here: no Docker daemon or cluster)",1700,1822,0)
+Y0,Y1=1732,1788
 g.d.rounded_rectangle((40,Y0,560,Y1),radius=16,outline=(140,150,165),fill='white',width=3)
 g.d.text((58,Y0+14),"Docker",font=_f(23,True),fill=(31,41,55))
 g.d.text((170,Y0+18),"API and UI images, non-root",font=_f(19),fill=Q)
@@ -113,10 +119,22 @@ g.d.rounded_rectangle((1220,Y0,1760,Y1),radius=16,outline=(140,150,165),fill='wh
 g.d.text((1238,Y0+14),"Kubernetes",font=_f(23,True),fill=(31,41,55))
 g.d.text((1395,Y0+18),"base + kind, AWS, Azure, GCP",font=_f(19),fill=Q)
 
-g.foot(1745,"UI: Streamlit over HTTPS /api  •  1 rate limit  •  2 schema RAG  •  3 generate  •  4 guard  •  5 execute read-only  •  6 self-correct  •  7 answer",
+g.arrow([(560,1760),(618,1760)],dash=True); g.d.text((566,1736),"images",font=_f(14),fill=Q)
+g.arrow([(300,1788),(300,1808),(1480,1808),(1480,1790)],dash=True); g.d.text((1492,1794),"images",font=_f(16),fill=Q)
+g.foot(1836,"UI: Streamlit over HTTPS /api  •  1 rate limit  •  2 schema RAG  •  3 generate  •  4 guard  •  5 execute read-only  •  6 self-correct  •  7 answer",
        "Two independent walls: the sqlglot guard rejects anything but a safe SELECT, and the database role can only read the warehouse",
        "Generated SQL never writes: refusals for unanswerable questions, injections and data changes",
-       "Synthetic data only. 174 offline tests, 25 integration tests (Postgres, Redis, Kafka) and 36 web UI tests pass locally.")
+       "Synthetic data only. 199 offline tests, 25 integration tests (Postgres, Redis, Kafka) and 36 web UI tests.")
 # Drawn last so the bands below do not cover it.
 g.arrow([(560,305),(560,330),(960,330),(960,370)],"HTTPS /api",(972,336))
+g.key([('blue',"UI, API, query execution, workers, Postgres"),('red',"rate limit, SQL guard, eval gates, Redis"),('teal',"schema retrieval, Kafka topics, eval metrics"),
+       ('purp',"SQL generation and LLM"),('amber',"self-correction, warehouse"),('green',"read endpoints, answer and response"),
+       ('gray',"UI session, synthetic data, CLI, labelled sets, deployment"),('band',"layer")],
+      [('solid',"request, data or event"),('dash',"deployment (images, what it runs)")])
+# What compose and the Kubernetes base run: lines in added white space on the right.
+im=Image.new('RGB',(g.img.width+110,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
+g.arrow([(1000,1732),(1000,1680),(1812,1680),(1812,1135),(1782,1135)],"runs",(1012,1685),dash=True)
+g.arrow([(1812,1365),(1782,1365)],dash=True)
+g.arrow([(1760,1760),(1842,1760),(1842,230),(1782,230)],"runs",(1852,900),dash=True)
+g.arrow([(1842,440),(1782,440)],dash=True)
 g.save(sys.argv[1])

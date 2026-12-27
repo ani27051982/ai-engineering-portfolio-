@@ -3,8 +3,8 @@
 #
 # Author: Animesh Kumar Dubey
 
-import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
-g=D(1800,1850,"Order Saga with a Guarded AI Issue Agent","TypeScript • Fastify • Postgres • Redis • Kafka (kafkajs) • OpenTelemetry • zod • React UI • one order from POST /orders to shipment or compensation")
+import sys; from PIL import Image, ImageDraw; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
+g=D(1800,1889,"Order Saga with a Guarded AI Issue Agent","TypeScript • Fastify • Postgres • Redis • Kafka (kafkajs) • OpenTelemetry • zod • React UI • one order from POST /orders to shipment or compensation")
 
 # The web UI band sits on top; every band of the original drawing moves down by O.
 O=200
@@ -28,10 +28,10 @@ g.arrow([(1040,237),(1098,237)])
 
 h.band("API process (PROCESS_ROLE=api): orders and the outbox",140,320,0)
 h.band("Kafka transport (database queue offline)",340,560,1)
-h.band("Worker processes (PROCESS_ROLE=worker)",580,780,0)
+h.band("",580,780,0); h.text((638,588),"Worker processes (PROCESS_ROLE=worker)",font=_f(18,True),fill=(75,85,99))
 h.band("Order issue agent",800,1005,1)
-h.band("Data stores: Postgres is the system of record when DATABASE_URL is set; Redis is optional and falls back to it",1025,1225,0)
-h.band("Deployment (not run here: no Docker daemon or cluster)",1245,1360,1)
+h.band("Data stores: Postgres is the system of record when DATABASE_URL is set; Redis is optional and falls back to it",1050,1250,0)
+h.band("Deployment (not run here: no Docker daemon or cluster)",1290,1432,1)
 
 Y0,Y1=170,305
 h.box(40,Y0,310,Y1,"Client",["POST /orders with","Idempotency-Key (the","UI sends one too)"],'gray')
@@ -52,7 +52,10 @@ h.box(40,Y0,410,Y1,"Inventory",["stock rows locked in SKU","order; reserve all o
 h.box(470,Y0,840,Y1,"Payments",["authorize, void;","simulated card processor"],'gray')
 h.box(900,Y0,1270,Y1,"Shipping",["address check, label","and tracking number"],'gray')
 h.box(1330,Y0,1760,Y1,"Saga orchestrator",["saga row locked per message; on","cancel compensates in reverse,","then bumps the order's cache version"],'blue',w=4,step=6)
-h.arrow([(520,535),(520,613)],"deliver",(532,548))
+# Every service has its own consumer group, so a delivery goes to each of them.
+h.arrow([(520,535),(520,570),(225,570),(225,613)],"deliver",(532,543))
+h.arrow([(520,570),(1545,570),(1545,613)])
+for x in (600,1110): h.arrow([(x,570),(x,613)])
 h.arrow([(1270,690),(1328,690)])
 
 Y0,Y1=835,990
@@ -60,16 +63,22 @@ h.box(40,Y0,410,Y1,"Issue opened",["payment declined, stock","shortage, bad addr
 h.box(470,Y0,840,Y1,"LLM call",["offline rule-based stand-in,","or OpenAI or Anthropic;","once per issue id"],'purp',step=8)
 h.box(900,Y0,1270,Y1,"Guardrails in code",["zod schema, action allowlist,","refund and substitution","limits, confidence 0.7"],'red',w=4,step=9)
 h.box(1330,Y0,1760,Y1,"Decision or review",["agent.decisions, then Redis;","escalations wait in","GET /reviews for a person"],'green',step=10)
-h.arrow([(1430,765),(1430,790),(300,790),(300,833)],"ResolveIssue",(560,762))
+h.arrow([(1430,765),(1430,790),(300,790),(300,833)],"ResolveIssue",(560,795))
 h.arrow([(410,912),(468,912)]); h.arrow([(840,912),(898,912)]); h.arrow([(1270,912),(1328,912)])
 h.arrow([(1660,835),(1660,767)],"action",(1574,795))
 
-Y0,Y1=1062,1210
+Y0,Y1=1087,1235
 h.box(40,Y0,620,Y1,"Postgres (node-pg-migrate)",["schemas orders, inventory, payments, shipping,","agent, messaging; jsonb, CHECK constraints,","partial indexes on open and unpublished rows"],'blue',w=4)
 h.box(680,Y0,1220,Y1,"Redis (optional)",["saga:idem:<key>  reservation, then outcome","saga:order:<id>:v / :view:<v>  30 s views","saga:decision:<issue>  agent decisions"],'red')
 h.box(1280,Y0,1760,Y1,"SQLite (offline default)",["node:sqlite, same repository","interfaces; unit tests, npm run","demo and a plain npm start"],'gray')
 
-Y0,Y1=1282,1345
+# Who uses the stores: the services write their own rows; decisions go to Postgres, then Redis.
+h.arrow([(40,690),(12,690),(12,1161),(38,1161)],"stock rows",(24,781))
+h.arrow([(1390,990),(1390,1028),(12,1028),(12,1161),(38,1161)],"decisions, reviews",(420,1003))
+h.arrow([(1190,1028),(1190,1085)],"decision cache",(1202,1034))
+h.arrow([(1490,990),(1490,1085)],"when DATABASE_URL is unset",(1502,1018),dash=True)
+
+Y0,Y1=1327,1390
 h.box(40,Y0,560,Y1,"Docker",[],'gray')
 h.text((190,Y0+18),"API and UI images, non-root",font=_f(19),fill=(75,85,99))
 h.box(620,Y0,1200,Y1,"compose",[],'gray')
@@ -77,10 +86,23 @@ h.text((775,Y0+18),"api, 2 workers, ui, postgres, redis, kafka",font=_f(19),fill
 h.box(1260,Y0,1760,Y1,"Kubernetes",[],'gray')
 h.text((1448,Y0+18),"base (api, worker, ui), kind",font=_f(19),fill=(75,85,99))
 
-h.foot(1380,"1 order + saga  •  2 outbox  •  3 relay  •  4 Kafka topics  •  5 consumer groups  •  6 saga step  •  7 issue  •  8 LLM  •  9 guardrails  •  10 decision",
+h.arrow([(560,1358),(618,1358)],dash=True); h.text((566,1332),"images",font=_f(14),fill=(75,85,99))
+h.arrow([(300,1390),(300,1415),(1500,1415),(1500,1392)],dash=True); h.text((1512,1398),"images",font=_f(17),fill=(75,85,99))
+h.arrow([(900,1327),(900,1270),(330,1270),(330,1237)],"runs",(912,1267),dash=True)
+h.arrow([(900,1270),(900,1237)],dash=True)
+
+h.foot(1450,"1 order + saga  •  2 outbox  •  3 relay  •  4 Kafka topics  •  5 consumer groups  •  6 saga step  •  7 issue  •  8 LLM  •  9 guardrails  •  10 decision",
        "One trace per order through traceparent headers  •  replies go through the outbox too  •  MESSAGE_TRANSPORT=queue runs the same code on a database queue",
        "Malformed or out-of-policy agent output becomes escalate_to_human; the saga only runs the action the guardrails allow",
-       "Synthetic catalog of a fictional outdoor shop. 82 offline tests and 16 integration tests (Postgres 7, Redis 5, Kafka 3, all three 1); 38 UI tests; all pass locally.")
+       "Synthetic catalog of a fictional outdoor shop. 94 offline tests and 17 integration tests (Postgres 8, Redis 5, Kafka 3, all three 1) pass locally; 45 UI tests.")
 # Drawn last so the bands below do not cover it.
 g.arrow([(700,305),(700,368)],"HTTPS /api",(712,318))
+g.key([('blue',"main steps of the order flow: UI, orders, Kafka topics, saga, Postgres"),('amber',"outbox and issues"),
+       ('teal',"Kafka consumers"),('red',"retries, guardrails, Redis"),('purp',"LLM"),('green',"read-only listings and the agent's decision"),
+       ('gray',"clients, nginx, step services, SQLite, deployment"),('band',"layer")],
+      [('solid',"request, message or data"),('both',"messages both ways"),('dash',"deployment (images, what it runs), or the offline default")])
+# The Kubernetes base runs the API, the workers and the UI: lines in added white space on the right.
+im=Image.new('RGB',(g.img.width+80,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
+g.arrow([(1760,1558),(1812,1558),(1812,230),(1782,230)],"runs",(1822,1330),dash=True)
+for y in (430,890,1112): g.arrow([(1812,y),(1782,y)],dash=True)
 g.save(sys.argv[1])

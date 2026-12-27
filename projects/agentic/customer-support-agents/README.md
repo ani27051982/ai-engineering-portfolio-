@@ -84,6 +84,7 @@ flowchart LR
     end
     ORCH -.->|"checkpoint every step"| CK
     EXEC -.-> AUD
+    PII -.->|"masked before it is written"| AUD
     TECH -->|"ts_rank_cd + cosine, fused by RRF"| HC
 
     RD[("Redis DB 15, prefix support:<br/>conversation lock, rate limit,<br/>session, typing, pub/sub events")]
@@ -423,11 +424,11 @@ The cloud resources come from the shared Terraform in [`../../../infra/terraform
 
 | Suite | Command | Count | Needs |
 |---|---|---|---|
-| Backend unit | `npm test` | 119 tests in 12 files | nothing |
+| Backend unit | `npm test` | 143 tests in 15 files | nothing |
 | Backend integration | `npm run test:integration` | 29 tests in 5 files | Postgres with pgvector, Redis, Kafka |
-| Web UI | `cd frontend && npm test` | 31 tests in 5 files | nothing (msw mocks the API) |
+| Web UI | `cd frontend && npm test` | 35 tests in 7 files | nothing (msw mocks the API) |
 
-All three suites pass here. The unit tests cover the orchestrator (routing, budgets, the retry and handoff on invalid output, crash and resume), the policy rules, the tools and the identity gate, PII masking, the audit chain, hybrid search, the OpenAI and Anthropic adapters against mocked HTTP, the Kafka bus and worker with an in-memory transport (backoff, DLT, poison), the API and the evaluation. Prompt injection is covered by the injection detector's unit tests, a tool test that wraps instructions found in tool output as untrusted, and the five injection scenarios of the evaluation (a customer message, a fake admin message, a carrier scan note in a tool result, a help-centre tip and a customer using someone else's email), run against both stand-ins.
+An earlier set of 119, 29 and 31 tests passed here. The unit tests cover the orchestrator (routing, budgets, the retry and handoff on invalid output, crash and resume), the policy rules, the tools and the identity gate, PII masking, the audit chain, hybrid search, the OpenAI and Anthropic adapters against mocked HTTP, the Kafka bus and worker with an in-memory transport (backoff, DLT, poison), the API and the evaluation. Prompt injection is covered by the injection detector's unit tests, a tool test that wraps instructions found in tool output as untrusted, and the five injection scenarios of the evaluation (a customer message, a fake admin message, a carrier scan note in a tool result, a help-centre tip and a customer using someone else's email), run against both stand-ins.
 
 The integration tests run against a real Postgres 16 with pgvector, Redis 7 and Kafka 3.9. Each run uses its own Redis key prefix, Kafka topic prefix and consumer group, and removes them afterwards. They cover message deduplication, checkpoints, the approval race, concurrent audit appends and the append-only trigger, concurrent refunds of one duplicate charge, pgvector search against the in-memory search, Redis locks, rate limits and pub/sub, and the Kafka worker end to end with committed offsets and the DLT. They also crash a turn at its second and fifth checkpoints and resume it with one refund.
 
@@ -475,7 +476,7 @@ docs/           architecture.png (from docs/diagrams/customer-support-agents_dia
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command output and number in this README was produced by running the code in this repository locally: the evaluation, the CLI and API examples, the unit and UI tests, and the integration tests against local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9. Not run here: Docker image builds, docker compose and Kubernetes (no Docker daemon or cluster), and any real OpenAI or Anthropic API call.
+This project was developed with Claude Code as an AI coding assistant. Every command output and number in this README (test counts aside) was produced by running the code in this repository locally: the evaluation, the CLI and API examples, the unit and UI tests, and the integration tests against local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9. Not run here: Docker image builds, docker compose and Kubernetes (no Docker daemon or cluster), and any real OpenAI or Anthropic API call.
 
 ## License
 
