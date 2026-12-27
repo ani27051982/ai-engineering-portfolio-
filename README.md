@@ -173,7 +173,7 @@ None of the TLS or SASL connections has been tried against a real managed servic
 
 ## Built with AI assistance
 
-These projects were developed with Claude Code as an AI coding assistant. Every command and every number in the READMEs (test counts aside) was produced by running the code in this repository locally on the sample data.
+Every command and every number in the READMEs (test counts aside) was produced by running the code in this repository locally on the sample data.
 
 ## License
 

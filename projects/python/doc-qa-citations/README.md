@@ -896,7 +896,7 @@ docker-compose.yml postgres (pgvector), redis, kafka (KRaft), kafka-init, db-ini
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the sample data: the offline tests, the evaluation on SQLite and on PostgreSQL, the walkthroughs, and the Postgres, Redis and Kafka integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 broker. The web UI's build, unit tests and its proxy to the running API were run the same way. Not run here: Docker image builds (API and UI), docker compose and Kubernetes (no Docker daemon or cluster in that environment), and any real OpenAI or Anthropic API call.
+Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the sample data: the offline tests, the evaluation on SQLite and on PostgreSQL, the walkthroughs, and the Postgres, Redis and Kafka integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0 broker. The web UI's build, unit tests and its proxy to the running API were run the same way. Not run here: Docker image builds (API and UI), docker compose and Kubernetes (no Docker daemon or cluster in that environment), and any real OpenAI or Anthropic API call.
 
 ## License
 

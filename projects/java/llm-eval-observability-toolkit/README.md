@@ -405,7 +405,7 @@ Dockerfile, docker-compose.yml, Makefile
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic sample data, with the stand-in model and judge. Postgres 16.15, Redis 7.0.15 and Apache Kafka 3.9.0 ran on localhost for the integration tests and the services walkthrough. Not run here: building the Docker images, Docker Compose and applying the Kubernetes manifests (no Docker daemon or cluster); `kustomize build` was run on the manifests.
+Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic sample data, with the stand-in model and judge. Postgres 16.15, Redis 7.0.15 and Apache Kafka 3.9.0 ran on localhost for the integration tests and the services walkthrough. Not run here: building the Docker images, Docker Compose and applying the Kubernetes manifests (no Docker daemon or cluster); `kustomize build` was run on the manifests.
 
 ## License
 

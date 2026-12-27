@@ -860,7 +860,7 @@ frontend/              Order Operations web UI (React, Vite, TanStack Query, Tai
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command output and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker images (API and UI), `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local API; it was not opened in a browser. No real model API was called.
+Every command output and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data, except where it says otherwise. The Postgres, Redis and Kafka paths were run here against local PostgreSQL 16.16, Redis 7.0.15 and Apache Kafka 3.9.0 servers. The Docker images (API and UI), `docker-compose.yml` and the Kubernetes manifests were not built, started or applied here (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local API; it was not opened in a browser. No real model API was called.
 
 ## License
 

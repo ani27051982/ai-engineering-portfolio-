@@ -349,7 +349,7 @@ Dockerfile, docker-compose.yml, Makefile, pyproject.toml, requirements.txt, requ
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every number in this README (test counts aside) was produced by running the code in this repository locally on synthetic data, with PostgreSQL, Redis and Kafka on localhost for the shared mode. The Docker and Kubernetes commands were not run here.
+Every number in this README (test counts aside) was produced by running the code in this repository locally on synthetic data, with PostgreSQL, Redis and Kafka on localhost for the shared mode. The Docker and Kubernetes commands were not run here.
 
 ## License
 

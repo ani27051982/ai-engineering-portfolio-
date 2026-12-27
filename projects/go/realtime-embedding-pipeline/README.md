@@ -451,7 +451,7 @@ docs/architecture.png   the diagram (source: docs/diagrams/realtime-embedding-pi
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data: the offline and integration tests, the end-to-end run over Kafka, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (backend and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
+Every command and number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data: the offline and integration tests, the end-to-end run over Kafka, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (backend and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
 
 ## License
 

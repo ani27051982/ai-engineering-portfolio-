@@ -463,7 +463,7 @@ Dockerfile, docker-compose.yml, Makefile, pom.xml
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and number in this README (test counts aside) was produced by running the code in this repository locally: the offline tests and evaluations, the HTTP walkthroughs in memory and with PostgreSQL and Redis, the web UI tests, and the integration tests against a local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9. Not run here: Docker image builds, docker compose, Kubernetes and any real OpenAI or Anthropic call.
+Every command and number in this README (test counts aside) was produced by running the code in this repository locally: the offline tests and evaluations, the HTTP walkthroughs in memory and with PostgreSQL and Redis, the web UI tests, and the integration tests against a local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9. Not run here: Docker image builds, docker compose, Kubernetes and any real OpenAI or Anthropic call.
 
 ## License
 

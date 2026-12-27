@@ -378,7 +378,7 @@ Dockerfile, docker-compose.yml, Makefile
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README was produced by running the code in this repository locally.
+Every command and every number in this README was produced by running the code in this repository locally.
 
 ## License
 

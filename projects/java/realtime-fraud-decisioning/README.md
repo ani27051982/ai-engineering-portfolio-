@@ -648,7 +648,7 @@ What was run here: the offline build and the Python tests; the 20 integration te
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as a pair programmer: it drafted code, tests and documentation under my direction, and every result above was produced by running the code in this repository.
+Every result above was produced by running the code in this repository.
 
 ## License
 

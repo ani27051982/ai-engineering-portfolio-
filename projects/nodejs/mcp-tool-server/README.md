@@ -1030,7 +1030,7 @@ frontend/           MCP Admin web UI (React, Vite, TanStack Query, Tailwind)
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data. The Postgres, Redis and Kafka code was run against local PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 servers: the integration tests, the two-replica walkthrough and the Redis-down checks above. The Docker images (server and UI), `docker-compose.yml` and the Kubernetes manifests were written but not run, because there was no Docker daemon or Kubernetes cluster available; they were checked with `docker compose config` and `kubectl kustomize`. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local server; it was not opened in a browser.
+Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data. The Postgres, Redis and Kafka code was run against local PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 servers: the integration tests, the two-replica walkthrough and the Redis-down checks above. The Docker images (server and UI), `docker-compose.yml` and the Kubernetes manifests were written but not run, because there was no Docker daemon or Kubernetes cluster available; they were checked with `docker compose config` and `kubectl kustomize`. The web UI was tested with Vitest and jsdom and its requests were checked through the Vite dev proxy against a local server; it was not opened in a browser.
 
 ## License
 

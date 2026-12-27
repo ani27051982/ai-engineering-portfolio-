@@ -613,10 +613,6 @@ Dockerfile, .dockerignore, docker-compose.yml
 * Key rotation with expiry dates, and an admin API for tenants and policies
 * A transactional outbox for usage events, if losing events during a long broker outage is not acceptable
 
-## Built with AI assistance
-
-This project was developed with AI assistance using Claude Code.
-
 ## License
 
 MIT, see [LICENSE](LICENSE).

@@ -1045,7 +1045,7 @@ docker-compose.yml   Kafka (KRaft), Postgres, Redis, migrate, topics, two worker
 
 ## Built with AI assistance
 
-This project was developed with Claude Code as an AI coding assistant. Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost, and the walkthroughs and integration tests used them. The dashboard was run with `streamlit run` and driven with Streamlit's `AppTest` against the live read API. Not run here: building the Docker images, Docker Compose, and the Kubernetes manifests (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them.
+Every command and every number in this README (test counts aside) was produced by running the code in this repository locally on the sample data, with the stand-in model and judge. Postgres 16, Redis 7 and Apache Kafka 3.9.0 ran on localhost, and the walkthroughs and integration tests used them. The dashboard was run with `streamlit run` and driven with Streamlit's `AppTest` against the live read API. Not run here: building the Docker images, Docker Compose, and the Kubernetes manifests (no Docker daemon or cluster); `docker compose config` and `kubectl kustomize` were run on them.
 
 ## License
 
