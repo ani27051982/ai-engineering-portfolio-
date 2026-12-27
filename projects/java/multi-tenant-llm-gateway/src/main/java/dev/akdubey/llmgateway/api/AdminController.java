@@ -1,10 +1,12 @@
 package dev.akdubey.llmgateway.api;
 
+import dev.akdubey.llmgateway.api.error.BadRequestException;
 import dev.akdubey.llmgateway.api.error.GatewayException;
 import dev.akdubey.llmgateway.audit.AuditEntry;
 import dev.akdubey.llmgateway.audit.AuditReader;
 import dev.akdubey.llmgateway.tenant.IssuedKey;
 import dev.akdubey.llmgateway.tenant.TenantRegistry;
+import dev.akdubey.llmgateway.tenant.TenantSeeder;
 import dev.akdubey.llmgateway.usage.PipelineStatus;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,7 @@ public class AdminController {
     @GetMapping("/v1/admin/audit")
     public List<AuditEntry> audit(@RequestParam(required = false) String tenantId,
                                   @RequestParam(defaultValue = "50") int limit) {
+        refuseNul("tenantId", tenantId);
         return auditReader.recent(tenantId, Math.clamp(limit, 1, 1000));
     }
 
@@ -47,11 +50,23 @@ public class AdminController {
     @PostMapping("/v1/admin/tenants/{tenantId}/api-keys")
     @ResponseStatus(HttpStatus.CREATED)
     public IssuedKey issueKey(@PathVariable String tenantId, @RequestBody(required = false) Map<String, String> body) {
-        String label = body != null ? body.getOrDefault("label", "admin-api") : "admin-api";
+        String label = body != null && body.get("label") != null ? body.get("label") : "admin-api";
+        if (TenantSeeder.CONFIG_LABEL.equals(label)) {
+            throw new BadRequestException("reserved_label",
+                    "Label 'config' marks the keys from the gateway configuration; choose another");
+        }
+        refuseNul("label", label);
         try {
             return tenantRegistry.issueKey(tenantId, label);
         } catch (NoSuchElementException e) {
             throw new GatewayException(HttpStatus.NOT_FOUND, "unknown_tenant", "No tenant '" + tenantId + "'");
+        }
+    }
+
+    /** Postgres cannot store or compare it, so it would end as a 500. */
+    private static void refuseNul(String name, String value) {
+        if (value != null && value.indexOf('\0') >= 0) {
+            throw new BadRequestException("validation_failed", name + " must not contain the NUL character");
         }
     }
 

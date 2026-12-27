@@ -43,7 +43,7 @@ public class InMemoryDecisionStore implements DecisionStore, Outbox {
     }
 
     @Override
-    public Optional<ScoreResponse> findDecision(String transactionId) {
+    public Optional<ScoreResponse> findDecision(Transaction tx) {
         return Optional.empty();
     }
 

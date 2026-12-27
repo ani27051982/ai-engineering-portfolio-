@@ -1,7 +1,6 @@
 package dev.akdubey.llmgateway.api;
 
 import static org.hamcrest.Matchers.contains;
-import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
@@ -116,9 +115,9 @@ class ConsoleReadEndpointsTest extends AbstractApiTest {
                 .andExpect(jsonPath("$.period").isString())
                 .andExpect(jsonPath("$.rows[?(@.model == 'resilient')].providerModel", hasItem("echo-resilient")))
                 .andExpect(jsonPath("$.rows[?(@.model == 'fast' && @.providerModel == 'echo-fast')].requests",
-                        everyItem(greaterThanOrEqualTo(2))))
+                        contains(greaterThanOrEqualTo(2))))
                 .andExpect(jsonPath("$.rows[?(@.model == 'fast' && @.providerModel == 'echo-fast')].cacheHits",
-                        everyItem(greaterThanOrEqualTo(1))))
+                        contains(greaterThanOrEqualTo(1))))
                 .andExpect(jsonPath("$.rows[*].tenantId").doesNotExist());
     }
 }

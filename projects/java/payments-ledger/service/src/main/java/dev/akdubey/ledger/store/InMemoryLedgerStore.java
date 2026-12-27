@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
@@ -316,8 +317,15 @@ public class InMemoryLedgerStore implements LedgerStore {
     }
 
     @Override
-    public Optional<Payment> findPaymentByProcessorRef(String processorRef) {
-        return read(() -> payments.values().stream().filter(p -> processorRef.equals(p.processorRef())).findFirst());
+    public List<Payment> findPayments(Collection<String> ids) {
+        return read(() -> ids.stream().distinct().map(payments::get).filter(p -> p != null).toList());
+    }
+
+    @Override
+    public List<Payment> findPaymentsByProcessorRef(Collection<String> processorRefs) {
+        Set<String> wanted = Set.copyOf(processorRefs);
+        return read(() -> payments.values().stream()
+                .filter(p -> p.processorRef() != null && wanted.contains(p.processorRef())).toList());
     }
 
     @Override
@@ -397,7 +405,9 @@ public class InMemoryLedgerStore implements LedgerStore {
             List<ReconciliationRecord> all = new ArrayList<>(reconciliations.values());
             List<ReconciliationRecord> out = new ArrayList<>();
             for (int i = all.size() - 1; i >= 0 && out.size() < limit; i--) {
-                out.add(all.get(i));
+                ReconciliationRecord r = all.get(i);
+                out.add(new ReconciliationRecord(r.id(), r.fileSha256(), r.fileName(), r.rowsInFile(), null,
+                        r.createdAt()));
             }
             return out;
         });
@@ -406,16 +416,16 @@ public class InMemoryLedgerStore implements LedgerStore {
     // --- outbox ---
 
     @Override
-    public void append(String eventId, String topic, String eventType, String key, String payload) {
-        write(() -> {
-            OutboxEntry entry = new OutboxEntry(new OutboxMessage(++outboxSeq, eventId, topic, eventType, key, payload,
-                    clock.instant()));
+    public void append(List<Entry> entries) {
+        write(() -> entries.forEach(e -> {
+            OutboxEntry entry = new OutboxEntry(new OutboxMessage(++outboxSeq, e.eventId(), e.topic(), e.eventType(),
+                    e.key(), e.payload(), clock.instant()));
             outbox.add(entry);
             tx.onRollback(() -> {
                 outbox.remove(entry);
                 outboxSeq--;
             });
-        });
+        }));
     }
 
     @Override

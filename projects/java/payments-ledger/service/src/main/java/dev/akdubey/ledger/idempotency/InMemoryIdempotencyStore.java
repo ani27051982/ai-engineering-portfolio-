@@ -31,7 +31,7 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
         AtomicReference<Begin> result = new AtomicReference<>();
         rows.compute(id(scope, key), (k, existing) -> {
             if (existing == null || !existing.expiresAt().isAfter(now)) {
-                result.set(new Started(newToken, false));
+                result.set(new Started(newToken, false, now.plus(ttl)));
                 return new IdempotencyRecord(scope, key, method, path, requestHash,
                         IdempotencyRecord.Status.IN_PROGRESS, null, null, newToken, now, now, now.plus(ttl));
             }
@@ -39,7 +39,7 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
                     && existing.requestHash().equals(requestHash)
                     && !existing.lockedAt().plus(lockTimeout).isAfter(now);
             if (stale) {
-                result.set(new Started(newToken, true));
+                result.set(new Started(newToken, true, existing.expiresAt()));
                 return new IdempotencyRecord(scope, key, method, path, requestHash,
                         IdempotencyRecord.Status.IN_PROGRESS, null, null, newToken, existing.createdAt(), now,
                         existing.expiresAt());
@@ -50,28 +50,48 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
         return result.get();
     }
 
+    private static boolean owns(IdempotencyRecord r, String lockToken) {
+        return r.status() == IdempotencyRecord.Status.IN_PROGRESS && r.lockToken().equals(lockToken);
+    }
+
+    @Override
+    public boolean renew(String scope, String key, String lockToken, Instant now) {
+        AtomicReference<Boolean> renewed = new AtomicReference<>(false);
+        rows.computeIfPresent(id(scope, key), (k, r) -> {
+            if (!owns(r, lockToken)) {
+                return r;
+            }
+            renewed.set(true);
+            return new IdempotencyRecord(r.scope(), r.key(), r.method(), r.path(), r.requestHash(), r.status(), null,
+                    null, lockToken, r.createdAt(), now, r.expiresAt());
+        });
+        return renewed.get();
+    }
+
     @Override
     public boolean complete(String scope, String key, String lockToken, StoredResponse response, Instant now) {
         String id = id(scope, key);
-        IdempotencyRecord before = rows.get(id);
-        if (before == null || before.status() != IdempotencyRecord.Status.IN_PROGRESS
-                || !before.lockToken().equals(lockToken)) {
+        // One atomic step, because a heartbeat may renew the row at any moment.
+        AtomicReference<IdempotencyRecord> before = new AtomicReference<>();
+        IdempotencyRecord done = rows.computeIfPresent(id, (k, r) -> {
+            if (!owns(r, lockToken)) {
+                return r;
+            }
+            before.set(r);
+            return new IdempotencyRecord(r.scope(), r.key(), r.method(), r.path(), r.requestHash(),
+                    IdempotencyRecord.Status.COMPLETED, response.status(), response.body(), lockToken, r.createdAt(),
+                    r.lockedAt(), r.expiresAt());
+        });
+        if (before.get() == null) {
             return false;
         }
-        IdempotencyRecord done = new IdempotencyRecord(before.scope(), before.key(), before.method(), before.path(),
-                before.requestHash(), IdempotencyRecord.Status.COMPLETED, response.status(), response.body(),
-                lockToken, before.createdAt(), before.lockedAt(), before.expiresAt());
-        if (!rows.replace(id, before, done)) {
-            return false;
-        }
-        tx.onRollback(() -> rows.replace(id, done, before));
+        tx.onRollback(() -> rows.replace(id, done, before.get()));
         return true;
     }
 
     @Override
     public void release(String scope, String key, String lockToken) {
-        rows.computeIfPresent(id(scope, key), (k, r) ->
-                r.status() == IdempotencyRecord.Status.IN_PROGRESS && r.lockToken().equals(lockToken) ? null : r);
+        rows.computeIfPresent(id(scope, key), (k, r) -> owns(r, lockToken) ? null : r);
     }
 
     @Override

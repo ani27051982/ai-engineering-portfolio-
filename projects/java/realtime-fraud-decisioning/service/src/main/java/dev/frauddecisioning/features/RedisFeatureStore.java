@@ -1,42 +1,52 @@
 package dev.frauddecisioning.features;
 
 import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.decision.TransactionConflictException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 
 /**
  * Redis backed feature store, active with the {@code redis} profile.
  *
  * <p>Keys live under a configurable prefix ({@code fraud:} by default, so {@code fraud:acct:<id>:txns} and
- * {@code fraud:acct:<id>:profile}); both keys of an account expire 7 days after its last transaction.
+ * {@code fraud:acct:<id>:profile}); both keys of an account expire 7 days after its last recording.
  * Per account it keeps a sorted set of {@code transactionId|amount} scored by event time in
- * millis, and a hash with the last device, country and timestamp. Snapshot and record are two
- * round trips and are not atomic across them; a Lua script would close that gap and is left as
- * a documented next step.
+ * millis, and a hash with the last device, country and timestamp. Snapshot and record run as one Lua script
+ * ({@code redis/snapshot_and_record.lua}), so they are atomic across replicas. The snapshot of each transaction id
+ * is kept under {@code fraud:snap:<transactionId>} for 24 hours, for a retry after a failed write.
  *
  * @author Animesh Kumar Dubey
  */
 public class RedisFeatureStore implements FeatureStore {
 
     private static final Duration KEY_TTL = Duration.ofDays(7);
+    private static final RedisScript<String> SNAPSHOT_AND_RECORD =
+            RedisScript.of(new ClassPathResource("redis/snapshot_and_record.lua"), String.class);
 
     private final StringRedisTemplate redis;
     private final String accountPrefix;
-
-    public RedisFeatureStore(StringRedisTemplate redis) {
-        this(redis, "fraud:");
-    }
+    private final String snapshotPrefix;
+    private final Clock clock;
 
     public RedisFeatureStore(StringRedisTemplate redis, String keyPrefix) {
+        this(redis, keyPrefix, Clock.systemUTC());
+    }
+
+    public RedisFeatureStore(StringRedisTemplate redis, String keyPrefix, Clock clock) {
         this.redis = redis;
         this.accountPrefix = keyPrefix + "acct:";
+        this.snapshotPrefix = keyPrefix + "snap:";
+        this.clock = clock;
     }
 
     private String txKey(String accountId) {
@@ -80,25 +90,28 @@ public class RedisFeatureStore implements FeatureStore {
 
     @Override
     public void record(Transaction tx) {
-        String txKey = txKey(tx.accountId());
-        String profileKey = profileKey(tx.accountId());
-        long ts = tx.timestamp().toEpochMilli();
-        redis.opsForZSet().add(txKey, tx.transactionId() + "|" + tx.amount().toPlainString(), ts);
+        run(tx, false);
+    }
 
-        Object lastSeen = redis.opsForHash().get(profileKey, "lastSeen");
-        long newest = ts;
-        if (lastSeen == null || Long.parseLong(lastSeen.toString()) <= ts) {
-            Map<String, String> profile = new HashMap<>();
-            profile.put("lastDeviceId", tx.deviceId());
-            profile.put("lastCountry", tx.country());
-            profile.put("lastSeen", Long.toString(ts));
-            redis.opsForHash().putAll(profileKey, profile);
-        } else {
-            newest = Long.parseLong(lastSeen.toString());
+    @Override
+    public FeatureSnapshot snapshotAndRecord(Transaction tx) {
+        String[] f = run(tx, true).split(" ");
+        return new FeatureSnapshot(Long.parseLong(f[0]), Double.parseDouble(f[1]), Long.parseLong(f[2]),
+                Double.parseDouble(f[3]), "1".equals(f[4]), "1".equals(f[5]), "1".equals(f[6]));
+    }
+
+    private String run(Transaction tx, boolean withFeatures) {
+        String result = redis.execute(SNAPSHOT_AND_RECORD,
+                List.of(txKey(tx.accountId()), profileKey(tx.accountId()), snapshotPrefix + tx.transactionId()),
+                withFeatures ? "1" : "0", tx.transactionId(), tx.amountText(),
+                Long.toString(tx.timestamp().toEpochMilli()), tx.deviceId(), tx.country(), tx.fingerprint(),
+                Long.toString(clock.instant().plus(MAX_CLOCK_SKEW).toEpochMilli()),
+                Long.toString(SHORT_WINDOW.toMillis()), Long.toString(LONG_WINDOW.toMillis()),
+                Long.toString(KEY_TTL.toSeconds()), Long.toString(SNAPSHOT_TTL.toSeconds()));
+        if ("CONFLICT".equals(result)) {
+            throw new TransactionConflictException(tx.transactionId());
         }
-        redis.opsForZSet().removeRangeByScore(txKey, Double.NEGATIVE_INFINITY, newest - LONG_WINDOW.toMillis());
-        redis.expire(txKey, KEY_TTL);
-        redis.expire(profileKey, KEY_TTL);
+        return result;
     }
 
     @Override
@@ -120,8 +133,10 @@ public class RedisFeatureStore implements FeatureStore {
 
     @Override
     public void clear() {
-        try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(accountPrefix + "*").count(500).build())) {
-            keys.forEachRemaining(redis::delete);
+        for (String prefix : List.of(accountPrefix, snapshotPrefix)) {
+            try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(prefix + "*").count(500).build())) {
+                keys.forEachRemaining(redis::delete);
+            }
         }
     }
 

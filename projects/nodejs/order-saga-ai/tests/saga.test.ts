@@ -161,4 +161,58 @@ describe("saga", () => {
     expect(order.saga.state).toBe("COMPLETED");
     expect(order.timeline.at(-1)).toMatchObject({ direction: "ignored", type: "PaymentDeclined" });
   });
+  it("two lines with one SKU are reserved together", async () => {
+    const { system } = await makeSystem();
+    const orderId = await place(system, { lines: [{ sku: "TENT-2P", quantity: 1 }, { sku: "TENT-2P", quantity: 1 }] });
+    await system.drain();
+    const order = await view(system, orderId);
+    expect(order.saga.state).toBe("COMPLETED");
+    expect(order.lines).toHaveLength(2);
+    expect(await system.inventory.reservedFor(orderId)).toEqual([{ sku: "TENT-2P", quantity: 2 }]);
+    expect(await system.inventory.available("TENT-2P")).toBe(8);
+  });
+
+  it("a substitution that turns a line into a SKU the order already holds completes, each line at its own price", async () => {
+    const { system } = await makeSystem();
+    const orderId = await place(system, { lines: [{ sku: "LAMP-150", quantity: 1 }, { sku: "LAMP-300", quantity: 1 }] });
+    await system.drain();
+    const order = await view(system, orderId);
+    expect(order.saga.state).toBe("COMPLETED");
+    expect(order.totalCents).toBe(2900 + 3900);
+    expect(order.lines).toEqual([
+      { sku: "LAMP-300", quantity: 1, unitPriceCents: 2900 },
+      { sku: "LAMP-300", quantity: 1, unitPriceCents: 3900 },
+    ]);
+    expect(await system.inventory.available("LAMP-300")).toBe(18);
+  });
+
+  it("the sum of the lines of a SKU decides whether it is short, and a partial shipment shares what is there", async () => {
+    const { system } = await makeSystem({ policy: { refundLimitCents: 50000 } });
+    const orderId = await place(system, { lines: [{ sku: "TENT-2P", quantity: 6 }, { sku: "TENT-2P", quantity: 6 }] });
+    await system.drain();
+    const order = await view(system, orderId);
+    expect(order.timeline.find((t) => t.type === "StockShortage")!.detail).toMatchObject({ shortages: [{ sku: "TENT-2P", requested: 12, available: 10 }] });
+    expect(order.saga.state).toBe("COMPLETED");
+    expect(order.lines.map((l) => l.quantity)).toEqual([6, 4]);
+    expect(order.totalCents).toBe(10 * 18900);
+    expect(await system.inventory.available("TENT-2P")).toBe(0);
+  });
+
+  it("never lets a partial shipment of nothing through, even if a message asks for it", async () => {
+    const { system } = await makeSystem();
+    const orderId = await place(system, { lines: [{ sku: "PACK-45", quantity: 1 }] });
+    await system.drain();
+    const [review] = await system.agent.listReviews("open");
+    await system.broker.publish({
+      messageId: "old-1",
+      topic: TOPICS.saga,
+      type: "ReviewResolved",
+      payload: { orderId, issueId: review!.issueId, reviewId: review!.id, action: "ship_partial", reviewer: "sam" },
+      headers: { orderId },
+    });
+    await system.drain();
+    const order = await view(system, orderId);
+    expect(order.saga).toMatchObject({ state: "CANCELLED", cancelReason: "nothing available to ship (reviewer sam: ship_partial)" });
+    expect(await system.shipping.shipment(orderId)).toBeNull();
+  });
 });

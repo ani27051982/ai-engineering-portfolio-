@@ -1,7 +1,8 @@
 # AKS application routing add-on (managed NGINX). The base Ingress stays the UI's: it
 # keeps its long NGINX timeouts for the Streamlit WebSocket and gets cookie affinity, the
 # add-on's class, the host and TLS. ingress.yaml adds a second Ingress on the same host
-# for the API's public paths (NGINX annotations apply per Ingress).
+# for the API's public paths (NGINX annotations apply per Ingress). The console has no login
+# either, so both Ingresses only admit the CIDRs in whitelist-source-range.
 #
 # Author: Animesh Kumar Dubey
 - op: add
@@ -10,6 +11,9 @@
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1session-cookie-name
   value: ledger-ui
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range
+  value: REPLACE_WITH_ALLOWED_CIDRS
 - op: replace
   path: /spec
   value:

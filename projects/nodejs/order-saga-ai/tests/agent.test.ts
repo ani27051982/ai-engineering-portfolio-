@@ -87,7 +87,10 @@ describe("issue agent", () => {
     await system.drain();
     const [review] = await system.agent.listReviews("open");
     expect(review).toMatchObject({ reasons: ["substitution_over_limit"], proposedAction: "substitute_item" });
-    expect(review!.allowedActions).toEqual(["ship_partial", "substitute_item", "request_customer_info", "cancel_and_refund"]);
+    expect(review!.allowedActions).toEqual(["substitute_item", "request_customer_info", "cancel_and_refund"]);
+    // Nothing is in stock, so a partial shipment would be an empty parcel.
+    const empty = await system.agent.resolveReview(review!.id, { action: "ship_partial", reviewer: "sam" }, ROOT_CONTEXT);
+    expect(empty).toMatchObject({ ok: false, status: 400 });
 
     const bad = await system.agent.resolveReview(review!.id, { action: "substitute_item", substituteSku: "TENT-2P", reviewer: "sam" }, ROOT_CONTEXT);
     expect(bad).toMatchObject({ ok: false, status: 400 });

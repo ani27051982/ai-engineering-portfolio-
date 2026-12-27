@@ -140,10 +140,12 @@ describe.skipIf(!DATABASE_URL || !REDIS_URL || !BOOTSTRAP)("end to end: Postgres
     const [letter] = await q<{ type: string; topic: string; attempts: number }>(`SELECT type, topic, attempts FROM messaging.dead_letters`);
     expect(letter).toEqual({ type: "CreateShipment", topic: "shipping.commands", attempts: 2 });
 
-    // Agent decisions: two for the declined payment, one for the invalid postal code, each cached in Redis.
+    // Agent decisions: two for the declined payment, one each for the note, the out-of-stock headlamp
+    // and the invalid postal code, all cached in Redis.
     const decisions = await q<{ issue_id: string; order_id: string; action: string }>(
       `SELECT issue_id, order_id, decision->>'action' AS action FROM agent.decisions ORDER BY created_at, issue_id`,
     );
+    expect(decisions).toHaveLength(5);
     expect(decisions.filter((d) => d.order_id === ids.declined)).toHaveLength(2);
     expect(decisions.filter((d) => d.order_id === ids.badPostal)).toHaveLength(1);
     expect(decisions.filter((d) => d.order_id === ids.declined).map((d) => d.action)).toEqual(["retry_payment", "cancel_and_refund"]);

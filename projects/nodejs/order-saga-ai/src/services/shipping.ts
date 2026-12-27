@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import { randomUUID } from "node:crypto";
-import { TOPICS, type Address, type CreateShipment } from "../contracts.js";
+import { TOPICS, type Address, type CancelShipment, type CreateShipment } from "../contracts.js";
 import type { Clock } from "../db.js";
 import type { Handler } from "../messaging/consumer.js";
 import type { Store } from "../store/types.js";
@@ -37,6 +37,14 @@ export class ShippingService {
   }
 
   readonly handler: Handler = async (delivery, hc) => {
+    if (delivery.type === "CancelShipment") {
+      const cmd = delivery.payload as CancelShipment;
+      await hc.transact(async ({ repos, emit }) => {
+        await repos.shipping.cancelShipment(cmd.orderId);
+        await emit({ topic: TOPICS.saga, type: "ShipmentCancelled", payload: { orderId: cmd.orderId } });
+      });
+      return;
+    }
     if (delivery.type !== "CreateShipment") throw new Error(`shipping cannot handle ${delivery.type}`);
     const cmd = delivery.payload as CreateShipment;
     const problems = validateAddress(cmd.address);

@@ -6,8 +6,12 @@ import dev.akdubey.ledger.ledger.AccountIds;
 import dev.akdubey.ledger.ledger.CurrencyCode;
 import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentState;
+import dev.akdubey.ledger.store.LedgerStore;
 import dev.akdubey.ledger.support.TestLedger;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -108,5 +112,78 @@ class ReconciliationServiceTest {
         assertThat(t.ledger.transactionCount()).isEqualTo(tx);
         assertThat(t.reconciliation.report(first.report().id())).isEqualTo(first.report());
         assertThat(t.reconciliation.recent(10)).hasSize(1);
+    }
+
+    @Test
+    void aPaymentRefundedAfterItsSettlementIsStillAlreadySettled() {
+        Payment p = captured(1_000, "USD");
+        run(HEADER + row(p, 1_000, "USD"));
+        t.payments.refund(p.id(), 100L, null);
+        assertThat(run(HEADER + row(p, 1_000, "USD") + "\n").report().summary())
+                .containsEntry("already_settled", 1).containsEntry("missing_in_ledger", 0);
+        t.payments.refund(p.id(), 900L, null);
+        assertThat(run(HEADER + row(p, 1_000, "USD") + "\n\n").report().summary())
+                .containsEntry("already_settled", 1);
+        // The currency is compared first, as in the Python implementation.
+        assertThat(run(HEADER + row(p, 1_000, "EUR")).report().summary()).containsEntry("currency_mismatch", 1);
+    }
+
+    @Test
+    void aRowWhoseIdAndReferenceNameDifferentPaymentsSettlesNeither() {
+        Payment a = captured(1_000, "USD");
+        Payment b = captured(1_000, "USD");
+        String swapped = b.processorRef() + "," + a.id() + ",1000,USD,SETTLED,2026-12-02\n";
+        String unknown = "psp_unknown," + b.id() + ",1000,USD,SETTLED,2026-12-02\n";
+        var report = run(HEADER + swapped + unknown).report();
+        assertThat(report.summary()).containsEntry("matched", 0).containsEntry("missing_in_ledger", 2)
+                .containsEntry("missing_in_file", 2);
+        assertThat(report.rows().get(0)).satisfies(r -> {
+            assertThat(r.paymentId()).isEqualTo(a.id());
+            assertThat(r.processorRef()).isEqualTo(b.processorRef());
+        });
+        // Also true for psp_unknown, which names no payment at all.
+        assertThat(report.rows().subList(0, 2)).extracting(ReconciliationReport.Row::detail)
+                .containsOnly("processor_ref is not the one of this payment_id");
+        assertThat(t.payments.payment(a.id()).state()).isEqualTo(PaymentState.CAPTURED);
+        // A clean row after the contradictory one is not a duplicate.
+        assertThat(run(HEADER + swapped + row(a, 1_000, "USD")).report().summary()).containsEntry("matched", 1)
+                .containsEntry("duplicate_in_file", 0);
+        assertThat(t.payments.payment(a.id()).state()).isEqualTo(PaymentState.SETTLED);
+    }
+
+    @Test
+    void theSharedBalanceRowsAreLockedOnlyAfterEverythingElseIsWritten() {
+        List<String> calls = new ArrayList<>();
+        TestLedger spied = new TestLedger(3L, clock -> {
+            TestLedger.Backend b = TestLedger.inMemory(clock);
+            LedgerStore recording = (LedgerStore) Proxy.newProxyInstance(LedgerStore.class.getClassLoader(),
+                    new Class<?>[] {LedgerStore.class}, (proxy, method, args) -> {
+                        calls.add(method.getName());
+                        return method.invoke(b.store(), args);
+                    });
+            return new TestLedger.Backend(recording, b.tx(), b.idempotency(), b.statements(), b.outbox());
+        });
+        spied.payments.createMerchant(M, "Pixel Forge Games", null, null);
+        StringBuilder csv = new StringBuilder(HEADER);
+        for (String currency : List.of("USD", "EUR", "USD")) {
+            csv.append(row(spied.payments.create(spied.payment(M, 500, currency, "c", true)), 500, currency));
+        }
+        calls.clear();
+        var report = spied.reconciliation.reconcile(csv.toString().getBytes(StandardCharsets.UTF_8), "f.csv").report();
+        assertThat(report.summary()).containsEntry("matched", 3);
+        assertThat(calls).filteredOn("lockBalances"::equals).hasSize(1);
+        assertThat(calls.subList(calls.indexOf("lockBalances"), calls.size()))
+                .containsExactly("lockBalances", "saveBalances");
+        assertThat(spied.ledger.verifyBalances()).isEmpty();
+        assertThat(spied.ledger.trialBalance().balanced()).isTrue();
+    }
+
+    @Test
+    void theListOfRunsLeavesTheReportsOut() {
+        var report = run(HEADER + row(captured(1_000, "USD"), 1_000, "USD")).report();
+        assertThat(t.reconciliation.recent(10)).singleElement().satisfies(r -> {
+            assertThat(r.id()).isEqualTo(report.id());
+            assertThat(r.reportJson()).isNull();
+        });
     }
 }

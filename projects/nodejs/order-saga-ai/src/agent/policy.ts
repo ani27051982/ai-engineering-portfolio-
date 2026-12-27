@@ -5,8 +5,9 @@
 
 import { z } from "zod";
 import type { AgentPolicy } from "../config.js";
-import type { IssueContext, IssueTrigger, Shortage } from "../contracts.js";
+import type { IssueContext, IssueTrigger, Line, Shortage } from "../contracts.js";
 import { findProduct } from "../catalog.js";
+import { storableString } from "../text.js";
 
 /**
  * Guardrails for the order issue agent. The prompt describes the rules, but they are enforced here,
@@ -57,12 +58,12 @@ export const ACTIONS_BY_CATEGORY: Record<Category, readonly Action[]> = {
 
 /** Shape the model must return. Category and action are plain strings here and checked against the allowlists below. */
 export const AgentOutputSchema = z.object({
-  category: z.string(),
-  action: z.string(),
-  rationale: z.string().min(1).max(1000),
+  category: storableString(),
+  action: storableString(),
+  rationale: storableString().min(1).max(1000),
   confidence: z.number().min(0).max(1),
-  customer_message: z.string().min(1).max(800),
-  substitute_sku: z.string().optional(),
+  customer_message: storableString().min(1).max(800),
+  substitute_sku: storableString().optional(),
 });
 export type AgentOutput = z.infer<typeof AgentOutputSchema>;
 
@@ -137,9 +138,24 @@ export function offeredSubstitutes(ctx: IssueContext): { forSku: string; sku: st
   );
 }
 
-function shortfallCents(shortages: Shortage[]): number {
-  return shortages.reduce((sum, s) => sum + Math.max(0, s.requested - s.available) * s.unitPriceCents, 0);
+/** What ship_partial leaves of the lines: the free quantity of a short SKU is handed to its lines in order. */
+export function partialLines<L extends Line>(lines: L[], shortages: Shortage[]): L[] {
+  const left = new Map(shortages.map((s) => [s.sku, s.available]));
+  return lines.flatMap((line) => {
+    const free = left.get(line.sku);
+    if (free === undefined) return [line];
+    const quantity = Math.min(line.quantity, Math.max(0, free));
+    left.set(line.sku, free - quantity);
+    return quantity > 0 ? [{ ...line, quantity }] : [];
+  });
 }
+
+/** Whether ship_partial would ship anything. Checked for the agent's proposal and for a reviewer's choice. */
+export function anythingToShip(ctx: IssueContext): boolean {
+  return partialLines(ctx.order.lines, ctx.failure.shortages ?? []).length > 0;
+}
+
+const totalCents = (lines: Line[]) => lines.reduce((sum, l) => sum + l.quantity * l.unitPriceCents, 0);
 
 export function applyGuardrails(
   ctx: IssueContext,
@@ -197,13 +213,8 @@ export function applyGuardrails(
   if (action === "cancel_and_refund") refundCents = ctx.paymentAuthorized ? ctx.order.totalCents : 0;
 
   if (action === "ship_partial") {
-    const shortages = ctx.failure.shortages ?? [];
-    const shippable = ctx.order.lines.some((line) => {
-      const s = shortages.find((x) => x.sku === line.sku);
-      return s ? s.available > 0 : line.quantity > 0;
-    });
-    if (!shippable) reasons.push("nothing_to_ship");
-    refundCents = shortfallCents(shortages);
+    if (!anythingToShip(ctx)) reasons.push("nothing_to_ship");
+    refundCents = totalCents(ctx.order.lines) - totalCents(partialLines(ctx.order.lines, ctx.failure.shortages ?? []));
   }
 
   if (action === "substitute_item") {
@@ -212,10 +223,11 @@ export function applyGuardrails(
     if (!substituteSku) reasons.push("substitute_missing");
     else if (!offer) reasons.push("substitute_not_offered");
     else {
-      const line = ctx.order.lines.find((l) => l.sku === offer.forSku);
-      const quantity = line?.quantity ?? 0;
-      if (offer.available !== null && offer.available < quantity) reasons.push("substitute_out_of_stock");
-      substitutionCostCents = Math.max(0, offer.unitPriceCents - (line?.unitPriceCents ?? 0)) * quantity;
+      const replaced = ctx.order.lines.filter((l) => l.sku === offer.forSku);
+      // The order may already hold the substitute on another line; both draw on the same stock.
+      const needed = ctx.order.lines.filter((l) => l.sku === offer.forSku || l.sku === offer.sku).reduce((sum, l) => sum + l.quantity, 0);
+      if (offer.available !== null && offer.available < needed) reasons.push("substitute_out_of_stock");
+      substitutionCostCents = replaced.reduce((sum, l) => sum + Math.max(0, offer.unitPriceCents - l.unitPriceCents) * l.quantity, 0);
       if (substitutionCostCents > policy.substitutionLimitCents) reasons.push("substitution_over_limit");
     }
   }

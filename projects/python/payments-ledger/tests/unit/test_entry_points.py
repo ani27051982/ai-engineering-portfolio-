@@ -63,6 +63,18 @@ def test_demo_against_a_live_api_uses_fresh_keys(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "out" / "settlement-day1.csv").exists()
 
 
+@pytest.mark.parametrize("payments", [1, 2, 8])
+def test_a_very_short_demo_works(payments, capsys):
+    assert demo.main(["--payments", str(payments)]) == 0
+    assert capsys.readouterr().out.startswith(f"payments: {payments} ")
+
+
+def test_a_demo_without_payments_is_refused(capsys):
+    with pytest.raises(SystemExit):
+        demo.main(["--payments", "0"])
+    assert "--payments must be at least 1" in capsys.readouterr().err
+
+
 # ---- relay -------------------------------------------------------------------------------
 
 

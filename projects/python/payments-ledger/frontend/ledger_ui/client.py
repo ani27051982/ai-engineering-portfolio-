@@ -13,6 +13,9 @@ from typing import Any
 
 import httpx
 
+# A large settlement file takes minutes; every other call answers within the client's default.
+RECONCILE_TIMEOUT_S = 180.0
+
 
 class ApiError(Exception):
     def __init__(self, message: str, status_code: int | None = None, code: str | None = None, body: Any = None) -> None:
@@ -24,7 +27,7 @@ class ApiError(Exception):
 
     @property
     def unreachable(self) -> bool:
-        return self.status_code is None
+        return self.status_code is None and self.code != "still_running"
 
 
 class LedgerClient:
@@ -98,8 +101,17 @@ class LedgerClient:
         key = idempotency_key or "ui-recon-" + hashlib.sha256(csv_bytes).hexdigest()[:40]
         try:
             response = self._client.post(
-                "/v1/reconciliations", content=csv_bytes, headers={"Content-Type": "text/csv", "Idempotency-Key": key}
+                "/v1/reconciliations",
+                content=csv_bytes,
+                headers={"Content-Type": "text/csv", "Idempotency-Key": key},
+                timeout=httpx.Timeout(RECONCILE_TIMEOUT_S, connect=10.0),
             )
+        except httpx.ReadTimeout as exc:
+            raise ApiError(
+                f"The API is still working on this file after {RECONCILE_TIMEOUT_S:g} s. "
+                "Press Reconcile again in a minute: the same file never settles twice.",
+                code="still_running",
+            ) from exc
         except httpx.HTTPError as exc:
             raise ApiError(f"cannot reach the ledger API at {self.base_url}: {exc}") from exc
         if response.status_code in (200, 201):

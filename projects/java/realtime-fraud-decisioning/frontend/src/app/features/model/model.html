@@ -124,7 +124,9 @@
     <h2 id="features-heading">Features</h2>
     <p class="muted">
       Logistic regression over standardised features. A positive coefficient raises the fraud score;
-      the reason codes of a decision are the features with the largest positive contributions.
+      the reason codes of a decision are the features with the largest positive contributions, at
+      least 0.25 log odds. A feature that cannot add that much (its coefficient is negative or
+      small) never shows its code in a decision.
     </p>
     <div class="scroll">
       <table class="data" data-testid="features-table">

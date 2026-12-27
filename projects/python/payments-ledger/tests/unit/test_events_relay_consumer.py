@@ -97,7 +97,9 @@ def test_local_projection_dedupes_by_event_id(api, merchant):
 
 def test_kafka_client_configs():
     p = producer_config(SETTINGS, "outbox-relay")
-    assert p["acks"] == "all" and p["enable.idempotence"] is True
+    assert p["acks"] == "all" and p["enable.idempotence"] is True and p["compression.type"] == "lz4"
+    gzip = Settings(kafka_bootstrap_servers="b:9093", kafka_compression="gzip")  # Azure Event Hubs
+    assert producer_config(gzip, "outbox-relay")["compression.type"] == "gzip"
     c = consumer_config(SETTINGS)
     assert c["enable.auto.commit"] is False and c["group.id"] == "ledger-py.merchant-statements"
     names = [t.name for t in topic_specs(SETTINGS)]
@@ -171,6 +173,30 @@ def test_poison_goes_to_the_dlt_and_the_batch_still_commits(api, merchant):
     headers = dict((k, v) for k, v in dead[0].headers())
     assert headers["dlt-reason"] == b"poison" and headers["dlt-original-offset"] == b"99"
     assert worker.consumer.commits
+
+
+@pytest.mark.parametrize(
+    ("value", "version"),
+    [(b'{"amount": ' + b"1" * 5_000 + b"}", b"1"), (b"[" * 100_000, b"1"), (b"{}", "\u00b2".encode())],
+    ids=["5000-digits", "deep-nesting", "superscript-version"],
+)
+def test_records_that_break_the_decoder_are_poison(api, value, version):
+    worker = make_consumer(api, [])
+    worker.process_batch([FakeMessage("t", 0, 5, b"k", value, [(H_SCHEMA_VERSION, version)])])
+    assert worker.stats.poison == 1 and worker.stats.dead_lettered == 1
+    assert worker.consumer.commits == [[("t", 0, 6)]]
+
+
+@pytest.mark.parametrize("refused_by", ["client", "broker"])
+def test_a_record_too_large_for_the_dlt_is_dead_lettered_without_its_value(api, refused_by):
+    dlt = FakeProducer(max_bytes=1_000, refused_by=refused_by)
+    worker = make_consumer(api, [], dlt=dlt)
+    worker.process_batch([FakeMessage("t", 0, 5, b"k", b"x" * 2_000, [(H_SCHEMA_VERSION, b"1"), ("big", b"y")])])
+    (dead,) = dlt.on("ledger-py.payment-events.v1.dlt")
+    headers = dict(dead.headers())
+    assert dead.value() == b"" and headers["dlt-value-omitted"] == b"2000 bytes"
+    assert headers["dlt-original-offset"] == b"5" and "big" not in headers
+    assert worker.stats.dead_lettered == 1 and worker.consumer.commits
 
 
 def test_transient_failures_are_retried(api, merchant):

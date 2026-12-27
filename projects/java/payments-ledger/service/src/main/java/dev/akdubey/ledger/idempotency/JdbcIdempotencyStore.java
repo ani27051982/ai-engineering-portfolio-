@@ -16,8 +16,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Idempotency keys in the {@code idempotency_keys} table. {@link #begin} runs in its own short transaction
  * (REQUIRES_NEW), so the IN_PROGRESS row is visible to concurrent requests at once; the primary key on
- * (scope, key) decides which of several simultaneous first requests runs. {@link #complete} joins the caller's
- * transaction and is fenced by the lock token.
+ * (scope, key) decides which of several simultaneous first requests runs. {@link #renew} also has its own, on the
+ * heartbeat's connection. {@link #complete} joins the caller's transaction and is fenced by the lock token.
  *
  * @author Animesh Kumar Dubey
  */
@@ -50,17 +50,19 @@ public class JdbcIdempotencyStore implements IdempotencyStore {
                     .params(scope, key, method, path, requestHash, newToken, utc(now), utc(now), utc(now.plus(ttl)))
                     .update();
             if (inserted == 1) {
-                return new Started(newToken, false);
+                return new Started(newToken, false, now.plus(ttl));
             }
             // Crash recovery: same request, still IN_PROGRESS, lock older than the timeout. The conditional update
             // lets exactly one of several retrying clients take the key over.
-            int takenOver = jdbc.sql("""
+            Optional<Instant> takenOver = jdbc.sql("""
                             UPDATE idempotency_keys SET lock_token = ?, locked_at = ?
                             WHERE scope = ? AND idem_key = ? AND status = 'IN_PROGRESS' AND request_hash = ?
-                              AND locked_at <= ?""")
-                    .params(newToken, utc(now), scope, key, requestHash, utc(now.minus(lockTimeout))).update();
-            if (takenOver == 1) {
-                return new Started(newToken, true);
+                              AND locked_at <= ?
+                            RETURNING expires_at""")
+                    .params(newToken, utc(now), scope, key, requestHash, utc(now.minus(lockTimeout)))
+                    .query((rs, i) -> instant(rs, "expires_at")).optional();
+            if (takenOver.isPresent()) {
+                return new Started(newToken, true, takenOver.get());
             }
             Optional<IdempotencyRecord> existing = jdbc.sql("SELECT " + COLUMNS
                             + " FROM idempotency_keys WHERE scope = ? AND idem_key = ?")
@@ -70,6 +72,15 @@ public class JdbcIdempotencyStore implements IdempotencyStore {
             return new Existing(existing.orElseGet(() -> new IdempotencyRecord(scope, key, method, path, requestHash,
                     IdempotencyRecord.Status.IN_PROGRESS, null, null, "", now, now, now.plus(ttl))));
         });
+    }
+
+    @Override
+    public boolean renew(String scope, String key, String lockToken, Instant now) {
+        Integer renewed = own.execute(status -> jdbc.sql("""
+                        UPDATE idempotency_keys SET locked_at = ?
+                        WHERE scope = ? AND idem_key = ? AND lock_token = ? AND status = 'IN_PROGRESS'""")
+                .params(utc(now), scope, key, lockToken).update());
+        return Integer.valueOf(1).equals(renewed);
     }
 
     @Override

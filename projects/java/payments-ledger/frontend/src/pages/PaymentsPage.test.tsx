@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { authorized } from '../test/fixtures';
 import { renderApp } from '../test/render';
-import { server } from '../test/server';
+import { problem, server } from '../test/server';
 
 describe('Payments page', () => {
   it('lists payments with their state badges and the backend in the header', async () => {
@@ -78,6 +78,27 @@ describe('Payments page', () => {
     await user.click(screen.getByRole('button', { name: 'Create' }));
     expect(await screen.findByText('Create payment failed')).toBeInTheDocument();
     expect(screen.getByText(/trying again sends the same Idempotency-Key/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('State timeline')).toBeInTheDocument();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it.each([500, 503])('retries with the same key after a %i', async (status) => {
+    const keys: (string | null)[] = [];
+    server.use(
+      http.post('/api/v1/payments', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        return keys.length === 1
+          ? problem(status, 'internal_error', 'retry with the same Idempotency-Key')
+          : HttpResponse.json(authorized, { status: 201 });
+      }),
+    );
+    const { user } = renderApp('/payments');
+    await screen.findAllByRole('option', { name: 'Blue Heron Books' });
+    await user.type(screen.getByPlaceholderText('25.00'), '5');
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('Create payment failed')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Create' }));
     expect(await screen.findByText('State timeline')).toBeInTheDocument();
     expect(keys).toHaveLength(2);

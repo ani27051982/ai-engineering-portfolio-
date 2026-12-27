@@ -6,6 +6,7 @@ import dev.frauddecisioning.idempotency.IdempotencyGuard;
 import dev.frauddecisioning.idempotency.RedisIdempotencyGuard;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -20,8 +21,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 public class RedisConfig {
 
     @Bean
-    FeatureStore redisFeatureStore(StringRedisTemplate redis, FraudProperties props) {
-        return new RedisFeatureStore(redis, props.redis().keyPrefix());
+    FeatureStore redisFeatureStore(StringRedisTemplate redis, FraudProperties props, Clock clock) {
+        return new RedisFeatureStore(redis, props.redis().keyPrefix(), clock);
     }
 
     /**

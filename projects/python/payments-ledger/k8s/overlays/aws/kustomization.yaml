@@ -36,7 +36,7 @@ configMapGenerator:
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
       - "KAFKA_REPLICATION_FACTOR=3"
-      # MSK has topic auto-creation off: the statements consumer creates the two topics at startup.
+      # MSK has topic auto-creation off: the API (its outbox relay) creates the two topics.
       - "KAFKA_CREATE_TOPICS=true"
 secretGenerator:
   - name: ledger-secrets

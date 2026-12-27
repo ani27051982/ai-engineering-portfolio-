@@ -175,6 +175,20 @@ class PlatformEnvironmentPostProcessorTest {
     }
 
     @Test
+    void aUrlThatCannotBeParsedIsNamedWithoutShowingThePassword() {
+        assertThatThrownBy(() -> PlatformEnvironmentPostProcessor.datasourceProperties("postgresql://u:p^w@db/f"))
+                .hasMessageStartingWith("DATABASE_URL is not a valid URL").hasNoCause()
+                .message().doesNotContain("p^w");
+        assertThatThrownBy(() -> PlatformEnvironmentPostProcessor.redisProperties("redis://:p{w@redis:6379/2"))
+                .hasMessageStartingWith("REDIS_URL is not a valid URL").hasNoCause()
+                .message().doesNotContain("p{w");
+        // An unescaped slash ends the host early, so the rest of the password lands in the path.
+        assertThatThrownBy(() -> PlatformEnvironmentPostProcessor.redisProperties("redis://:p/word@redis:6379/2"))
+                .hasMessageStartingWith("REDIS_URL database must be a number")
+                .message().doesNotContain("word@");
+    }
+
+    @Test
     void invalidKafkaOrRedisSettingsStopTheStartup() {
         assertThatThrownBy(() -> new PlatformEnvironmentPostProcessor().postProcessEnvironment(env(Map.of(
                 "KAFKA_BOOTSTRAP_SERVERS", "kafka:9092", "KAFKA_SECURITY_PROTOCOL", "SASL_SSL",

@@ -4,7 +4,7 @@ kind: Kustomization
 # (SASL/SCRAM on 9096). Replace every REPLACE_WITH_... and <...> placeholder with the values from
 #   terraform -chdir=../../../../../infra/terraform/aws output -json workloads | jq '."order-saga-ai"'
 # (role_arn, secret_name, image). Namespace and service account are the ones Terraform trusts:
-# order-saga / order-saga-ai. The API and the worker create their eleven topics on start
+# order-saga / order-saga-ai. The worker creates the eleven topics on start
 # (KAFKA_CREATE_TOPICS=true in the base) with three replicas.
 namespace: order-saga
 resources:

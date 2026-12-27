@@ -5,7 +5,7 @@
 
 import { SpanStatusCode, type Context, type Span, type Tracer } from "@opentelemetry/api";
 import type { Clock } from "../db.js";
-import type { Repositories, Store } from "../store/types.js";
+import { StoreUnavailable, type Repositories, type Store } from "../store/types.js";
 import { SpanKind, extractTraceparent, injectTraceparent, startSpan } from "../tracing.js";
 import type { Broker, Delivery } from "./broker.js";
 import { writeOutbox, type OutgoingMessage } from "./outbox.js";
@@ -70,6 +70,8 @@ export interface Settle {
  */
 export class Consumer {
   readonly stats: ConsumerStats = { processed: 0, duplicates: 0, retried: 0, deadLettered: 0, poison: 0 };
+  /** Queue messages received just before the database went away; handed back untried once it answers again. */
+  private readonly stranded: Delivery[] = [];
 
   constructor(
     readonly name: string,
@@ -81,9 +83,18 @@ export class Consumer {
   /** Processes at most one message from the database queue. Returns false when the topic had nothing visible. */
   async processOne(): Promise<boolean> {
     const { broker } = this.deps;
+    while (this.stranded.length > 0) {
+      await broker.release(this.stranded[0]!);
+      this.stranded.shift();
+    }
     const delivery = await broker.receive(this.topic);
     if (!delivery) return false;
-    await this.handle(delivery, { ack: () => broker.ack(delivery), nack: (error) => broker.nack(delivery, error) });
+    try {
+      await this.handle(delivery, { ack: () => broker.ack(delivery), nack: (error) => broker.nack(delivery, error) });
+    } catch (err) {
+      if (err instanceof StoreUnavailable) this.stranded.push(delivery);
+      throw err;
+    }
     return true;
   }
 
@@ -92,6 +103,8 @@ export class Consumer {
    * change, processed_messages row and outgoing outbox rows) has committed, or for a duplicate. If
    * the handler throws, nack() decides between retry and dead letter. An error thrown by ack() or
    * nack() themselves (for example the broker is down) propagates, so the transport redelivers.
+   * So does StoreUnavailable from the handler: a database that cannot be reached is no failed
+   * attempt of this message.
    */
   async handle(delivery: Delivery, settle: Settle): Promise<void> {
     const { store, broker, tracer, clock } = this.deps;
@@ -147,6 +160,7 @@ export class Consumer {
           this.stats.processed++;
         }
       } catch (err) {
+        if (err instanceof StoreUnavailable) throw err;
         failure = (err as Error).message;
       }
 

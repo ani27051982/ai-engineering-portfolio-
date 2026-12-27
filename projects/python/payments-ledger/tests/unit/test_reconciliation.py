@@ -165,3 +165,71 @@ def test_parser_accepts_bom_column_order_and_blank_lines():
     )
     rows = parse_settlement_file(text.encode())
     assert len(rows) == 1 and rows[0].amount == 5 and rows[0].currency == "EUR"
+
+
+def test_a_row_that_names_two_payments_settles_neither(api, merchant):
+    api.merchant("nimbus-cafe")
+    a = api.payment(1_000, capture=True)
+    b = api.payment(1_000, capture=True, merchant_id="nimbus-cafe")
+    tail = ",1000,USD,SETTLED,2026-12-16\n"
+    crossed = f"{b['processor_ref']},{a['id']}{tail}"
+    unknown_ref = f"psp_ghost,{a['id']}{tail}"
+    report = reconcile(api, HEADER + crossed + unknown_ref + crossed + row(b)).json()
+    assert [(r["line"], r["outcome"]) for r in report["rows"][:4]] == [
+        (2, "missing_in_ledger"),
+        (3, "missing_in_ledger"),
+        (4, "missing_in_ledger"),
+        (5, "matched"),  # the bad rows do not make the good one a duplicate
+    ]
+    first, ghost = report["rows"][:2]
+    # said of both: whether another payment has the reference (psp_ghost: none) is not
+    assert first["detail"] == ghost["detail"] == "processor_ref is not the one of this payment_id"
+    assert (first["payment_id"], first["processor_ref"]) == (a["id"], b["processor_ref"])  # as in the file
+    assert first["ledger_amount"] is None and first["ledger_transaction_id"] is None
+    assert api.get(f"/v1/payments/{a['id']}").json()["state"] == "CAPTURED"
+    assert [r["payment_id"] for r in report["rows"] if r["outcome"] == "missing_in_file"] == [a["id"]]
+
+
+def test_an_unknown_id_falls_back_to_the_reference(api, merchant):
+    p = api.payment(1_000, capture=True)
+    text = HEADER + f"{p['processor_ref']},11111111-2222-4333-8444-555555555555,1000,USD,SETTLED,2026-12-16\n"
+    report = reconcile(api, text).json()
+    assert report["summary"]["matched"] == 1 and report["rows"][0]["payment_id"] == p["id"]
+
+
+def test_an_upper_case_payment_id_is_the_same_payment(api, merchant):
+    p = api.payment(1_000, capture=True)
+    assert api.get(f"/v1/payments/{p['id'].upper()}").json()["id"] == p["id"]
+    report = reconcile(api, HEADER + f",{p['id'].upper()},1000,USD,SETTLED,2026-12-16\n").json()
+    assert report["summary"]["matched"] == 1 and report["summary"]["missing_in_file"] == 0
+    assert report["rows"][0]["payment_id"] == p["id"]
+
+
+def test_the_settlement_is_booked_at_the_time_of_the_upload(api, merchant):
+    p = api.payment(1_000, capture=True)
+    report = reconcile(api, HEADER + f",{p['id']},1000,USD,SETTLED,2026-12-01\n").json()
+    after = api.get(f"/v1/payments/{p['id']}").json()
+    assert after["settled_at"] == report["created_at"] and after["settled_at"].startswith("2026-12-14")
+
+
+GOOD = "psp_1,,100,USD,SETTLED,2026-12-16"
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment", "line"),
+    [
+        (f'{HEADER.strip()},memo\n{GOOD},"oops\n{GOOD},b\n{GOOD},c\n', "not valid CSV", 4),
+        (f'{HEADER.strip()},memo\n{GOOD},"oops\n{GOOD},b\n{GOOD},c"\n', "spans several lines", 4),
+        ((HEADER + GOOD + "\n").replace("\n", "\r"), "not valid CSV", None),
+        (f'{HEADER.strip()},memo\n{GOOD},"{"x" * 140_000}\n', "field larger than", None),
+        (HEADER + GOOD + "\npsp_\x002,,100,USD,SETTLED,2026-12-16\n", "NUL", 3),
+        (f"{HEADER.strip()},amount\n{GOOD},900\n", "repeats column(s): amount", 1),
+    ],
+    ids=["open-quote", "quote-over-lines", "cr-line-ends", "huge-field", "nul", "repeated-column"],
+)
+def test_files_that_cannot_be_read_reliably_are_refused(text, fragment, line):
+    with pytest.raises(ProblemError) as exc:
+        parse_settlement_file(text.encode())
+    assert exc.value.status == 400 and exc.value.code == "invalid_settlement_file"
+    assert fragment in exc.value.detail
+    assert line is None or exc.value.extra["line"] == line

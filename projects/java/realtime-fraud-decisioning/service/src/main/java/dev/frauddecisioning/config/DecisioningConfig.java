@@ -22,9 +22,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.hibernate.validator.HibernateValidatorConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.validation.ValidationConfigurationCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -47,6 +49,14 @@ public class DecisioningConfig {
         return Clock.systemUTC();
     }
 
+    /** {@code @PastOrPresent} asks the injected clock and allows the sender's clock to be a little ahead. */
+    @Bean
+    ValidationConfigurationCustomizer timestampValidation(Clock clock) {
+        return configuration -> configuration.clockProvider(() -> clock)
+                .addProperty(HibernateValidatorConfiguration.TEMPORAL_VALIDATION_TOLERANCE,
+                        Long.toString(FeatureStore.MAX_CLOCK_SKEW.toMillis()));
+    }
+
     @Bean
     FraudModel fraudModel(ResourceLoader resourceLoader, ObjectMapper mapper, FraudProperties props) {
         FraudModel model = ModelLoader.load(resourceLoader, mapper, props.model().path());
@@ -67,8 +77,8 @@ public class DecisioningConfig {
 
     @Bean
     @Profile("!redis")
-    FeatureStore inMemoryFeatureStore() {
-        return new InMemoryFeatureStore();
+    FeatureStore inMemoryFeatureStore(Clock clock) {
+        return new InMemoryFeatureStore(clock);
     }
 
     @Bean

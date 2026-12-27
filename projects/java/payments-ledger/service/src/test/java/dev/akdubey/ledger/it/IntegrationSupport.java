@@ -79,7 +79,13 @@ public final class IntegrationSupport {
 
     /** Runs the same Flyway migrations as the service, into {@code schema} (created if missing). */
     public static void migrate(HikariDataSource ds, String schema) {
-        Flyway.configure().dataSource(ds).schemas(schema).locations("classpath:db/migration").load().migrate();
+        migrate(ds, schema, "latest");
+    }
+
+    /** The migrations up to and including version {@code target}. */
+    public static void migrate(HikariDataSource ds, String schema, String target) {
+        Flyway.configure().dataSource(ds).schemas(schema).locations("classpath:db/migration").target(target).load()
+                .migrate();
     }
 
     /** A transaction manager over {@code ds} for the store classes. */

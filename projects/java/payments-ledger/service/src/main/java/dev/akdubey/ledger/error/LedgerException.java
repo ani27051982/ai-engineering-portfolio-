@@ -41,4 +41,11 @@ public class LedgerException extends RuntimeException {
     public static LedgerException validation(String detail) {
         return new LedgerException(ErrorCode.VALIDATION_FAILED, detail);
     }
+
+    /** Refuses text with a NUL character: Postgres cannot store one, so the write could never succeed. */
+    public static void requireStorable(String value, String field) {
+        if (value != null && value.indexOf('\0') >= 0) {
+            throw validation(field + " must not contain a NUL character");
+        }
+    }
 }

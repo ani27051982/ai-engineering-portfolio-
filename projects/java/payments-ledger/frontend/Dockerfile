@@ -12,8 +12,8 @@ COPY . .
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
-# host:port of the API: the compose service name by default, payments-ledger:8080 in Kubernetes.
-ENV API_UPSTREAM=ledger:8080
+# host:port of the API: the compose service by default, ledger-api:80 in Kubernetes.
+ENV API_UPSTREAM=api:8080
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
 # The base image already runs as the unprivileged nginx user (uid 101).

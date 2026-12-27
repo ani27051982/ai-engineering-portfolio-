@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build: compile TypeScript with dev dependencies, install production dependencies
 # separately, and ship only dist/, migrations/ and the production node_modules in the runtime image.
-# The base is pinned to an exact Node 22 release (22.13 or later has node:sqlite without a flag).
-ARG NODE_IMAGE=node:22.13.1-bookworm-slim
+# The base is pinned to an exact Node 22 release (the SQLite store needs 22.16 or later: node:sqlite
+# without a flag, and DatabaseSync.isTransaction).
+ARG NODE_IMAGE=node:22.16.0-bookworm-slim
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app

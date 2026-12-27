@@ -1,7 +1,9 @@
 package dev.akdubey.llmgateway.api;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -48,12 +50,36 @@ class AuditAndUsageTest extends AbstractApiTest {
 
     @Test
     void usageEndpointReportsCallingTenantOnly() throws Exception {
+        int before = betaRequests();
         chat(BETA, "fast", "count this usage").andExpect(status().isOk());
+        chat(ALPHA, "fast", "do not count this usage").andExpect(status().isOk());
+        assertThat(betaRequests()).isEqualTo(before + 1);
         mvc.perform(get("/v1/usage").header("X-Api-Key", BETA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tenantId").value("beta"))
-                .andExpect(jsonPath("$.monthlyTokenBudget").value(10000000))
-                .andExpect(jsonPath("$.requests").isNumber());
+                .andExpect(jsonPath("$.monthlyTokenBudget").value(10000000));
+    }
+
+    private int betaRequests() throws Exception {
+        return json.readTree(mvc.perform(get("/v1/usage").header("X-Api-Key", BETA))
+                .andReturn().getResponse().getContentAsString()).get("requests").asInt();
+    }
+
+    @Test
+    void adminCallsAndFailedAdminLoginsAreAudited() throws Exception {
+        String issued = mvc.perform(post("/v1/admin/tenants/beta/api-keys").header("X-Admin-Key", ADMIN))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getHeader("X-Request-Id");
+        String refused = mvc.perform(get("/v1/admin/pipeline").header("X-Admin-Key", "guess"))
+                .andExpect(status().isUnauthorized())
+                .andReturn().getResponse().getHeader("X-Request-Id");
+
+        mvc.perform(get("/v1/admin/audit").param("limit", "1000").header("X-Admin-Key", ADMIN))
+                .andExpect(jsonPath("$[?(@.requestId == '" + issued + "')].path")
+                        .value(hasItem("/v1/admin/tenants/beta/api-keys")))
+                .andExpect(jsonPath("$[?(@.requestId == '" + issued + "')].tenantId").value(hasItem("admin")))
+                .andExpect(jsonPath("$[?(@.requestId == '" + refused + "')].tenantId")
+                        .value(hasItem("unauthenticated")));
     }
 
     @Test

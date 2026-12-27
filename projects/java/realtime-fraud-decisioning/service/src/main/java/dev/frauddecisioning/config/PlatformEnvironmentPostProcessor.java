@@ -1,6 +1,7 @@
 package dev.frauddecisioning.config;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -119,7 +120,7 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
      * pgJDBC uses {@code prefer}.
      */
     public static Map<String, Object> datasourceProperties(String databaseUrl) {
-        URI uri = URI.create(databaseUrl.trim());
+        URI uri = parse("DATABASE_URL", databaseUrl);
         String scheme = uri.getScheme();
         if (!"postgresql".equals(scheme) && !"postgres".equals(scheme)) {
             throw new IllegalArgumentException("DATABASE_URL must start with postgresql://, got " + scheme + "://");
@@ -160,7 +161,7 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
      * index is set explicitly; without it every key would land in database 0.
      */
     public static Map<String, Object> redisProperties(String redisUrl) {
-        URI uri = URI.create(redisUrl.trim());
+        URI uri = parse("REDIS_URL", redisUrl);
         if (!"redis".equals(uri.getScheme()) && !"rediss".equals(uri.getScheme())) {
             throw new IllegalArgumentException("REDIS_URL must start with redis:// or rediss://, got " + uri.getScheme()
                     + "://");
@@ -176,10 +177,21 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
             try {
                 props.put("spring.data.redis.database", Integer.parseInt(path.substring(1)));
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("REDIS_URL database must be a number, got " + path.substring(1));
+                throw new IllegalArgumentException("REDIS_URL database must be a number "
+                        + "(percent-encode special characters in the password)");
             }
         }
         return props;
+    }
+
+    /** The JDK's message quotes the whole URL, password included, so it is replaced and not kept as the cause. */
+    private static URI parse(String variable, String url) {
+        try {
+            return new URI(url.trim());
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(variable + " is not a valid URL (percent-encode special characters in "
+                    + "the password)");
+        }
     }
 
     private static String queryParameter(URI uri, String name) {

@@ -12,6 +12,7 @@ import type { Line } from "../contracts.js";
 import type { Clock } from "../db.js";
 import type { DeadLetter, Delivery, Message, MessageHeaders } from "../messaging/broker.js";
 import type { SagaData, SagaState } from "../services/saga.js";
+import { StoreUnavailable } from "./types.js";
 import type {
   AgentRepository,
   DeadLetterRepository,
@@ -44,6 +45,18 @@ const ms = (value: unknown): number => (value instanceof Date ? value.getTime() 
 const msOrNull = (value: unknown): number | null => (value == null ? null : ms(value));
 const str = (v: unknown): string | null => (v == null ? null : String(v));
 const jsonParam = (value: unknown) => JSON.stringify(value ?? null);
+
+/** Socket and DNS errors, and the SQLSTATEs of a server that is stopping, starting, full, refusing the login or now read-only (a failed-over primary). */
+const UNREACHABLE = /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|08...|28...|57P0[1235]|53300|25006)$/;
+/** node-postgres reports a connection that broke, could not be opened in time or gave no answer in time without a code. */
+const CONNECTION_LOST = /^Connection terminated|^timeout exceeded when trying to connect|^Query read timeout$|connection error and is not queryable/;
+
+/** Turns an error of the connection (not of the statement) into StoreUnavailable; returns every other error as it is. */
+export function connectionError(err: unknown): unknown {
+  if (!(err instanceof Error) || err instanceof StoreUnavailable) return err;
+  const code = (err as { code?: unknown }).code;
+  return (typeof code === "string" && UNREACHABLE.test(code)) || CONNECTION_LOST.test(err.message) ? new StoreUnavailable(err) : err;
+}
 
 class PgOrders implements OrdersRepository {
   constructor(private readonly q: Query) {}
@@ -226,6 +239,11 @@ class PgInventory implements InventoryRepository {
   }
 
   async releaseAll(orderId: string): Promise<void> {
+    // Same lock order as lockStock, so a release and a reservation over the same SKUs cannot deadlock.
+    await this.q(
+      `SELECT 1 FROM inventory.stock WHERE sku IN (SELECT sku FROM inventory.reservations WHERE order_id = $1) ORDER BY sku FOR UPDATE`,
+      [orderId],
+    );
     // Delete the reservations and give their quantities back in one statement.
     await this.q(
       `WITH released AS (DELETE FROM inventory.reservations WHERE order_id = $1 RETURNING sku, quantity)
@@ -284,6 +302,10 @@ class PgShipping implements ShippingRepository {
     const r = rows[0];
     return r ? { id: String(r.id), trackingNumber: String(r.tracking_number) } : null;
   }
+
+  async cancelShipment(orderId: string): Promise<void> {
+    await this.q(`DELETE FROM shipping.shipments WHERE order_id = $1`, [orderId]);
+  }
 }
 
 function toReview(row: Row): ReviewRecord {
@@ -327,12 +349,12 @@ class PgAgent implements AgentRepository {
     return Number(rows[0]?.n ?? 0);
   }
 
-  async decisions<T>(options: { outcome?: string; limit: number }) {
+  async decisions<T>(options: { outcome?: string; orderId?: string; limit: number }) {
     const { rows } = await this.q(
       `SELECT issue_id, order_id, decision, created_at FROM agent.decisions
-       WHERE $1::text IS NULL OR decision ->> 'outcome' = $1
-       ORDER BY created_at DESC, issue_id DESC LIMIT $2`,
-      [options.outcome ?? null, options.limit],
+       WHERE ($1::text IS NULL OR decision ->> 'outcome' = $1) AND ($2::text IS NULL OR order_id = $2)
+       ORDER BY created_at DESC, issue_id DESC LIMIT $3`,
+      [options.outcome ?? null, options.orderId ?? null, options.limit],
     );
     return rows.map((r) => ({ issueId: String(r.issue_id), orderId: String(r.order_id), decision: r.decision as T, createdAt: ms(r.created_at) }));
   }
@@ -365,11 +387,21 @@ class PgAgent implements AgentRepository {
     return rows[0] ? toReview(rows[0]) : null;
   }
 
-  async reviews(status?: "open" | "resolved"): Promise<ReviewRecord[]> {
-    const { rows } = status
-      ? await this.q(`SELECT * FROM agent.reviews WHERE status = $1 ORDER BY created_at, id`, [status])
-      : await this.q(`SELECT * FROM agent.reviews ORDER BY created_at, id`);
+  async reviews(options: { status?: "open" | "resolved"; limit: number }): Promise<ReviewRecord[]> {
+    // The literal 'open' lets the query use the partial index reviews_open.
+    const { rows } =
+      options.status === "open"
+        ? await this.q(`SELECT * FROM agent.reviews WHERE status = 'open' ORDER BY created_at, id LIMIT $1`, [options.limit])
+        : await this.q(`SELECT * FROM agent.reviews WHERE $1::text IS NULL OR status = $1 ORDER BY created_at DESC, id DESC LIMIT $2`, [
+            options.status ?? null,
+            options.limit,
+          ]);
     return rows.map(toReview);
+  }
+
+  async countOpenReviews(): Promise<number> {
+    const { rows } = await this.q(`SELECT count(*)::int AS n FROM agent.reviews WHERE status = 'open'`);
+    return Number(rows[0]?.n ?? 0);
   }
 
   async resolveReview(id: string, res: { action: string; reviewer: string; note: string | null }, now: number): Promise<void> {
@@ -474,9 +506,14 @@ class PgDeadLetters implements DeadLetterRepository {
     return Number(rows[0]!.id);
   }
 
-  async list(): Promise<DeadLetter[]> {
-    const { rows } = await this.q(`SELECT * FROM messaging.dead_letters ORDER BY id`);
+  async list(limit: number): Promise<DeadLetter[]> {
+    const { rows } = await this.q(`SELECT * FROM messaging.dead_letters ORDER BY id DESC LIMIT $1`, [limit]);
     return rows.map(toDeadLetter);
+  }
+
+  async countNotReplayed(): Promise<number> {
+    const { rows } = await this.q(`SELECT count(*)::int AS n FROM messaging.dead_letters WHERE replayed_at IS NULL`);
+    return Number(rows[0]?.n ?? 0);
   }
 
   async get(id: number): Promise<DeadLetter | null> {
@@ -542,6 +579,15 @@ class PgQueue implements QueueRepository {
     ]);
   }
 
+  async release(deliveryId: number, attempts: number, now: number): Promise<void> {
+    await this.q(
+      `UPDATE messaging.queue_messages
+       SET attempts = greatest(attempts - 1, 0), available_at = CASE WHEN attempts = $2 THEN $3 ELSE available_at END
+       WHERE delivery_id = $1`,
+      [deliveryId, attempts, ts(now)],
+    );
+  }
+
   async nextAvailableAt(): Promise<number | null> {
     const { rows } = await this.q(`SELECT min(available_at) AS t FROM messaging.queue_messages`);
     return msOrNull(rows[0]?.t);
@@ -595,6 +641,11 @@ export interface PostgresOptions {
   /** DATABASE_CA_CERT (PEM): verifies the server certificate. */
   caCert?: string;
   poolMax?: number;
+  /**
+   * How long to wait for the answer to one statement (10 s). A host that is lost closes nothing, and
+   * without this limit a statement would wait until the operating system gives its connection up.
+   */
+  queryTimeoutMs?: number;
   applicationName?: string;
 }
 
@@ -630,11 +681,18 @@ export class PostgresStore implements Store {
       max: options.poolMax ?? 10,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
+      query_timeout: options.queryTimeoutMs ?? 10_000,
       application_name: options.applicationName ?? "order-saga-ai",
     });
     // An idle client that loses its connection must not crash the process; the pool replaces it.
     this.pool.on("error", (err) => console.error(`[postgres] idle client error: ${err.message}`));
-    const q: Query = (text, values) => (this.ambient.getStore() ?? this.pool).query<Row>(text, values);
+    const q: Query = async (text, values) => {
+      try {
+        return await (this.ambient.getStore() ?? this.pool).query<Row>(text, values);
+      } catch (err) {
+        throw connectionError(err);
+      }
+    };
     this.repos = {
       orders: new PgOrders(q),
       saga: new PgSaga(q),
@@ -683,19 +741,33 @@ export class PostgresStore implements Store {
         throw err;
       }
     }
-    const client = await this.pool.connect();
+    const failed = (err: unknown) => {
+      throw connectionError(err);
+    };
+    const client = await this.pool.connect().catch(failed);
     let broken = false;
+    // The pool listens for errors only on idle clients. Without this listener a connection that breaks
+    // between two statements (the relay waits for Kafka's ack here) would end the process.
+    const onError = () => {
+      broken = true;
+    };
+    client.on("error", onError);
     try {
-      await client.query("BEGIN");
+      await client.query("BEGIN").catch(failed);
       const result = await this.ambient.run(client, () => fn(this.repos));
-      await client.query("COMMIT");
+      await client.query("COMMIT").catch(failed);
       return result;
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => {
-        broken = true;
-      });
+      // A lost connection is closed, which ends its transaction: a ROLLBACK would wait for one more timeout.
+      if (err instanceof StoreUnavailable) broken = true;
+      else {
+        await client.query("ROLLBACK").catch(() => {
+          broken = true;
+        });
+      }
       throw err;
     } finally {
+      client.removeListener("error", onError);
       client.release(broken);
     }
   }
@@ -709,7 +781,10 @@ export class PostgresStore implements Store {
     return this.transaction(async (tx) => {
       const { rows } = await this.ambient
         .getStore()!
-        .query<Row>(`SELECT * FROM messaging.outbox WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, [limit]);
+        .query<Row>(`SELECT * FROM messaging.outbox WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, [limit])
+        .catch((err: unknown) => {
+          throw connectionError(err);
+        });
       if (rows.length === 0) return 0;
       const claimed = rows.map(toOutboxRow);
       await publish(claimed);

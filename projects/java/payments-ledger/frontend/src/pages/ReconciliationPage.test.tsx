@@ -7,7 +7,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import { report } from '../test/fixtures';
+import { balances, report } from '../test/fixtures';
 import { renderApp } from '../test/render';
 import { problem, server } from '../test/server';
 
@@ -39,6 +39,42 @@ describe('Reconciliation page', () => {
       within(summary).getByRole('button', { name: /2\s*missing in file/ }),
     ).toBeInTheDocument();
     expect(screen.getAllByText('amount mismatch').length).toBeGreaterThan(1);
+  });
+
+  it('sends an unedited file byte for byte', async () => {
+    let bytes = new Uint8Array();
+    server.use(
+      http.post('/api/v1/reconciliations', async ({ request }) => {
+        bytes = new Uint8Array(await request.arrayBuffer());
+        return HttpResponse.json(report, { status: 201 });
+      }),
+    );
+    const { user } = renderApp('/reconciliation');
+    const original = new TextEncoder().encode(`\uFEFF${CSV}`);
+    await user.upload(screen.getByLabelText('Load CSV file'), new File([original], 'day.csv'));
+    await expect.poll(() => screen.getByPlaceholderText(/^processor_ref,/)).toHaveValue(CSV);
+    await user.click(screen.getByRole('button', { name: 'Reconcile' }));
+    expect(await screen.findByText(/Reconciliation: HTTP 201/)).toBeInTheDocument();
+    expect(Array.from(bytes)).toEqual(Array.from(original));
+  });
+
+  it('refreshes the account balances a run has changed', async () => {
+    let loads = 0;
+    server.use(
+      http.get('/api/v1/accounts/balances', () => {
+        loads += 1;
+        return HttpResponse.json({ items: balances, count: balances.length });
+      }),
+    );
+    const { user } = renderApp('/ledger');
+    await screen.findByRole('button', { name: 'cash:clearing USD' });
+    await user.click(screen.getByRole('link', { name: 'Reconciliation' }));
+    await user.click(screen.getByPlaceholderText(/^processor_ref,/));
+    await user.paste(CSV);
+    await user.click(screen.getByRole('button', { name: 'Reconcile' }));
+    expect(await screen.findByText(/Reconciliation: HTTP 201/)).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: 'Ledger' }));
+    await expect.poll(() => loads).toBe(2);
   });
 
   it('filters the rows by outcome', async () => {

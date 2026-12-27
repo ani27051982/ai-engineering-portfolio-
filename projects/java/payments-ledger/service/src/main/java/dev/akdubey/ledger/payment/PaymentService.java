@@ -9,9 +9,11 @@ import dev.akdubey.ledger.ledger.AccountType;
 import dev.akdubey.ledger.ledger.CurrencyCode;
 import dev.akdubey.ledger.ledger.Fees;
 import dev.akdubey.ledger.ledger.LedgerService;
+import dev.akdubey.ledger.ledger.LedgerTransaction;
 import dev.akdubey.ledger.ledger.PostingLine;
 import dev.akdubey.ledger.ledger.TransactionType;
 import dev.akdubey.ledger.metrics.LedgerMetrics;
+import dev.akdubey.ledger.outbox.Outbox;
 import dev.akdubey.ledger.store.IdGenerator;
 import dev.akdubey.ledger.store.LedgerStore;
 import dev.akdubey.ledger.store.Transactor;
@@ -21,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,12 +45,15 @@ import org.slf4j.LoggerFactory;
  * refund(R)   DR merchant:&lt;id&gt; R         CR cash:clearing R        (fees are not returned)
  * settle(S)   DR bank:settlement S        CR cash:clearing S
  * </pre>
+ * The payout of a refund at the bank is not modelled, so once the payment has settled {@code cash:clearing} keeps a
+ * credit of R.
  *
  * @author Animesh Kumar Dubey
  */
 public class PaymentService {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
+    private static final int MAX_MERCHANT_ID_LENGTH = 63;
     private static final Pattern MERCHANT_ID = Pattern.compile("^[a-z0-9][a-z0-9-]{0,62}$");
     /** Upper bound on any single amount: 10^12 minor units, far below Long overflow in any sum. */
     public static final long MAX_AMOUNT = 1_000_000_000_000L;
@@ -90,6 +96,7 @@ public class PaymentService {
         if (name == null || name.isBlank() || name.length() > 200) {
             throw LedgerException.validation("name must be 1 to 200 characters");
         }
+        LedgerException.requireStorable(name, "name");
         int bps = feeBps == null ? Fees.DEFAULT_FEE_BPS : feeBps;
         long fixed = feeFixed == null ? Fees.DEFAULT_FEE_FIXED : feeFixed;
         if (bps < 0 || bps > 10_000) {
@@ -124,11 +131,27 @@ public class PaymentService {
 
     // --- payments ---
 
-    /** CREATED, then authorized in the same call (and captured too with {@code capture: true}). */
-    public Payment create(CreatePayment cmd) {
-        if (cmd.merchantId() == null || cmd.merchantId().isBlank()) {
+    /** Refuses a {@code merchant_id} no merchant can have; the API also calls it before the id becomes a key scope. */
+    public static void requireMerchantId(String merchantId) {
+        if (merchantId == null || merchantId.isBlank()) {
             throw LedgerException.validation("merchant_id is required");
         }
+        if (merchantId.length() > MAX_MERCHANT_ID_LENGTH) {
+            throw LedgerException.validation("merchant_id must be at most " + MAX_MERCHANT_ID_LENGTH + " characters");
+        }
+        if (!MERCHANT_ID.matcher(merchantId).matches()) {
+            throw unknownMerchant(merchantId);
+        }
+    }
+
+    private static LedgerException unknownMerchant(String merchantId) {
+        return new LedgerException(ErrorCode.UNKNOWN_MERCHANT, "merchant " + merchantId + " does not exist",
+                Map.of("merchant_id", merchantId));
+    }
+
+    /** CREATED, then authorized in the same call (and captured too with {@code capture: true}). */
+    public Payment create(CreatePayment cmd) {
+        requireMerchantId(cmd.merchantId());
         long amount = requireAmount(cmd.amount(), "amount");
         CurrencyCode currency = CurrencyCode.parse(cmd.currency());
         if (cmd.customerRef() != null && cmd.customerRef().length() > 128) {
@@ -137,17 +160,26 @@ public class PaymentService {
         if (cmd.description() != null && cmd.description().length() > 500) {
             throw LedgerException.validation("description must be at most 500 characters");
         }
+        LedgerException.requireStorable(cmd.customerRef(), "customer_ref");
+        LedgerException.requireStorable(cmd.description(), "description");
         return tx.inTransaction(() -> {
-            Merchant merchant = store.findMerchant(cmd.merchantId()).orElseThrow(() -> new LedgerException(
-                    ErrorCode.UNKNOWN_MERCHANT, "merchant " + cmd.merchantId() + " does not exist",
-                    Map.of("merchant_id", cmd.merchantId())));
+            Merchant merchant = store.findMerchant(cmd.merchantId())
+                    .orElseThrow(() -> unknownMerchant(cmd.merchantId()));
             Instant now = clock.instant();
             Payment created = new Payment(ids.paymentId(), merchant.id(), amount, currency, PaymentState.CREATED, 0, 0,
                     0, 0, 0, null, cmd.customerRef(), cmd.description(), null, 0, now, now);
             store.insertPayment(created);
-            recordEvent(created, null, 0, null, null, 0);
+            PaymentEvent creation = event(created, null, 0, null, null);
+            store.insertPaymentEvent(creation);
+            store.append(List.of(message(created, creation, 0)));
             Payment current = switch (processor.authorize(created)) {
-                case PaymentProcessor.Approved approved -> authorize(created, approved.processorRef());
+                case PaymentProcessor.Approved approved -> {
+                    if (cmd.capture()) {
+                        // Two postings follow. Take the rows of both now, in one id order, as a lone capture does.
+                        ledger.lockBalances(captureAccounts(created));
+                    }
+                    yield authorize(created, approved.processorRef());
+                }
                 case PaymentProcessor.Declined declined -> fail(created, declined.reason());
             };
             if (cmd.capture() && current.state() == PaymentState.AUTHORIZED) {
@@ -189,6 +221,13 @@ public class PaymentService {
             }
             return doCapture(p, captureAmount);
         });
+    }
+
+    /** Every account a capture can post to; an authorization uses a subset of them. */
+    private static List<String> captureAccounts(Payment p) {
+        return Stream.of(AccountIds.AUTH_HOLDS, AccountIds.AUTH_RECEIVABLE, AccountIds.CASH_CLEARING,
+                AccountIds.merchantCode(p.merchantId()), AccountIds.REVENUE_FEES)
+                .map(code -> AccountIds.of(code, p.currency())).toList();
     }
 
     private Payment doCapture(Payment p, long amount) {
@@ -233,6 +272,7 @@ public class PaymentService {
         if (reason != null && reason.length() > 200) {
             throw LedgerException.validation("reason must be at most 200 characters");
         }
+        LedgerException.requireStorable(reason, "reason");
         return tx.inTransaction(() -> {
             Payment p = lock(paymentId);
             if (p.capturedAmount() == 0 || PaymentTransitions.isTerminal(p.state())) {
@@ -256,20 +296,40 @@ public class PaymentService {
         });
     }
 
+    /** A captured payment, already locked, and the amount the processor settled for it. */
+    public record Settlement(Payment locked, long amount) {
+    }
+
     /**
-     * Settles a captured payment from a reconciliation run: CAPTURED to SETTLED, DR bank:settlement, CR
-     * cash:clearing. Runs inside the reconciliation's transaction.
+     * Settles captured payments from a reconciliation run: CAPTURED to SETTLED, DR bank:settlement, CR
+     * cash:clearing for each. Runs inside the reconciliation's transaction and writes everything except the cached
+     * balances; the caller finishes with {@link #applySettlements}, as late as it can, because every capture and
+     * refund of the same currency waits for those rows.
      *
-     * @return the settlement ledger transaction id
+     * @return the settlement ledger transactions, in the order of {@code settlements}
      */
-    public String settle(Payment locked, long amount, String reconciliationId) {
-        requireTransition(locked, PaymentState.SETTLED);
-        String ltx = ledger.post(TransactionType.SETTLEMENT, locked.id(),
-                "settlement of " + locked.id() + " (" + reconciliationId + ")", List.of(
-                        PostingLine.debit(AccountIds.of(AccountIds.BANK_SETTLEMENT, locked.currency()), amount),
-                        PostingLine.credit(AccountIds.of(AccountIds.CASH_CLEARING, locked.currency()), amount)));
-        move(locked.withSettled(amount), PaymentState.SETTLED, amount, ltx, reconciliationId, 0);
-        return ltx;
+    public List<LedgerTransaction> settle(List<Settlement> settlements, String reconciliationId) {
+        settlements.forEach(s -> requireTransition(s.locked(), PaymentState.SETTLED));
+        List<LedgerTransaction> written = ledger.writeJournal(settlements.stream()
+                .map(s -> new LedgerService.JournalEntry(TransactionType.SETTLEMENT, s.locked().id(),
+                        "settlement of " + s.locked().id() + " (" + reconciliationId + ")", List.of(
+                                PostingLine.debit(AccountIds.of(AccountIds.BANK_SETTLEMENT, s.locked().currency()),
+                                        s.amount()),
+                                PostingLine.credit(AccountIds.of(AccountIds.CASH_CLEARING, s.locked().currency()),
+                                        s.amount())))).toList());
+        List<Move> moves = new ArrayList<>(settlements.size());
+        for (int i = 0; i < settlements.size(); i++) {
+            Settlement s = settlements.get(i);
+            moves.add(new Move(s.locked().withSettled(s.amount()), PaymentState.SETTLED, s.amount(),
+                    written.get(i).id(), reconciliationId, 0));
+        }
+        move(moves);
+        return written;
+    }
+
+    /** Adds the settlements' postings to the shared balance rows. */
+    public void applySettlements(List<LedgerTransaction> written) {
+        ledger.applyToBalances(written);
     }
 
     public PaymentDetails details(String paymentId) {
@@ -291,6 +351,7 @@ public class PaymentService {
                         PaymentState.values()));
             }
         }
+        LedgerException.requireStorable(merchantId, "merchant_id");
         int n = limit == null ? 100 : Math.max(1, Math.min(limit, 1000));
         return store.listPayments(s, merchantId == null || merchantId.isBlank() ? null : merchantId, n);
     }
@@ -323,25 +384,46 @@ public class PaymentService {
         return amount;
     }
 
-    /** Writes the payment in its new state plus the event and outbox rows, all in the caller's transaction. */
+    /** One state change to write: {@code before} already carries the new amounts, but still the old state. */
+    private record Move(Payment before, PaymentState to, long amount, String ledgerTransactionId, String reason,
+                        long fee) {
+    }
+
     private Payment move(Payment before, PaymentState to, long amount, String ledgerTransactionId, String reason,
                          long fee) {
-        Payment after = before.moved(to, clock.instant());
-        store.updatePayment(after);
-        recordEvent(after, before.state(), amount, ledgerTransactionId, reason, fee);
-        metrics.transition(to.name());
-        log.info("Payment {} {} -> {} amount={} ltx={}", after.id(), before.state(), to, amount,
-                ledgerTransactionId);
+        return move(List.of(new Move(before, to, amount, ledgerTransactionId, reason, fee))).get(0);
+    }
+
+    /** Writes the payments in their new state plus the event and outbox rows, all in the caller's transaction. */
+    private List<Payment> move(List<Move> moves) {
+        List<Payment> after = moves.stream().map(m -> m.before().moved(m.to(), clock.instant())).toList();
+        store.updatePayments(after);
+        List<PaymentEvent> events = new ArrayList<>(moves.size());
+        List<Outbox.Entry> messages = new ArrayList<>(moves.size());
+        for (int i = 0; i < moves.size(); i++) {
+            Move m = moves.get(i);
+            Payment p = after.get(i);
+            PaymentEvent event = event(p, m.before().state(), m.amount(), m.ledgerTransactionId(), m.reason());
+            events.add(event);
+            messages.add(message(p, event, m.fee()));
+            metrics.transition(m.to().name());
+            log.info("Payment {} {} -> {} amount={} ltx={}", p.id(), m.before().state(), m.to(), m.amount(),
+                    m.ledgerTransactionId());
+        }
+        store.insertPaymentEvents(events);
+        store.append(messages);
         return after;
     }
 
-    private void recordEvent(Payment after, PaymentState from, long amount, String ledgerTransactionId, String reason,
-                             long fee) {
+    private static PaymentEvent event(Payment after, PaymentState from, long amount, String ledgerTransactionId,
+                                      String reason) {
         int seq = (int) after.version() + 1;
-        PaymentEvent event = new PaymentEvent(PaymentEventMessage.eventId(after.id(), seq), after.id(), seq, from,
-                after.state(), amount, ledgerTransactionId, reason, after.updatedAt());
-        store.insertPaymentEvent(event);
+        return new PaymentEvent(PaymentEventMessage.eventId(after.id(), seq), after.id(), seq, from, after.state(),
+                amount, ledgerTransactionId, reason, after.updatedAt());
+    }
+
+    private Outbox.Entry message(Payment after, PaymentEvent event, long fee) {
         PaymentEventMessage message = PaymentEventMessage.of(after, event, fee);
-        store.append(event.id().toString(), topic, message.eventType(), after.id(), codec.encode(message));
+        return new Outbox.Entry(event.id().toString(), topic, message.eventType(), after.id(), codec.encode(message));
     }
 }

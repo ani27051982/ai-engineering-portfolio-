@@ -111,6 +111,11 @@ export class Broker {
     return backoffDelay(this.settings, attempts, this.random);
   }
 
+  /** Hands a message back untried, for example because the database could not be reached: it keeps all its attempts. */
+  async release(delivery: Delivery): Promise<void> {
+    await this.store.queue.release(delivery.deliveryId, delivery.attempts, this.clock.now());
+  }
+
   async nack(delivery: Delivery, error: string): Promise<"retry" | "dead"> {
     if (delivery.attempts >= this.settings.maxAttempts) {
       await this.store.transaction(async (tx) => {
@@ -143,8 +148,9 @@ export class Broker {
     return this.store.queue.depth(topic);
   }
 
-  deadLetters(): Promise<DeadLetter[]> {
-    return this.store.deadLetters.list();
+  /** The newest dead letters. */
+  deadLetters(limit = 200): Promise<DeadLetter[]> {
+    return this.store.deadLetters.list(limit);
   }
 
   /** Puts a dead letter back on its topic with a fresh attempt count. Returns false if unknown or already replayed. */

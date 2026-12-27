@@ -2,6 +2,7 @@ package dev.akdubey.ledger.reconciliation;
 
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
+import dev.akdubey.ledger.payment.PaymentService;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -10,6 +11,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -24,9 +26,9 @@ import java.util.regex.Pattern;
  * </pre>
  * The header is required, column order is free and extra columns are ignored. {@code amount} is an integer in
  * minor units, {@code status} must be SETTLED, {@code settled_at} an ISO 8601 date or date-time, and at least one
- * of {@code payment_id} and {@code processor_ref} must be set. Double quotes follow RFC 4180. Any malformed row
- * rejects the whole file with 400 {@code invalid_settlement_file} naming the line, so a half-read file is never
- * reconciled.
+ * of {@code payment_id} and {@code processor_ref} must be set. Double quotes follow RFC 4180, except that a quoted
+ * field cannot contain a line break. Any malformed row rejects the whole file with 400
+ * {@code invalid_settlement_file} naming the line, so a half-read file is never reconciled.
  *
  * @author Animesh Kumar Dubey
  */
@@ -34,7 +36,8 @@ public final class SettlementFileParser {
 
     public static final List<String> COLUMNS = List.of("processor_ref", "payment_id", "amount", "currency", "status",
             "settled_at");
-    public static final int MAX_ROWS = 100_000;
+    /** One file is one transaction and one HTTP call, so it has to finish well inside the proxies' 60 s. */
+    public static final int MAX_ROWS = 50_000;
     private static final Pattern AMOUNT = Pattern.compile("^[0-9]{1,13}$");
     private static final Pattern CURRENCY = Pattern.compile("^[A-Z]{3}$");
 
@@ -52,6 +55,9 @@ public final class SettlementFileParser {
         if (text.startsWith("\uFEFF")) {
             text = text.substring(1);
         }
+        if (text.indexOf('\0') >= 0) {
+            throw invalid("file contains a NUL character", null);
+        }
         String[] lines = text.split("\r?\n", -1);
         if (lines.length == 0 || lines[0].isBlank()) {
             throw invalid("file is empty; a header line is required", null);
@@ -64,6 +70,10 @@ public final class SettlementFileParser {
         List<String> missing = COLUMNS.stream().filter(c -> !index.containsKey(c)).toList();
         if (!missing.isEmpty()) {
             throw invalid("header is missing column(s): " + String.join(", ", missing), 1);
+        }
+        List<String> repeated = COLUMNS.stream().filter(c -> Collections.frequency(header, c) > 1).toList();
+        if (!repeated.isEmpty()) {
+            throw invalid("header repeats column(s): " + String.join(", ", repeated), 1);
         }
         List<SettlementRow> rows = new ArrayList<>();
         for (int i = 1; i < lines.length; i++) {
@@ -83,9 +93,10 @@ public final class SettlementFileParser {
             if (v.get("payment_id").isEmpty() && v.get("processor_ref").isEmpty()) {
                 throw invalid("payment_id or processor_ref is required", lineNo);
             }
-            if (!AMOUNT.matcher(v.get("amount")).matches() || Long.parseLong(v.get("amount")) == 0) {
-                throw invalid("amount must be a positive integer in minor units, got '" + v.get("amount") + "'",
-                        lineNo);
+            if (!AMOUNT.matcher(v.get("amount")).matches() || Long.parseLong(v.get("amount")) == 0
+                    || Long.parseLong(v.get("amount")) > PaymentService.MAX_AMOUNT) {
+                throw invalid("amount must be a positive integer in minor units up to " + PaymentService.MAX_AMOUNT
+                        + ", got '" + v.get("amount") + "'", lineNo);
             }
             if (!CURRENCY.matcher(v.get("currency")).matches()) {
                 throw invalid("currency must be a 3 letter code, got '" + v.get("currency") + "'", lineNo);

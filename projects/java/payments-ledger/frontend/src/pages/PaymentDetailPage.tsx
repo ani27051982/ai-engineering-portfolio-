@@ -55,19 +55,17 @@ function Amounts({ p }: { p: Payment }) {
 }
 
 function Actions({ p }: { p: Payment }) {
-  const invalidate = [['payment', p.id], ['payments'], ['stats'], ['trial-balance'], ['balances']];
   const capture = useIdempotentAction(
     (amount: number | null, key: string) => capturePayment(p.id, amount, key),
-    { prefix: 'ui-capture', invalidate },
+    { prefix: 'ui-capture' },
   );
   const voidIt = useIdempotentAction((_: null, key: string) => voidPayment(p.id, key), {
     prefix: 'ui-void',
-    invalidate,
   });
   const refund = useIdempotentAction(
     ({ amount, reason }: { amount: number; reason: string }, key: string) =>
       refundPayment(p.id, amount, reason, key),
-    { prefix: 'ui-refund', invalidate },
+    { prefix: 'ui-refund' },
   );
   const [captureAmount, setCaptureAmount] = useState('');
   const [refundAmount, setRefundAmount] = useState('');
@@ -77,7 +75,12 @@ function Actions({ p }: { p: Payment }) {
 
   function doRefund(e: SubmitEvent) {
     e.preventDefault();
-    if (refundMinor) refund.mutate({ amount: refundMinor, reason: 'requested in the web UI' });
+    if (!refundMinor) return;
+    // Partial refunds repeat, so a second click must not find the amount still there.
+    refund.mutate(
+      { amount: refundMinor, reason: 'requested in the web UI' },
+      { onSuccess: () => setRefundAmount('') },
+    );
   }
 
   if (!allowed.has('CAPTURED') && !allowed.has('VOIDED') && !canRefund) {

@@ -17,6 +17,20 @@ import type { SagaData, SagaState } from "../services/saga.js";
 
 export type DatabaseKind = "sqlite" | "postgres";
 
+/**
+ * The database could not be asked (down, restarting, failing over, locked by another process). It
+ * says nothing about the message being handled, so consumers hold the message and use up none of
+ * its attempts. Both stores throw it; every other database error is an ordinary failure.
+ */
+export class StoreUnavailable extends Error {
+  constructor(cause: unknown) {
+    const err = cause as Error & { errors?: Error[] };
+    // A refused connection to a name with several addresses is an AggregateError with an empty message.
+    super(err.message || err.errors?.[0]?.message || "the database is unreachable", { cause });
+    this.name = "StoreUnavailable";
+  }
+}
+
 export interface OrderRecord {
   id: string;
   customerId: string;
@@ -90,10 +104,11 @@ export interface InventoryRepository {
   /** Inserts catalog stock for SKUs that have no row yet. */
   seed(stock: { sku: string; onHand: number }[]): Promise<void>;
   available(sku: string): Promise<number>;
-  /** Free quantity per SKU, with the stock rows locked in SKU order for the rest of the transaction. */
+  /** Free quantity per SKU (each SKU counted once), with the stock rows locked in SKU order for the rest of the transaction. */
   lockStock(skus: string[]): Promise<Map<string, number>>;
   reservationsFor(orderId: string): Promise<{ sku: string; quantity: number }[]>;
   reserve(orderId: string, sku: string, quantity: number): Promise<void>;
+  /** Gives the order's reservations back; the stock rows are locked in SKU order, as in lockStock. */
   releaseAll(orderId: string): Promise<void>;
 }
 
@@ -113,6 +128,8 @@ export interface PaymentsRepository {
 export interface ShippingRepository {
   insertShipment(id: string, orderId: string, trackingNumber: string, now: number): Promise<void>;
   shipment(orderId: string): Promise<{ id: string; trackingNumber: string } | null>;
+  /** Voids the order's label, if there is one. */
+  cancelShipment(orderId: string): Promise<void>;
 }
 
 export interface ModelCallRecord {
@@ -141,13 +158,15 @@ export interface AgentRepository {
   decision<T>(issueId: string): Promise<T | null>;
   insertDecision(issueId: string, orderId: string, decision: unknown, now: number): Promise<void>;
   countDecisions(): Promise<number>;
-  /** Newest first, optionally one outcome only (accepted or escalated). */
-  decisions<T>(options: { outcome?: string; limit: number }): Promise<{ issueId: string; orderId: string; decision: T; createdAt: number }[]>;
+  /** Newest first, optionally one outcome (accepted or escalated) or one order only. */
+  decisions<T>(options: { outcome?: string; orderId?: string; limit: number }): Promise<{ issueId: string; orderId: string; decision: T; createdAt: number }[]>;
   call(issueId: string): Promise<ModelCallRecord | null>;
   insertCall(issueId: string, provider: string, call: ModelCallRecord, latencyMs: number, now: number): Promise<void>;
   insertReview(review: Omit<ReviewRecord, "status" | "resolutionAction" | "reviewer" | "note" | "resolvedAt">): Promise<void>;
   review(id: string, options?: { forUpdate?: boolean }): Promise<ReviewRecord | null>;
-  reviews(status?: "open" | "resolved"): Promise<ReviewRecord[]>;
+  /** Open reviews oldest first (a work queue); resolved ones, or all, newest first. */
+  reviews(options: { status?: "open" | "resolved"; limit: number }): Promise<ReviewRecord[]>;
+  countOpenReviews(): Promise<number>;
   resolveReview(id: string, resolution: { action: string; reviewer: string; note: string | null }, now: number): Promise<void>;
 }
 
@@ -180,7 +199,9 @@ export interface ProcessedRepository {
 
 export interface DeadLetterRepository {
   insert(letter: Omit<DeadLetter, "id" | "replayedAt">): Promise<number>;
-  list(): Promise<DeadLetter[]>;
+  /** Newest first. */
+  list(limit: number): Promise<DeadLetter[]>;
+  countNotReplayed(): Promise<number>;
   get(id: number): Promise<DeadLetter | null>;
   /** Sets replayed_at once; false when the letter is unknown or was already replayed. */
   markReplayed(id: number, now: number): Promise<boolean>;
@@ -193,6 +214,11 @@ export interface QueueRepository {
   receive(topic: string, now: number, leaseMs: number): Promise<Delivery | null>;
   remove(deliveryId: number): Promise<void>;
   reschedule(deliveryId: number, availableAt: number, error: string): Promise<void>;
+  /**
+   * Takes back the attempt that receive() counted, and makes the message visible again at now
+   * unless its lease ran out and another consumer has received it since (attempts then differs).
+   */
+  release(deliveryId: number, attempts: number, now: number): Promise<void>;
   nextAvailableAt(): Promise<number | null>;
   depth(topic?: string): Promise<number>;
 }

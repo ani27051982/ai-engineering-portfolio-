@@ -17,6 +17,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class AdminAuthInterceptor implements HandlerInterceptor {
 
     public static final String ADMIN_KEY_HEADER = "X-Admin-Key";
+    public static final String ADMIN_ATTRIBUTE = "gateway.admin";
 
     private final byte[] adminKey;
 
@@ -30,6 +31,7 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
         if (supplied == null || !MessageDigest.isEqual(adminKey, supplied.getBytes(StandardCharsets.UTF_8))) {
             throw new UnauthorizedException("Missing or invalid " + ADMIN_KEY_HEADER);
         }
+        request.setAttribute(ADMIN_ATTRIBUTE, true);
         return true;
     }
 }

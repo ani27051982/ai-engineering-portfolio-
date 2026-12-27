@@ -1,4 +1,7 @@
 # GKE ManagedCertificate and BackendConfigs (health checks, UI session affinity).
+# The API and the console have no login of their own, so both backends sit behind a Cloud
+# Armor policy that admits only your office or VPN ranges; put your own access control in
+# front before widening it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.gke.io/v1
@@ -13,6 +16,9 @@ kind: BackendConfig
 metadata:
   name: ledger-api
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
+  timeoutSec: 300   # a large settlement file runs for minutes; the default is 30 s
   healthCheck:
     type: HTTP
     requestPath: /healthz
@@ -23,6 +29,8 @@ kind: BackendConfig
 metadata:
   name: ledger-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   timeoutSec: 3600
   sessionAffinity:
     affinityType: GENERATED_COOKIE

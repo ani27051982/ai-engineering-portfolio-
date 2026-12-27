@@ -3,10 +3,12 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { loadSettings } from "../src/config.js";
+import { redactPayload } from "../src/messaging/redact.js";
 import { buildProbeServer, buildServer } from "../src/server.js";
+import { failing } from "./compensation.scenarios.js";
 import { ADDRESS, makeSystem, orderInput } from "./helpers.js";
 
 let app: FastifyInstance | null = null;
@@ -86,18 +88,109 @@ describe("HTTP API", () => {
     expect((await app.inject({ method: "GET", url: "/reviews?status=bogus" })).statusCode).toBe(400);
   });
 
-  it("GET /dead-letters lists failed messages and POST /dead-letters/:id/replay requeues once", async () => {
+  it("GET /dead-letters lists failed messages and POST /dead-letters/:id/replay requeues once, while the order waits for it", async () => {
     const { app, system } = await setup({ broker: { maxAttempts: 2 } });
-    await post(app, "k-6", orderInput({ shippingAddress: { ...ADDRESS, postalCode: "00000" } }));
+    const created = await post(app, "k-6", orderInput({ shippingAddress: { ...ADDRESS, postalCode: "00000" } }));
+    const orderId: string = created.json().orderId;
+    const restore = failing(system, "payments", "VoidPayment");
     await system.drain();
-    const { deadLetters } = (await app.inject({ method: "GET", url: "/dead-letters" })).json();
-    expect(deadLetters).toHaveLength(1);
-    expect(deadLetters[0]).toMatchObject({ type: "CreateShipment", topic: "shipping.commands", attempts: 2 });
-    const replay = `/dead-letters/${deadLetters[0].id}/replay`;
+    restore();
+    const listed = (await app.inject({ method: "GET", url: "/dead-letters" })).json().deadLetters;
+    expect(listed.map((d: { type: string }) => d.type)).toEqual(["VoidPayment", "CreateShipment"]);
+    expect((await app.inject({ method: "GET", url: `/orders/${orderId}` })).json().status).toBe("on_hold");
+    // The order is being cancelled: its shipment must not be created any more, its payment must still be voided.
+    const shipment = await app.inject({ method: "POST", url: `/dead-letters/${listed[1].id}/replay` });
+    expect(shipment.statusCode).toBe(409);
+    expect(shipment.json()).toEqual({ error: `not replayed: order ${orderId} no longer waits for CreateShipment (its saga is COMPENSATING)` });
+    expect(await system.broker.depth("shipping.commands")).toBe(0);
+    expect(listed[0]).toMatchObject({ type: "VoidPayment", topic: "payments.commands", attempts: 2 });
+    const replay = `/dead-letters/${listed[0].id}/replay`;
     expect((await app.inject({ method: "POST", url: replay })).statusCode).toBe(200);
     expect((await app.inject({ method: "POST", url: replay })).statusCode).toBe(409);
     expect((await app.inject({ method: "POST", url: "/dead-letters/999/replay" })).statusCode).toBe(404);
-    expect(await system.broker.depth("shipping.commands")).toBe(1);
+    expect((await app.inject({ method: "POST", url: "/dead-letters/99999999999999999999/replay" })).statusCode).toBe(400);
+    expect(await system.broker.depth("payments.commands")).toBe(1);
+    await system.drain();
+    expect((await app.inject({ method: "GET", url: `/orders/${orderId}` })).json()).toMatchObject({ status: "cancelled", saga: { state: "CANCELLED" } });
+  });
+
+  it("shows no payment token, address or free text of a dead letter, and no token in an order's timeline", async () => {
+    const { app, system } = await setup({ broker: { maxAttempts: 1 } });
+    for (const [name, type] of [["payments", "AuthorizePayment"], ["shipping", "CreateShipment"], ["issue-agent", "ResolveIssue"]] as const) failing(system, name, type);
+    const secret = { paymentToken: "tok_live_4242", shippingAddress: { ...ADDRESS, name: "Robin Q. Vale" } };
+    const paid = (await post(app, "s-1", orderInput(secret))).json().orderId;
+    await post(app, "s-2", orderInput({ ...secret, note: "My daughter Ines is home alone until six" }));
+    await system.broker.publish({
+      messageId: "s-3",
+      topic: "shipping.commands",
+      type: "CreateShipment",
+      payload: { orderId: paid, address: { ...ADDRESS, name: "Robin Q. Vale" }, lines: [{ sku: "TENT-2P", quantity: 1, unitPriceCents: 18900 }] },
+      headers: { orderId: paid },
+    });
+    await system.drain();
+    const res = await app.inject({ method: "GET", url: "/dead-letters" });
+    const byType = Object.fromEntries(res.json().deadLetters.map((d: { type: string; payload: unknown }) => [d.type, d.payload]));
+    expect(byType.AuthorizePayment).toEqual({ orderId: paid, amountCents: 18900, paymentToken: "[hidden]", attempt: 1 });
+    expect(byType.CreateShipment).toEqual({
+      orderId: paid,
+      address: { name: "[hidden]", street: "[hidden]", city: "[hidden]", postalCode: "[hidden]", country: "[hidden]" },
+      lines: [{ sku: "TENT-2P", quantity: 1, unitPriceCents: 18900 }],
+    });
+    expect(byType.ResolveIssue).toMatchObject({ context: { trigger: "customer_note", order: { note: "[hidden]", customerId: "cust-001" } } });
+    const order = await app.inject({ method: "GET", url: `/orders/${paid}` });
+    expect(order.json().timeline.find((t: { type: string }) => t.type === "AuthorizePayment").detail).toEqual({ orderId: paid, amountCents: 18900, attempt: 1 });
+    for (const body of [res.body, order.body]) for (const text of ["tok_live_4242", "Robin", "Alder Way", "Ines"]) expect(body).not.toContain(text);
+    // The letter itself is whole, so a replay sends the original.
+    expect((await system.broker.deadLetters()).find((d) => d.type === "AuthorizePayment")!.payload).toMatchObject({ paymentToken: "tok_live_4242" });
+  });
+
+  it("hides a poison payload that is not an object, and unknown fields", () => {
+    expect(redactPayload("tok_live_4242")).toBe("[hidden]");
+    expect(redactPayload({ orderId: "ord-1", lines: "three tents for Robin", extra: [{ iban: 1 }], gone: null })).toEqual({
+      orderId: "ord-1",
+      lines: "[hidden]",
+      extra: [{ iban: "[hidden]" }],
+      gone: null,
+    });
+  });
+
+  it("limits both work lists, and /health counts without reading them", async () => {
+    const { app, system } = await setup();
+    const review = { orderId: "ord-1", trigger: "payment_declined", category: null, proposedAction: null, reasons: [], context: { trigger: "payment_declined", order: { lines: [] }, failure: {} } } as const;
+    await system.store.transaction(async (tx) => {
+      for (let i = 1; i <= 201; i++) {
+        await tx.deadLetters.insert({ messageId: `m-${i}`, topic: "saga.replies", type: "X", payload: {}, headers: {}, attempts: 1, lastError: null, deadAt: i });
+        await tx.agent.insertReview({ ...review, id: `rev-${i}`, issueId: `i-${i}`, context: review.context as never, reasons: [], createdAt: i });
+      }
+    });
+    await system.store.agent.resolveReview("rev-1", { action: "cancel_and_refund", reviewer: "sam", note: null }, 1);
+    await system.store.agent.resolveReview("rev-2", { action: "cancel_and_refund", reviewer: "sam", note: null }, 2);
+    await system.store.deadLetters.markReplayed(7, 1);
+    const ids = async (url: string, list: "deadLetters" | "reviews") => (await app.inject({ method: "GET", url })).json()[list].map((x: { id: unknown }) => x.id);
+    const letters = await ids("/dead-letters", "deadLetters");
+    expect([letters.length, letters[0], letters[49]]).toEqual([50, 201, 152]); // the newest
+    expect(await ids("/dead-letters?limit=200", "deadLetters")).toHaveLength(200);
+    expect(await ids("/reviews?limit=2", "reviews")).toEqual(["rev-3", "rev-4"]); // the longest waiting
+    expect(await ids("/reviews?status=resolved&limit=1", "reviews")).toEqual(["rev-2"]); // the latest
+    expect(await ids("/reviews?status=all&limit=2", "reviews")).toEqual(["rev-201", "rev-200"]);
+    for (const url of ["/dead-letters?limit=201", "/reviews?limit=0"]) expect((await app.inject({ method: "GET", url })).statusCode).toBe(400);
+    const lists = [vi.spyOn(system.broker, "deadLetters"), vi.spyOn(system.agent, "listReviews")];
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ deadLetters: 200, openReviews: 199 });
+    for (const list of lists) expect(list).not.toHaveBeenCalled();
+  });
+
+  it("refuses text that Postgres could not store, so both stores answer alike", async () => {
+    const { app, system } = await setup();
+    for (const note of ["a \u0000", "a \ud83d"]) expect((await post(app, "z-1", orderInput({ note }))).statusCode).toBe(400);
+    expect((await post(app, "z-1", orderInput({ shippingAddress: { ...ADDRESS, city: "\u0000" } }))).json().issues).toEqual([
+      { path: "shippingAddress.city", message: "contains a character that cannot be stored" },
+    ]);
+    expect((await post(app, "z-2", orderInput({ note: "Leave it at the door \u{1f600}" }))).statusCode).toBe(201);
+    const resolve = await app.inject({ method: "POST", url: "/reviews/rev-1/resolve", payload: { action: "proceed", reviewer: "sam\u0000" } });
+    expect(resolve.statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/orders/ord%00" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/agent/decisions?orderId=%00" })).statusCode).toBe(400);
+    expect(await system.store.orders.count()).toBe(1);
   });
 
   it("GET /health reports the agent provider and queue state", async () => {
@@ -182,6 +275,9 @@ describe("read-only listings for the operations UI", () => {
     expect((await app.inject({ method: "GET", url: "/agent/decisions?outcome=escalated" })).json().decisions).toEqual([]);
     expect((await app.inject({ method: "GET", url: "/agent/decisions?outcome=accepted&limit=1" })).json().decisions).toHaveLength(1);
     expect((await app.inject({ method: "GET", url: "/agent/decisions?outcome=maybe" })).statusCode).toBe(400);
+    const mine = (await app.inject({ method: "GET", url: `/agent/decisions?limit=1&orderId=${decisions[1].orderId}` })).json().decisions;
+    expect(mine).toEqual([decisions[1]]);
+    expect((await app.inject({ method: "GET", url: "/agent/decisions?orderId=ord-none" })).json().decisions).toEqual([]);
   });
 
   it("GET /agent/decisions?outcome=escalated shows a proposal the guardrails overruled, with the reasons", async () => {

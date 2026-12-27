@@ -33,11 +33,14 @@ if st.button("Reconcile", type="primary", key="run"):
         state.invalidate()
         st.session_state["report"] = report
         st.session_state["replayed"] = replayed
-
-if lookup and st.session_state.get("report", {}).get("id") != lookup:
+        # An id left in the lookup field must not replace this report, now or on a later rerun.
+        st.session_state["looked_up"] = lookup
+elif lookup != st.session_state.get("looked_up", ""):  # only when the id was just typed
     try:
-        st.session_state["report"] = state.read("reconciliation", lookup)
-        st.session_state["replayed"] = True
+        if lookup:
+            st.session_state["report"] = state.read("reconciliation", lookup)
+            st.session_state["replayed"] = True
+        st.session_state["looked_up"] = lookup
     except ApiError as exc:
         state.show_error(exc)
 

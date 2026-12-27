@@ -4,6 +4,7 @@ import static dev.frauddecisioning.TestData.T0;
 import static dev.frauddecisioning.TestData.rules;
 import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.events.ReplayService;
@@ -17,6 +18,8 @@ import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -101,6 +104,20 @@ class DecisionServiceTest {
         assertThat(eventLog.size()).isEqualTo(1);
         assertThat(store.describe("acct-1")).get().extracting(v -> v.transactionsRetained()).isEqualTo(1);
         assertThat(stats.snapshot().idempotentReplays()).isEqualTo(1);
+    }
+
+    @Test
+    void theSameIdWithOtherDetailsIsAConflict() {
+        DecisionService service = service(constant(0.05));
+        service.score(tx("tx-1", "acct-1", "1.00", T0));
+
+        assertThatThrownBy(() -> service.score(tx("tx-1", "acct-1", "9000.00", T0)))
+                .isInstanceOf(TransactionConflictException.class);
+        assertThatThrownBy(() -> service.score(tx("tx-1", "acct-1", "1.00", "grocery", "US", "dev-b", T0)))
+                .isInstanceOf(TransactionConflictException.class);
+
+        assertThat(eventLog.size()).isEqualTo(1);
+        assertThat(stats.snapshot().idempotentReplays()).isZero();
     }
 
     @Test
@@ -207,6 +224,38 @@ class DecisionServiceTest {
                     assertThat(c.id()).isEqualTo("tx-r");
                     assertThat(c.score()).isEqualTo(0.55);
                 });
+    }
+
+    @Test
+    void aLongResolvedListKeepsTheCaseResolvedLast() {
+        AtomicInteger seconds = new AtomicInteger();
+        ReviewQueue queue = new ReviewQueue(new Clock() {
+            @Override
+            public Instant instant() {
+                return T0.plusSeconds(seconds.incrementAndGet());
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        });
+        ScoreResponse review = new ScoreResponse("r", Decision.REVIEW, 0.5, List.of(), "stub-1", 1.0, false);
+        for (int i = 1; i <= 1001; i++) {
+            queue.enqueue(tx("tx-" + i, "acct-1", "1.00", T0), review);
+        }
+        assertThat(queue.list(Optional.of(ReviewCase.Status.PENDING))).hasSize(1000)
+                .first().extracting(ReviewCase::id).isEqualTo("tx-1");
+        for (int i = 1; i <= 1001; i++) {
+            queue.resolve("tx-" + i, Decision.APPROVE, null);
+        }
+        assertThat(queue.list(Optional.of(ReviewCase.Status.RESOLVED))).hasSize(1000)
+                .first().extracting(ReviewCase::id).isEqualTo("tx-1001");
     }
 
     @Test

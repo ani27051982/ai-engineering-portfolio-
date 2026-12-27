@@ -30,11 +30,7 @@ public class RedisConfiguration {
     @Bean
     RedisTokenBudget redisTokenBudget(StringRedisTemplate redis, RedisStoreProperties props, Clock clock,
                                       ObjectProvider<JdbcUsageReader> usageReader) {
-        RedisTokenBudget.Seed seed = (tenantId, period) -> {
-            JdbcUsageReader reader = usageReader.getIfAvailable();
-            return reader != null ? reader.tokensUsed(tenantId, period) : 0L;
-        };
-        return new RedisTokenBudget(redis, props.keyPrefix(), clock, seed);
+        return new RedisTokenBudget(redis, props.keyPrefix(), clock, JdbcUsageReader.seed(usageReader));
     }
 
     @Bean

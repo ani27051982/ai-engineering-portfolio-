@@ -56,7 +56,7 @@ class LedgerApiTest {
     }
 
     JsonNode json(ResultActions r) throws Exception {
-        return mapper.readTree(r.andReturn().getResponse().getContentAsString());
+        return mapper.readTree(r.andReturn().getResponse().getContentAsByteArray());
     }
 
     String merchant() throws Exception {
@@ -198,5 +198,77 @@ class LedgerApiTest {
                 .andExpect(header().string("X-Request-Id", "req-123"));
         mvc.perform(get("/v1/nothing-here")).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("not_found"));
+    }
+
+    private void assertRefused(String path, String body, String detail) throws Exception {
+        postJson(path, key(), body).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("validation_error"))
+                .andExpect(jsonPath("$.detail").value(containsString(detail)));
+    }
+
+    @Test
+    void valuesOfAnotherTypeAreRefusedNotConverted() throws Exception {
+        String m = merchant();
+        String payment = "{\"merchant_id\":\"" + m + "\",\"amount\":%s,\"currency\":\"USD\"%s}";
+        for (String amount : new String[] {"99.99", "1.9e1", "\"250\"", "\"\"", "true"}) {
+            assertRefused("/v1/payments", payment.formatted(amount, ""), "amount");
+        }
+        assertRefused("/v1/payments", payment.formatted("100", ",\"capture\":\"true\""), "capture");
+        assertRefused("/v1/payments", payment.formatted("100", ",\"capture\":1"), "capture");
+        assertRefused("/v1/payments", payment.formatted("100", ",\"customer_ref\":5"), "customer_ref");
+        mvc.perform(get("/v1/payments").param("merchant_id", m)).andExpect(jsonPath("$.count").value(0));
+
+        String id = json(postJson("/v1/payments", key(), payment.formatted("1000", ""))).get("id").asText();
+        assertRefused("/v1/payments/" + id + "/capture", "{\"amount\":\"\"}", "amount");
+        mvc.perform(get("/v1/payments/" + id)).andExpect(jsonPath("$.state").value("AUTHORIZED"));
+        postJson("/v1/payments/" + id + "/capture", key(), "{\"amount\":null}").andExpect(status().isOk());
+        assertRefused("/v1/payments/" + id + "/refunds", "{\"amount\":1.5}", "amount");
+        mvc.perform(get("/v1/payments/" + id)).andExpect(jsonPath("$.refunded_amount").value(0));
+    }
+
+    @Test
+    void inputThatCanNeverSucceedIsA400() throws Exception {
+        String m = merchant();
+        assertRefused("/v1/payments", "null", "must be a JSON object");
+        assertRefused("/v1/payments", "{\"amount\":1,\"currency\":\"USD\"}", "merchant_id is required");
+        String payment = "{\"merchant_id\":\"%s\",\"amount\":1,\"currency\":\"USD\"%s}";
+        assertRefused("/v1/payments", payment.formatted("x".repeat(5000), ""), "merchant_id must be at most 63");
+        // Ids no merchant can have are refused before they become the scope of a key, so nothing is stored for them.
+        for (String id : new String[] {"acme:order", "_platform", "a\\u0000b", "Bad Id"}) {
+            String k = key();
+            postJson("/v1/payments", k, payment.formatted(id, "")).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("not_found"));
+            postJson("/v1/payments", k, payment.formatted(id, "")).andExpect(status().isNotFound())
+                    .andExpect(header().doesNotExist("Idempotent-Replayed"));
+        }
+        assertRefused("/v1/payments", payment.formatted(m, ",\"customer_ref\":\"a\\u0000b\""), "customer_ref");
+        assertRefused("/v1/payments", payment.formatted(m, ",\"description\":\"a\\u0000b\""), "description");
+        assertRefused("/v1/payments/" + json(postJson("/v1/payments", key(), payment.formatted(m, ""))).get("id")
+                .asText() + "/refunds", "{\"amount\":1,\"reason\":\"\\u0000\"}", "reason");
+        assertRefused("/v1/merchants", "{\"id\":\"nul-shop\",\"name\":\"a\\u0000b\"}", "name");
+        assertRefused("/v1/accounts", "{\"code\":\"a\\u0000b\",\"type\":\"ASSET\",\"currency\":\"USD\"}", "code");
+        mvc.perform(get("/v1/payments").param("merchant_id", "a\0b")).andExpect(status().isBadRequest());
+        mvc.perform(get("/v1/merchants").accept(MediaType.TEXT_HTML)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("validation_error"));
+    }
+
+    @Test
+    void merchantAccountCodesAreReserved() throws Exception {
+        String m = "m-" + UUID.randomUUID().toString().substring(0, 8);
+        assertRefused("/v1/accounts", "{\"code\":\"merchant:" + m + "\",\"type\":\"ASSET\",\"currency\":\"USD\"}",
+                "reserved for merchant accounts");
+    }
+
+    @Test
+    void settlementFileNamesArriveAsTheyWere() throws Exception {
+        String[][] names = {{"2026%E2%80%9312.csv", "2026\u201312.csv"}, {"100%.csv", "100%.csv"},
+                {"a+b.csv", "a+b.csv"}, {"a%00%0Ab.csv", "ab.csv"}};
+        for (String[] name : names) {
+            String csv = "processor_ref,payment_id,amount,currency,status,settled_at\n,pay_" + key()
+                    + ",1,USD,SETTLED,2026-12-02\n";
+            JsonNode report = json(mvc.perform(post("/v1/reconciliations").contentType("text/csv").content(csv)
+                    .header("Idempotency-Key", key()).header("X-File-Name", name[0])).andExpect(status().isCreated()));
+            assertThat(report.get("file_name").asText()).isEqualTo(name[1]);
+        }
     }
 }

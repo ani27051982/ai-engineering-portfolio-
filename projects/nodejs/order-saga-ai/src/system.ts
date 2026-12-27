@@ -12,7 +12,7 @@ import { NoCache, RedisCache, type Cache } from "./cache.js";
 import { loadSettings, type Settings } from "./config.js";
 import { TOPICS } from "./contracts.js";
 import { ManualClock, systemClock, type Clock } from "./db.js";
-import { Broker, type Delivery, type FaultInjection } from "./messaging/broker.js";
+import { Broker, backoffDelay, type Delivery, type FaultInjection } from "./messaging/broker.js";
 import { Consumer, type ConsumerStats } from "./messaging/consumer.js";
 import type { IncomingRecord, KafkaPort } from "./messaging/kafka/client.js";
 import { KafkaTransport, type GroupLag } from "./messaging/kafka/transport.js";
@@ -48,15 +48,17 @@ export interface SystemOptions {
  * A dead-lettered command would leave its saga waiting forever, so the saga is told and compensates.
  * Replies to the saga itself, and messages without an order id, need no follow-up.
  */
-export function deadLetterFollowUp(letter: Pick<Delivery, "topic" | "type" | "headers">, error: string): OutgoingMessage | null {
+export function deadLetterFollowUp(letter: Pick<Delivery, "messageId" | "topic" | "type" | "headers">, error: string): OutgoingMessage | null {
   if (letter.topic === TOPICS.saga || !letter.headers.orderId) return null;
   return {
     topic: TOPICS.saga,
     type: "StepDeadLettered",
-    payload: { orderId: letter.headers.orderId, commandType: letter.type, error },
+    payload: { orderId: letter.headers.orderId, commandType: letter.type, messageId: letter.messageId, error },
     headers: { orderId: letter.headers.orderId, traceparent: letter.headers.traceparent },
   };
 }
+
+export type ReplayResult = { ok: true } | { ok: false; status: 404 | 409; error: string };
 
 /** Opens the configured store: Postgres (migrated on start) when DATABASE_URL is set, else SQLite. */
 export async function openStore(settings: Settings, log?: (message: string) => void): Promise<Store> {
@@ -83,6 +85,7 @@ export async function openCache(settings: Settings): Promise<Cache> {
 
 export interface MessagingStats {
   transport: "queue" | "kafka";
+  /** The consumers of this process and their counters; empty in an API process, which runs none. */
   consumers: ({ name: string; topic: string } & ConsumerStats)[];
   relay: { pending: number; published?: number; sendErrors?: number; rejectedOnProduce?: number };
   deadLetterRecorder?: { recorded: number; duplicates: number };
@@ -234,15 +237,21 @@ export class OrderSystem {
       await (await this.kafka()).start();
       return;
     }
+    let failures = 0;
+    let resumeAt = 0;
     const loop = async () => {
-      if (this.running) return;
+      if (this.running || Date.now() < resumeAt) return;
       this.running = true;
       try {
         while ((await this.tick()) > 0) {
           /* keep going while there is work */
         }
+        failures = 0;
       } catch (err) {
-        console.error("worker loop error", err);
+        // The database is down, most likely: ask again with backoff instead of on every interval.
+        failures++;
+        resumeAt = Date.now() + backoffDelay(this.settings.broker, failures, this.broker.random);
+        console.error(`worker loop error, retrying: ${(err as Error).message}`);
       } finally {
         this.running = false;
       }
@@ -265,14 +274,30 @@ export class OrderSystem {
     await this.store.close();
   }
 
-  /** Puts a dead letter back on its topic once. False if it was already replayed. */
-  async replayDeadLetter(id: number): Promise<boolean> {
-    if (this.settings.transport === "kafka") return (await this.kafka()).replay(id);
-    return this.broker.replayDeadLetter(id);
+  /**
+   * Puts a dead letter back on its topic once. A command goes back only while its order still waits
+   * for it: run later, it would charge, reserve or ship for an order that has moved on. Should the
+   * order move on between this check and the command, the saga undoes the late effect.
+   */
+  async replayDeadLetter(id: number): Promise<ReplayResult> {
+    const letter = await this.store.deadLetters.get(id);
+    if (!letter) return { ok: false, status: 404, error: "dead letter not found" };
+    if (letter.replayedAt === null && letter.topic !== TOPICS.saga) {
+      const orderId = String((letter.payload as { orderId?: unknown } | null)?.orderId ?? letter.headers.orderId);
+      const saga = await this.saga.load(orderId);
+      if (!saga || !(await this.saga.waitsFor(saga, letter.type, letter.messageId))) {
+        const why = saga ? `order ${orderId} no longer waits for ${letter.type} (its saga is ${saga.state})` : `there is no order for this ${letter.type}`;
+        return { ok: false, status: 409, error: `not replayed: ${why}` };
+      }
+    }
+    const replayed = this.settings.transport === "kafka" ? await (await this.kafka()).replay(id) : await this.broker.replayDeadLetter(id);
+    return replayed ? { ok: true } : { ok: false, status: 409, error: "dead letter already replayed" };
   }
 
   async messagingStats(): Promise<MessagingStats> {
-    const consumers = this.consumers.map((c) => ({ name: c.name, topic: c.topic, ...c.stats }));
+    // An API process runs neither consumers nor the relay: counters that stay at zero would mislead.
+    const working = this.settings.role !== "api";
+    const consumers = !working ? [] : this.consumers.map((c) => ({ name: c.name, topic: c.topic, ...c.stats }));
     if (this.settings.transport === "queue") {
       return {
         transport: "queue",
@@ -287,8 +312,8 @@ export class OrderSystem {
     const stats: MessagingStats = {
       transport: "kafka",
       consumers,
-      relay: { pending: await kafka.pending(), ...kafka.relayStats },
-      deadLetterRecorder: { ...kafka.recorderStats },
+      relay: { pending: await kafka.pending(), ...(working ? kafka.relayStats : {}) },
+      ...(working ? { deadLetterRecorder: { ...kafka.recorderStats } } : {}),
       lag: null,
     };
     try {

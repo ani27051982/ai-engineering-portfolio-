@@ -25,24 +25,37 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+interface DecisionFilter {
+  outcome?: 'accepted' | 'escalated';
+  orderId?: string;
+  limit?: number;
+}
+
+/** The most the API returns for the two work lists; it takes 50 when no limit is given. */
+const LIST_LIMIT = 200;
+
 export const api = {
   health: () => getJson<Health>('/health'),
   orders: (params: { status?: OrderStatus; limit?: number } = {}) =>
     getJson<{ orders: OrderSummary[] }>(`/orders${query(params)}`).then((r) => r.orders),
   order: (id: string) => getJson<OrderView>(`/orders/${encodeURIComponent(id)}`),
   catalog: () => getJson<{ products: Product[] }>('/catalog').then((r) => r.products),
-  decisions: (params: { outcome?: 'accepted' | 'escalated'; limit?: number } = {}) =>
-    getJson<{ decisions: DecisionRecord[] }>(`/agent/decisions${query(params)}`).then(
+  decisions: (params: DecisionFilter = {}) =>
+    getJson<{ decisions: DecisionRecord[] }>(`/agent/decisions${query({ ...params })}`).then(
       (r) => r.decisions,
     ),
   reviews: (status: 'open' | 'resolved' | 'all') =>
-    getJson<{ reviews: Review[] }>(`/reviews${query({ status })}`).then((r) => r.reviews),
+    getJson<{ reviews: Review[] }>(`/reviews${query({ status, limit: LIST_LIMIT })}`).then(
+      (r) => r.reviews,
+    ),
   resolveReview: (id: string, input: ResolveReviewInput) =>
     requestOk<Review>(`/reviews/${encodeURIComponent(id)}/resolve`, json(input)).then(
       (r) => r.data,
     ),
   deadLetters: () =>
-    getJson<{ deadLetters: DeadLetter[] }>('/dead-letters').then((r) => r.deadLetters),
+    getJson<{ deadLetters: DeadLetter[] }>(`/dead-letters${query({ limit: LIST_LIMIT })}`).then(
+      (r) => r.deadLetters,
+    ),
   replayDeadLetter: (id: number) =>
     requestOk<{ replayed: number }>(`/dead-letters/${id}/replay`, { method: 'POST' }).then(
       (r) => r.data,
@@ -73,7 +86,8 @@ export const keys = {
   orders: (status?: OrderStatus) => ['orders', status ?? 'all'] as const,
   order: (id: string) => ['order', id] as const,
   catalog: ['catalog'] as const,
-  decisions: (outcome?: string) => ['decisions', outcome ?? 'all'] as const,
+  /** The whole filter is part of the key: a page must not be given another page's shorter list. */
+  decisions: (params: DecisionFilter) => ['decisions', params] as const,
   reviews: (status: string) => ['reviews', status] as const,
   deadLetters: ['dead-letters'] as const,
   messaging: ['messaging'] as const,

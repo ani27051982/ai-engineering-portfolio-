@@ -16,8 +16,11 @@ public interface IdempotencyStore {
     sealed interface Begin permits Started, Existing {
     }
 
-    /** This request owns the key now; {@code tookOver} when it replaced a stale IN_PROGRESS row. */
-    record Started(String lockToken, boolean tookOver) implements Begin {
+    /**
+     * This request owns the key now; {@code tookOver} when it replaced a stale IN_PROGRESS row. A takeover keeps the
+     * {@code expiresAt} of the first request.
+     */
+    record Started(String lockToken, boolean tookOver, Instant expiresAt) implements Begin {
     }
 
     /** The key exists (and was not taken over): completed, or in progress by another request. */
@@ -31,6 +34,14 @@ public interface IdempotencyStore {
      */
     Begin begin(String scope, String key, String method, String path, String requestHash, Instant now,
                 Duration ttl, Duration lockTimeout, String newToken);
+
+    /**
+     * Moves the lock time of a running request to {@code now}, in a transaction of its own, so nobody takes the key
+     * over while it works.
+     *
+     * @return false when {@code lockToken} no longer owns an IN_PROGRESS row
+     */
+    boolean renew(String scope, String key, String lockToken, Instant now);
 
     /**
      * Stores the response and marks the key COMPLETED, but only while {@code lockToken} still owns it.

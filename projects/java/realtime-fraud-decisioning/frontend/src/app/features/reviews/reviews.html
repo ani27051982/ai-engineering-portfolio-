@@ -23,6 +23,19 @@
     <app-decision-pill [decision]="r.outcome ?? 'REVIEW'" />.
   </div>
 }
+<!-- Outside the case panel: after a 409 or 404 the reloaded list no longer holds the case, and the panel closes. -->
+@if (resolveProblem(); as p) {
+  <app-problem
+    [problem]="p"
+    [title]="
+      p.status === 409
+        ? 'Already resolved by someone else'
+        : p.status === 404
+          ? 'This case no longer exists'
+          : 'The case was not resolved'
+    "
+  />
+}
 @if (cases.isLoading()) {
   <mat-progress-bar mode="indeterminate" aria-label="Loading cases" />
 }
@@ -171,18 +184,6 @@
       </div>
       @if (resolving()) {
         <mat-progress-bar mode="indeterminate" aria-label="Resolving" />
-      }
-      @if (resolveProblem(); as p) {
-        <app-problem
-          [problem]="p"
-          [title]="
-            p.status === 409
-              ? 'Already resolved by someone else'
-              : p.status === 404
-                ? 'This case no longer exists'
-                : 'The case was not resolved'
-          "
-        />
       }
     </section>
   }

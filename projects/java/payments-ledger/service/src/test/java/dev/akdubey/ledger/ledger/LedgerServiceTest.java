@@ -73,4 +73,17 @@ class LedgerServiceTest {
         assertThat(tb.currencies().get(0).accounts()).extracting(TrialBalance.AccountLine::code)
                 .contains("cash:clearing", "bank:settlement", "revenue:fees", "auth:holds", "auth:receivable");
     }
+
+    @Test
+    void aMerchantAccountOfAnotherTypeIsRefused() {
+        // Only a row written around the API can be there: createAccount refuses these codes.
+        assertThatThrownBy(() -> t.ledger.createAccount("merchant:new-shop", AccountType.ASSET, CurrencyCode.USD))
+                .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        t.store.insertAccount(new Account(AccountIds.of("merchant:new-shop", CurrencyCode.USD), "merchant:new-shop",
+                AccountType.ASSET, CurrencyCode.USD, false, t.clock.instant()));
+        assertThatThrownBy(() -> t.payments.createMerchant("new-shop", "New Shop", null, null))
+                .hasMessageContaining("exists as ASSET, expected LIABILITY")
+                .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.ACCOUNT_EXISTS);
+        assertThat(t.payments.merchants()).isEmpty();
+    }
 }

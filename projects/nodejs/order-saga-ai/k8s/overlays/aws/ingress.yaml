@@ -1,7 +1,8 @@
 # AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM. Everything goes to
 # the Order Operations web UI, whose nginx serves the app and proxies /api/ to order-saga-api (the
 # order API: POST /orders, GET /orders/:id, reviews, dead letters), so the API and the UI share one
-# origin and need no CORS.
+# origin and need no CORS. The API has no login, so the ALB only admits the CIDRs in inbound-cidrs
+# (your office or VPN ranges); put your own access control in front before widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -13,6 +14,7 @@ metadata:
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: alb
   rules:

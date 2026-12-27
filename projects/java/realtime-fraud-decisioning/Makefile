@@ -7,6 +7,8 @@ JAR := service/target/fraud-decisioning-service-0.1.0.jar
 DATABASE_URL ?= postgresql://fraud:fraud-local@localhost:5432/fraud
 REDIS_URL ?= redis://localhost:6379/2
 KAFKA_BOOTSTRAP_SERVERS ?= localhost:9092
+# The kind cluster that k8s-local loads the images into (kind create cluster --name fraud).
+KIND_CLUSTER ?= fraud
 
 help:
 	@echo "install           install Python training dependencies"
@@ -20,9 +22,9 @@ help:
 	@echo "run-worker        run the Kafka consumers on :8081 against the same services"
 	@echo "demo              run the README curl walkthrough against a running service"
 	@echo "load-check        small local load check against a running service"
-	@echo "docker-build      build the image realtime-fraud-decisioning:local"
+	@echo "docker-build      build the images realtime-fraud-decisioning:local and realtime-fraud-decisioning-ui:local"
 	@echo "docker-up         build and start the full stack with docker compose"
-	@echo "k8s-local         build, load into kind and apply k8s/overlays/local"
+	@echo "k8s-local         build, load into the kind cluster KIND_CLUSTER (fraud) and apply k8s/overlays/local"
 
 install:
 	$(PY) -m pip install -r training/requirements.txt
@@ -65,13 +67,14 @@ load-check:
 
 docker-build:
 	docker build -t realtime-fraud-decisioning:local .
+	docker build -t realtime-fraud-decisioning-ui:local frontend
 
 docker-up:
 	docker compose up --build
 
 k8s-local: docker-build
-	kind load docker-image realtime-fraud-decisioning:local
-	kubectl apply -k k8s/overlays/local
+	kind load docker-image realtime-fraud-decisioning:local realtime-fraud-decisioning-ui:local --name $(KIND_CLUSTER)
+	kubectl --context kind-$(KIND_CLUSTER) apply -k k8s/overlays/local
 
 clean:
 	cd service && mvn -B -q clean

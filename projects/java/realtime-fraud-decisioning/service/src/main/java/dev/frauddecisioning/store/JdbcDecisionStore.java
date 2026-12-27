@@ -3,6 +3,7 @@ package dev.frauddecisioning.store;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.decision.ScoreResponse;
 import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.decision.TransactionConflictException;
 import dev.frauddecisioning.events.DecisionEvent;
 import dev.frauddecisioning.messaging.MessageCodec;
 import dev.frauddecisioning.outbox.Outbox;
@@ -48,6 +49,15 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     /** Key of the transaction scoped advisory lock that makes exactly one relay publish at a time. */
     static final long RELAY_LOCK_KEY = 0x6672617564L; // "fraud"
 
+    /**
+     * First key of the advisory lock per account (the second is the account's hash; two-key locks are a key space of
+     * their own). Held from before the outbox insert to the commit, so an account's rows become visible to the relay
+     * in id order.
+     */
+    private static final int ACCOUNT_LOCK_CLASS = 1;
+
+    private static final String TRANSACTION_COLUMNS = "transaction_id, account_id, amount, currency, "
+            + "merchant_category, country, device_id, event_time";
     private static final String REVIEW_COLUMNS = "transaction_id, account_id, amount, currency, score, reasons, "
             + "created_at, status, outcome, note, resolved_at";
 
@@ -73,15 +83,19 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     }
 
     @Override
-    public Optional<ScoreResponse> findDecision(String transactionId) {
-        return jdbc.sql("""
-                        SELECT transaction_id, decision, score, reasons, model_version, latency_ms, fallback_used
-                        FROM decisions WHERE transaction_id = ?""")
-                .param(transactionId)
-                .query((rs, i) -> new ScoreResponse(rs.getString("transaction_id"),
-                        Decision.valueOf(rs.getString("decision")), nullableDouble(rs, "score"),
-                        textArray(rs, "reasons"), rs.getString("model_version"), rs.getDouble("latency_ms"),
-                        rs.getBoolean("fallback_used")))
+    public Optional<ScoreResponse> findDecision(Transaction t) {
+        return jdbc.sql("SELECT " + TRANSACTION_COLUMNS + ", decision, score, reasons, model_version, latency_ms, "
+                        + "fallback_used FROM decisions WHERE transaction_id = ?")
+                .param(t.transactionId())
+                .query((rs, i) -> {
+                    if (!transaction(rs).sameAs(t)) {
+                        throw new TransactionConflictException(t.transactionId());
+                    }
+                    return new ScoreResponse(rs.getString("transaction_id"),
+                            Decision.valueOf(rs.getString("decision")), nullableDouble(rs, "score"),
+                            textArray(rs, "reasons"), rs.getString("model_version"), rs.getDouble("latency_ms"),
+                            rs.getBoolean("fallback_used"));
+                })
                 .optional();
     }
 
@@ -89,6 +103,7 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     public Optional<ScoreResponse> recordDecision(Transaction t, ScoreResponse r) {
         Instant now = clock.instant();
         Boolean inserted = tx.execute(status -> {
+            lockAccount(t.accountId());
             int rows = jdbc.sql("""
                             INSERT INTO decisions (transaction_id, account_id, amount, currency, merchant_category,
                                 country, device_id, event_time, decision, score, reasons, fallback_used, model_version,
@@ -120,8 +135,13 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
         if (Boolean.TRUE.equals(inserted)) {
             return Optional.empty();
         }
-        return Optional.of(findDecision(t.transactionId()).orElseThrow(
+        return Optional.of(findDecision(t).orElseThrow(
                 () -> new IllegalStateException("Decision " + t.transactionId() + " conflicted but is not readable")));
+    }
+
+    private void lockAccount(String accountId) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(?, hashtext(?))").params(ACCOUNT_LOCK_CLASS, accountId)
+                .query((rs, i) -> 0).single();
     }
 
     private void insertOutbox(DecisionEvent event) {
@@ -154,6 +174,7 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
                 throw new ReviewQueue.NotFoundException(transactionId);
             }
             ReviewCase resolved = updated.get();
+            lockAccount(resolved.accountId());
             insertOutbox(new DecisionEvent(0, DecisionEvent.Type.REVIEW_RESOLVED, now, transactionId,
                     resolved.accountId(), null, outcome, null, List.of(), false, null));
             return resolved;
@@ -170,14 +191,12 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
 
     @Override
     public List<ReviewCase> reviews(Optional<ReviewCase.Status> status) {
-        if (status.isPresent()) {
-            return jdbc.sql("SELECT " + REVIEW_COLUMNS + " FROM review_cases WHERE status = ? "
-                            + "ORDER BY created_at, transaction_id LIMIT 1000")
-                    .param(status.get().name())
-                    .query(JdbcDecisionStore::reviewCase)
-                    .list();
-        }
-        return jdbc.sql("SELECT " + REVIEW_COLUMNS + " FROM review_cases ORDER BY created_at, transaction_id LIMIT 1000")
+        // The conditions are literals, so the partial index of each status serves its query.
+        String rows = status.map(s -> switch (s) {
+            case PENDING -> "WHERE status = 'PENDING' ORDER BY created_at, transaction_id";
+            case RESOLVED -> "WHERE status = 'RESOLVED' ORDER BY resolved_at DESC, transaction_id DESC";
+        }).orElse("ORDER BY created_at DESC, transaction_id DESC");
+        return jdbc.sql("SELECT " + REVIEW_COLUMNS + " FROM review_cases " + rows + " LIMIT " + LIST_LIMIT)
                 .query(JdbcDecisionStore::reviewCase)
                 .list();
     }
@@ -201,13 +220,11 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     /** Streams the decisions table in insertion order with a server side cursor (1,000 rows per fetch). */
     @Override
     public void forEachDecidedTransaction(Consumer<Transaction> consumer) {
-        tx.executeWithoutResult(status -> streaming.query("""
-                SELECT transaction_id, account_id, amount, currency, merchant_category, country, device_id, event_time
-                FROM decisions ORDER BY seq""", rs -> {
-            consumer.accept(new Transaction(rs.getString("transaction_id"), rs.getString("account_id"),
-                    rs.getBigDecimal("amount"), rs.getString("currency"), rs.getString("merchant_category"),
-                    rs.getString("country"), rs.getString("device_id"), instant(rs, "event_time")));
-        }));
+        tx.executeWithoutResult(status -> streaming.query(
+                "SELECT " + TRANSACTION_COLUMNS + " FROM decisions ORDER BY seq",
+                rs -> {
+                    consumer.accept(transaction(rs));
+                }));
     }
 
     // --- Outbox ---
@@ -261,6 +278,12 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     }
 
     // --- mapping helpers ---
+
+    private static Transaction transaction(ResultSet rs) throws SQLException {
+        return new Transaction(rs.getString("transaction_id"), rs.getString("account_id"),
+                rs.getBigDecimal("amount"), rs.getString("currency"), rs.getString("merchant_category"),
+                rs.getString("country"), rs.getString("device_id"), instant(rs, "event_time"));
+    }
 
     private static ReviewCase reviewCase(ResultSet rs, int row) throws SQLException {
         String outcome = rs.getString("outcome");

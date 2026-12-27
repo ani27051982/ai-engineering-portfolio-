@@ -205,13 +205,14 @@ export function parseKafkaSecurity(env: Env): KafkaSecurity {
 }
 
 /**
- * pg options from DATABASE_URL with libpq's sslmode semantics, so the URL Terraform writes
+ * pg options from DATABASE_URL with libpq's sslmode names, so the URL Terraform writes
  * (postgresql://user:pass@host:5432/db?sslmode=require) works against RDS, Azure Flexible Server and
  * Cloud SQL. pg on its own treats sslmode=require as verify-full, which fails without the provider's
- * CA bundle, so sslmode is taken out of the URL and mapped here: disable turns TLS off; allow, prefer,
- * require and no-verify encrypt and verify the chain only when DATABASE_CA_CERT is set; verify-ca
- * checks the chain but not the host name; verify-full checks both. No sslmode keeps pg's default
- * (no TLS), as before.
+ * CA bundle, so sslmode is taken out of the URL and mapped here: disable turns TLS off; require (and
+ * no-verify) encrypts, and checks the chain but not the host name when DATABASE_CA_CERT is set;
+ * verify-ca checks the chain but not the host name; verify-full checks both. No sslmode keeps pg's
+ * default (no TLS), as before. One difference from libpq: allow and prefer are treated as require,
+ * because pg cannot fall back to plaintext.
  */
 export function postgresConfig(url: string, caCert?: string): { connectionString: string; ssl?: false | ConnectionOptions } {
   let parsed: URL;
@@ -235,7 +236,7 @@ export function postgresConfig(url: string, caCert?: string): { connectionString
     case "prefer":
     case "require":
     case "no-verify":
-      return { connectionString, ssl: { rejectUnauthorized: Boolean(caCert), ...ca } };
+      return { connectionString, ssl: caCert ? { rejectUnauthorized: true, checkServerIdentity: () => undefined, ...ca } : { rejectUnauthorized: false } };
     case "verify-ca":
       return { connectionString, ssl: { rejectUnauthorized: true, checkServerIdentity: () => undefined, ...ca } };
     case "verify-full":

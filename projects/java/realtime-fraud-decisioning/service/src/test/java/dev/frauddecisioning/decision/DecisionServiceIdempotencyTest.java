@@ -6,15 +6,22 @@ import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.frauddecisioning.events.DecisionEvent;
+import dev.frauddecisioning.events.ReplayService;
+import dev.frauddecisioning.features.FeatureSnapshot;
 import dev.frauddecisioning.features.InMemoryFeatureStore;
 import dev.frauddecisioning.idempotency.IdempotencyGuard;
+import dev.frauddecisioning.model.FraudModel;
+import dev.frauddecisioning.model.LogisticModelScorer;
+import dev.frauddecisioning.model.ModelLoader;
 import dev.frauddecisioning.model.ModelResult;
 import dev.frauddecisioning.review.ReviewCase;
 import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
 import dev.frauddecisioning.store.DecisionStore;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.DefaultResourceLoader;
 
 /** The guard and durable store paths of DecisionService, with fakes in place of Redis and Postgres.
  *
@@ -35,6 +43,8 @@ class DecisionServiceIdempotencyTest {
     /** A durable store fake: a map plus an optional "another replica already wrote this" answer. */
     static final class FakeDurableStore implements DecisionStore {
         final Map<String, ScoreResponse> rows = new ConcurrentHashMap<>();
+        final Map<String, Transaction> decided = new ConcurrentHashMap<>();
+        Consumer<Consumer<Transaction>> history = consumer -> { };
         ScoreResponse winnerOnInsert;
         RuntimeException failOnInsert;
         int lookups;
@@ -45,9 +55,12 @@ class DecisionServiceIdempotencyTest {
         }
 
         @Override
-        public Optional<ScoreResponse> findDecision(String transactionId) {
+        public Optional<ScoreResponse> findDecision(Transaction tx) {
             lookups++;
-            return Optional.ofNullable(rows.get(transactionId));
+            if (!decided.getOrDefault(tx.transactionId(), tx).sameAs(tx)) {
+                throw new TransactionConflictException(tx.transactionId());
+            }
+            return Optional.ofNullable(rows.get(tx.transactionId()));
         }
 
         @Override
@@ -59,6 +72,7 @@ class DecisionServiceIdempotencyTest {
                 return Optional.of(winnerOnInsert);
             }
             rows.put(tx.transactionId(), response);
+            decided.put(tx.transactionId(), tx);
             return Optional.empty();
         }
 
@@ -89,6 +103,7 @@ class DecisionServiceIdempotencyTest {
 
         @Override
         public void forEachDecidedTransaction(Consumer<Transaction> consumer) {
+            history.accept(consumer);
         }
     }
 
@@ -200,5 +215,121 @@ class DecisionServiceIdempotencyTest {
 
         store.failOnInsert = null;
         assertThat(service.score(tx("tx-4", "acct-1", "25.00", T0)).idempotentReplay()).isFalse();
+    }
+
+    /** The service with the committed model, for the tests in which the features decide. */
+    private DecisionService withTheRealModel(InMemoryFeatureStore features) {
+        FraudModel model = ModelLoader.load(new DefaultResourceLoader(), new ObjectMapper(),
+                "classpath:model/fraud_model.json");
+        return new DecisionService(features, new LogisticModelScorer(model),
+                new RulesEngine(rules(), model.threshold(), 0.80), store, guard, stats, executor,
+                Duration.ofSeconds(2), Duration.ZERO);
+    }
+
+    @Test
+    void aRetryAfterAFailedWriteIsScoredLikeTheFirstAttempt() {
+        InMemoryFeatureStore features = new InMemoryFeatureStore();
+        DecisionService service = withTheRealModel(features);
+        service.score(tx("tx-1001", "acct-42", "42.50", "grocery", "US", "dev-a", Instant.parse("2026-12-01T14:05:00Z")));
+        Transaction risky = tx("tx-1002", "acct-42", "899.00", "electronics", "GB", "dev-b",
+                Instant.parse("2026-12-02T02:10:00Z"));
+
+        store.failOnInsert = new IllegalStateException("database unavailable");
+        assertThatThrownBy(() -> service.score(risky)).hasMessage("database unavailable");
+        store.failOnInsert = null;
+        ScoreResponse retry = service.score(risky).response();
+
+        assertThat(retry.score()).isEqualTo(0.730733);
+        assertThat(retry.decision()).isEqualTo(Decision.REVIEW);
+        assertThat(features.describe("acct-42")).get().extracting(v -> v.transactionsRetained()).isEqualTo(2);
+    }
+
+    @Test
+    void theSameIdWithOtherDetailsIsAConflictNotTheStoredDecision() {
+        DecisionService service = service(Duration.ZERO);
+        ScoreOutcome first = service.score(tx("tx-5", "acct-1", "1.00", T0));
+        for (IdempotencyGuard.Claim answer : IdempotencyGuard.Claim.values()) {
+            guard.answer = answer;
+            assertThatThrownBy(() -> service.score(tx("tx-5", "acct-1", "9000.00", T0)))
+                    .isInstanceOf(TransactionConflictException.class);
+        }
+        guard.answer = IdempotencyGuard.Claim.SEEN;
+        assertThat(service.score(tx("tx-5", "acct-1", "1.0", T0)).response()).isEqualTo(first.response());
+        assertThat(store.rows).hasSize(1);
+    }
+
+    @Test
+    void aWrongReuseAfterTheRedisKeysExpiredDoesNotBlockTheRightRetry() {
+        Transaction original = tx("tx-6", "acct-1", "1.00", T0);
+        ScoreResponse decided = service(Duration.ZERO).score(original).response();
+        // A new service has an empty feature store, and the guard says NEW: every 24 hour key is gone.
+        DecisionService later = service(Duration.ZERO);
+        store.failOnInsert = new TransactionConflictException("tx-6"); // what the primary key leads to
+        assertThatThrownBy(() -> later.score(tx("tx-6", "acct-1", "9000.00", T0)))
+                .isInstanceOf(TransactionConflictException.class);
+
+        ScoreOutcome retry = later.score(original);
+
+        assertThat(retry.idempotentReplay()).isTrue();
+        assertThat(retry.response()).isEqualTo(decided);
+        assertThatThrownBy(() -> later.score(tx("tx-6", "acct-1", "2.00", T0)))
+                .isInstanceOf(TransactionConflictException.class);
+    }
+
+    @Test
+    void otherDetailsThanAnAttemptThatWasNeverStoredAreAConflict() {
+        DecisionService service = service(Duration.ZERO);
+        store.failOnInsert = new IllegalStateException("database unavailable");
+        assertThatThrownBy(() -> service.score(tx("tx-7", "acct-1", "1.00", T0))).hasMessage("database unavailable");
+        store.failOnInsert = null;
+
+        assertThatThrownBy(() -> service.score(tx("tx-7", "acct-1", "2.00", T0)))
+                .isInstanceOf(TransactionConflictException.class);
+        assertThat(store.rows).isEmpty();
+    }
+
+    private static List<Transaction> burst(int size) {
+        List<Transaction> burst = new ArrayList<>();
+        for (int i = 0; i < size; i++) {
+            burst.add(tx("burst-" + i, "acct-1", "500.00", "electronics", "US", "dev-a", T0.plusSeconds(60L * i)));
+        }
+        return burst;
+    }
+
+    @Test
+    void aReplayThatFailsHalfWayLeavesTheFeaturesAsTheyWere() {
+        InMemoryFeatureStore features = new InMemoryFeatureStore();
+        List<Transaction> burst = burst(8);
+        burst.forEach(features::snapshotAndRecord);
+        Transaction probe = tx("probe", "acct-1", "500.00", T0.plusSeconds(600));
+        FeatureSnapshot before = features.snapshot(probe);
+        store.history = consumer -> {
+            consumer.accept(burst.getFirst());
+            throw new IllegalStateException("connection lost");
+        };
+
+        assertThatThrownBy(() -> new ReplayService(store, features).replay()).hasMessage("connection lost");
+
+        assertThat(before.count1h()).isEqualTo(8);
+        assertThat(features.snapshot(probe)).isEqualTo(before);
+    }
+
+    @Test
+    void aTransactionScoredDuringAReplaySeesTheFullHistoryAndCountsOnce() {
+        InMemoryFeatureStore features = new InMemoryFeatureStore();
+        DecisionService service = withTheRealModel(features);
+        List<Transaction> burst = burst(9);
+        burst.subList(0, 8).forEach(features::snapshotAndRecord);
+        Decision[] during = new Decision[1];
+        store.history = consumer -> {
+            during[0] = service.score(burst.getLast()).response().decision();
+            burst.forEach(consumer);
+        };
+
+        ReplayService.ReplayResult result = new ReplayService(store, features).replay();
+
+        assertThat(during[0]).isEqualTo(Decision.DECLINE);
+        assertThat(result.eventsReplayed()).isEqualTo(9);
+        assertThat(features.describe("acct-1")).get().extracting(v -> v.transactionsRetained()).isEqualTo(9);
     }
 }

@@ -43,9 +43,18 @@ public class InMemoryCaseNotifications implements CaseNotifications {
 
     @Override
     public synchronized List<CaseNotification> list(Optional<CaseNotification.Status> status) {
+        Comparator<CaseNotification> byOpening = Comparator
+                .comparing((CaseNotification c) -> c.openedAt() == null ? c.closedAt() : c.openedAt())
+                .thenComparing(CaseNotification::transactionId);
+        Comparator<CaseNotification> order = status.map(s -> switch (s) {
+            case OPEN -> byOpening;
+            case CLOSED -> Comparator.comparing(CaseNotification::closedAt)
+                    .thenComparing(CaseNotification::transactionId).reversed();
+        }).orElse(byOpening.reversed());
         return cases.values().stream()
                 .filter(c -> status.isEmpty() || c.status() == status.get())
-                .sorted(Comparator.comparing(CaseNotification::transactionId))
+                .sorted(order)
+                .limit(LIST_LIMIT)
                 .toList();
     }
 

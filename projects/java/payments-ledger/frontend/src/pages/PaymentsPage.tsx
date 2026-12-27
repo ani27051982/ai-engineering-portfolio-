@@ -36,7 +36,6 @@ function NewPaymentForm() {
   const [capture, setCapture] = useState(false);
   const create = useIdempotentAction((body: NewPayment, key: string) => createPayment(body, key), {
     prefix: 'ui-pay',
-    invalidate: [['payments'], ['stats']],
   });
   const minor = parseMajor(amount);
   const merchantId = merchant || merchants.data?.[0]?.id || '';

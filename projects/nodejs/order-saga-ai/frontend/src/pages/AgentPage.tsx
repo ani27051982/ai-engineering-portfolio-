@@ -19,9 +19,10 @@ export function AgentPage() {
   const [params, setParams] = useSearchParams();
   const raw = params.get('outcome');
   const outcome = raw === 'accepted' || raw === 'escalated' ? raw : undefined;
+  const filter = { outcome, limit: 100 } as const;
   const decisions = useQuery({
-    queryKey: keys.decisions(outcome),
-    queryFn: () => api.decisions({ outcome, limit: 100 }),
+    queryKey: keys.decisions(filter),
+    queryFn: () => api.decisions(filter),
     refetchInterval: 5_000,
   });
 

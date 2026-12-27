@@ -56,7 +56,11 @@ public class DecisionService {
     private final ExecutorService scoringExecutor;
     private final Duration modelBudget;
     private final Duration inFlightWait;
-    private final ConcurrentMap<String, CompletableFuture<ScoreResponse>> decisions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Claimed> decisions = new ConcurrentHashMap<>();
+
+    /** A transaction this process decides or, without a durable store, has decided. */
+    private record Claimed(Transaction tx, CompletableFuture<ScoreResponse> response) {
+    }
 
     /** In-memory wiring: event log and review queue, no idempotency guard. */
     public DecisionService(FeatureStore featureStore, ModelScorer scorer, RulesEngine rules, ReviewQueue reviewQueue,
@@ -84,18 +88,26 @@ public class DecisionService {
         this.inFlightWait = inFlightWait;
     }
 
+    /**
+     * Decides the transaction, or returns the stored decision when this transaction was decided before.
+     *
+     * @throws TransactionConflictException the id was used before for a transaction with other details
+     */
     public ScoreOutcome score(Transaction tx) {
-        CompletableFuture<ScoreResponse> mine = new CompletableFuture<>();
+        Claimed mine = new Claimed(tx, new CompletableFuture<>());
         // putIfAbsent elects exactly one caller per transaction id to decide; duplicates wait on its future.
         // Deliberately not computeIfAbsent: that holds a monitor while scoring, which pins virtual threads.
-        CompletableFuture<ScoreResponse> existing = decisions.putIfAbsent(tx.transactionId(), mine);
+        Claimed existing = decisions.putIfAbsent(tx.transactionId(), mine);
         if (existing != null) {
+            if (!existing.tx().sameAs(tx)) {
+                throw new TransactionConflictException(tx.transactionId());
+            }
             stats.recordIdempotentReplay();
-            return new ScoreOutcome(existing.join(), true);
+            return new ScoreOutcome(existing.response().join(), true);
         }
         try {
             ScoreOutcome outcome = decideOnce(tx);
-            mine.complete(outcome.response());
+            mine.response().complete(outcome.response());
             if (store.durable()) {
                 // The database answers later duplicates; the map only has to cover requests in flight.
                 decisions.remove(tx.transactionId(), mine);
@@ -106,7 +118,7 @@ public class DecisionService {
             return outcome;
         } catch (RuntimeException e) {
             decisions.remove(tx.transactionId(), mine);
-            mine.completeExceptionally(e);
+            mine.response().completeExceptionally(e);
             throw e;
         }
     }
@@ -114,9 +126,9 @@ public class DecisionService {
     private ScoreOutcome decideOnce(Transaction tx) {
         IdempotencyGuard.Claim claim = guard.claim(tx.transactionId());
         if (claim != IdempotencyGuard.Claim.NEW) {
-            Optional<ScoreResponse> prior = store.findDecision(tx.transactionId());
+            Optional<ScoreResponse> prior = store.findDecision(tx);
             if (prior.isEmpty() && claim == IdempotencyGuard.Claim.SEEN) {
-                prior = awaitInFlight(tx.transactionId());
+                prior = awaitInFlight(tx);
             }
             if (prior.isPresent()) {
                 return new ScoreOutcome(prior.get(), true);
@@ -131,7 +143,7 @@ public class DecisionService {
     }
 
     /** Polls the store while another replica may still be deciding the same id. */
-    private Optional<ScoreResponse> awaitInFlight(String transactionId) {
+    private Optional<ScoreResponse> awaitInFlight(Transaction tx) {
         long deadline = System.nanoTime() + inFlightWait.toNanos();
         while (System.nanoTime() < deadline) {
             try {
@@ -140,7 +152,7 @@ public class DecisionService {
                 Thread.currentThread().interrupt();
                 break;
             }
-            Optional<ScoreResponse> found = store.findDecision(transactionId);
+            Optional<ScoreResponse> found = store.findDecision(tx);
             if (found.isPresent()) {
                 return found;
             }
@@ -150,7 +162,14 @@ public class DecisionService {
 
     private ScoreOutcome decide(Transaction tx) {
         long start = System.nanoTime();
-        FeatureSnapshot snapshot = featureStore.snapshotAndRecord(tx);
+        FeatureSnapshot snapshot;
+        try {
+            snapshot = featureStore.snapshotAndRecord(tx);
+        } catch (TransactionConflictException e) {
+            // Another body used this id within the last 24 hours. If the store holds a decision, that settles which one
+            // is right: it has the decision for this body, or refuses it as well.
+            return new ScoreOutcome(store.findDecision(tx).orElseThrow(() -> e), true);
+        }
         List<String> hardHits = rules.hardRuleHits(tx);
 
         Decision decision;

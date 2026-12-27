@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/order-saga-ai/schemas/StepDeadLettered.v1.json",
   "title": "StepDeadLettered",
-  "description": "A command exhausted its retries or was a poison message; the saga compensates.",
+  "description": "A command exhausted its retries or was a poison message; the saga compensates if it was still waiting for it.",
   "x-topic": "saga.replies",
   "x-schema-version": 1,
   "type": "object",
@@ -15,6 +15,9 @@
       "type": "string"
     },
     "error": {
+      "type": "string"
+    },
+    "messageId": {
       "type": "string"
     }
   },

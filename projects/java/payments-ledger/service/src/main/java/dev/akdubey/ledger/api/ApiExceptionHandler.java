@@ -14,13 +14,17 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -65,6 +69,26 @@ public class ApiExceptionHandler {
         return problem(ErrorCode.VALIDATION_FAILED, e.getMessage(), request);
     }
 
+    /** A multipart upload over spring.servlet.multipart's limits. */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<String> tooLarge(MaxUploadSizeExceededException e, HttpServletRequest request) {
+        return problem(ErrorCode.PAYLOAD_TOO_LARGE, BodyLimitFilter.detail(BodyLimitFilter.MAX_FILE_BYTES), request);
+    }
+
+    /** The body ended early, or grew over the limit while it was read. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    ResponseEntity<String> unreadable(HttpMessageNotReadableException e, HttpServletRequest request) {
+        return e.getCause() instanceof BodyLimitFilter.BodyTooLargeException tooLarge
+                ? problem(ErrorCode.PAYLOAD_TOO_LARGE, tooLarge.getMessage(), request)
+                : problem(ErrorCode.MALFORMED_REQUEST, "the request body could not be read", request);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    ResponseEntity<String> accept(HttpMediaTypeNotAcceptableException e, HttpServletRequest request) {
+        return problem(ErrorCode.MALFORMED_REQUEST, "this API answers with application/json; the Accept header does"
+                + " not allow it", request);
+    }
+
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     ResponseEntity<String> mediaType(HttpMediaTypeNotSupportedException e, HttpServletRequest request) {
         return problem(ErrorCode.MALFORMED_REQUEST, "unsupported content type " + e.getContentType(), request);
@@ -80,7 +104,9 @@ public class ApiExceptionHandler {
         return problem(ErrorCode.NOT_FOUND, "no route " + request.getRequestURI(), request);
     }
 
-    @ExceptionHandler({CannotGetJdbcConnectionException.class, DataAccessResourceFailureException.class})
+    /** Without a connection a transaction cannot start either; that is a TransactionException, not a DAO one. */
+    @ExceptionHandler({CannotGetJdbcConnectionException.class, DataAccessResourceFailureException.class,
+            CannotCreateTransactionException.class})
     ResponseEntity<String> unavailable(Exception e, HttpServletRequest request) {
         log.error("Backing service unavailable on {} {}: {}", request.getMethod(), request.getRequestURI(),
                 e.toString());

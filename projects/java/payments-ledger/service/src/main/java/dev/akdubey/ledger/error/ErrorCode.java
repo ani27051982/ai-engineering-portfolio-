@@ -14,6 +14,7 @@ public enum ErrorCode {
     IDEMPOTENCY_KEY_MISSING(HttpStatus.BAD_REQUEST, "missing_idempotency_key", "Idempotency-Key header is required"),
     IDEMPOTENCY_KEY_INVALID(HttpStatus.BAD_REQUEST, "validation_error", "Idempotency-Key header is invalid"),
     INVALID_SETTLEMENT_FILE(HttpStatus.BAD_REQUEST, "invalid_settlement_file", "Settlement file is invalid"),
+    PAYLOAD_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "payload_too_large", "Request body is too large"),
     NOT_FOUND(HttpStatus.NOT_FOUND, "not_found", "Resource not found"),
     // An unknown merchant on POST /v1/payments is a 404 for the merchant, as in the Python implementation.
     UNKNOWN_MERCHANT(HttpStatus.NOT_FOUND, "not_found", "Unknown merchant"),

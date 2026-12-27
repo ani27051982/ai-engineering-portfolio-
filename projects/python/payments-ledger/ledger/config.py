@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
 
 KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+KAFKA_COMPRESSIONS = ("none", "gzip", "snappy", "lz4", "zstd")
 KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
 
 
@@ -151,8 +152,9 @@ class Settings:
     # The simulated processor (a labelled stand-in) declines amounts above this limit.
     processor_max_amount: int = 5_000_000
 
-    # Idempotency keys: a completed response is replayed for 24 hours; an IN_PROGRESS row
-    # older than the lock timeout is assumed orphaned by a crash and may be taken over.
+    # Idempotency keys: a completed response is replayed for 24 hours; a running request
+    # renews its IN_PROGRESS row (for 20 lock timeouts at most), so one not renewed for the
+    # lock timeout is assumed orphaned by a crash and may be taken over.
     idempotency_ttl_s: int = 86_400
     idempotency_lock_timeout_s: float = 30.0
 
@@ -160,6 +162,7 @@ class Settings:
     database_url: str | None = None
     db_pool_min: int = 1
     db_pool_max: int = 10
+    db_pool_timeout_s: float = 3.0  # wait for a free connection, then 503
     db_migrate_on_start: bool = True
 
     # Redis: fast path for completed idempotent responses
@@ -176,6 +179,7 @@ class Settings:
     kafka_create_topics: bool = False
     kafka_replication_factor: int = 1
     kafka_partitions: int = 6
+    kafka_compression: str = "lz4"  # Azure Event Hubs accepts only gzip or none
     consumer_batch: int = 200
     max_attempts: int = 5
     retry_backoff_ms: int = 200
@@ -210,9 +214,15 @@ class Settings:
             raise ConfigError(f"DEFAULT_FEE_BPS must be 0..10000, got {self.default_fee_bps}")
         if self.default_fee_fixed < 0:
             raise ConfigError(f"DEFAULT_FEE_FIXED must be >= 0, got {self.default_fee_fixed}")
+        if self.db_pool_timeout_s <= 0:
+            raise ConfigError(f"DB_POOL_TIMEOUT_S must be positive, got {self.db_pool_timeout_s:g}")
         if self.idempotency_lock_timeout_s <= 0 or self.idempotency_ttl_s <= 0:
             raise ConfigError("IDEMPOTENCY_TTL_S and IDEMPOTENCY_LOCK_TIMEOUT_S must be positive")
         self.kafka_security.validate()
+        if self.kafka_compression not in KAFKA_COMPRESSIONS:
+            raise ConfigError(
+                f"KAFKA_COMPRESSION must be one of {', '.join(KAFKA_COMPRESSIONS)}, got {self.kafka_compression!r}"
+            )
         if self.kafka_replication_factor < 1:
             raise ConfigError(f"KAFKA_REPLICATION_FACTOR must be at least 1, got {self.kafka_replication_factor}")
         if self.redis_url:
@@ -231,6 +241,7 @@ class Settings:
             database_url=_env_str("DATABASE_URL"),
             db_pool_min=_env_int("DB_POOL_MIN", d.db_pool_min),
             db_pool_max=_env_int("DB_POOL_MAX", d.db_pool_max),
+            db_pool_timeout_s=_env_float("DB_POOL_TIMEOUT_S", d.db_pool_timeout_s),
             db_migrate_on_start=_env_bool("DB_MIGRATE_ON_START", d.db_migrate_on_start),
             redis_url=_env_str("REDIS_URL"),
             redis_key_prefix=_env_str("REDIS_KEY_PREFIX", d.redis_key_prefix) or d.redis_key_prefix,
@@ -243,6 +254,7 @@ class Settings:
             kafka_create_topics=_env_bool("KAFKA_CREATE_TOPICS", d.kafka_create_topics),
             kafka_replication_factor=_env_int("KAFKA_REPLICATION_FACTOR", d.kafka_replication_factor),
             kafka_partitions=_env_int("KAFKA_PARTITIONS", d.kafka_partitions),
+            kafka_compression=(_env_str("KAFKA_COMPRESSION") or d.kafka_compression).lower(),
             consumer_batch=_env_int("KAFKA_CONSUMER_BATCH", d.consumer_batch),
             max_attempts=_env_int("KAFKA_MAX_ATTEMPTS", d.max_attempts),
             retry_backoff_ms=_env_int("KAFKA_RETRY_BACKOFF_MS", d.retry_backoff_ms),

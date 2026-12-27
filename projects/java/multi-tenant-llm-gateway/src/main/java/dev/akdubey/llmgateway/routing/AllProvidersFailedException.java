@@ -12,13 +12,20 @@ import java.util.List;
 public class AllProvidersFailedException extends RuntimeException {
 
     private final List<RouteAttempt> attempts;
+    private final List<MeteredFailure> meteredFailures;
 
-    public AllProvidersFailedException(String model, List<RouteAttempt> attempts) {
+    public AllProvidersFailedException(String model, List<RouteAttempt> attempts,
+                                       List<MeteredFailure> meteredFailures) {
         super("No provider could serve model '" + model + "'");
         this.attempts = List.copyOf(attempts);
+        this.meteredFailures = List.copyOf(meteredFailures);
     }
 
     public List<RouteAttempt> attempts() {
         return attempts;
+    }
+
+    public List<MeteredFailure> meteredFailures() {
+        return meteredFailures;
     }
 }

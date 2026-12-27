@@ -171,13 +171,16 @@ export function getReconciliation(id: string): Promise<ReconciliationReport> {
   return json<ReconciliationReport>(`/v1/reconciliations/${enc(id)}`);
 }
 
-/** Sends the CSV as text/csv. 201 for a new run; 200 when the same file was reconciled before. */
+/**
+ * Sends the CSV as text/csv. 201 for a new run; 200 when the same file was reconciled before. The
+ * name is percent-encoded, because a header value cannot hold letters outside Latin-1.
+ */
 export function reconcile(
-  csv: string,
+  csv: string | ArrayBuffer,
   fileName: string,
   key: string,
 ): Promise<Mutation<ReconciliationReport>> {
   return post<ReconciliationReport>('/v1/reconciliations', key, csv, 'text/csv', {
-    'X-File-Name': fileName,
+    'X-File-Name': enc(fileName),
   });
 }

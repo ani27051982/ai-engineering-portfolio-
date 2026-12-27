@@ -115,7 +115,7 @@ class MemoryStore:
                 row = None
             if row is None:
                 token = uuid.uuid4().hex
-                self.idem[(req.scope, req.key)] = IdempotencyRecord(
+                self.idem[(req.scope, req.key)] = row = IdempotencyRecord(
                     req.scope,
                     req.key,
                     req.method,
@@ -127,12 +127,12 @@ class MemoryStore:
                     now,
                     expires(now, ttl_s),
                 )
-                return IdemBegin("proceed", lock_token=token)
+                return IdemBegin("proceed", lock_token=token, expires_at=row.expires_at)
             outcome, retry_after = decide_existing(row, req, now, lock_timeout_s)
             if outcome == "takeover":
                 row.lock_token = uuid.uuid4().hex
                 row.locked_at = now
-                return IdemBegin("proceed", lock_token=row.lock_token, takeover=True)
+                return IdemBegin("proceed", lock_token=row.lock_token, expires_at=row.expires_at, takeover=True)
             return IdemBegin(outcome, record=copy.copy(row), retry_after_s=retry_after)
 
     def idem_complete(
@@ -146,6 +146,13 @@ class MemoryStore:
             row = self.idem.get((scope, key))
             if row is not None and row.status == IDEM_IN_PROGRESS and row.lock_token == lock_token:
                 del self.idem[(scope, key)]
+
+    def idem_renew(self, held: Sequence[tuple[str, str, str]], now: datetime) -> None:
+        with self._lock:
+            for scope, key, lock_token in held:
+                row = self.idem.get((scope, key))
+                if row is not None and row.status == IDEM_IN_PROGRESS and row.lock_token == lock_token:
+                    row.locked_at = now
 
     # ---- outbox relay -------------------------------------------------------------------
     def relay_outbox(
@@ -251,7 +258,15 @@ class _MemoryUow:
         rows = self.s.postings_by_account.get(account_id, [])[-limit:][::-1]
         return [(p, self.s.transactions[p.transaction_id]) for p in rows]
 
-    def post(self, tx: LedgerTransaction, lines: Sequence[tuple[Account, Direction, int]]) -> LedgerTransaction:
+    def lock_balances(self, account_ids: Sequence[str]) -> None:
+        return None  # the unit of work already holds the store lock
+
+    def flush_balances(self) -> None:
+        return None  # post() has updated the balances already
+
+    def post(
+        self, tx: LedgerTransaction, lines: Sequence[tuple[Account, Direction, int]], defer_balances: bool = False
+    ) -> LedgerTransaction:
         validate_postings(lines)
         s = self.s
         old_seq = s.posting_seq
@@ -341,9 +356,10 @@ class _MemoryUow:
     def lock_payments(self, payment_ids: Sequence[str]) -> list[Payment]:
         return [replace(self.s.payments[pid]) for pid in sorted(set(payment_ids)) if pid in self.s.payments]
 
-    def find_payment_by_processor_ref(self, ref: str) -> Payment | None:
-        payment_id = self.s.processor_refs.get(ref)
-        return self.get_payment(payment_id) if payment_id else None
+    def payment_refs(self, ids: Sequence[str], refs: Sequence[str]) -> list[tuple[str, str | None]]:
+        found = {pid for pid in ids if pid in self.s.payments}
+        found |= {self.s.processor_refs[ref] for ref in refs if ref in self.s.processor_refs}
+        return [(pid, self.s.payments[pid].processor_ref) for pid in found]
 
     def list_payments(self, state: PaymentState | None, merchant_id: str | None, limit: int) -> list[Payment]:
         rows = [

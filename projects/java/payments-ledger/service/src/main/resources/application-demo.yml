@@ -1,4 +1,5 @@
-# Demo profile: reproducible ids, so a demo run prints the same payment ids every time.
+# Demo profile: reproducible ids, so an in-memory demo run prints the same payment ids every time. Ignored on
+# Postgres, where a second start would create ids that are already stored.
 #
 # Author: Animesh Kumar Dubey
 ledger:

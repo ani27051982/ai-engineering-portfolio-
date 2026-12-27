@@ -49,6 +49,9 @@ class SettlementFileParserTest {
         String h = "processor_ref,payment_id,amount,currency,status,settled_at\n";
         assertInvalid("", "empty", null);
         assertInvalid("payment_id,amount\n", "missing column(s): processor_ref, currency, status, settled_at", 1);
+        assertInvalid("processor_ref,payment_id,amount,currency,status,settled_at,Amount\n",
+                "header repeats column(s): amount", 1);
+        assertInvalid(h + "psp,pay,1000000000001,USD,SETTLED,2026-12-02\n", "up to 1000000000000", 2);
         assertInvalid(h + "psp,pay,10.50,USD,SETTLED,2026-12-02\n", "amount must be a positive integer", 2);
         assertInvalid(h + "psp,pay,0,USD,SETTLED,2026-12-02\n", "amount must be a positive integer", 2);
         assertInvalid(h + "psp,pay,10,usd1,SETTLED,2026-12-02\n", "currency must be a 3 letter code", 2);
@@ -57,11 +60,20 @@ class SettlementFileParserTest {
         assertInvalid(h + ",,10,USD,SETTLED,2026-12-02\n", "payment_id or processor_ref is required", 2);
         assertInvalid(h + "psp,pay,10,USD\n", "expected 6 fields, got 4", 2);
         assertInvalid(h + "\"psp,pay,10,USD,SETTLED,2026-12-02\n", "unterminated", 2);
+        assertInvalid(h + "psp,pay\0,10,USD,SETTLED,2026-12-02\n", "NUL character", null);
     }
 
     @Test
     void headerOnlyIsAnEmptyFile() {
         assertThat(parse("processor_ref,payment_id,amount,currency,status,settled_at\n")).isEmpty();
+    }
+
+    @Test
+    void aFileHoldsAtMostFiftyThousandRows() {
+        String h = "processor_ref,payment_id,amount,currency,status,settled_at\n";
+        String row = "psp,pay,10,USD,SETTLED,2026-12-02\n";
+        assertThat(parse(h + row.repeat(50_000))).hasSize(50_000);
+        assertInvalid(h + row.repeat(50_001), "more than 50000 rows", null);
     }
 
     @Test

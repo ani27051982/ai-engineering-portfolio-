@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import { describe, expect, it } from "vitest";
-import { applyGuardrails, extractJson } from "../src/agent/policy.js";
+import { applyGuardrails, extractJson, partialLines } from "../src/agent/policy.js";
 import { RuleBasedStandIn } from "../src/agent/providers.js";
 import { DEFAULT_POLICY } from "../src/config.js";
 import type { IssueContext, IssueTrigger } from "../src/contracts.js";
@@ -66,6 +66,7 @@ describe("guardrails", () => {
 
   it("counts the value of unshipped units against the refund limit for ship_partial", () => {
     const ctx = context("stock_shortage", {
+      order: { ...context("stock_shortage").order, lines: [{ sku: "TENT-2P", name: "tent", quantity: 3, unitPriceCents: 18900 }], totalCents: 56700 },
       failure: { shortages: [{ sku: "TENT-2P", requested: 3, available: 1, unitPriceCents: 18900, substitutes: [] }] },
     });
     const raw = decisionJson({ category: "stock_shortage", action: "ship_partial" });
@@ -79,6 +80,46 @@ describe("guardrails", () => {
     expect(guard(lampShortage, sub("TENT-2P")).reasons).toEqual(["substitute_not_offered"]);
     expect(guard(lampShortage, sub()).reasons).toEqual(["substitute_missing"]);
     expect(guard(lampShortage, sub("LAMP-300"), { ...DEFAULT_POLICY, substitutionLimitCents: 1999 }).reasons).toEqual(["substitution_over_limit"]);
+  });
+
+  it("counts what the order already holds of a substitute, and every line of the replaced SKU", () => {
+    const lines = [
+      { sku: "LAMP-150", name: "headlamp", quantity: 1, unitPriceCents: 2900 },
+      { sku: "LAMP-300", name: "headlamp", quantity: 2, unitPriceCents: 3900 },
+      { sku: "LAMP-150", name: "headlamp", quantity: 1, unitPriceCents: 2900 },
+    ];
+    const ctx = (available: number): IssueContext => ({
+      ...lampShortage,
+      order: { ...lampShortage.order, lines, totalCents: 13600 },
+      failure: { shortages: [{ ...lampShortage.failure.shortages![0]!, substitutes: [{ sku: "LAMP-300", unitPriceCents: 3900, available }] }] },
+    });
+    const raw = decisionJson({ category: "stock_shortage", action: "substitute_item", substitute_sku: "LAMP-300" });
+    expect(guard(ctx(3), raw).reasons).toEqual(["substitute_out_of_stock"]);
+    expect(guard(ctx(4), raw)).toMatchObject({ action: "substitute_item", reasons: [], substitutionCostCents: 2000 });
+  });
+
+  it("hands the free quantity of a SKU to its lines in order for a partial shipment", () => {
+    const lines = [
+      { sku: "LAMP-300", quantity: 2, unitPriceCents: 2900 },
+      { sku: "BOTTLE-1L", quantity: 1, unitPriceCents: 1900 },
+      { sku: "LAMP-300", quantity: 3, unitPriceCents: 3900 },
+    ];
+    const short = (available: number) => [{ sku: "LAMP-300", requested: 5, available, unitPriceCents: 2900, substitutes: [] }];
+    expect(partialLines(lines, short(3)).map((l) => [l.sku, l.quantity])).toEqual([["LAMP-300", 2], ["BOTTLE-1L", 1], ["LAMP-300", 1]]);
+    expect(partialLines(lines, short(1)).map((l) => [l.sku, l.quantity])).toEqual([["LAMP-300", 1], ["BOTTLE-1L", 1]]);
+    expect(partialLines(lines, short(0)).map((l) => l.sku)).toEqual(["BOTTLE-1L"]);
+    const order = { ...lampShortage.order, lines: lines.map((l) => ({ ...l, name: l.sku })), totalCents: 19400 };
+    const d = guard({ ...lampShortage, order, failure: { shortages: short(3) } }, decisionJson({ category: "stock_shortage", action: "ship_partial" }));
+    expect(d).toMatchObject({ action: "ship_partial", refundCents: 2 * 3900 });
+  });
+
+  it("escalates output with a character the database cannot store", () => {
+    for (const bad of ["Hello \u0000", "Hello \ud83d"]) {
+      const raw = decisionJson({ category: "payment_declined", action: "retry_payment", customer_message: bad });
+      expect(guard(context("payment_declined"), raw).reasons).toEqual(["malformed_output"]);
+    }
+    const emoji = decisionJson({ category: "payment_declined", action: "retry_payment", customer_message: "Hello \u{1f600}" });
+    expect(guard(context("payment_declined"), emoji).action).toBe("retry_payment");
   });
 
   it("enforces the payment retry limit", () => {

@@ -20,6 +20,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * One real gateway process for integration tests: a full Spring Boot application on a random
@@ -143,6 +144,21 @@ final class GatewayInstance implements AutoCloseable {
         return DriverManager.getConnection((String) db.get("gateway.derived.datasource.url"),
                 (String) db.get("gateway.derived.datasource.username"),
                 (String) db.get("gateway.derived.datasource.password"));
+    }
+
+    /**
+     * Postgres answers "the database system is starting up" (57P03) to the first {@code failures}
+     * attempts to write this request, as during a restart.
+     */
+    static void simulateOutage(JdbcTemplate jdbc, String schema, String requestId, int failures) {
+        String name = schema + ".outage_" + requestId;
+        jdbc.execute("CREATE SEQUENCE " + name);
+        jdbc.execute("CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "IF nextval('" + name + "') <= " + failures + " THEN "
+                + "RAISE EXCEPTION 'the database system is starting up' USING ERRCODE = '57P03'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbc.execute("CREATE TRIGGER outage_" + requestId + " BEFORE INSERT ON " + schema + ".audit_records "
+                + "FOR EACH ROW WHEN (NEW.request_id = '" + requestId + "') EXECUTE FUNCTION " + name + "()");
     }
 
     static void dropSchema(String schema) {

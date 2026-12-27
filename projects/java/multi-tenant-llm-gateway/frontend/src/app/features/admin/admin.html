@@ -24,7 +24,12 @@
         <mat-progress-bar mode="indeterminate" aria-label="Loading pipeline status" />
       }
       @if (pipelineProblem(); as p) {
-        <app-problem [problem]="p" title="Could not load the pipeline status" />
+        <app-problem
+          [problem]="p"
+          title="Could not load the pipeline status"
+          [retryable]="true"
+          (retry)="pipeline.reload()"
+        />
       }
       @if (pipeline.value()) {
         <p>
@@ -103,7 +108,12 @@
       <mat-progress-bar mode="indeterminate" aria-label="Loading the audit trail" />
     }
     @if (auditProblem(); as p) {
-      <app-problem [problem]="p" title="Could not load the audit trail" />
+      <app-problem
+        [problem]="p"
+        title="Could not load the audit trail"
+        [retryable]="true"
+        (retry)="audit.reload()"
+      />
     }
     @if (audit.value(); as entries) {
       <div class="scroll">

@@ -32,7 +32,6 @@ public class WebConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(auditInterceptor)
                 .addPathPatterns("/v1/**")
-                .excludePathPatterns("/v1/admin/**")
                 .order(0);
         registry.addInterceptor(tenantAuthInterceptor)
                 .addPathPatterns("/v1/**")

@@ -8,11 +8,15 @@
 Locking order inside a transaction, always the same, so there is no wait cycle:
 
 1. the payment row(s), ``SELECT ... FOR UPDATE`` (several at once in payment id order),
-2. the cached balance rows of the accounts being posted to, ``SELECT ... FOR UPDATE ORDER BY
-   account_id``.
+2. the cached balance rows of every account the request posts to, all at once, ``SELECT ...
+   FOR UPDATE ORDER BY account_id`` (a request that writes two ledger transactions calls
+   ``lock_balances`` first; a settlement file defers its balance updates to the end).
 
-Two requests for the same payment serialize on step 1; postings to shared accounts (cash
-clearing, fees) serialize on step 2 only for the few microseconds of the balance update.
+Two requests for the same payment serialize on step 1. Postings to shared accounts (cash
+clearing, fees) serialize on step 2, from the lock to the commit: a few statements for a
+payment, and for a settlement file only the last ones (``flush_balances``), however many
+rows it has. A wait for a lock ends after ``LOCK_TIMEOUT_MS`` (see ``ledger.db``), with two
+exceptions: ``PAYMENT_LOCK_TIMEOUT_MS`` and ``FLUSH_LOCK_TIMEOUT_MS``.
 The double-entry invariant is checked again at COMMIT by a deferred constraint trigger, and
 the journal tables reject UPDATE and DELETE.
 """
@@ -28,9 +32,9 @@ from datetime import datetime
 from typing import Any
 
 from ..config import Settings
-from ..db import make_pool, migrate
+from ..db import LOCK_TIMEOUT_MS, make_pool, migrate, tcp_timeouts
 from ..domain import AccountType, Direction, PaymentState
-from ..errors import ProblemError
+from ..errors import ProblemError, unavailable
 from .base import (
     AlreadyExists,
     IdemBegin,
@@ -62,6 +66,14 @@ logger = logging.getLogger(__name__)
 # pg_advisory_xact_lock keys: "ledg" + 1 (reconciliation) and + 2 (outbox relay)
 RECONCILIATION_LOCK = 0x6C656467_01
 RELAY_LOCK = 0x6C656467_02
+# How long a readiness check waits for a connection (below the probe's timeoutSeconds: 3).
+PING_WAIT_S = 1.0
+# How long a capture, void or refund waits for its payment. A settlement file holds its
+# payments until it ends, and requests that wait for them must not use up the pool.
+PAYMENT_LOCK_TIMEOUT_MS = 1_000
+# How long a settlement file waits for the balance rows, its last step: a wait that is too
+# long throws away up to a minute of work.
+FLUSH_LOCK_TIMEOUT_MS = 30_000
 
 PAYMENT_COLUMNS = (
     "id, merchant_id, amount, currency, state, customer_ref, description, created_at, updated_at, "
@@ -136,8 +148,9 @@ def _idem(r: dict[str, Any]) -> IdempotencyRecord:
 class PostgresStore:
     kind = "postgres"
 
-    def __init__(self, pool: Any) -> None:
+    def __init__(self, pool: Any, database_url: str) -> None:
         self.pool = pool
+        self.database_url = database_url
 
     @classmethod
     def connect(cls, settings: Settings, run_migrations: bool | None = None) -> PostgresStore:
@@ -147,18 +160,19 @@ class PostgresStore:
             settings.db_pool_min,
             settings.db_pool_max,
             application_name=f"ledger-py-{settings.replica_id}"[:60],
+            wait_s=settings.db_pool_timeout_s,
         )
         if settings.db_migrate_on_start if run_migrations is None else run_migrations:
             applied = migrate(pool)
             if applied:
                 logger.info("migrations applied: %s", ", ".join(applied))
-        return cls(pool)
+        return cls(pool, settings.database_url)
 
     @contextmanager
-    def _conn(self) -> Iterator[Any]:
+    def _conn(self, wait_s: float | None = None) -> Iterator[Any]:
         from psycopg.rows import dict_row
 
-        with self.pool.connection() as conn:
+        with self.pool.connection(timeout=wait_s) as conn:
             # The connection goes back to a shared pool: restore the default row factory so
             # code that takes a pooled connection directly (migrations, probes) gets tuples.
             previous = conn.row_factory
@@ -186,7 +200,7 @@ class PostgresStore:
                 (req.scope, req.key, req.method, req.path, req.request_hash, token, now, now, expires(now, ttl_s)),
             ).fetchone()
             if inserted:
-                return IdemBegin("proceed", lock_token=token)
+                return IdemBegin("proceed", lock_token=token, expires_at=expires(now, ttl_s))
             row = conn.execute(
                 "SELECT * FROM idempotency_keys WHERE scope = %s AND key = %s FOR UPDATE", (req.scope, req.key)
             ).fetchone()
@@ -202,7 +216,7 @@ class PostgresStore:
                         WHERE scope = %s AND key = %s""",
                     (req.method, req.path, req.request_hash, token, now, now, expires(now, ttl_s), req.scope, req.key),
                 )
-                return IdemBegin("proceed", lock_token=token)
+                return IdemBegin("proceed", lock_token=token, expires_at=expires(now, ttl_s))
             outcome, retry_after = decide_existing(record, req, now, lock_timeout_s)
             if outcome == "takeover":
                 conn.execute(
@@ -210,7 +224,7 @@ class PostgresStore:
                     "WHERE scope = %s AND key = %s AND lock_token = %s",
                     (token, now, req.scope, req.key, record.lock_token),
                 )
-                return IdemBegin("proceed", lock_token=token, takeover=True)
+                return IdemBegin("proceed", lock_token=token, expires_at=record.expires_at, takeover=True)
             return IdemBegin(outcome, record=record, retry_after_s=retry_after)
 
     def idem_complete(
@@ -226,6 +240,23 @@ class PostgresStore:
                 "AND status = 'IN_PROGRESS'",
                 (scope, key, lock_token),
             )
+
+    def idem_renew(self, held: Sequence[tuple[str, str, str]], now: datetime) -> None:
+        """Renew the locks of requests that are still running. On a connection of its own, so
+        a pool emptied by slow requests cannot stop it. A row that is locked right now is
+        being completed (or taken over) and is skipped."""
+        import psycopg
+
+        options = {"connect_timeout": 5, "application_name": "ledger-py-heartbeat", **tcp_timeouts(self.database_url)}
+        with psycopg.connect(self.database_url, **options) as conn:
+            for scope, key, lock_token in held:
+                conn.execute(
+                    """UPDATE idempotency_keys SET locked_at = %s WHERE (scope, key) IN (
+                           SELECT scope, key FROM idempotency_keys
+                            WHERE scope = %s AND key = %s AND lock_token = %s AND status = 'IN_PROGRESS'
+                              FOR UPDATE SKIP LOCKED)""",
+                    (now, scope, key, lock_token),
+                )
 
     # ---- outbox relay -----------------------------------------------------------------------
     def relay_outbox(
@@ -296,7 +327,7 @@ class PostgresStore:
             return True
 
     def ping(self) -> None:
-        with self._conn() as conn:
+        with self._conn(PING_WAIT_S) as conn:
             conn.execute("SELECT 1")
 
     def close(self) -> None:
@@ -306,6 +337,8 @@ class PostgresStore:
 class _PgUow:
     def __init__(self, conn: Any) -> None:
         self.c = conn
+        self._deferred: dict[str, list[int]] = {}  # account id -> debits, credits, entries; see post()
+        self._deferred_at: datetime | None = None
 
     def _one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
         return self.c.execute(sql, params).fetchone()
@@ -370,7 +403,23 @@ class _PgUow:
             for r in rows
         ]
 
-    def post(self, tx: LedgerTransaction, lines: Sequence[tuple[Account, Direction, int]]) -> LedgerTransaction:
+    def lock_balances(self, account_ids: Sequence[str]) -> None:
+        """Lock balance rows in account id order. Every transaction locks all the rows it will
+        need in one call, so two postings to overlapping accounts wait for each other
+        instead of deadlocking."""
+        ids = sorted(set(account_ids))
+        locked = self._all(
+            "SELECT account_id FROM account_balances WHERE account_id = ANY(%s) ORDER BY account_id FOR UPDATE", (ids,)
+        )
+        if len(locked) != len(ids):
+            raise ProblemError(500, "internal_error", "a posting refers to an account without a balance row")
+
+    def post(
+        self, tx: LedgerTransaction, lines: Sequence[tuple[Account, Direction, int]], defer_balances: bool = False
+    ) -> LedgerTransaction:
+        """Write one journal entry and update the cached balances. With ``defer_balances`` the
+        amounts are only added up, and ``flush_balances`` applies them at the end of the unit
+        of work: a settlement file must not hold the shared balance rows while it runs."""
         validate_postings(lines)
         self.c.execute(
             "INSERT INTO ledger_transactions (id, type, payment_id, reverses_transaction_id, description, created_at) "
@@ -378,16 +427,10 @@ class _PgUow:
             (tx.id, tx.type, tx.payment_id, tx.reverses_transaction_id, tx.description, tx.created_at),
         )
         account_ids = sorted({a.id for a, _, _ in lines})
-        # Lock the balance rows in account id order: every transaction locks in this order,
-        # so two postings to overlapping accounts wait for each other instead of deadlocking.
-        locked = self._all(
-            "SELECT account_id FROM account_balances WHERE account_id = ANY(%s) ORDER BY account_id FOR UPDATE",
-            (account_ids,),
-        )
-        if len(locked) != len(account_ids):
-            raise ProblemError(500, "internal_error", "a posting refers to an account without a balance row")
+        if not defer_balances:
+            self.lock_balances(account_ids)
         tx.postings = []
-        deltas: dict[str, list[int]] = {aid: [0, 0] for aid in account_ids}
+        deltas: dict[str, list[int]] = {aid: [0, 0, 1] for aid in account_ids}
         for account, direction, amount in lines:
             r = self._one(
                 "INSERT INTO postings (transaction_id, account_id, direction, amount, currency, created_at) "
@@ -397,14 +440,34 @@ class _PgUow:
             assert r is not None
             tx.postings.append(Posting(r["id"], tx.id, account.id, direction, amount, account.currency, tx.created_at))
             deltas[account.id][0 if direction == Direction.DEBIT else 1] += amount
-        for account_id in account_ids:
-            debit, credit = deltas[account_id]
-            self.c.execute(
-                "UPDATE account_balances SET debits = debits + %s, credits = credits + %s, version = version + 1, "
-                "updated_at = %s WHERE account_id = %s",
-                (debit, credit, tx.created_at, account_id),
-            )
+        if defer_balances:
+            for account_id, delta in deltas.items():
+                total = self._deferred.setdefault(account_id, [0, 0, 0])
+                self._deferred[account_id] = [a + b for a, b in zip(total, delta, strict=True)]
+            self._deferred_at = tx.created_at
+        else:
+            self._add_to_balances(deltas, tx.created_at)
         return tx
+
+    def _add_to_balances(self, deltas: dict[str, list[int]], at: datetime | None) -> None:
+        for account_id in sorted(deltas):
+            debit, credit, entries = deltas[account_id]
+            self.c.execute(
+                "UPDATE account_balances SET debits = debits + %s, credits = credits + %s, version = version + %s, "
+                "updated_at = %s WHERE account_id = %s",
+                (debit, credit, entries, at, account_id),
+            )
+
+    def flush_balances(self) -> None:
+        """Apply the deferred balance updates; the last statements before the commit. The
+        deferred constraint triggers run first (they take seconds for a large file), so the
+        shared rows are held only for these updates and the commit itself."""
+        if self._deferred:
+            self.c.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            self.c.execute(f"SET LOCAL lock_timeout = {FLUSH_LOCK_TIMEOUT_MS}")
+            self.lock_balances(list(self._deferred))
+            self._add_to_balances(self._deferred, self._deferred_at)
+            self._deferred = {}
 
     def get_transaction(self, tx_id: str) -> LedgerTransaction | None:
         r = self._one("SELECT * FROM ledger_transactions WHERE id = %s", (tx_id,))
@@ -512,9 +575,18 @@ class _PgUow:
         p.version += 1
 
     def get_payment(self, payment_id: str, lock: bool = False) -> Payment | None:
-        r = self._one(
-            f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE id = %s" + (" FOR UPDATE" if lock else ""), (payment_id,)
-        )
+        select = f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE id = %s"
+        if not lock:
+            r = self._one(select, (payment_id,))
+        else:
+            from psycopg.errors import LockNotAvailable
+
+            self.c.execute(f"SET LOCAL lock_timeout = {PAYMENT_LOCK_TIMEOUT_MS}")
+            try:
+                r = self._one(select + " FOR UPDATE", (payment_id,))
+            except LockNotAvailable:
+                raise unavailable("this payment is in use, by a settlement file for example; retry", 5) from None
+            self.c.execute(f"SET LOCAL lock_timeout = {LOCK_TIMEOUT_MS}")
         return _payment(r) if r else None
 
     def lock_payments(self, payment_ids: Sequence[str]) -> list[Payment]:
@@ -528,9 +600,10 @@ class _PgUow:
             )
         ]
 
-    def find_payment_by_processor_ref(self, ref: str) -> Payment | None:
-        r = self._one(f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE processor_ref = %s", (ref,))
-        return _payment(r) if r else None
+    def payment_refs(self, ids: Sequence[str], refs: Sequence[str]) -> list[tuple[str, str | None]]:
+        rows = self._all("SELECT id, processor_ref FROM payments WHERE id = ANY(%s)", (list(ids),))
+        rows += self._all("SELECT id, processor_ref FROM payments WHERE processor_ref = ANY(%s)", (list(refs),))
+        return list({r["id"]: (r["id"], r["processor_ref"]) for r in rows}.values())
 
     def list_payments(self, state: PaymentState | None, merchant_id: str | None, limit: int) -> list[Payment]:
         where, params = [], []
@@ -650,7 +723,12 @@ class _PgUow:
     def reconciliation_lock(self) -> None:
         # Settlement files are processed one at a time: two runs of the same file must see
         # each other's stored hash, and overlapping files must not settle a payment twice.
-        self.c.execute("SELECT pg_advisory_xact_lock(%s)", (RECONCILIATION_LOCK,))
+        from psycopg.errors import LockNotAvailable
+
+        try:
+            self.c.execute("SELECT pg_advisory_xact_lock(%s)", (RECONCILIATION_LOCK,))
+        except LockNotAvailable:
+            raise unavailable("another settlement file is being reconciled; retry when it is done", 10) from None
 
     def _rec(self, r: dict[str, Any] | None) -> Reconciliation | None:
         if r is None:

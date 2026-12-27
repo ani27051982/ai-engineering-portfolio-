@@ -25,8 +25,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # Graceful shutdown: finish requests, drain the usage buffer (up to 10 s), flush the producer.
-      terminationGracePeriodSeconds: 45
+      # Graceful shutdown, one after the other: finish requests (up to 30 s), drain the usage buffer (up to
+      # 10 s), flush the producer (up to 30 s, its delivery timeout).
+      terminationGracePeriodSeconds: 75
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

@@ -14,6 +14,7 @@ import { MESSAGE_SCHEMAS, jsonSchemaFor, schemaFileName } from "../src/messaging
 import { buildServer } from "../src/server.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { OrderSystem } from "../src/system.js";
+import { failing } from "./compensation.scenarios.js";
 import { ADDRESS, makeKafkaSystem, makeSystem, place, timelineTypes, view } from "./helpers.js";
 
 const systems: OrderSystem[] = [];
@@ -217,7 +218,8 @@ describe("outbox relay to Kafka", () => {
     expect(letter!.headers).toMatchObject({ [H.poison]: "true", [H.consumerGroup]: "outbox-relay", [H.originalTopic]: "payments.commands" });
     expect(letter!.headers[H.error]).toMatch(/^rejected on produce: AuthorizePayment v1 failed schema validation at amountCents/);
     expect(kafka.relayStats.rejectedOnProduce).toBe(1);
-    expect((await system.broker.deadLetters())[0]).toMatchObject({ type: "AuthorizePayment", topic: "payments.commands", attempts: 0 });
+    // The oldest letter; the notice about it follows, because no saga exists for ord-x.
+    expect((await system.broker.deadLetters()).at(-1)).toMatchObject({ type: "AuthorizePayment", topic: "payments.commands", attempts: 0 });
   });
 });
 
@@ -295,10 +297,76 @@ describe("saga over the Kafka transport (in-memory client)", () => {
     const app = buildServer(system);
     const [stored] = (await app.inject({ method: "GET", url: "/dead-letters" })).json().deadLetters;
     expect(stored).toMatchObject({ type: "CreateShipment", topic: "shipping.commands", attempts: 3, lastError: "carrier label service unavailable" });
+    // The order is cancelled, so its shipment is not created after all.
+    expect((await app.inject({ method: "POST", url: `/dead-letters/${stored.id}/replay` })).statusCode).toBe(409);
+    expect(memory.records("shipping.commands")).toHaveLength(1);
+    await app.close();
+  });
+
+  it("replays a dead-lettered reply over HTTP once, as the record it was", async () => {
+    const { system, client } = await kafkaSystem({ broker: { maxAttempts: 1 } });
+    const restore = failing(system, "saga", "InventoryReserved");
+    const orderId = await place(system);
+    await system.drain();
+    restore();
+    const memory = client as InMemoryKafka;
+    const app = buildServer(system);
+    const [stored] = (await app.inject({ method: "GET", url: "/dead-letters" })).json().deadLetters;
     expect((await app.inject({ method: "POST", url: `/dead-letters/${stored.id}/replay` })).statusCode).toBe(200);
     expect((await app.inject({ method: "POST", url: `/dead-letters/${stored.id}/replay` })).statusCode).toBe(409);
-    expect(memory.records("shipping.commands")).toHaveLength(2);
+    await system.drain();
+    const [original, again] = memory.records("saga.replies").filter((r) => r.headers[H.type] === "InventoryReserved");
+    expect(again).toMatchObject({ key: original!.key, value: original!.value, partition: original!.partition });
+    expect(again!.headers).toEqual(original!.headers);
+    expect((await view(system, orderId)).saga.state).toBe("COMPLETED");
     await app.close();
+  });
+
+  it("replays a record it could not read unchanged: its schema version, text that is not JSON, and text no database can store", async () => {
+    const { system, client } = await kafkaSystem();
+    const memory = client as InMemoryKafka;
+    const kafka = await system.kafka();
+    const headers = { [H.type]: "InventoryReserved", [H.orderId]: "ord-1" };
+    const records = [
+      { key: "ord-1", value: JSON.stringify({ orderId: "ord-1" }), headers: { ...headers, [H.messageId]: "v2", [H.schemaVersion]: "2" } },
+      { key: "ord-1", value: "{not json", headers: { ...headers, [H.messageId]: "text", [H.schemaVersion]: "1" } },
+      { key: "ord-1", value: '"plain JSON text"', headers: { ...headers, [H.messageId]: "string", [H.schemaVersion]: "1" } },
+      { key: "ord-1", value: '{"orderId":"ord-1\\u0000"}', headers: { ...headers, [H.messageId]: "nul", [H.schemaVersion]: "1" } },
+    ];
+    await kafka.send([{ topic: "saga.replies", messages: records }]);
+    await system.drain();
+    const letters = await system.broker.deadLetters();
+    expect(letters).toHaveLength(4);
+    for (const d of letters) expect(await system.replayDeadLetter(d.id)).toEqual({ ok: true });
+    const all = memory.records("saga.replies");
+    expect(all).toHaveLength(8);
+    for (const sent of records) {
+      const [first, second] = all.filter((r) => r.headers[H.messageId] === sent.headers[H.messageId]);
+      expect(second!.value, sent.headers[H.messageId]).toBe(first!.value);
+      expect(second!.headers[H.schemaVersion]).toBe(first!.headers[H.schemaVersion]);
+    }
+    // Version 2 is refused again instead of being read as version 1.
+    await system.drain();
+    expect((await system.broker.deadLetters()).filter((d) => d.lastError?.includes("unsupported schema version 2"))).toHaveLength(2);
+  });
+
+  it("records a dead letter whose attempt count or time is no usable number, on a main, retry or dead-letter topic", async () => {
+    const { system } = await kafkaSystem();
+    const kafka = await system.kafka();
+    const bad = ["1.5", "99999999999", "Infinity", "-1", "many"];
+    const headers = (id: string) => ({ [H.messageId]: id, [H.type]: "InventoryReserved" });
+    const before = Date.now();
+    await kafka.send([
+      { topic: "saga.replies", messages: [...bad, "7"].map((n) => ({ key: "k", value: "{not json", headers: { ...headers(`poison ${n}`), [H.attempt]: n } })) },
+      { topic: "saga.retry", messages: ["Infinity", "9".repeat(15)].map((n) => ({ key: "k", value: "{not json", headers: { ...headers(`retry ${n}`), [H.originalTopic]: "saga.replies", [H.retryAt]: n } })) },
+      { topic: "dead-letters", messages: bad.map((n) => ({ key: "k", value: "{}", headers: { ...headers(`direct ${n}`), [H.originalTopic]: "saga.replies", [H.attempts]: n, [H.deadLetteredAt]: n === "99999999999" ? "9".repeat(17) : n } })) },
+    ]);
+    await system.drain();
+    const letters = await system.broker.deadLetters();
+    const attempts = Object.fromEntries(letters.map((d) => [d.messageId, d.attempts]));
+    expect(attempts).toEqual({ ...Object.fromEntries(bad.flatMap((n) => [[`poison ${n}`, 1], [`direct ${n}`, 0]])), "poison 7": 7, "retry Infinity": 1, [`retry ${"9".repeat(15)}`]: 1 });
+    for (const d of letters) expect(d.deadAt, d.messageId).toBeGreaterThanOrEqual(before);
+    for (const d of letters) expect(d.deadAt, d.messageId).toBeLessThanOrEqual(Date.now());
   });
 
   it("sends a poison record straight to the dead-letter topic without retries, and the saga compensates", async () => {
@@ -400,6 +468,65 @@ describe("saga over the Kafka transport (in-memory client)", () => {
     expect(sqliteStats.transport).toBe("queue");
     expect(sqliteStats.lag.find((g: { group: string }) => g.group === "inventory").lag).toBe(1);
     await sqliteApp.close();
+  });
+});
+
+describe("an API process on Kafka, which runs no consumers", () => {
+  it("reports the lag of all 11 groups and no consumer counters, and null when the broker is gone", async () => {
+    const { system, client, settings } = await kafkaSystem();
+    settings.role = "api";
+    const memory = client as InMemoryKafka;
+    await place(system);
+    await (await system.kafka()).relayOnce();
+    const app = buildServer(system);
+    const stats = (await app.inject({ method: "GET", url: "/messaging/stats" })).json();
+    expect(stats.consumers).toEqual([]);
+    expect(stats.relay).toEqual({ pending: 0 });
+    expect(stats.deadLetterRecorder).toBeUndefined();
+    expect(stats.lag).toHaveLength(11);
+    expect(stats.lag.find((g: { group: string }) => g.group === "order-saga.inventory")).toMatchObject({ topic: "inventory.commands", lag: 1 });
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ queueDepth: 1 });
+    memory.available = false;
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", queueDepth: null });
+    expect((await app.inject({ method: "GET", url: "/messaging/stats" })).json()).toMatchObject({ lag: null, lagError: "in-memory broker unavailable" });
+    await app.close();
+  });
+
+  it("disconnects its producer and admin client on stop, and publishes nothing on the way out", async () => {
+    const memory = new InMemoryKafka();
+    const { system } = await makeKafkaSystem({ client: memory });
+    const disconnected: string[] = [];
+    const watch = <T extends { disconnect(): Promise<void> }>(name: string, port: T): T => {
+      const original = port.disconnect.bind(port);
+      port.disconnect = async () => {
+        disconnected.push(name);
+        await original();
+      };
+      return port;
+    };
+    const { producer, admin } = { producer: memory.producer.bind(memory), admin: memory.admin.bind(memory) };
+    memory.producer = () => watch("producer", producer());
+    memory.admin = () => watch("admin", admin());
+    const kafka = await system.kafka();
+    await kafka.lag();
+    await kafka.relayOnce();
+    await kafka.send([{ topic: "saga.replies", messages: [] }]);
+    await place(system);
+    await system.stop();
+    expect(disconnected).toEqual(["producer", "admin"]);
+    expect(await kafka.pending()).toBe(1);
+  });
+
+  it("does not wait for an admin client that is still connecting when it stops", async () => {
+    const memory = new InMemoryKafka();
+    const { system } = await makeKafkaSystem({ client: memory });
+    const admin = memory.admin();
+    admin.connect = () => new Promise(() => {}); // a broker that never answers
+    memory.admin = () => admin;
+    await expect((await system.kafka()).lag(20)).rejects.toThrow("reading the consumer lag timed out");
+    const started = Date.now();
+    await system.stop();
+    expect(Date.now() - started).toBeLessThan(3500);
   });
 });
 

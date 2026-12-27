@@ -36,7 +36,7 @@ from typing import Any
 
 from .config import Settings
 from .events.codec import OutgoingRecord, PoisonMessage, decode
-from .events.kafka import PARTITION_EOF, PublishError, SyncPublisher
+from .events.kafka import PARTITION_EOF, PublishError, RecordTooLarge, SyncPublisher
 from .logging_setup import configure_logging, log_fields
 
 logger = logging.getLogger(__name__)
@@ -155,7 +155,9 @@ class StatementConsumer:
                 self.stats.poison += 1
                 logger.error(
                     "poison record",
-                    extra=log_fields(topic=msg.topic(), partition=msg.partition(), offset=msg.offset(), error=str(exc)),
+                    extra=log_fields(
+                        topic=msg.topic(), partition=msg.partition(), offset=msg.offset(), error=str(exc)[:1000]
+                    ),
                 )
                 self._dead_letter(msg, exc, attempts=1, reason="poison")
                 continue
@@ -216,7 +218,14 @@ class StatementConsumer:
             original + [(k, v.encode("utf-8")) for k, v in extra],
         )
         try:
-            self.dlt.publish(record)
+            try:
+                self.dlt.publish(record)
+            except RecordTooLarge:
+                # The added headers put it over the producer's limit. The error and the origin
+                # still go to the DLT; the record itself stays readable at its offset.
+                omitted = [("dlt-value-omitted", f"{len(record.value)} bytes".encode())]
+                slim = [(k, v.encode("utf-8")) for k, v in extra] + omitted
+                self.dlt.publish(OutgoingRecord(record.topic, record.key[:1024], b"", slim))
         except PublishError as exc2:
             self.stop()
             raise ConsumerStopped(f"could not dead-letter a record: {exc2}") from exc2

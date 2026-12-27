@@ -66,7 +66,7 @@ public class OpenAiProvider implements LlmProvider {
                     usage.path("prompt_tokens").asLong(TokenEstimator.estimate(request.messages())),
                     usage.path("completion_tokens").asLong(TokenEstimator.estimate(content)));
         } catch (RestClientException e) {
-            throw new ProviderException("openai call failed: " + e.getMessage(), e);
+            throw ProviderException.callFailed(name(), e);
         }
     }
 }

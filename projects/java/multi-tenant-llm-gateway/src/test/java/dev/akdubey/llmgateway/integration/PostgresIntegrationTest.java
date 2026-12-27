@@ -4,29 +4,51 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.pgvector.PGvector;
+import dev.akdubey.llmgateway.config.GatewayProperties;
 import dev.akdubey.llmgateway.config.StoreProfiles;
 import dev.akdubey.llmgateway.rag.Embedder;
 import dev.akdubey.llmgateway.rag.ScoredChunk;
 import dev.akdubey.llmgateway.rag.VectorStore;
+import dev.akdubey.llmgateway.tenant.ApiKeys;
+import dev.akdubey.llmgateway.tenant.TenantRegistry;
+import dev.akdubey.llmgateway.tenant.TenantSeeder;
 import dev.akdubey.llmgateway.usage.JdbcUsageLedgerReader;
+import dev.akdubey.llmgateway.usage.JdbcUsageReader;
+import dev.akdubey.llmgateway.usage.UsageEvent;
+import dev.akdubey.llmgateway.usage.UsageEventSink;
 import dev.akdubey.llmgateway.usage.UsageLedgerReader;
+import dev.akdubey.llmgateway.usage.UsageRecorder;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -267,5 +289,200 @@ class PostgresIntegrationTest {
         return DriverManager.getConnection((String) db.get("gateway.derived.datasource.url"),
                 (String) db.get("gateway.derived.datasource.username"),
                 (String) db.get("gateway.derived.datasource.password"));
+    }
+
+    private GatewayInstance startWith(String ownSchema, Map<String, Object> extra) {
+        Map<String, Object> props = new LinkedHashMap<>(GatewayInstance.postgresProperties(ownSchema));
+        props.putAll(extra);
+        return GatewayInstance.start(List.of("test", "postgres"), props);
+    }
+
+    /** Tenants alpha and beta, with this key for alpha (a list has to be overridden as a whole). */
+    private static Map<String, Object> configuredKey(String alphaKey) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        Map.of("alpha", alphaKey, "beta", "beta-test-key").forEach((id, key) -> {
+            String tenant = "gateway.tenants[" + ("alpha".equals(id) ? 0 : 1) + "].";
+            props.put(tenant + "id", id);
+            props.put(tenant + "api-key", key);
+            props.put(tenant + "allowed-models", "fast");
+            props.put(tenant + "requests-per-minute", 1000);
+            props.put(tenant + "monthly-token-budget", 1000);
+        });
+        return props;
+    }
+
+    /** A configured key that was changed stops working; keys from the admin API and the newer key are untouched. */
+    @Test
+    void changedConfigKeyIsRevokedAndAnOldReplicaCannotUndoIt() {
+        String own = "gw_it_" + GatewayInstance.suffix();
+        try {
+            String issued;
+            try (GatewayInstance first = startWith(own, configuredKey("first-key"))) {
+                assertThat(first.get("/v1/tenant", "X-Api-Key", "first-key").status()).isEqualTo(200);
+                issued = first.post("/v1/admin/tenants/alpha/api-keys", "X-Admin-Key", "test-admin-key",
+                        Map.of("label", "partner")).body().get("apiKey").asText();
+            }
+            try (GatewayInstance second = startWith(own, configuredKey("second-key"))) {
+                assertThat(second.get("/v1/tenant", "X-Api-Key", "first-key").status()).isEqualTo(401);
+                assertThat(second.get("/v1/tenant", "X-Api-Key", "second-key").status()).isEqualTo(200);
+                assertThat(second.get("/v1/tenant", "X-Api-Key", issued).status()).isEqualTo(200);
+                assertThat(second.get("/v1/tenant", "X-Api-Key", "beta-test-key").status()).isEqualTo(200);
+            }
+            // During the rollout a replica that still has the old configuration restarts.
+            try (GatewayInstance old = startWith(own, configuredKey("first-key"))) {
+                assertThat(old.get("/v1/tenant", "X-Api-Key", "first-key").status()).isEqualTo(401);
+                assertThat(old.get("/v1/tenant", "X-Api-Key", "second-key").status()).isEqualTo(200);
+                assertThat(old.get("/v1/tenant", "X-Api-Key", issued).status()).isEqualTo(200);
+            }
+        } finally {
+            GatewayInstance.dropSchema(own);
+        }
+    }
+
+    private static void seed(GatewayInstance replica, String apiKey) {
+        var tenant = new GatewayProperties.TenantProperties("keys", apiKey, Set.of("fast"), 1, 1, null);
+        new TenantSeeder(replica.bean(JdbcClient.class), replica.bean(TransactionTemplate.class),
+                new GatewayProperties("admin-key", null, null, null, null, List.of(tenant))).afterPropertiesSet();
+    }
+
+    private static List<String> validKeys(GatewayInstance replica, String... candidates) {
+        Set<String> valid = Set.copyOf(replica.bean(JdbcClient.class)
+                .sql("SELECT key_id FROM api_keys WHERE tenant_id = 'keys' AND revoked_at IS NULL")
+                .query(String.class).list());
+        return Stream.of(candidates).filter(k -> valid.contains(ApiKeys.keyId(k))).toList();
+    }
+
+    /** One start without ALPHA_API_KEY falls back to the public demo key; it must not take the place of the real one. */
+    @Test
+    void startWithoutTheKeyVariableDoesNotReplaceTheRealKeyByTheDemoKey() {
+        String own = "gw_it_" + GatewayInstance.suffix();
+        try (GatewayInstance replica = startWith(own, Map.of())) {
+            seed(replica, "alpha-local-key");
+            assertThat(validKeys(replica, "alpha-local-key", "prod")).containsExactly("alpha-local-key");
+            seed(replica, "prod");
+            assertThat(validKeys(replica, "alpha-local-key", "prod")).containsExactly("prod");
+
+            seed(replica, "alpha-local-key");
+            seed(replica, "beta-local-key"); // never seen by this tenant before
+            assertThat(validKeys(replica, "alpha-local-key", "beta-local-key", "prod")).containsExactly("prod");
+
+            // Versions before this one added the demo key beside the real one, as the newer key.
+            replica.bean(JdbcClient.class).sql("UPDATE api_keys SET revoked_at = NULL, created_at = now() "
+                    + "WHERE key_id = ?").param(ApiKeys.keyId("alpha-local-key")).update();
+            seed(replica, "prod");
+            assertThat(validKeys(replica, "alpha-local-key", "prod")).containsExactly("prod");
+        } finally {
+            GatewayInstance.dropSchema(own);
+        }
+    }
+
+    /** Two keys that a configuration change leaves valid; the log has to say so. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void keysThatStayValidBesideTheConfiguredOneAreNamedInTheLog(CapturedOutput log) {
+        String own = "gw_it_" + GatewayInstance.suffix();
+        try (GatewayInstance replica = startWith(own, Map.of())) {
+            // Before configured keys were followed, k1 -> k2 -> k1 left both valid.
+            seed(replica, "k1");
+            seed(replica, "k2");
+            replica.bean(JdbcClient.class).sql("UPDATE api_keys SET revoked_at = NULL WHERE key_id = ?")
+                    .param(ApiKeys.keyId("k1")).update();
+            assertThat(log).doesNotContain("newer than the one configured now");
+            seed(replica, "k1");
+            assertThat(validKeys(replica, "k1", "k2")).containsExactly("k1", "k2");
+            assertThat(log).contains("newer than the one configured now (" + ApiKeys.keyId("k1") + "): ["
+                    + ApiKeys.keyId("k2") + "]");
+
+            // A key from the admin API that is put into the configuration keeps its label.
+            String issued = replica.bean(TenantRegistry.class).issueKey("keys", "partner").apiKey();
+            seed(replica, issued);
+            assertThat(log).contains(ApiKeys.keyId(issued) + " of tenant keys was issued through the admin API");
+            seed(replica, "k3");
+            assertThat(validKeys(replica, "k1", "k2", issued, "k3")).containsExactly(issued, "k3");
+        } finally {
+            GatewayInstance.dropSchema(own);
+        }
+    }
+
+    /** Replicas with different configurations that start at the same moment leave one valid configured key. */
+    @Test
+    void replicasThatStartTogetherAgreeOnOneConfiguredKey() throws Exception {
+        String own = "gw_it_" + GatewayInstance.suffix();
+        try (GatewayInstance replica = startWith(own, Map.of())) {
+            JdbcClient ownJdbc = replica.bean(JdbcClient.class);
+            try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+                List<Future<?>> starts = new ArrayList<>();
+                for (int i = 0; i < 40; i++) {
+                    String key = "rollout-" + i / 10 + "-" + i % 4;
+                    var tenant = new GatewayProperties.TenantProperties("rollout", key, Set.of("fast"), 1, 1, null);
+                    var config = new GatewayProperties("admin-key", null, null, null, null, List.of(tenant));
+                    starts.add(pool.submit(new TenantSeeder(ownJdbc, replica.bean(TransactionTemplate.class),
+                            config)::afterPropertiesSet));
+                }
+                for (Future<?> start : starts) {
+                    start.get(20, TimeUnit.SECONDS);
+                }
+            }
+            assertThat(ownJdbc.sql("SELECT count(*) FILTER (WHERE revoked_at IS NULL) = 1 AND count(*) = 16 "
+                    + "FROM api_keys WHERE tenant_id = 'rollout'").query(Boolean.class).single()).isTrue();
+        } finally {
+            GatewayInstance.dropSchema(own);
+        }
+    }
+
+    /** Without Redis the budget is counted in the process, but a restart must not hand it out again. */
+    @Test
+    void budgetWithoutRedisStartsFromTheLedgerAfterARestart() {
+        String own = "gw_it_" + GatewayInstance.suffix();
+        try {
+            startWith(own, Map.of()).close();
+            try (Connection c = GatewayInstance.adminConnection(); Statement s = c.createStatement()) {
+                s.execute("INSERT INTO " + own + ".usage_daily (tenant_id, usage_date, requests, prompt_tokens) "
+                        + "VALUES ('tiny', (now() AT TIME ZONE 'UTC')::date, 1, 40)");
+            } catch (java.sql.SQLException e) {
+                throw new IllegalStateException(e);
+            }
+            try (GatewayInstance restarted = startWith(own, Map.of())) {
+                var chat = restarted.chat("tiny-test-key", "is there anything left");
+                assertThat(chat.status()).isEqualTo(429);
+                assertThat(chat.body().get("error").asText()).isEqualTo("token_budget_exceeded");
+                assertThat(restarted.get("/v1/usage", "X-Api-Key", "tiny-test-key").body().get("remainingTokens")
+                        .asLong()).isZero();
+            }
+        } finally {
+            GatewayInstance.dropSchema(own);
+        }
+    }
+
+    /** A budget counter that could not read the ledger at first must not find its own requests there later. */
+    @Test
+    void lateSeedOfTheLocalBudgetLeavesOutTheRequestsItHasCounted() {
+        JdbcUsageReader reader = gateway.bean(JdbcUsageReader.class);
+        YearMonth month = YearMonth.of(2031, 5);
+        Instant counterStarted = Instant.parse("2031-05-31T23:00:00Z");
+        for (Map.Entry<String, Long> e : Map.of("2031-04-30T23:59:59Z", 1L, "2031-05-01T00:00:00Z", 10L,
+                "2031-05-31T22:59:59Z", 100L, "2031-05-31T23:00:00Z", 1_000L, "2031-06-01T00:00:00Z", 10_000L)
+                .entrySet()) {
+            gateway.bean(UsageRecorder.class).record(new UsageEvent(UsageEvent.SCHEMA_VERSION,
+                    "req_000000" + GatewayInstance.suffix(), Instant.parse(e.getKey()), "tiny", "POST", "/v1/chat",
+                    200, 4, "fast", "echo", "echo-fast", false, true, e.getValue(), 0, e.getValue(), BigDecimal.ZERO));
+        }
+
+        assertThat(reader.tokensUsed("tiny", month)).isEqualTo(1_110);
+        assertThat(reader.tokensUsedBefore("tiny", month, counterStarted)).isEqualTo(110);
+        // A counter that is made for a month after it began, or before (a request that crosses the month).
+        assertThat(reader.tokensUsedBefore("tiny", month, Instant.parse("2031-06-02T00:00:00Z"))).isEqualTo(1_110);
+        assertThat(reader.tokensUsedBefore("tiny", month, Instant.parse("2031-04-30T00:00:00Z"))).isZero();
+    }
+
+    @Test
+    void usageEventsWaitForADatabaseThatIsAway() {
+        String id = "req_00000000" + GatewayInstance.suffix().substring(0, 8);
+        GatewayInstance.simulateOutage(jdbc, schema, id, 3);
+        gateway.bean(UsageEventSink.class).accept(new UsageEvent(UsageEvent.SCHEMA_VERSION, id, Instant.now(), "tiny",
+                "POST", "/v1/chat", 200, 4, "fast", "echo", "echo-fast", false, true, 3, 4, 7, BigDecimal.ZERO));
+
+        GatewayInstance.await("ledger row after the outage", Duration.ofSeconds(15), () -> jdbc.queryForObject(
+                "SELECT count(*) FROM usage_ledger WHERE request_id = ?", Integer.class, id) == 1);
     }
 }

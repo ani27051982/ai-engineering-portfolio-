@@ -49,6 +49,18 @@ public interface LedgerStore extends Outbox {
 
     void insertTransaction(LedgerTransaction transaction);
 
+    /** Inserts many transactions with their postings, in order; the Postgres store sends them as JDBC batches. */
+    default void insertTransactions(List<LedgerTransaction> transactions) {
+        transactions.forEach(this::insertTransaction);
+    }
+
+    /**
+     * Runs the commit-time journal checks for everything written so far, so that a large batch does not spend that
+     * time while it holds balance rows. Nothing to do in memory.
+     */
+    default void checkJournalNow() {
+    }
+
     Optional<LedgerTransaction> findTransaction(String id);
 
     /** Newest first. */
@@ -85,7 +97,16 @@ public interface LedgerStore extends Outbox {
     /** Writes a payment one version later than the stored one (optimistic check on version - 1). */
     void updatePayment(Payment payment);
 
-    Optional<Payment> findPaymentByProcessorRef(String processorRef);
+    /** {@link #updatePayment} for many payments. */
+    default void updatePayments(List<Payment> payments) {
+        payments.forEach(this::updatePayment);
+    }
+
+    /** The payments with these ids; unknown ids are left out. */
+    List<Payment> findPayments(Collection<String> ids);
+
+    /** The payments with these processor references; unknown references are left out. */
+    List<Payment> findPaymentsByProcessorRef(Collection<String> processorRefs);
 
     /** Newest first; {@code state} and {@code merchantId} are optional filters. */
     List<Payment> listPayments(PaymentState state, String merchantId, int limit);
@@ -97,6 +118,11 @@ public interface LedgerStore extends Outbox {
 
     void insertPaymentEvent(PaymentEvent event);
 
+    /** {@link #insertPaymentEvent} for many events, in order. */
+    default void insertPaymentEvents(List<PaymentEvent> events) {
+        events.forEach(this::insertPaymentEvent);
+    }
+
     /** Oldest first. */
     List<PaymentEvent> paymentEvents(String paymentId);
 
@@ -107,6 +133,13 @@ public interface LedgerStore extends Outbox {
                                 java.time.Instant createdAt) {
     }
 
+    /**
+     * Waits until no other transaction works on the file with this hash and keeps the others out until this one
+     * ends. In memory the transactor's lock already does that.
+     */
+    default void lockSettlementFile(String fileSha256) {
+    }
+
     /** Inserts the run; throws {@link DuplicateException} when a run for the same file hash exists. */
     void insertReconciliation(ReconciliationRecord record);
 
@@ -114,7 +147,7 @@ public interface LedgerStore extends Outbox {
 
     Optional<ReconciliationRecord> findReconciliationByHash(String fileSha256);
 
-    /** Newest first, without the report body's size mattering to the caller. */
+    /** Newest first. {@code reportJson} is null: a report can be megabytes, and a list never needs it. */
     List<ReconciliationRecord> listReconciliations(int limit);
 
     /** Thrown when a unique key already exists. */

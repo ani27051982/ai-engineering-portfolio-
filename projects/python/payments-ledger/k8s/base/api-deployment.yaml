@@ -83,6 +83,7 @@ spec:
               path: /readyz
               port: http
             periodSeconds: 5
+            timeoutSeconds: 3      # it waits at most 1 s for Postgres and 0.25 s for Redis
             failureThreshold: 3
           livenessProbe:           # the process answers; no dependency checks
             httpGet:

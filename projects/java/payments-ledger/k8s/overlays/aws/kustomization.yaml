@@ -2,7 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK (SASL/SCRAM over TLS).
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/aws output -json workloads
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads   # from the project folder, like kubectl below
 # (role_arn, secret_name, image, ui_image) before applying. The runtime secret that Terraform writes
 # holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External
 # Secrets Operator syncs it into the Secret payments-ledger-secrets that the Deployments read.
@@ -36,7 +36,7 @@ configMapGenerator:
       - KAFKA_BOOTSTRAP_SERVERS=b-1.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096,b-2.REPLACE_WITH_MSK_CLUSTER.kafka.<region>.amazonaws.com:9096
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
-      # Three brokers (az_count = 3), three copies of each of the four topics.
+      # Three brokers (az_count = 3), three copies of both topics.
       - KAFKA_REPLICATION_FACTOR="3"
       # MSK has auto-creation off; the service creates ledger-java.payment-events.v1 and its .dlt
       # dead-letter topic at startup.

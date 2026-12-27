@@ -2,11 +2,12 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # For a local kind cluster: the app from ../../base plus single replica Postgres (pgvector image), Redis and
 # Kafka (KRaft), and a Job that creates the four topics. Production would use managed Postgres, Redis and Kafka
-# and a secret manager instead.
+# and a secret manager instead. `make k8s-local` runs the build, load and apply steps.
 #
+#   kind create cluster --name fraud
 #   docker build -t realtime-fraud-decisioning:local .
 #   docker build -t realtime-fraud-decisioning-ui:local frontend
-#   kind load docker-image realtime-fraud-decisioning:local realtime-fraud-decisioning-ui:local
+#   kind load docker-image realtime-fraud-decisioning:local realtime-fraud-decisioning-ui:local --name fraud
 #   kubectl apply -k k8s/overlays/local
 #   kubectl -n fraud-decisioning port-forward svc/fraud-ui 4200:8080   # http://localhost:4200
 namespace: fraud-decisioning
@@ -44,6 +45,10 @@ patches:
       - op: replace
         path: /data/FRAUD_KAFKA_REPLICATIONFACTOR
         value: "1"
+      # Only the Job creates the topics: it also sets their retention, and skips a topic that exists already.
+      - op: add
+        path: /data/KAFKA_CREATE_TOPICS
+        value: "false"
   - target:
       kind: HorizontalPodAutoscaler
       name: fraud-api

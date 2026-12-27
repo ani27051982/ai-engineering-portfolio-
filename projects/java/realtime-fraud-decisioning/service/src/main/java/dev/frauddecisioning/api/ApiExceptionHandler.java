@@ -1,17 +1,20 @@
 package dev.frauddecisioning.api;
 
+import dev.frauddecisioning.decision.TransactionConflictException;
 import dev.frauddecisioning.review.ReviewQueue;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -49,17 +52,25 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
+    /** Same transaction id, other details: the stored decision belongs to another transaction, so it is not returned. */
+    @ExceptionHandler(TransactionConflictException.class)
+    ProblemDetail transactionConflict(TransactionConflictException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     ProblemDetail badRequest(IllegalArgumentException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
     /**
-     * Redis or Postgres unreachable (connection refused, pool timeout). No decision was stored and the idempotency
+     * Redis or Postgres unreachable (connection refused, pool timeout) or not answering in time (then the
+     * rollback fails as well, which is a TransactionSystemException). No decision was stored and the idempotency
      * key was released, so the caller can retry the same transactionId. A transaction is never decided without
      * its velocity features: that would approve exactly the bursts the features exist to catch.
      */
-    @ExceptionHandler({DataAccessResourceFailureException.class, CannotCreateTransactionException.class})
+    @ExceptionHandler({DataAccessResourceFailureException.class, TransientDataAccessException.class,
+            CannotCreateTransactionException.class, TransactionSystemException.class})
     ResponseEntity<ProblemDetail> storeUnavailable(RuntimeException e) {
         log.warn("Backing store unavailable, request not decided: {}", e.getMessage());
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,

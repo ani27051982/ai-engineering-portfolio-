@@ -67,6 +67,25 @@ describe('AdminPage', () => {
     expect(filtered.request.params.get('limit')).toBe('50');
   });
 
+  it('offers Retry on each view that could not be loaded', async () => {
+    const { http, el, settle } = await render(AdminPage, { adminKey: 'admin-key' });
+    const down = { status: 502, statusText: 'Bad Gateway' };
+    http.expectOne('/api/v1/admin/pipeline').flush('', down);
+    http.expectOne((r) => r.url === '/api/v1/admin/audit').flush('', down);
+    await settle();
+
+    const retries = Array.from(el.querySelectorAll('button')).filter((b) =>
+      b.textContent?.includes('Retry'),
+    );
+    expect(retries).toHaveLength(2);
+    retries.forEach((b) => b.click());
+    await settle();
+    http.expectOne('/api/v1/admin/pipeline').flush({ profiles: ['redis'] });
+    http.expectOne((r) => r.url === '/api/v1/admin/audit').flush([]);
+    await settle();
+    expect(text(el)).not.toContain('Could not load');
+  });
+
   it('issues an API key and shows it once', async () => {
     const { http, el, settle } = await render(AdminPage, { adminKey: 'admin-key' });
     http.expectOne('/api/v1/admin/pipeline').flush({});

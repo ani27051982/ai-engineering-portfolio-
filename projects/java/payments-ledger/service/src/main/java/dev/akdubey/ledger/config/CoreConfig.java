@@ -32,6 +32,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 /**
  * Wiring shared by every mode, plus the offline defaults: in-memory store, idempotency keys and statements, and an
@@ -57,7 +59,12 @@ public class CoreConfig {
     }
 
     @Bean
-    IdGenerator idGenerator(LedgerProperties props) {
+    IdGenerator idGenerator(LedgerProperties props, Environment env) {
+        if (props.ids().seed() != null && env.acceptsProfiles(Profiles.of("postgres"))) {
+            // The sequence starts over with every process, so a second start would create ids that are stored already.
+            log.warn("Ignoring ledger.ids.seed: seeded ids repeat after a restart and Postgres keeps the first ones");
+            return IdGenerator.random();
+        }
         if (props.ids().seed() != null) {
             log.warn("Seeded id generator (seed {}): reproducible ids for demos and tests only", props.ids().seed());
             return IdGenerator.seeded(props.ids().seed());

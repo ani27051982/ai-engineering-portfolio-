@@ -19,6 +19,9 @@ public final class AccountIds {
     public static final String AUTH_HOLDS = "auth:holds";
     public static final String AUTH_RECEIVABLE = "auth:receivable";
 
+    /** Codes of the merchants' payable accounts; only the service creates them. */
+    public static final String MERCHANT_PREFIX = "merchant:";
+
     private AccountIds() {
     }
 
@@ -28,7 +31,7 @@ public final class AccountIds {
     }
 
     public static String merchantCode(String merchantId) {
-        return "merchant:" + merchantId;
+        return MERCHANT_PREFIX + merchantId;
     }
 
     public static String sha256Hex(String value) {

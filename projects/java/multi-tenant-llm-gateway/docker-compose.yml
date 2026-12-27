@@ -102,6 +102,9 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GATEWAY_ADMIN_KEY: ${GATEWAY_ADMIN_KEY:-admin-local-key}
+      # Both services seed the tenants, so both need the tenant keys.
+      ALPHA_API_KEY: ${ALPHA_API_KEY:-alpha-local-key}
+      BETA_API_KEY: ${BETA_API_KEY:-beta-local-key}
     depends_on:
       postgres:
         condition: service_healthy
@@ -109,7 +112,7 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    stop_grace_period: 30s   # SIGTERM: finish requests, drain the usage buffer, flush the producer
+    stop_grace_period: 75s   # SIGTERM: finish requests (30 s), drain the usage buffer (10 s), flush the producer (30 s)
 
   billing:
     image: multi-tenant-llm-gateway:local
@@ -125,7 +128,7 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
-    stop_grace_period: 30s
+    stop_grace_period: 45s
 
   # Gateway Console (Angular, served by unprivileged nginx). nginx proxies /api/* to the gateway service, so the
   # browser talks to one origin and the gateway needs no CORS.

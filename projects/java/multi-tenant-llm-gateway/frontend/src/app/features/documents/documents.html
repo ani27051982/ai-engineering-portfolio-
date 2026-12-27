@@ -5,8 +5,8 @@
   <button
     mat-stroked-button
     type="button"
-    (click)="documents.reload()"
-    [disabled]="documents.isLoading()"
+    (click)="reload()"
+    [disabled]="tenant.isLoading() || documents.isLoading()"
   >
     <app-icon name="refresh" [size]="18" /> Refresh
   </button>
@@ -17,7 +17,7 @@
     [problem]="p"
     title="Could not load the documents"
     [retryable]="true"
-    (retry)="documents.reload()"
+    (retry)="reload()"
   />
 }
 
@@ -70,7 +70,7 @@
         <input matInput formControlName="documentId" data-testid="document-id" />
         <mat-hint>Re-ingesting an id replaces that document.</mat-hint>
         @if (ingestForm.controls.documentId.hasError('pattern')) {
-          <mat-error>Letters, digits and . _ : - only</mat-error>
+          <mat-error>Letters, digits and . _ : - only, a letter or digit first</mat-error>
         }
       </mat-form-field>
       <mat-form-field appearance="outline" class="full-width">

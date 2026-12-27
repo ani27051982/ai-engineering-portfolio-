@@ -34,7 +34,7 @@ for a,b in [(1120,1062),(580,522)]: g.arrow([(a,477),(b,477)])
 Y0,Y1=640,795
 g.box(40,Y0,520,Y1,"In memory (default)",["no services needed; same","API, same tests, same goldens"],'gray')
 g.box(580,Y0,1180,Y1,"PostgreSQL 16 (ledger_py)",["accounts, balances, transactions, postings,","payments, events, outbox, idempotency_keys,","reconciliations, statements, processed_events"],'blue',w=4)
-g.box(1240,Y0,1760,Y1,"Redis 7, DB 11",["prefix ledger-py:","completed responses, TTL 24 h;","down: falls back to Postgres"],'red')
+g.box(1240,Y0,1760,Y1,"Redis 7, DB 11",["prefix ledger-py:","completed responses, up to 24 h;","down: falls back to Postgres"],'red')
 g.arrow([(820,565),(820,638)])
 g.arrow([(58,565),(58,638)],"when DATABASE_URL is unset",(74,576),dash=True)
 g.arrow([(1030,315),(1030,366),(1090,366),(1090,603),(1500,603),(1500,638)],"get and store completed responses",(1112,577),both=True)
@@ -73,7 +73,7 @@ g.d.text((40,1239),"compose and Kubernetes each run the Ledger Console, the API 
 g.foot(1420,"1 validate  •  2 idempotency  •  3 transition  •  4 post balanced journal  •  5 event + outbox  •  6 store response  •  7 relay  •  8 statements  •  9 settle",
        "Money is integer minor units (USD, EUR, INR, GBP); fee = round-half-even(amount x bps / 10000) + fixed, kept on capture, not returned on refund",
        "20 concurrent identical requests: one payment, one transaction (memory and Postgres)",
-       "Synthetic data only. 237 offline tests (203 unit, 6 regression, 28 UI); 15 integration tests (Postgres, Redis, Kafka).")
+       "Synthetic data only. 288 offline tests (250 unit, 6 regression, 32 UI); 26 integration tests (Postgres, Redis, Kafka).")
 g.key([('blue','UI, API and Postgres'),('teal','idempotency check, reconciler'),('purp','state machine, Kafka relay, topic and consumer'),
        ('amber','rows written for the payment'),('green','stored response, report'),('red','Redis'),
        ('gray','processor stand-in, in-memory store, settlement file, deployment'),('band','one layer')],

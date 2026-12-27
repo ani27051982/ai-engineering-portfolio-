@@ -9,6 +9,7 @@ import dev.akdubey.ledger.store.Transactor;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -20,7 +21,10 @@ import org.slf4j.LoggerFactory;
 /**
  * The double-entry journal: creates accounts, posts balanced transactions and answers balance questions. Posting
  * validates the entry, locks the balance rows of every touched account in id order, writes the transaction and
- * its postings and updates the cached balances, all in the caller's transaction.
+ * its postings and updates the cached balances, all in the caller's transaction. A caller that posts more than once
+ * in one database transaction must lock every balance row it will touch before the first post
+ * ({@link #lockBalances}), or write the whole batch first and the balances last ({@link #writeJournal}, then
+ * {@link #applyToBalances}); otherwise the id order holds per posting only and two callers can deadlock.
  *
  * @author Animesh Kumar Dubey
  */
@@ -47,6 +51,12 @@ public class LedgerService {
         if (code == null || code.isBlank() || code.length() > 128) {
             throw LedgerException.validation("code must be 1 to 128 characters");
         }
+        LedgerException.requireStorable(code, "code");
+        if (code.startsWith(AccountIds.MERCHANT_PREFIX)) {
+            // The service creates these itself, as LIABILITY, together with the merchant.
+            throw LedgerException.validation("codes starting with " + AccountIds.MERCHANT_PREFIX
+                    + " are reserved for merchant accounts");
+        }
         Account account = new Account(AccountIds.of(code, currency), code, type, currency, false, clock.instant());
         try {
             tx.run(() -> store.insertAccount(account));
@@ -58,14 +68,22 @@ public class LedgerService {
         return account;
     }
 
-    /** Creates the account if it does not exist yet; used for merchant payable accounts. */
+    /**
+     * Creates the account if it does not exist yet; used for merchant payable accounts. An account that is there
+     * with another type is refused: its balance would have the wrong sign, and a type never changes.
+     */
     public Account ensureAccount(String code, AccountType type, CurrencyCode currency) {
         String id = AccountIds.of(code, currency);
-        return store.findAccount(id).orElseGet(() -> {
-            Account account = new Account(id, code, type, currency, false, clock.instant());
-            store.insertAccount(account);
-            return account;
+        Account account = store.findAccount(id).orElseGet(() -> {
+            Account created = new Account(id, code, type, currency, false, clock.instant());
+            store.insertAccount(created);
+            return created;
         });
+        if (account.type() != type) {
+            throw new LedgerException(ErrorCode.ACCOUNT_EXISTS, "account " + code + " in " + currency + " exists as "
+                    + account.type() + ", expected " + type, Map.of("account_id", id));
+        }
+        return account;
     }
 
     public Account account(String id) {
@@ -105,23 +123,73 @@ public class LedgerService {
             Map<String, Account> accounts = store.findAccounts(lines.stream().map(PostingLine::accountId).toList());
             JournalValidator.validate(lines, accounts);
             Map<String, AccountBalance> locked = store.lockBalances(accounts.keySet());
-            Map<String, AccountBalance> updated = new HashMap<>(locked);
-            Instant now = clock.instant();
-            String id = ids.transactionId();
-            List<Posting> postings = new ArrayList<>(lines.size());
-            for (PostingLine line : lines) {
-                Account account = accounts.get(line.accountId());
-                updated.compute(line.accountId(), (k, b) -> (b == null ? AccountBalance.empty(k) : b)
-                        .apply(line.direction(), line.amount()));
-                postings.add(new Posting(0, id, line.accountId(), account.currency(), line.direction(), line.amount(),
-                        now));
-            }
-            store.insertTransaction(new LedgerTransaction(id, type, paymentId, description, now, postings));
-            store.saveBalances(updated.values());
+            LedgerTransaction t = transaction(new JournalEntry(type, paymentId, description, lines), accounts);
+            store.insertTransaction(t);
+            store.saveBalances(applied(locked, List.of(t)));
             metrics.ledgerTransaction(type.name());
-            log.debug("Ledger transaction {} {} for {}: {} postings", id, type, paymentId, postings.size());
-            return id;
+            log.debug("Ledger transaction {} {} for {}: {} postings", t.id(), type, paymentId, lines.size());
+            return t.id();
         });
+    }
+
+    /** One entry of {@link #writeJournal}. */
+    public record JournalEntry(TransactionType type, String paymentId, String description, List<PostingLine> lines) {
+    }
+
+    /**
+     * First half of a batch: writes many balanced ledger transactions without touching a balance row, so shared
+     * accounts such as {@code cash:clearing} stay free while it runs. The caller must finish with
+     * {@link #applyToBalances} in the same database transaction.
+     */
+    public List<LedgerTransaction> writeJournal(List<JournalEntry> entries) {
+        Map<String, Account> accounts = store.findAccounts(entries.stream().flatMap(e -> e.lines().stream())
+                .map(PostingLine::accountId).distinct().toList());
+        List<LedgerTransaction> written = new ArrayList<>(entries.size());
+        for (JournalEntry e : entries) {
+            JournalValidator.validate(e.lines(), accounts);
+            written.add(transaction(e, accounts));
+        }
+        store.insertTransactions(written);
+        entries.forEach(e -> metrics.ledgerTransaction(e.type().name()));
+        return written;
+    }
+
+    /**
+     * Second half: locks the balance rows of every account in {@code written} in id order and adds all postings to
+     * them. The commit-time checks of the journal rows run first, before any row is locked.
+     */
+    public void applyToBalances(List<LedgerTransaction> written) {
+        if (written.isEmpty()) {
+            return;
+        }
+        store.checkJournalNow();
+        store.saveBalances(applied(store.lockBalances(written.stream().flatMap(t -> t.postings().stream())
+                .map(Posting::accountId).distinct().toList()), written));
+    }
+
+    /** Locks these balance rows in id order, ahead of several {@link #post} calls in one database transaction. */
+    public void lockBalances(List<String> accountIds) {
+        store.lockBalances(accountIds);
+    }
+
+    private LedgerTransaction transaction(JournalEntry e, Map<String, Account> accounts) {
+        Instant now = clock.instant();
+        String id = ids.transactionId();
+        return new LedgerTransaction(id, e.type(), e.paymentId(), e.description(), now, e.lines().stream()
+                .map(line -> new Posting(0, id, line.accountId(), accounts.get(line.accountId()).currency(),
+                        line.direction(), line.amount(), now)).toList());
+    }
+
+    private static Collection<AccountBalance> applied(Map<String, AccountBalance> balances,
+                                                      List<LedgerTransaction> transactions) {
+        Map<String, AccountBalance> updated = new HashMap<>(balances);
+        for (LedgerTransaction t : transactions) {
+            for (Posting p : t.postings()) {
+                updated.compute(p.accountId(), (k, b) -> (b == null ? AccountBalance.empty(k) : b)
+                        .apply(p.direction(), p.amount()));
+            }
+        }
+        return updated.values();
     }
 
     /** Trial balance from the cached balances: per currency, total debits and credits must be equal. */

@@ -45,6 +45,8 @@ def invalidate() -> None:
 def show_error(exc: ApiError) -> None:
     if exc.unreachable:
         st.error(f"Ledger API offline: {exc.message}. Start it with `make run` or check API_BASE_URL.")
+    elif exc.code == "still_running":
+        st.warning(exc.message)
     else:
         st.error(exc.message)
 

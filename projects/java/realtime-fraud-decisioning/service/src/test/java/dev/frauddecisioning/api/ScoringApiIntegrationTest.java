@@ -1,6 +1,8 @@
 package dev.frauddecisioning.api;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -9,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -116,6 +120,58 @@ class ScoringApiIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[*].field", hasItem("amount")))
                 .andExpect(jsonPath("$.errors[*].field", hasItem("country")));
+    }
+
+    @Test
+    void theSameIdWithOtherDetailsIsA409ThatSaysWhatToDo() throws Exception {
+        score("it-7", "it-acct-7", "1.00", "grocery", "US", "dev-a", "2026-12-01T14:05:00Z").andExpect(status().isOk());
+        score("it-7", "it-acct-7", "9000.00", "grocery", "US", "dev-a", "2026-12-01T14:05:00Z")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail", containsString("it-7 was already used")))
+                .andExpect(jsonPath("$.decision").doesNotExist());
+    }
+
+    @Test
+    void aTimestampInTheFutureOrBefore1970IsRejected() throws Exception {
+        String body = "{\"transactionId\":\"it-8-%s\",\"accountId\":\"it-acct-8\",\"amount\":1,\"currency\":\"USD\","
+                + "\"merchantCategory\":\"fuel\",\"country\":\"US\",\"deviceId\":\"d\",\"timestamp\":%s}";
+        // A day ahead, and epoch milliseconds, which JSON binding reads as seconds (the year 57887).
+        for (String bad : List.of("\"" + Instant.now().plusSeconds(86_400) + "\"", "1764597900000")) {
+            mvc.perform(post("/v1/transactions/score").contentType(MediaType.APPLICATION_JSON)
+                            .content(body.formatted("bad", bad)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[*].field", contains("timestamp")));
+        }
+        for (String bad : List.of("\"-9999-01-01T00:00:00Z\"", "\"-999999999-01-01T00:00:00Z\"", "-1000000")) {
+            mvc.perform(post("/v1/transactions/score").contentType(MediaType.APPLICATION_JSON)
+                    .content(body.formatted("old", bad))).andExpect(status().isBadRequest());
+        }
+        // The sender's clock may be a little ahead.
+        mvc.perform(post("/v1/transactions/score").contentType(MediaType.APPLICATION_JSON)
+                .content(body.formatted("ok", "\"" + Instant.now().plusSeconds(120) + "\""))).andExpect(status().isOk());
+    }
+
+    @Test
+    void idsThatCannotBeAPathSegmentAndControlCharactersAreRejected() throws Exception {
+        for (String id : List.of("ord/2026/17", "..", "a b", "a;b", "a%2Fb", "a\\u0000b")) {
+            score(id, "it-acct-9", "1.00", "grocery", "US", "dev-a", "2026-12-01T14:05:00Z")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[*].field", contains("transactionId")));
+            score("it-9", id, "1.00", "grocery", "US", "dev-a", "2026-12-01T14:05:00Z")
+                    .andExpect(jsonPath("$.errors[*].field", contains("accountId")));
+        }
+        score("it-9", "it-acct-9", "1.00", "gro\\u0000cery", "US", "dev\\u0000a", "2026-12-01T14:05:00Z")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].field", containsInAnyOrder("merchantCategory", "deviceId")));
+        score("it-9", "it-acct-9", "1.00", "grocery", "US", "dev\\ud800a", "2026-12-01T14:05:00Z")
+                .andExpect(jsonPath("$.errors[*].field", contains("deviceId")));
+        mvc.perform(post("/v1/reviews/it-9/resolve").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"DECLINE\",\"note\":\"a\\u0000b\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].field", contains("note")));
+        mvc.perform(post("/v1/reviews/it-9/resolve").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"DECLINE\",\"note\":\"two\\nlines\"}"))
+                .andExpect(status().isNotFound());
     }
 
     @Test

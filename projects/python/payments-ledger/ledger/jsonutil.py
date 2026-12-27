@@ -39,9 +39,9 @@ def canonical_body(raw: bytes) -> bytes:
         return b""
     try:
         parsed = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        return json.dumps(parsed, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):  # not JSON, or JSON that Python cannot read or write
         return raw
-    return json.dumps(parsed, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
 
 
 def request_hash(raw: bytes) -> str:

@@ -1,5 +1,5 @@
 # Build, test and run targets for the Java payments ledger. Everything except test-integration, run-platform and
-# run-worker works offline with no services.
+# run-worker needs no services (Maven and npm download their packages the first time).
 #
 # Author: Animesh Kumar Dubey
 
@@ -13,9 +13,9 @@ REDIS_URL ?= redis://localhost:6379/10
 KAFKA_BOOTSTRAP_SERVERS ?= localhost:9092
 
 help:
-	@echo "test              offline Java build and tests (unit + regression), then the web UI checks"
+	@echo "test              Java build and tests (unit + regression, no services), then the web UI checks"
 	@echo "test-java         mvn -B verify (no services needed)"
-	@echo "test-ui           web UI: typecheck, lint, format check, Vitest, production build"
+	@echo "test-ui           web UI: typecheck, lint, format check, Vitest, production build (npm ci first if needed)"
 	@echo "test-integration  Java integration tests against Postgres, Redis and Kafka (DATABASE_URL, REDIS_URL,"
 	@echo "                  KAFKA_BOOTSTRAP_SERVERS); a test whose variable is unset is skipped"
 	@echo "golden-update     rewrite the regression goldens in service/src/test/resources/golden"
@@ -33,7 +33,10 @@ help:
 test-java:
 	cd service && mvn -B -q verify
 
-test-ui:
+frontend/node_modules:
+	cd frontend && npm ci
+
+test-ui: | frontend/node_modules
 	cd frontend && npm run typecheck && npm run lint && npm run format:check && npm test && npm run build
 
 test: test-java test-ui

@@ -5,6 +5,8 @@ import static dev.frauddecisioning.TestData.rules;
 import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import com.zaxxer.hikari.HikariDataSource;
 import dev.frauddecisioning.config.PlatformEnvironmentPostProcessor;
@@ -13,6 +15,7 @@ import dev.frauddecisioning.decision.DecisionService;
 import dev.frauddecisioning.decision.ScoreOutcome;
 import dev.frauddecisioning.decision.ScoreResponse;
 import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.decision.TransactionConflictException;
 import dev.frauddecisioning.events.DecisionEvent;
 import dev.frauddecisioning.events.ReplayService;
 import dev.frauddecisioning.features.FeatureSnapshot;
@@ -20,10 +23,14 @@ import dev.frauddecisioning.features.InMemoryFeatureStore;
 import dev.frauddecisioning.features.RedisFeatureStore;
 import dev.frauddecisioning.idempotency.IdempotencyGuard;
 import dev.frauddecisioning.idempotency.RedisIdempotencyGuard;
+import dev.frauddecisioning.messaging.CaseNotification;
 import dev.frauddecisioning.messaging.CaseNotifications;
 import dev.frauddecisioning.messaging.DecisionEventMessage;
 import dev.frauddecisioning.messaging.JdbcCaseNotifications;
 import dev.frauddecisioning.messaging.MessageCodec;
+import dev.frauddecisioning.messaging.MessagingMetrics;
+import dev.frauddecisioning.messaging.ReviewResolutionListener;
+import dev.frauddecisioning.messaging.ReviewResolutionMessage;
 import dev.frauddecisioning.model.ModelResult;
 import dev.frauddecisioning.model.ModelScorer;
 import dev.frauddecisioning.outbox.OutboxMessage;
@@ -33,6 +40,7 @@ import dev.frauddecisioning.review.ReviewQueue;
 import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
 import dev.frauddecisioning.store.JdbcDecisionStore;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -50,6 +58,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +70,8 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 
 /**
  * The Postgres store against a real database (DATABASE_URL), in its own schema it_<run> migrated by Flyway.
@@ -135,10 +146,124 @@ class PostgresStoreIT {
     @Test
     void flywayCreatedTheSchemaWithItsConstraintsAndIndexes() {
         assertThat(sql.queryForList("SELECT version FROM flyway_schema_history WHERE success AND version IS NOT NULL "
-                + "ORDER BY installed_rank", String.class)).containsExactly("1", "2");
+                + "ORDER BY installed_rank", String.class)).containsExactly("1", "2", "3");
         assertThat(sql.queryForList("SELECT indexname FROM pg_indexes WHERE schemaname = ?", String.class, schema))
                 .contains("review_cases_pending_idx", "outbox_unpublished_idx", "decisions_account_time_idx",
-                        "case_notifications_open_idx");
+                        "case_notifications_open_idx", "review_cases_resolved_idx");
+
+        service(new CountingScorer(0.55), IdempotencyGuard.NONE, new InMemoryFeatureStore())
+                .score(tx("tx-r", "acct-1", "899.00", T0));
+        for (Map.Entry<String, String> refused : Map.of(
+                "UPDATE review_cases SET status = 'RESOLVED', resolved_at = now()", "review_cases_check",
+                "UPDATE review_cases SET note = repeat('x', 601)", "review_cases_note_check",
+                "UPDATE decisions SET score = 1.5", "decisions_score_check",
+                "UPDATE decisions SET amount = 0", "decisions_amount_check",
+                "UPDATE decisions SET decision = 'MAYBE'", "decisions_decision_check").entrySet()) {
+            assertThatThrownBy(() -> sql.update(refused.getKey())).hasMessageContaining(refused.getValue());
+        }
+    }
+
+    @Test
+    void theSameIdWithOtherDetailsIsAConflictOnEveryPath() {
+        // Nanoseconds are more than Postgres keeps; the same request must still count as the same.
+        Transaction first = tx("tx-1", "acct-1", "1.00", T0.plusNanos(123_456_789));
+        ScoreResponse stored = service(new CountingScorer(0.05), IdempotencyGuard.NONE, new InMemoryFeatureStore())
+                .score(first).response();
+        Transaction other = tx("tx-1", "acct-1", "9000.00", T0.plusNanos(123_456_789));
+
+        assertThat(store.findDecision(first)).contains(stored);
+        assertThat(store.recordDecision(first, stored)).contains(stored);
+        assertThatThrownBy(() -> store.findDecision(other)).isInstanceOf(TransactionConflictException.class);
+        assertThatThrownBy(() -> store.recordDecision(other, stored)).isInstanceOf(TransactionConflictException.class);
+        assertThatThrownBy(() -> service(new CountingScorer(0.05), IdempotencyGuard.NONE, new InMemoryFeatureStore())
+                .score(other)).isInstanceOf(TransactionConflictException.class);
+    }
+
+    @Test
+    void theRelayNeverSeesALaterEventOfAnAccountBeforeAnEarlierOne() throws Exception {
+        // One decision of acct-1 is held open just before its commit; the next one of acct-1 must wait for it, a
+        // decision of another account must not.
+        CountDownLatch inserted = new CountDownLatch(1);
+        CountDownLatch commit = new CountDownLatch(1);
+        DataSourceTransactionManager slowCommit = new DataSourceTransactionManager(ds) {
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                inserted.countDown();
+                try {
+                    commit.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                super.doCommit(status);
+            }
+        };
+        ScoreResponse response = new ScoreResponse("x", Decision.APPROVE, 0.05, List.of(), "it-model", 1.0, false);
+        JdbcDecisionStore slow = new JdbcDecisionStore(ds, slowCommit, codec, Clock.systemUTC());
+        Future<?> first = executor.submit(() -> slow.recordDecision(tx("tx-1", "acct-1", "1.00", T0), response));
+        inserted.await();
+        Future<?> second = executor.submit(() -> store.recordDecision(tx("tx-2", "acct-1", "1.00", T0), response));
+        store.recordDecision(tx("tx-3", "acct-2", "1.00", T0), response);
+        Thread.sleep(300);
+        List<String> published = new ArrayList<>();
+        OutboxPublisher publisher = batch -> {
+            batch.forEach(m -> published.add(m.transactionId()));
+            return OutboxPublisher.Result.all(batch);
+        };
+
+        try {
+            store.relayBatch(10, publisher);
+            assertThat(published).containsExactly("tx-3");
+        } finally {
+            commit.countDown();
+        }
+        first.get();
+        second.get();
+        store.relayBatch(10, publisher);
+
+        assertThat(published).containsExactly("tx-3", "tx-1", "tx-2");
+    }
+
+    @Test
+    void aVerdictWithTheLongestNoteAndAnalystIsApplied() {
+        service(new CountingScorer(0.55), IdempotencyGuard.NONE, new InMemoryFeatureStore())
+                .score(tx("tx-r", "acct-1", "899.00", T0));
+        ReviewResolutionListener listener = new ReviewResolutionListener(codec, store,
+                new MessagingMetrics(new SimpleMeterRegistry()));
+        Acknowledgment ack = mock(Acknowledgment.class);
+        String verdict = codec.encodeResolution(new ReviewResolutionMessage(1, "res-1", "tx-r", "APPROVE",
+                "n".repeat(500), "a".repeat(64)));
+
+        listener.onMessage(new ConsumerRecord<>("fraud.review-resolutions", 0, 0, "tx-r", verdict), ack);
+
+        assertThat(store.findReview("tx-r")).get().satisfies(c -> {
+            assertThat(c.outcome()).isEqualTo(Decision.APPROVE);
+            assertThat(c.note()).hasSize(567);
+        });
+        verify(ack).acknowledge();
+    }
+
+    @Test
+    void longListsKeepTheNewestResolvedAndClosedCases() {
+        sql.update("INSERT INTO decisions (transaction_id, account_id, amount, currency, merchant_category, country, "
+                + "device_id, event_time, decision, score, fallback_used, model_version, latency_ms, decided_at) "
+                + "SELECT 'tx-' || i, 'acct-1', 1, 'USD', 'fuel', 'US', 'd', now(), 'REVIEW', 0.5, false, 'm', 1, now() "
+                + "FROM generate_series(1001, 2001) i");
+        sql.update("INSERT INTO review_cases (transaction_id, account_id, amount, currency, score, created_at, status, "
+                + "outcome, resolved_at) SELECT 'tx-' || i, 'acct-1', 1, 'USD', 0.5, now() + i * interval '1 s', "
+                + "'RESOLVED', 'APPROVE', now() + i * interval '1 s' FROM generate_series(1001, 2001) i");
+        sql.update("INSERT INTO case_notifications (transaction_id, account_id, status, opened_at, outcome, closed_at) "
+                + "SELECT 'tx-' || i, 'acct-1', 'CLOSED', now() + i * interval '1 s', 'APPROVE', "
+                + "now() + i * interval '1 s' FROM generate_series(1001, 2001) i");
+        CaseNotifications cases = new JdbcCaseNotifications(ds, new DataSourceTransactionManager(ds));
+
+        assertThat(store.reviews(Optional.of(ReviewCase.Status.RESOLVED))).hasSize(1000)
+                .first().extracting(ReviewCase::id).isEqualTo("tx-2001");
+        assertThat(store.reviews(Optional.empty())).first().extracting(ReviewCase::id).isEqualTo("tx-2001");
+        assertThat(cases.list(Optional.empty())).hasSize(1000)
+                .first().extracting(CaseNotification::transactionId).isEqualTo("tx-2001");
+        assertThat(cases.list(Optional.of(CaseNotification.Status.CLOSED)))
+                .first().extracting(CaseNotification::transactionId).isEqualTo("tx-2001");
+        assertThat(cases.list(Optional.of(CaseNotification.Status.OPEN))).isEmpty();
     }
 
     @Test
@@ -158,7 +283,7 @@ class PostgresStoreIT {
         DecisionEventMessage message = codec.decodeDecisionEvent((String) outbox.get("payload"));
         assertThat(message.transactionId()).isEqualTo("tx-r");
         assertThat(message.transaction().amount()).isEqualTo("899.00");
-        assertThat(store.findDecision("tx-r")).contains(response);
+        assertThat(store.findDecision(tx("tx-r", "acct-1", "899.00", T0))).contains(response);
         assertThat(store.pendingReviews()).isEqualTo(1);
     }
 

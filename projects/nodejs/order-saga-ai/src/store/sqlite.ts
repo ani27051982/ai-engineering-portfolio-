@@ -11,6 +11,7 @@ import type { Line } from "../contracts.js";
 import { json, type Clock } from "../db.js";
 import type { DeadLetter, Delivery, Message, MessageHeaders } from "../messaging/broker.js";
 import type { SagaData, SagaState } from "../services/saga.js";
+import { StoreUnavailable } from "./types.js";
 import type {
   AgentRepository,
   DeadLetterRepository,
@@ -412,6 +413,10 @@ class SqliteShipping implements ShippingRepository {
     const row = this.db.prepare(`SELECT id, tracking_number FROM ship_shipments WHERE order_id = ?`).get(orderId);
     return row ? { id: String(row.id), trackingNumber: String(row.tracking_number) } : null;
   }
+
+  async cancelShipment(orderId: string): Promise<void> {
+    this.db.prepare(`DELETE FROM ship_shipments WHERE order_id = ?`).run(orderId);
+  }
 }
 
 function toReview(row: Row): ReviewRecord {
@@ -451,12 +456,14 @@ class SqliteAgent implements AgentRepository {
     return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM agent_decisions`).get()?.n ?? 0);
   }
 
-  async decisions<T>(options: { outcome?: string; limit: number }) {
-    const select = `SELECT issue_id, order_id, decision, created_at FROM agent_decisions`;
-    const order = `ORDER BY created_at DESC, issue_id DESC LIMIT ?`;
-    const rows = options.outcome
-      ? this.db.prepare(`${select} WHERE json_extract(decision, '$.outcome') = ? ${order}`).all(options.outcome, options.limit)
-      : this.db.prepare(`${select} ${order}`).all(options.limit);
+  async decisions<T>(options: { outcome?: string; orderId?: string; limit: number }) {
+    const rows = this.db
+      .prepare(
+        `SELECT issue_id, order_id, decision, created_at FROM agent_decisions
+         WHERE json_extract(decision, '$.outcome') = coalesce(?, json_extract(decision, '$.outcome')) AND order_id = coalesce(?, order_id)
+         ORDER BY created_at DESC, issue_id DESC LIMIT ?`,
+      )
+      .all(options.outcome ?? null, options.orderId ?? null, options.limit);
     return rows.map((r) => ({ issueId: String(r.issue_id), orderId: String(r.order_id), decision: json<T>(r.decision), createdAt: Number(r.created_at) }));
   }
 
@@ -485,11 +492,18 @@ class SqliteAgent implements AgentRepository {
     return row ? toReview(row) : null;
   }
 
-  async reviews(status?: "open" | "resolved"): Promise<ReviewRecord[]> {
-    const rows = status
-      ? this.db.prepare(`SELECT * FROM agent_reviews WHERE status = ? ORDER BY created_at, id`).all(status)
-      : this.db.prepare(`SELECT * FROM agent_reviews ORDER BY created_at, id`).all();
+  async reviews(options: { status?: "open" | "resolved"; limit: number }): Promise<ReviewRecord[]> {
+    const rows =
+      options.status === "open"
+        ? this.db.prepare(`SELECT * FROM agent_reviews WHERE status = 'open' ORDER BY created_at, id LIMIT ?`).all(options.limit)
+        : this.db
+            .prepare(`SELECT * FROM agent_reviews WHERE status = coalesce(?, status) ORDER BY created_at DESC, id DESC LIMIT ?`)
+            .all(options.status ?? null, options.limit);
     return rows.map(toReview);
+  }
+
+  async countOpenReviews(): Promise<number> {
+    return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM agent_reviews WHERE status = 'open'`).get()?.n ?? 0);
   }
 
   async resolveReview(id: string, res: { action: string; reviewer: string; note: string | null }, now: number): Promise<void> {
@@ -582,8 +596,12 @@ class SqliteDeadLetters implements DeadLetterRepository {
     return Number(result.lastInsertRowid);
   }
 
-  async list(): Promise<DeadLetter[]> {
-    return this.db.prepare(`SELECT * FROM dead_letters ORDER BY id`).all().map(toDeadLetter);
+  async list(limit: number): Promise<DeadLetter[]> {
+    return this.db.prepare(`SELECT * FROM dead_letters ORDER BY id DESC LIMIT ?`).all(limit).map(toDeadLetter);
+  }
+
+  async countNotReplayed(): Promise<number> {
+    return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM dead_letters WHERE replayed_at IS NULL`).get()?.n ?? 0);
   }
 
   async get(id: number): Promise<DeadLetter | null> {
@@ -640,6 +658,15 @@ class SqliteQueue implements QueueRepository {
     this.db.prepare(`UPDATE messages SET available_at = ?, last_error = ? WHERE delivery_id = ?`).run(availableAt, error, deliveryId);
   }
 
+  async release(deliveryId: number, attempts: number, now: number): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE messages SET attempts = MAX(attempts - 1, 0), available_at = CASE WHEN attempts = ? THEN ? ELSE available_at END
+         WHERE delivery_id = ?`,
+      )
+      .run(attempts, now, deliveryId);
+  }
+
   async nextAvailableAt(): Promise<number | null> {
     const row = this.db.prepare(`SELECT MIN(available_at) AS t FROM messages`).get();
     return row?.t == null ? null : Number(row.t);
@@ -662,6 +689,12 @@ function guarded<T extends object>(repo: T, run: <R>(call: () => Promise<R>) => 
       return (...args: unknown[]) => run(() => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args));
     },
   });
+}
+
+/** SQLITE_BUSY and SQLITE_LOCKED: another process kept the file locked past busy_timeout. Every other error is returned as it is. */
+function lockError(err: unknown): unknown {
+  const code = (err as { errcode?: unknown } | null)?.errcode;
+  return typeof code === "number" && ((code & 0xff) === 5 || (code & 0xff) === 6) ? new StoreUnavailable(err) : err;
 }
 
 let savepointSeq = 0;
@@ -720,7 +753,11 @@ export class SqliteStore implements Store {
 
   private exclusive<R>(call: () => Promise<R>): Promise<R> {
     if (this.holder.getStore()) return call();
-    const result = this.tail.then(() => this.holder.run(true, call));
+    const result = this.tail
+      .then(() => this.holder.run(true, call))
+      .catch((err: unknown) => {
+        throw lockError(err);
+      });
     this.tail = result.catch(() => undefined);
     return result;
   }

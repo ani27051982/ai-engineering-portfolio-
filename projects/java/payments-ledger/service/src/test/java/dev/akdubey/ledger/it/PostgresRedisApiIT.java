@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -84,11 +85,20 @@ class PostgresRedisApiIT {
         IntegrationSupport.deleteKeys(redis, REDIS_PREFIX);
     }
 
+    /** Without a limit a connection that dies silently (a failover) would hold its request and pool slot forever. */
     @Test
-    void readinessReportsTheDatabaseAndRedis() {
+    void aConnectionThatGoesSilentIsGivenUp() {
+        assertThat(jdbc.<Integer>execute((ConnectionCallback<Integer>) c -> c.getNetworkTimeout()))
+                .isEqualTo(120_000);
+    }
+
+    @Test
+    void readinessCoversTheDatabaseAndHealthShowsRedisToo() {
         Http.Reply ready = http.get("/readyz");
         assertThat(ready.status()).isEqualTo(200);
-        assertThat(ready.body()).contains("\"db\"").contains("\"redis\"");
+        assertThat(ready.body()).contains("\"db\"").doesNotContain("\"redis\"");
+        assertThat(http.get("/health").json().path("components").path("redis").path("status").asText())
+                .isEqualTo("UP");
         Http.Reply stats = http.get("/v1/stats");
         assertThat(stats.json().path("backends").path("postgres").asBoolean()).isTrue();
         assertThat(stats.json().path("backends").path("redis").asBoolean()).isTrue();

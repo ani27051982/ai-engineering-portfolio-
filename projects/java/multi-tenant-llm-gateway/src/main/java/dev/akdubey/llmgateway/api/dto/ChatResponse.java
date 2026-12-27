@@ -5,7 +5,8 @@ import java.util.List;
 
 /**
  * Response body for a chat completion: content, provider, tool calls, RAG
- * sources and token usage.
+ * sources and token usage. Empty lists are left out; {@code content} never is, also when the model
+ * answered with nothing.
  *
  * @author Animesh Kumar Dubey
  */
@@ -15,7 +16,7 @@ public record ChatResponse(
         String model,
         String provider,
         String providerModel,
-        String content,
+        @JsonInclude(JsonInclude.Include.ALWAYS) String content,
         boolean cached,
         List<ToolCallResult> toolCalls,
         List<RagSource> ragSources,

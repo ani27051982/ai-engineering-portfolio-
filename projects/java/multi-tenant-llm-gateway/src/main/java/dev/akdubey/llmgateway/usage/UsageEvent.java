@@ -9,7 +9,7 @@ import java.time.Instant;
  * published to the {@code gateway.usage} topic (schema: {@code schemas/gateway.usage.v1.json}).
  *
  * @param requestId  unique per request; the dedupe key of the billing consumer
- * @param tenantId   the authenticated tenant, or {@code unauthenticated}
+ * @param tenantId   the authenticated tenant, {@code admin} for the admin API, or {@code unauthenticated}
  * @param billable   true when the request reached usage accounting (a served chat, cache hits
  *                   included); only billable events go into the usage ledger and daily totals
  *
@@ -37,4 +37,5 @@ public record UsageEvent(
 
     public static final int SCHEMA_VERSION = 1;
     public static final String UNAUTHENTICATED = "unauthenticated";
+    public static final String ADMIN = "admin";
 }

@@ -93,6 +93,25 @@ describe('PlaygroundPage', () => {
     expect(text(el)).toContain('echo: hello'); // added to the conversation
   });
 
+  it('keeps an empty answer out of the history, so the conversation can go on', async () => {
+    const harness = await ready();
+    const { http, el, settle } = harness;
+    await sendHello(harness);
+    http.expectOne('/api/v1/chat').flush({ ...response, content: '' });
+    await settle();
+    http.expectOne((r) => r.url === '/api/v1/usage/records').flush([record('req-1', 0)]);
+    await settle();
+    expect(text(byTestId(el, 'result-badges'))).toContain('echo / echo-fast');
+    expect(text(el)).toContain('The model answered without any text');
+    expect(byTestId<HTMLTextAreaElement>(el, 'message-input').value).toBe('hello');
+
+    byTestId<HTMLButtonElement>(el, 'send').click();
+    await settle();
+    expect(http.expectOne('/api/v1/chat').request.body.messages).toEqual([
+      { role: 'user', content: 'hello' },
+    ]);
+  });
+
   it('retries the cost lookup while the ledger trails, then says it is pending', async () => {
     vi.useFakeTimers();
     const harness = await ready();

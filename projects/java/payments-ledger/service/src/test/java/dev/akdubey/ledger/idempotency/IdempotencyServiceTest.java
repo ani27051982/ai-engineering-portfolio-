@@ -8,20 +8,26 @@ import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentState;
 import dev.akdubey.ledger.support.TestLedger;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
  * Idempotency semantics on the in-memory store: replay, key reuse, in-progress conflicts, stored 4xx answers,
- * released 5xx keys, takeover of stale locks with fencing, expiry, and a burst of concurrent identical requests.
+ * released 5xx keys, takeover of stale locks with fencing, renewal of a running request's lock and its end, expiry,
+ * and a burst of concurrent identical requests.
  *
  * @author Animesh Kumar Dubey
  */
@@ -196,5 +202,94 @@ class IdempotencyServiceTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    @Test
+    void aRunningRequestKeepsItsKeyPastTheLockTimeout() throws Exception {
+        IdempotencyService service = new IdempotencyService(t.idempotencyStore, IdempotencyCache.NONE, t.tx,
+                Clock.systemUTC(), Duration.ofHours(24), Duration.ofMillis(600), t.mapper, t.metrics);
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        var first = pool.submit(() -> service.execute(req("slow", "{}"), () -> {
+            running.countDown();
+            try {
+                finish.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return createPayment("slow");
+        }));
+        running.await();
+        sleep(1_500); // two and a half lock timeouts
+        assertThatThrownBy(() -> service.execute(req("slow", "{}"), () -> createPayment("second")))
+                .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.REQUEST_IN_PROGRESS);
+        finish.countDown();
+        assertThat(first.get().response().status()).isEqualTo(201);
+        pool.shutdown();
+        assertThat(t.payments.list(null, M, 10)).hasSize(1);
+    }
+
+    @Test
+    void aRequestThatHangsLosesItsKeyInTheEnd() throws Exception {
+        Duration lockTimeout = Duration.ofMillis(200);
+        IdempotencyService service = new IdempotencyService(t.idempotencyStore, IdempotencyCache.NONE, t.tx,
+                Clock.systemUTC(), Duration.ofHours(24), lockTimeout, t.mapper, t.metrics);
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        var hung = pool.submit(() -> service.execute(req("hung", "{}"), () -> {
+            running.countDown();
+            try {
+                finish.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return createPayment("hung");
+        }));
+        running.await();
+        // The store is asked directly: in memory a second handler would wait for the hung one's transaction.
+        IdempotencyStore.Begin retry = null;
+        for (int i = 0; i < 100 && !(retry instanceof IdempotencyStore.Started); i++) {
+            sleep(100);
+            retry = t.idempotencyStore.begin(M, "hung", "POST", "/v1/payments", RequestHasher.hashJson("{}"),
+                    Clock.systemUTC().instant(), Duration.ofHours(24), lockTimeout, "retry-token");
+        }
+        assertThat(retry).isInstanceOfSatisfying(IdempotencyStore.Started.class,
+                s -> assertThat(s.tookOver()).isTrue());
+        finish.countDown();
+        assertThatThrownBy(hung::get).hasStackTraceContaining("was taken over by a newer request");
+        pool.shutdown();
+        assertThat(t.payments.list(null, M, 10)).isEmpty();
+    }
+
+    @Test
+    void cachedResponsesLiveOnlyAsLongAsTheKey() {
+        Map<String, IdempotencyCache.Cached> entries = new HashMap<>();
+        List<Duration> ttls = new ArrayList<>();
+        IdempotencyCache cache = new IdempotencyCache() {
+            @Override
+            public Optional<Cached> get(String scope, String key) {
+                return Optional.ofNullable(entries.get(key));
+            }
+
+            @Override
+            public void put(String scope, String key, Cached value, Duration ttl) {
+                entries.put(key, value);
+                ttls.add(ttl);
+            }
+        };
+        IdempotencyService service = new IdempotencyService(t.idempotencyStore, cache, t.tx, t.clock,
+                Duration.ofHours(24), Duration.ofSeconds(30), t.mapper, t.metrics);
+        service.execute(req("k1", "{}"), () -> createPayment("c1"));
+        t.clock.advance(Duration.ofHours(23));
+        entries.clear(); // evicted, so the replay comes from the store and is cached again
+        assertThat(service.execute(req("k1", "{}"), () -> createPayment("c1")).source()).isEqualTo("memory");
+        // A takeover keeps the first request's expiry too.
+        t.idempotencyStore.begin(M, "k2", "POST", "/v1/payments", RequestHasher.hashJson("{}"), t.clock.instant(),
+                Duration.ofHours(24), Duration.ofSeconds(30), "dead-token");
+        t.clock.advance(Duration.ofHours(1));
+        service.execute(req("k2", "{}"), () -> createPayment("c2"));
+        assertThat(ttls).containsExactly(Duration.ofHours(24), Duration.ofHours(1), Duration.ofHours(23));
     }
 }

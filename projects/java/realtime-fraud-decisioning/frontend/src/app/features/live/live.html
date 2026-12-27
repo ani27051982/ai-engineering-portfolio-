@@ -1,6 +1,6 @@
 <app-page-header
   heading="Live decisions"
-  subtitle="Every decision this service makes, newest first, refreshed every 2 seconds. Counters and latency percentiles cover this API instance since it started."
+  subtitle="Every decision this service makes, newest first, refreshed every 2 seconds. Counters and latency percentiles cover the API instance that answered, since it started: with several instances behind one address they change from one refresh to the next."
 >
   <span class="updated muted" aria-live="polite">
     @if (paused()) {

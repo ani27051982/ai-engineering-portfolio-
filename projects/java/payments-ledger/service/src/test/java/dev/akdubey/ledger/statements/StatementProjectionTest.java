@@ -1,9 +1,11 @@
 package dev.akdubey.ledger.statements;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import dev.akdubey.ledger.events.EventCodec;
 import dev.akdubey.ledger.events.InvalidMessageException;
@@ -74,7 +76,10 @@ class StatementProjectionTest {
         listener.onMessage(new ConsumerRecord<>("t", 0, 7L, e.paymentId(), codec.encode(e)), ack);
         verify(ack).acknowledge();
         assertThat(projection.statements("juniper-tea")).singleElement()
-                .satisfies(s -> assertThat(s.authorizedAmount()).isEqualTo(500));
+                .satisfies(s -> {
+                    assertThat(s.authorizedAmount()).isEqualTo(500);
+                    assertThat(s.day()).isEqualTo(LocalDate.of(2026, 12, 3)); // the UTC day, a second before midnight
+                });
         // A redelivery of the same event is acknowledged and counted as a duplicate, not applied twice.
         Acknowledgment again = mock(Acknowledgment.class);
         listener.onMessage(new ConsumerRecord<>("t", 1, 3L, e.paymentId(), codec.encode(e)), again);
@@ -82,6 +87,15 @@ class StatementProjectionTest {
         assertThat(projection.statements("juniper-tea").get(0).authorizedAmount()).isEqualTo(500);
         assertThat(metrics.count("ledger.statements.events", "result", "applied")).isEqualTo(1.0);
         assertThat(metrics.count("ledger.statements.events", "result", "duplicate")).isEqualTo(1.0);
+
+        // A write that fails is not acknowledged, so Kafka delivers the event again.
+        StatementProjection failing = mock(StatementProjection.class);
+        when(failing.apply(any(), any())).thenThrow(new IllegalStateException("write failed"));
+        Acknowledgment unwritten = mock(Acknowledgment.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new StatementsListener(codec, failing, GROUP, metrics)
+                .onMessage(new ConsumerRecord<>("t", 0, 9L, e.paymentId(), codec.encode(e)), unwritten))
+                .hasMessage("write failed");
+        verifyNoInteractions(unwritten);
 
         Acknowledgment bad = mock(Acknowledgment.class);
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> listener.onMessage(

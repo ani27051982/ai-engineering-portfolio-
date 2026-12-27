@@ -29,7 +29,7 @@ export function DeadLettersPage() {
     <>
       <PageHeader
         title="Dead letters"
-        description="Messages that failed every delivery attempt or could not be parsed (poison). When a saga command dies, the saga compensates instead of waiting. A replay puts the original message back on its topic, once."
+        description="Messages that failed every delivery attempt or could not be parsed (poison). When a saga command dies, the saga cancels the order and undoes its completed steps. If the command that undoes a step dies, the order stays on hold until it is replayed. A replay puts the original message back on its topic, once; a command goes back only while its order still waits for it. Payment tokens, addresses and free text are hidden."
       />
       {letters.isPending ? (
         <LoadingState />

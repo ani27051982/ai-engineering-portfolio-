@@ -27,7 +27,7 @@ configMapGenerator:
     behavior: merge
     literals:
       # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection
-      # string (both from the runtime secret). The API and the worker create the eleven topics (event
+      # string (both from the runtime secret). The worker creates the eleven topics (event
       # hubs) through the Kafka admin API when the SAS rule has the Manage right
       # (eventhubs_allow_topic_admin). Eleven is more than the Standard tier's ten event hubs per
       # namespace, so set eventhubs_sku = "Premium" in infra/terraform/azure. Event Hubs replicates

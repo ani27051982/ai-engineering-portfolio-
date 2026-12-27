@@ -14,6 +14,7 @@ import pytest
 from ledger.config import ConfigError, KafkaSecurity, Settings, postgres_sslmode, redis_tls_options
 from ledger.db import discover
 from ledger.logging_setup import configure_logging
+from ledger.metrics import Metrics
 
 
 def test_defaults_are_offline():
@@ -54,6 +55,13 @@ def test_bad_kafka_security_is_refused(security):
 def test_bad_numbers_are_refused(monkeypatch):
     monkeypatch.setenv("DEFAULT_FEE_BPS", "lots")
     with pytest.raises(ConfigError):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(("name", "value"), [("KAFKA_COMPRESSION", "rar"), ("DB_POOL_TIMEOUT_S", "0")])
+def test_values_out_of_range_are_refused(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError, match=name):
         Settings.from_env()
 
 
@@ -106,6 +114,14 @@ def test_metrics_endpoint(api, merchant):
     assert "# TYPE ledger_http_request_duration_seconds histogram" in text
 
 
+def test_metrics_keep_every_digit():
+    m = Metrics()
+    m.inc("x_total", 1_234_567)
+    m.set("y", 0.12345678)
+    text = m.render()
+    assert "x_total 1234567\n" in text and "y 0.12345678\n" in text
+
+
 def test_health_and_readiness(api):
     assert api.get("/healthz").json()["status"] == "ok"
     ready = api.get("/readyz").json()
@@ -114,7 +130,7 @@ def test_health_and_readiness(api):
 
 def test_migrations_are_numbered_and_enforce_the_invariants():
     files = discover()
-    assert [m.version for m in files] == [1, 2, 3]
+    assert [m.version for m in files] == [1, 2, 3, 4, 5]
     core = files[0].sql
     assert "CREATE CONSTRAINT TRIGGER postings_balanced" in core and "DEFERRABLE INITIALLY DEFERRED" in core
     assert "BEFORE UPDATE OR DELETE ON postings" in core

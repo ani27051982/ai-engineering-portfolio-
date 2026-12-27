@@ -1,12 +1,18 @@
 # The API's public paths: /v1/... and the health checks. /metrics stays inside the
 # cluster; the UI reaches them through the ledger-api
-# Service.
+# Service. The API has no login of its own, so NGINX only admits the CIDRs in
+# whitelist-source-range (your office or VPN ranges); put your own access control in front
+# before widening it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: ledger-api
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+    nginx.ingress.kubernetes.io/proxy-body-size: 11m   # settlement files up to 10 MB
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"   # a large file runs for minutes
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

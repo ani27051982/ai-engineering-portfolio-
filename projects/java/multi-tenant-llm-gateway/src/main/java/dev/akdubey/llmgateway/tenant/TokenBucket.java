@@ -11,6 +11,7 @@ import java.util.function.LongSupplier;
  */
 public final class TokenBucket {
 
+    private final int requestsPerMinute;
     private final double capacity;
     private final double refillPerNano;
     private final LongSupplier nanoClock;
@@ -18,6 +19,7 @@ public final class TokenBucket {
     private long lastRefill;
 
     public TokenBucket(int requestsPerMinute, LongSupplier nanoClock) {
+        this.requestsPerMinute = requestsPerMinute;
         this.capacity = requestsPerMinute;
         this.refillPerNano = requestsPerMinute / 60_000_000_000.0;
         this.nanoClock = nanoClock;
@@ -39,6 +41,20 @@ public final class TokenBucket {
         double missing = 1.0 - tokens;
         double nanosUntilToken = missing / refillPerNano;
         return Math.max(1, (long) Math.ceil(nanosUntilToken / 1_000_000_000.0));
+    }
+
+    /**
+     * This bucket, or a new one when the limit has changed. The tokens left carry over up to the new
+     * capacity, as in {@code redis/token_bucket.lua}, so a policy change is not a fresh quota.
+     */
+    synchronized TokenBucket withLimit(int newRequestsPerMinute) {
+        if (newRequestsPerMinute == requestsPerMinute) {
+            return this;
+        }
+        refill();
+        TokenBucket next = new TokenBucket(newRequestsPerMinute, nanoClock);
+        next.tokens = Math.min(next.capacity, tokens);
+        return next;
     }
 
     private void refill() {

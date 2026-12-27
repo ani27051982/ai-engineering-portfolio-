@@ -19,6 +19,7 @@ import { Problem } from '../../shared/problem';
 
 /** Largest text the gateway accepts per document (DocumentIngestRequest: 200,000 characters). */
 export const MAX_DOCUMENT_CHARS = 200_000;
+/** Stricter than the gateway, which takes any id: ids made here stay easy to type, link and search. */
 const DOCUMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 
 /**
@@ -81,6 +82,12 @@ export class DocumentsPage {
   protected readonly retrieval = signal<ChatResponse | null>(null);
 
   protected readonly fmt = { formatInt, formatTime, isStandIn };
+
+  /** Refresh and Retry: the list needs the tenant id, so a failed tenant call has to be repeated too. */
+  protected reload(): void {
+    this.tenant.reload();
+    this.documents.reload();
+  }
 
   /** Reads a local text file into the form; nothing is uploaded until "Ingest" is pressed. */
   protected async loadFile(event: Event): Promise<void> {

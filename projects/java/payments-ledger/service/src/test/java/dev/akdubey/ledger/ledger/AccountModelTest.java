@@ -16,8 +16,7 @@ class AccountModelTest {
     @Test
     void idsAreDerivedFromCodeAndCurrency() {
         // Pinned: the V2 migration computes the same value in SQL (checked against Postgres in PostgresLedgerIT).
-        assertThat(AccountIds.of("cash:clearing", CurrencyCode.USD)).isEqualTo(AccountIds.of("cash:clearing",
-                CurrencyCode.USD)).startsWith("acc_").hasSize(24);
+        assertThat(AccountIds.of("cash:clearing", CurrencyCode.USD)).isEqualTo("acc_5c3db45c3bca39289938");
         assertThat(AccountIds.of("cash:clearing", CurrencyCode.USD))
                 .isNotEqualTo(AccountIds.of("cash:clearing", CurrencyCode.EUR));
     }

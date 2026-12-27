@@ -60,6 +60,12 @@ def validation(detail: str, errors: list[dict[str, Any]] | None = None) -> Probl
     return ProblemError(400, "validation_error", detail, errors=errors or [])
 
 
+def unavailable(detail: str, retry_after_s: int = 1) -> ProblemError:
+    err = ProblemError(503, "service_unavailable", detail, retry_after_s=retry_after_s)
+    err.headers["Retry-After"] = str(retry_after_s)
+    return err
+
+
 class UnbalancedTransaction(ProblemError):
     """Debits and credits of a journal entry differ for some currency (a bug, never input)."""
 

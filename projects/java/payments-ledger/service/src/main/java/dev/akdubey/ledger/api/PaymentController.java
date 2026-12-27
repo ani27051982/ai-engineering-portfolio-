@@ -51,9 +51,9 @@ public class PaymentController {
                                          @RequestBody(required = false) String body, HttpServletRequest request) {
         IdempotencyService.requireKey(key);
         CreateRequest req = idem.parse(body, CreateRequest.class);
-        String scope = req.merchantId() == null || req.merchantId().isBlank() ? Idempotent.PLATFORM_SCOPE
-                : req.merchantId();
-        return idem.json(scope, key, request, body, () -> new Result(201, Views.payment(payments.create(
+        // Before the key is used: the id becomes the key's scope, so it must be one a merchant can have.
+        PaymentService.requireMerchantId(req.merchantId());
+        return idem.json(req.merchantId(), key, request, body, () -> new Result(201, Views.payment(payments.create(
                 new PaymentService.CreatePayment(req.merchantId(), req.amount(), req.currency(), req.customerRef(),
                         req.description(), Boolean.TRUE.equals(req.capture()))))));
     }

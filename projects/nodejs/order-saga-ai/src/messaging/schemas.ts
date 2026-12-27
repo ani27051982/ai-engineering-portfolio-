@@ -99,6 +99,7 @@ export const MESSAGE_SCHEMAS: Record<string, MessageSchema> = {
   ),
   VoidPayment: def(TOPICS.payments, "Compensation: void a payment authorization.", obj({ orderId: id, authorizationId: id })),
   CreateShipment: def(TOPICS.shipping, "Validate the address and buy a carrier label.", obj({ orderId: id, address: Address, lines: z.array(Line) })),
+  CancelShipment: def(TOPICS.shipping, "Compensation: void the order's carrier label.", obj({ orderId: id })),
   ResolveIssue: def(TOPICS.agent, "Ask the order issue agent for a guarded decision.", obj({ issueId: id, orderId: id, context: IssueContext })),
   // Replies to the saga
   InventoryReserved: def(TOPICS.saga, "All lines are reserved.", obj({ orderId: id })),
@@ -112,6 +113,7 @@ export const MESSAGE_SCHEMAS: Record<string, MessageSchema> = {
   ),
   PaymentVoided: def(TOPICS.saga, "The authorization was voided.", obj({ orderId: id, authorizationId: id })),
   ShipmentCreated: def(TOPICS.saga, "A carrier label was created.", obj({ orderId: id, shipmentId: id, trackingNumber: id })),
+  ShipmentCancelled: def(TOPICS.saga, "The carrier label was voided.", obj({ orderId: id })),
   AddressRejected: def(TOPICS.saga, "The address failed validation.", obj({ orderId: id, problems: z.array(z.string()).min(1) })),
   IssueDecided: def(TOPICS.saga, "The issue agent's guarded decision, including what the model proposed.", GuardedDecision),
   ReviewResolved: def(
@@ -129,8 +131,8 @@ export const MESSAGE_SCHEMAS: Record<string, MessageSchema> = {
   ),
   StepDeadLettered: def(
     TOPICS.saga,
-    "A command exhausted its retries or was a poison message; the saga compensates.",
-    obj({ orderId: id, commandType: z.string(), error: z.string() }),
+    "A command exhausted its retries or was a poison message; the saga compensates if it was still waiting for it.",
+    obj({ orderId: id, commandType: z.string(), error: z.string(), messageId: z.string().optional() }),
   ),
 };
 

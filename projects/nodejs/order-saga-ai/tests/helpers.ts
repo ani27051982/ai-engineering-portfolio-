@@ -16,7 +16,7 @@ import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
 import { InMemoryKafka } from "../src/messaging/kafka/memory.js";
 import type { CreateOrderInput } from "../src/services/orders.js";
 import { SqliteStore } from "../src/store/sqlite.js";
-import type { Store } from "../src/store/types.js";
+import { StoreUnavailable, type Store } from "../src/store/types.js";
 import { OrderSystem } from "../src/system.js";
 
 /**
@@ -100,6 +100,30 @@ export async function makeKafkaSystem(
     kafkaLog: options.log ?? ((m) => logs.push(m)),
   });
   return { system, exporter, client, logs, settings };
+}
+
+/** A store whose every call fails while it is down, as when the server refuses connections. */
+export function breakable(inner: Store = SqliteStore.open(":memory:")) {
+  const control = { down: false, refused: 0 };
+  const check = () => {
+    if (!control.down) return;
+    control.refused++;
+    throw new StoreUnavailable(new Error("connect ECONNREFUSED 127.0.0.1:5432"));
+  };
+  const guard = <T extends object>(target: T): T =>
+    new Proxy(target, {
+      get(t, name) {
+        const value = Reflect.get(t, name, t) as unknown;
+        if (typeof value === "function") {
+          return async (...args: unknown[]) => {
+            check();
+            return (value as (...a: unknown[]) => unknown).apply(t, args);
+          };
+        }
+        return typeof value === "object" && value !== null && name !== "db" ? guard(value) : value;
+      },
+    });
+  return { control, store: guard(inner) };
 }
 
 let keySeq = 0;

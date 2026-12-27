@@ -12,7 +12,8 @@ spring:
       # Idempotent producer: the broker drops duplicates from producer retries and keeps per-partition order.
       acks: all
       retries: 2147483647
-      compression-type: lz4
+      # Event Hubs accepts gzip or none only (the azure overlay sets gzip).
+      compression-type: ${KAFKA_COMPRESSION_TYPE:lz4}
       batch-size: 32768
       properties:
         enable.idempotence: true

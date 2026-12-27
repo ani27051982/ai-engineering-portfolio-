@@ -2,7 +2,7 @@
 # (/etc/nginx/templates/*.template -> /etc/nginx/conf.d/). Only variables set in the
 # environment are substituted, so nginx's own $variables are left alone.
 #
-#   API_UPSTREAM  host:port of the ledger service (compose: ledger:8080, Kubernetes: payments-ledger:8080)
+#   API_UPSTREAM  host:port of the ledger service (compose: api:8080, Kubernetes: ledger-api:80)
 #
 # Author: Animesh Kumar Dubey
 
@@ -43,7 +43,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        # Settlement files: the service accepts up to 10 MB.
+        # Settlement files: the service accepts up to 10 MB and answers a larger one itself.
         client_max_body_size 11m;
         proxy_read_timeout 60s;
         proxy_send_timeout 60s;

@@ -95,4 +95,22 @@ class UsageEventsTest {
         assertThat(hit.totalTokens()).isZero();
         assertThat(hit.costUsd()).isEqualByComparingTo(BigDecimal.ZERO);
     }
+
+    /** The caller picks the model name and the path; whatever they are, the event has to fit its schema. */
+    @Test
+    void refusedRequestWithAnOverlongModelOrPathStillFitsTheSchema() throws Exception {
+        mvc.perform(post("/v1/chat").header("X-Api-Key", "alpha-test-key").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"model\":\"nul\\u0000" + "m".repeat(200)
+                                + "\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/v1/tenants/" + "t".repeat(600) + "/documents").header("X-Api-Key", "alpha-test-key")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"documentId\":\"d\",\"text\":\"x\"}"))
+                .andExpect(status().isForbidden());
+
+        List<UsageEvent> refused = EVENTS.stream().filter(e -> e.status() == 403).toList();
+        assertThat(refused).hasSize(2).allSatisfy(e ->
+                assertThat(new UsageSchema().validate(json.valueToTree(e))).isEmpty());
+        assertThat(refused.get(0).model()).hasSize(100).startsWith("nul m");
+        assertThat(refused.get(1).path()).hasSize(512);
+    }
 }

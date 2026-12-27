@@ -3,7 +3,7 @@
 //
 // Author: Animesh Kumar Dubey
 
-import type { GuardedDecision } from "../agent/policy.js";
+import { partialLines, type GuardedDecision } from "../agent/policy.js";
 import { findProduct, product } from "../catalog.js";
 import {
   TOPICS,
@@ -35,7 +35,7 @@ export type SagaState =
   | "COMPLETED"
   | "CANCELLED";
 
-export type Step = "inventory" | "payment";
+export type Step = "inventory" | "payment" | "shipment";
 type ResumeStep = "reserve" | "authorize" | "ship";
 
 export interface PendingIssue {
@@ -61,6 +61,8 @@ export interface SagaData {
   issueSeq: number;
   pendingIssue?: PendingIssue;
   compensating?: Step;
+  /** The command that undoes the current step was dead-lettered; the saga waits until it is replayed. */
+  compensationDead?: boolean;
   cancelReason?: string;
 }
 
@@ -72,13 +74,46 @@ export interface Saga {
 
 export type Emit = (message: OutgoingMessage) => Promise<string>;
 
-const ACTIVE: SagaState[] = ["RESERVING_INVENTORY", "AUTHORIZING_PAYMENT", "CREATING_SHIPMENT", "RESOLVING_ISSUE"];
+/** The command and the reply that undo each step. */
+const UNDO: Record<Step, { topic: string; command: string; reply: string }> = {
+  shipment: { topic: TOPICS.shipping, command: "CancelShipment", reply: "ShipmentCancelled" },
+  payment: { topic: TOPICS.payments, command: "VoidPayment", reply: "PaymentVoided" },
+  inventory: { topic: TOPICS.inventory, command: "ReleaseInventory", reply: "InventoryReleased" },
+};
 
-export function orderStatus(state: SagaState): string {
+/** Replies that report an effect in another service: each must be adopted by the saga or undone. */
+const EFFECTS: Partial<Record<string, Step>> = { InventoryReserved: "inventory", PaymentAuthorized: "payment", ShipmentCreated: "shipment" };
+
+export function orderStatus({ state, data }: Pick<Saga, "state" | "data">): string {
   if (state === "COMPLETED") return "completed";
   if (state === "CANCELLED") return "cancelled";
-  if (state === "AWAITING_HUMAN" || state === "AWAITING_CUSTOMER") return "on_hold";
+  if (state === "AWAITING_HUMAN" || state === "AWAITING_CUSTOMER" || data.compensationDead) return "on_hold";
   return "processing";
+}
+
+/** The type of the one command the saga has sent and not yet had an answer to; null when it waits for a person or is final. */
+function awaitedCommand({ state, data }: Saga): string | null {
+  switch (state) {
+    case "RESERVING_INVENTORY":
+      return "ReserveInventory";
+    case "AUTHORIZING_PAYMENT":
+      return "AuthorizePayment";
+    case "CREATING_SHIPMENT":
+      return "CreateShipment";
+    case "RESOLVING_ISSUE":
+      return "ResolveIssue";
+    case "COMPENSATING":
+      return data.compensating ? UNDO[data.compensating].command : null;
+    default:
+      return null;
+  }
+}
+
+/** The order view shows what was sent to payments, but never the token itself. */
+export function withoutPaymentToken(detail: unknown): unknown {
+  if (typeof detail !== "object" || detail === null || !("paymentToken" in detail)) return detail;
+  const { paymentToken: _paymentToken, ...rest } = detail;
+  return rest;
 }
 
 /** Short, readable summary of a message for the order timeline. */
@@ -105,7 +140,7 @@ function summarize(type: string, payload: unknown): unknown {
     };
   }
   if (type === "CreateShipment") return { orderId: (payload as { orderId: string }).orderId };
-  return payload;
+  return withoutPaymentToken(payload);
 }
 
 /** What one saga step needs: the transaction's repositories and the outbox writer. */
@@ -120,7 +155,11 @@ interface SagaStep {
  * and talks to the other services only through messages. A failed step opens an issue for the
  * agent; a cancellation compensates completed steps in reverse order (void payment, then
  * release inventory). Replies that do not match the current state are logged and ignored, which
- * makes redelivered or late replies harmless.
+ * makes redelivered or late replies harmless, with one exception: a reply that reports an effect
+ * (stock reserved, payment authorized, label created) for an order being cancelled is undone too.
+ * Such a reply arrives when a command runs after it was given up, for example because it was
+ * redelivered or replayed. Every service writes its effect and its reply in one transaction, so no
+ * effect can stay behind unseen, whatever the order in which messages arrive.
  */
 export class SagaOrchestrator {
   /** Called after a transaction that changed an order has committed (cache invalidation). */
@@ -135,10 +174,22 @@ export class SagaOrchestrator {
     return this.store.saga.load(orderId);
   }
 
+  /**
+   * Whether the saga still waits for the answer to this command. A message id that belongs to an
+   * earlier command of the order does not count; one the saga never sent (a corrupted or missing
+   * id) does, because the command it stands for may be the one that is awaited.
+   */
+  async waitsFor(saga: Saga, commandType: string, messageId: string | undefined, repos: Pick<Repositories, "saga"> = this.store): Promise<boolean> {
+    if (awaitedCommand(saga) !== commandType) return false;
+    if (messageId === undefined) return true;
+    const sent = (await repos.saga.timeline(saga.orderId)).filter((e) => e.direction === "out").map((e) => e.messageId);
+    return messageId === sent.at(-1) || !sent.includes(messageId);
+  }
+
   private async save(saga: Saga, tx: Repositories): Promise<void> {
     const now = this.clock.now();
     await tx.saga.save(saga, now);
-    await tx.orders.updateStatus(saga.orderId, orderStatus(saga.state), saga.data.totalCents, now);
+    await tx.orders.updateStatus(saga.orderId, orderStatus(saga), saga.data.totalCents, now);
   }
 
   private async log(saga: Saga, tx: Repositories, direction: "in" | "out" | "ignored", type: string, messageId: string, payload: unknown): Promise<void> {
@@ -188,6 +239,16 @@ export class SagaOrchestrator {
       return expected;
     };
 
+    const effect = EFFECTS[type];
+    if (effect && (state === "COMPENSATING" || state === "CANCELLED")) {
+      await accept(true);
+      if (effect === "payment") data.authorizationId = (payload as PaymentAuthorized).authorizationId;
+      data.completedSteps.push(effect);
+      // While another step is being undone, this one is next on the stack.
+      if (state === "CANCELLED") await this.continueCompensation(saga, s);
+      return true;
+    }
+
     switch (type) {
       case "InventoryReserved":
         if (!(await accept(state === "RESERVING_INVENTORY"))) return false;
@@ -225,20 +286,24 @@ export class SagaOrchestrator {
       }
       case "ReviewResolved": {
         const review = payload as ReviewResolved;
-        if (!(await accept(state === "AWAITING_HUMAN" && data.pendingIssue?.issueId === review.issueId))) return false;
+        // The review opens in the transaction that decides, so a person can be faster than a delayed IssueDecided.
+        const waiting = state === "AWAITING_HUMAN" || state === "RESOLVING_ISSUE";
+        if (!(await accept(waiting && data.pendingIssue?.issueId === review.issueId))) return false;
         await this.applyAction(saga, s, review.action, review.substituteSku, `reviewer ${review.reviewer}: ${review.action}`);
         return true;
       }
-      case "StepDeadLettered":
-        if (!(await accept(ACTIVE.includes(state)))) return false;
-        await this.compensate(saga, s, `step failed: ${(payload as StepDeadLettered).commandType} was dead-lettered`);
+      case "StepDeadLettered": {
+        const dead = payload as StepDeadLettered;
+        if (!(await accept(await this.waitsFor(saga, dead.commandType, dead.messageId, s.tx)))) return false;
+        // A step that cannot be undone must not be skipped: the order is on hold until the command is replayed.
+        if (state === "COMPENSATING") data.compensationDead = true;
+        else await this.compensate(saga, s, `step failed: ${dead.commandType} was dead-lettered`);
         return true;
+      }
+      case "ShipmentCancelled":
       case "PaymentVoided":
-        if (!(await accept(state === "COMPENSATING" && data.compensating === "payment"))) return false;
-        await this.continueCompensation(saga, s);
-        return true;
       case "InventoryReleased":
-        if (!(await accept(state === "COMPENSATING" && data.compensating === "inventory"))) return false;
+        if (!(await accept(state === "COMPENSATING" && data.compensating !== undefined && UNDO[data.compensating].reply === type))) return false;
         await this.continueCompensation(saga, s);
         return true;
       default:
@@ -313,13 +378,13 @@ export class SagaOrchestrator {
         await this.authorize(saga, s);
         break;
       case "ship_partial": {
-        const shortages = issue.failure.shortages ?? [];
-        data.lines = data.lines
-          .map((l) => {
-            const short = shortages.find((x) => x.sku === l.sku);
-            return short ? { ...l, quantity: Math.min(l.quantity, short.available) } : l;
-          })
-          .filter((l) => l.quantity > 0);
+        const lines = partialLines(data.lines, issue.failure.shortages ?? []);
+        if (lines.length === 0) {
+          // Refused before it gets here; never let an empty order through.
+          await this.compensate(saga, s, `nothing available to ship (${source})`);
+          break;
+        }
+        data.lines = lines;
         data.totalCents = data.lines.reduce((sum, l) => sum + l.quantity * l.unitPriceCents, 0);
         await s.tx.orders.replaceLines(saga.orderId, data.lines);
         await this.reserve(saga, s);
@@ -349,7 +414,6 @@ export class SagaOrchestrator {
   }
 
   private async compensate(saga: Saga, s: SagaStep, reason: string): Promise<void> {
-    saga.state = "COMPENSATING";
     saga.data.cancelReason = reason;
     saga.data.pendingIssue = undefined;
     await this.continueCompensation(saga, s);
@@ -360,12 +424,15 @@ export class SagaOrchestrator {
     const { data } = saga;
     const step = data.completedSteps.pop();
     data.compensating = step;
-    if (step === "payment") {
-      await this.send(saga, s, TOPICS.payments, "VoidPayment", { orderId: saga.orderId, authorizationId: data.authorizationId });
-    } else if (step === "inventory") {
-      await this.send(saga, s, TOPICS.inventory, "ReleaseInventory", { orderId: saga.orderId });
-    } else {
+    data.compensationDead = undefined;
+    if (!step) {
       saga.state = "CANCELLED";
+      return;
     }
+    saga.state = "COMPENSATING";
+    await this.send(saga, s, UNDO[step].topic, UNDO[step].command, {
+      orderId: saga.orderId,
+      ...(step === "payment" ? { authorizationId: data.authorizationId } : {}),
+    });
   }
 }

@@ -10,13 +10,18 @@
  * run one at a time (vitest --no-file-parallelism) because they share the database.
  */
 import { ROOT_CONTEXT } from "@opentelemetry/api";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { readPem } from "../src/config.js";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_BROKER, readPem } from "../src/config.js";
 import { ManualClock } from "../src/db.js";
+import { seededRandom } from "../src/messaging/broker.js";
+import { H } from "../src/messaging/kafka/codec.js";
+import type { InMemoryKafka } from "../src/messaging/kafka/memory.js";
 import { PostgresStore, runMigrations } from "../src/store/postgres.js";
-import type { OutboxRow } from "../src/store/types.js";
+import { StoreUnavailable, type OutboxRow } from "../src/store/types.js";
 import type { OrderSystem } from "../src/system.js";
-import { ADDRESS, makeSystem, orderInput, place, view } from "./helpers.js";
+import { chaosRun, compensationScenarios, intercept } from "./compensation.scenarios.js";
+import { ADDRESS, makeKafkaSystem, makeSystem, orderInput, place, view } from "./helpers.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 /** Optional, so the same tests run against a server with a private CA (sslmode=verify-full). */
@@ -45,6 +50,12 @@ describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60
 
   async function system(options: Parameters<typeof makeSystem>[0] = {}) {
     const made = await makeSystem({ ...options, store });
+    systems.push(made.system);
+    return made;
+  }
+
+  async function kafkaSystem(options: Parameters<typeof makeKafkaSystem>[0] = {}) {
+    const made = await makeKafkaSystem({ ...options, store });
     systems.push(made.system);
     return made;
   }
@@ -219,5 +230,271 @@ describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60
     expect(stock!.reserved).toBe(5);
     const stats = pg.consumers.reduce((n, c) => n + c.stats.duplicates, 0);
     expect(stats).toBeGreaterThan(0);
+  });
+
+  it("a release and a reservation over the same SKUs wait for each other instead of deadlocking", async () => {
+    await system();
+    // The order's reservation rows are written TENT-2P first; stock is locked BAG-20F first.
+    await store.transaction(async (tx) => {
+      await tx.inventory.reserve("ord-a", "TENT-2P", 1);
+      await tx.inventory.reserve("ord-a", "BAG-20F", 1);
+    });
+    // Slows every stock update down, so the two transactions are sure to overlap.
+    await store.pool.query(`CREATE OR REPLACE FUNCTION inventory.slow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END'`);
+    await store.pool.query(`CREATE TRIGGER slow BEFORE UPDATE ON inventory.stock FOR EACH ROW EXECUTE FUNCTION inventory.slow()`);
+    try {
+      const release = store.transaction((tx) => tx.inventory.releaseAll("ord-a"));
+      await new Promise((r) => setTimeout(r, 100));
+      const reserve = store.transaction(async (tx) => {
+        await tx.inventory.lockStock(["TENT-2P", "BAG-20F"]);
+        await tx.inventory.reserve("ord-b", "BAG-20F", 1);
+        await tx.inventory.reserve("ord-b", "TENT-2P", 1);
+      });
+      expect(await Promise.allSettled([release, reserve])).toMatchObject([{ status: "fulfilled" }, { status: "fulfilled" }]);
+    } finally {
+      await store.pool.query(`DROP TRIGGER slow ON inventory.stock`);
+      await store.pool.query(`DROP FUNCTION inventory.slow()`);
+    }
+    expect(await store.inventory.reservationsFor("ord-a")).toEqual([]);
+    expect(await store.inventory.available("TENT-2P")).toBe(9);
+    expect(await store.inventory.available("BAG-20F")).toBe(7);
+  });
+
+  it("stores a dead letter whose text Postgres cannot keep, and replays it unchanged", async () => {
+    const { system: pg, client } = await kafkaSystem();
+    const memory = client as InMemoryKafka;
+    const value = '{"orderId":"ord-1\\u0000","half":"\\ud83d"}';
+    const headers = { [H.messageId]: "nul-1\u0000", [H.type]: "InventoryReserved", [H.orderId]: "ord-1", [H.schemaVersion]: "1" };
+    await (await pg.kafka()).send([{ topic: "saga.replies", messages: [{ key: "ord-1", value, headers }] }]);
+    await pg.drain();
+    const [letter] = await store.deadLetters.list(10);
+    expect(letter).toMatchObject({ messageId: "nul-1\uFFFD", type: "InventoryReserved" });
+    expect(await pg.replayDeadLetter(letter!.id)).toEqual({ ok: true });
+    expect(memory.records("saga.replies").map((r) => r.value)).toEqual([value, value]);
+  });
+
+  it("stores a dead letter whose attempt count or time does not fit its column", async () => {
+    const { system: pg } = await kafkaSystem();
+    const bad = ["1.5", "99999999999", "Infinity", "-1", "many"];
+    const headers = (id: string) => ({ [H.messageId]: id, [H.type]: "InventoryReserved" });
+    await (await pg.kafka()).send([
+      { topic: "saga.replies", messages: bad.map((n) => ({ key: "k", value: "{not json", headers: { ...headers(`poison ${n}`), [H.attempt]: n } })) },
+      { topic: "dead-letters", messages: bad.map((n) => ({ key: "k", value: "{}", headers: { ...headers(`direct ${n}`), [H.originalTopic]: "saga.replies", [H.attempts]: n, [H.deadLetteredAt]: n === "99999999999" ? "9".repeat(17) : n } })) },
+    ]);
+    await pg.start();
+    await expect.poll(() => store.deadLetters.countNotReplayed(), { timeout: 5000 }).toBe(10);
+    await pg.drain();
+    const attempts = Object.fromEntries((await store.deadLetters.list(20)).map((d) => [d.messageId, d.attempts]));
+    expect(attempts).toEqual(Object.fromEntries(bad.flatMap((n) => [[`poison ${n}`, 1], [`direct ${n}`, 0]])));
+  });
+
+  it("limits and counts the work lists like SQLite, and takes back an attempt", async () => {
+    const { system: pg } = await system();
+    const context = { trigger: "payment_declined", order: { lines: [] }, failure: {} } as never;
+    for (let i = 1; i <= 4; i++) {
+      await store.deadLetters.insert({ messageId: `m-${i}`, topic: "t", type: "X", payload: {}, headers: {}, attempts: 1, lastError: null, deadAt: i });
+      await store.agent.insertDecision(`i-${i}`, `ord-${i}`, { outcome: "accepted" }, i);
+      await store.agent.insertReview({ id: `rev-${i}`, issueId: `i-${i}`, orderId: "o", trigger: "payment_declined", category: null, proposedAction: null, reasons: [], context, createdAt: i });
+    }
+    await store.deadLetters.markReplayed(2, 1);
+    for (const id of ["rev-1", "rev-2"]) await store.agent.resolveReview(id, { action: "cancel_and_refund", reviewer: "sam", note: null }, 5);
+    expect((await store.deadLetters.list(3)).map((d) => d.messageId)).toEqual(["m-4", "m-3", "m-2"]);
+    expect(await store.deadLetters.countNotReplayed()).toBe(3);
+    expect((await store.agent.reviews({ status: "open", limit: 1 })).map((r) => r.id)).toEqual(["rev-3"]);
+    expect((await store.agent.reviews({ status: "resolved", limit: 1 })).map((r) => r.id)).toEqual(["rev-2"]);
+    expect((await store.agent.reviews({ limit: 2 })).map((r) => r.id)).toEqual(["rev-4", "rev-3"]);
+    expect(await store.agent.countOpenReviews()).toBe(2);
+    expect((await store.agent.decisions({ orderId: "ord-1", limit: 5 })).map((d) => d.issueId)).toEqual(["i-1"]);
+
+    await pg.broker.publish({ messageId: "q-1", topic: "t", type: "Ping", payload: {}, headers: {} });
+    const received = (await pg.broker.receive("t"))!;
+    await pg.broker.release(received);
+    const again = (await pg.broker.receive("t"))!;
+    expect([received.attempts, again.attempts]).toEqual([1, 1]);
+  });
+
+  describe("a cancelled order keeps nothing (database queue)", () => {
+    compensationScenarios(async ({ maxAttempts }) => (await system({ broker: { maxAttempts } })).system);
+
+    it("holds under random failures, duplicates and replays (5 seeded runs)", async () => {
+      for (let seed = 1; seed <= 5; seed++) {
+        await store.truncateAll();
+        const random = seededRandom(seed);
+        const faults = { on: true };
+        const { system: pg } = await system({
+          broker: { maxAttempts: 2 },
+          faults: {
+            random,
+            get duplicateRate() {
+              return faults.on ? 0.3 : 0;
+            },
+            get transientFailureRate() {
+              return faults.on ? 0.35 : 0;
+            },
+          },
+        });
+        await chaosRun(pg, faults, random);
+      }
+    });
+  });
+
+  describe("a cancelled order keeps nothing (Kafka transport on the in-memory client)", () => {
+    compensationScenarios(async ({ maxAttempts }) => (await kafkaSystem({ broker: { maxAttempts } })).system);
+  });
+
+  describe("the server goes away", () => {
+    /**
+     * A TCP proxy in front of the server: cut() ends every connection and refuses new ones until restore();
+     * silence() leaves the open ones open but never answers on them again, as when the host is lost.
+     */
+    async function proxied(options: { queryTimeoutMs?: number } = {}) {
+      const target = new URL(DATABASE_URL!);
+      const sockets = new Set<Socket>();
+      const pairs: [Socket, Socket][] = [];
+      const silent = new Set<Socket>();
+      let up = true;
+      const server = createServer((socket) => {
+        if (!up) return void socket.destroy();
+        const upstream = connect(Number(target.port || 5432), target.hostname);
+        for (const s of [socket, upstream]) {
+          sockets.add(s);
+          s.on("error", () => {});
+          s.on("close", () => {
+            sockets.delete(s);
+            if (s === upstream && silent.has(socket)) return;
+            socket.destroy();
+            upstream.destroy();
+          });
+        }
+        pairs.push([socket, upstream]);
+        socket.pipe(upstream).pipe(socket);
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const url = new URL(DATABASE_URL!);
+      url.hostname = "127.0.0.1";
+      url.port = String((server.address() as AddressInfo).port);
+      const behind = new PostgresStore({ databaseUrl: url.toString(), poolMax: 10, ...options });
+      return {
+        store: behind,
+        cut: () => {
+          up = false;
+          for (const s of sockets) s.destroy();
+        },
+        silence: () => {
+          for (const [socket, upstream] of pairs) {
+            silent.add(socket);
+            socket.unpipe(upstream);
+            socket.resume();
+            upstream.destroy();
+          }
+        },
+        refuse: () => {
+          up = false;
+        },
+        restore: () => {
+          up = true;
+        },
+        close: async () => {
+          await behind.close();
+          for (const s of sockets) s.destroy();
+          await new Promise((r) => server.close(r));
+        },
+      };
+    }
+
+    it("for two seconds: every order in flight completes, with no retry and no dead letter", async () => {
+      const db = await proxied();
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { system: pg } = await makeKafkaSystem({ store: db.store, broker: DEFAULT_BROKER });
+      try {
+        const ids: string[] = [];
+        for (let i = 0; i < 5; i++) ids.push(await place(pg, { lines: [{ sku: "BOTTLE-1L", quantity: 1 }] }, `cut-${i}`));
+        let seen = 0;
+        intercept(pg, "inventory", (original) => async (delivery, hc) => {
+          if (++seen === 2) {
+            db.cut();
+            setTimeout(db.restore, 2000);
+          }
+          return original(delivery, hc);
+        });
+        await pg.start();
+        await pg.drain();
+        for (const id of ids) expect((await view(pg, id)).saga.state).toBe("COMPLETED");
+        expect(await store.deadLetters.list(10)).toEqual([]);
+        expect(pg.consumers.reduce((n, c) => n + c.stats.retried, 0)).toBe(0);
+      } finally {
+        await pg.stop();
+        await db.close();
+        errors.mockRestore();
+      }
+    });
+
+    it("without closing its connections: every order in flight completes, with no retry and no dead letter", async () => {
+      const db = await proxied({ queryTimeoutMs: 1000 });
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { system: pg } = await makeKafkaSystem({ store: db.store });
+      try {
+        const ids: string[] = [];
+        for (let i = 0; i < 5; i++) ids.push(await place(pg, { lines: [{ sku: "BOTTLE-1L", quantity: 1 }] }, `silent-${i}`));
+        let seen = 0;
+        intercept(pg, "inventory", (original) => async (delivery, hc) => {
+          if (++seen === 2) db.silence();
+          return original(delivery, hc);
+        });
+        await pg.start();
+        const states = async () => Promise.all(ids.map(async (id) => (await store.saga.load(id))!.state));
+        await expect.poll(states, { timeout: 15_000 }).toEqual(ids.map(() => "COMPLETED"));
+        expect(await store.deadLetters.list(10)).toEqual([]);
+        expect(pg.consumers.reduce((n, c) => n + c.stats.retried, 0)).toBe(0);
+      } finally {
+        await Promise.race([pg.stop(), new Promise((r) => setTimeout(r, 5000))]);
+        await Promise.race([db.close(), new Promise((r) => setTimeout(r, 5000))]);
+        errors.mockRestore();
+      }
+    });
+
+    it("without closing its connections: a shutdown waits for the query timeout, not for the operating system", async () => {
+      const db = await proxied({ queryTimeoutMs: 1000 });
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { system: pg } = await makeKafkaSystem({ store: db.store });
+      try {
+        await place(pg);
+        let lost = false;
+        intercept(pg, "inventory", (original) => async (delivery, hc) => {
+          db.silence();
+          db.refuse();
+          lost = true;
+          return original(delivery, hc);
+        });
+        await pg.start();
+        while (!lost) await new Promise((r) => setTimeout(r, 5));
+        const stopped = pg.stop().then(() => "stopped");
+        expect(await Promise.race([stopped, new Promise((r) => setTimeout(() => r("still stopping"), 4000))])).toBe("stopped");
+        expect((await store.saga.timeline((await store.orders.list({ limit: 1 }))[0]!.id)).map((e) => e.type)).toEqual(["ReserveInventory"]);
+      } finally {
+        await Promise.race([db.close(), new Promise((r) => setTimeout(r, 5000))]);
+        errors.mockRestore();
+      }
+    });
+
+    it("between two statements of a transaction: the transaction fails and the process lives on", async () => {
+      const db = await proxied();
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const lost = db.store.transaction(async (tx) => {
+          await tx.processed.mark("c", "m-1", 1);
+          db.cut();
+          await new Promise((r) => setTimeout(r, 200)); // nothing is running on the connection when it breaks
+          await tx.processed.mark("c", "m-2", 1);
+        });
+        await expect(lost).rejects.toThrow(StoreUnavailable);
+        await expect(db.store.processed.count()).rejects.toThrow(StoreUnavailable);
+        db.restore();
+        expect(await db.store.processed.count()).toBe(0);
+      } finally {
+        await db.close();
+        errors.mockRestore();
+      }
+    });
   });
 });

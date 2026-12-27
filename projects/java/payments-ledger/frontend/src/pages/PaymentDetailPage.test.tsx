@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import { screen, within } from '@testing-library/react';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { authorized, settled } from '../test/fixtures';
@@ -54,6 +54,24 @@ describe('Payment detail page', () => {
     await user.type(await screen.findByLabelText('Refund amount'), '1.00');
     await user.click(screen.getByRole('button', { name: 'Refund' }));
     expect(await screen.findByText(/Refund: HTTP 201/)).toBeInTheDocument();
+  });
+
+  it('refunds once when Refund is clicked again after the first refund went through', async () => {
+    const keys: (string | null)[] = [];
+    server.use(
+      http.post('/api/v1/payments/:id/refunds', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        return HttpResponse.json({ ...settled, state: 'PARTIALLY_REFUNDED' }, { status: 201 });
+      }),
+    );
+    const { user } = renderApp(`/payments/${settled.id}`);
+    await user.type(await screen.findByLabelText('Refund amount'), '1.00');
+    await user.click(screen.getByRole('button', { name: 'Refund' }));
+    expect(await screen.findByText(/Refund: HTTP 201/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Refund' }));
+    expect(screen.getByLabelText('Refund amount')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Refund' })).toBeDisabled();
+    expect(keys).toHaveLength(1);
   });
 
   it('shows a 404 for an unknown payment', async () => {

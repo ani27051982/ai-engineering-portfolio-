@@ -5,6 +5,7 @@ import dev.akdubey.llmgateway.api.error.BadRequestException;
 import dev.akdubey.llmgateway.config.GatewayProperties;
 import dev.akdubey.llmgateway.config.GatewayProperties.RouteTarget;
 import dev.akdubey.llmgateway.provider.LlmProvider;
+import dev.akdubey.llmgateway.provider.ProviderException;
 import dev.akdubey.llmgateway.provider.ProviderRequest;
 import dev.akdubey.llmgateway.provider.ProviderResponse;
 import java.time.Duration;
@@ -54,6 +55,7 @@ public class ModelRouter implements DisposableBean {
             throw new BadRequestException("unknown_model", "Model '" + logicalModel + "' is not configured");
         }
         List<RouteAttempt> attempts = new ArrayList<>();
+        List<MeteredFailure> metered = new ArrayList<>();
         for (RouteTarget target : targets) {
             LlmProvider provider = providers.get(target.provider());
             if (provider == null || !provider.isAvailable()) {
@@ -65,7 +67,7 @@ public class ModelRouter implements DisposableBean {
             try {
                 ProviderResponse response = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
                 attempts.add(new RouteAttempt(target.provider(), "OK", elapsedMs(start), null));
-                return new RoutedResponse(response, target.provider(), target.model(), attempts);
+                return new RoutedResponse(response, target.provider(), target.model(), attempts, metered);
             } catch (TimeoutException e) {
                 future.cancel(true);
                 attempts.add(new RouteAttempt(target.provider(), "TIMEOUT", elapsedMs(start),
@@ -73,15 +75,27 @@ public class ModelRouter implements DisposableBean {
                 log.warn("Provider {} timed out for model {}", target.provider(), logicalModel);
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause() != null ? e.getCause() : e;
-                attempts.add(new RouteAttempt(target.provider(), "FAILED", elapsedMs(start), cause.getMessage()));
-                log.warn("Provider {} failed for model {}: {}", target.provider(), logicalModel, cause.getMessage());
+                String error;
+                if (cause instanceof ProviderException failure) {
+                    error = failure.getMessage();
+                    if (failure.promptTokens() + failure.completionTokens() > 0) {
+                        metered.add(new MeteredFailure(target.provider(), target.model(), failure.promptTokens(),
+                                failure.completionTokens()));
+                    }
+                } else {
+                    // Not written for the tenant, who sees this text: name the kind of error only.
+                    error = "unexpected " + cause.getClass().getSimpleName();
+                    log.debug("Provider {} failed unexpectedly", target.provider(), cause);
+                }
+                attempts.add(new RouteAttempt(target.provider(), "FAILED", elapsedMs(start), error));
+                log.warn("Provider {} failed for model {}: {}", target.provider(), logicalModel, error);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 future.cancel(true);
-                throw new AllProvidersFailedException(logicalModel, attempts);
+                throw new AllProvidersFailedException(logicalModel, attempts, metered);
             }
         }
-        throw new AllProvidersFailedException(logicalModel, attempts);
+        throw new AllProvidersFailedException(logicalModel, attempts, metered);
     }
 
     private static long elapsedMs(long startNanos) {

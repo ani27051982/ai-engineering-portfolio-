@@ -3,6 +3,7 @@
 //
 // Author: Animesh Kumar Dubey
 
+import { TestBed } from '@angular/core/testing';
 import { MODEL } from '../../../testing/fixtures';
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { ScorePage } from './score';
@@ -121,6 +122,52 @@ describe('ScorePage', () => {
     http.expectNone('/api/v1/transactions/score');
     expect(text(el)).toContain('Two letters, for example DE');
     expect(text(el)).toContain('At least 0.01, with up to two decimals');
+  });
+
+  it('does not send ids that the service cannot take', async () => {
+    const { http, el, settle } = await ready();
+    typeInto(byTestId<HTMLInputElement>(el, 'transactionId'), 'ord/2026/17');
+    byTestId<HTMLButtonElement>(el, 'submit').click();
+    await settle();
+    http.expectNone('/api/v1/transactions/score');
+    expect(text(el)).toContain('Up to 64 letters, digits and . _ : -');
+  });
+
+  it('says why there are no model reasons', async () => {
+    for (const [score, reason] of [
+      [0.002124, 'None: no feature raised the score noticeably.'],
+      [null, 'None: the model did not score this transaction.'],
+    ] as const) {
+      const { http, el, settle } = await ready();
+      byTestId<HTMLButtonElement>(el, 'submit').click();
+      await settle();
+      const req = http.expectOne('/api/v1/transactions/score');
+      req.flush({
+        transactionId: req.request.body.transactionId,
+        decision: 'APPROVE',
+        score,
+        reasons: [],
+        modelVersion: 'fraud-lr-1.0.0',
+        latencyMs: 1,
+        fallbackUsed: score === null,
+      });
+      await settle();
+      http.expectOne((r) => r.url.startsWith('/api/v1/admin/features/'));
+      expect(text(byTestId(el, 'no-model-reasons'))).toBe(reason);
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('never fills in a night scenario that is still to come', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T00:10:00Z') });
+    try {
+      const { el, settle } = await ready();
+      byTestId<HTMLButtonElement>(el, 'preset-night-electronics').click();
+      await settle();
+      expect(byTestId<HTMLInputElement>(el, 'timestamp').value).toBe('2026-12-15T02:30');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows the field errors of a 400 from the service', async () => {

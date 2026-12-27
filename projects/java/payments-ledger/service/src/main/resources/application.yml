@@ -28,8 +28,11 @@ spring:
 server:
   port: ${PORT:8080}
   shutdown: graceful
+  tomcat:
+    # A refused upload just over the 10 MB limit is still read to its end, so the client gets the 413 and not a reset.
+    max-swallow-size: 12MB
 
-# GET /healthz (liveness), GET /readyz (readiness: database and Redis when configured) and GET /metrics
+# GET /healthz (liveness), GET /readyz (readiness: the database when configured) and GET /metrics
 # (Prometheus text format) on the API port.
 management:
   endpoints:
@@ -49,9 +52,12 @@ management:
         enabled: true
       group:
         liveness:
+          # Without this line the group holds every indicator, and a database outage would restart the pods.
+          include: livenessState
           additional-path: "server:/healthz"
         readiness:
-          include: readinessState,db,redis
+          # Not Redis: it only caches replays, and one outage would take every replica out at once. /health shows it.
+          include: readinessState,db
           additional-path: "server:/readyz"
       validate-group-membership: false
   health:

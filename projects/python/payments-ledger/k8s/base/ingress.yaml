@@ -10,6 +10,7 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: 11m   # settlement files up to 10 MB (NGINX's default is 1 MB)
 spec:
   rules:
     - http:

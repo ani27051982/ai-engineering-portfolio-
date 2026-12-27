@@ -5,6 +5,7 @@ import dev.frauddecisioning.review.ReviewCase;
 import dev.frauddecisioning.store.DecisionStore;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Optional;
@@ -26,7 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1/reviews")
 public class ReviewController {
 
-    public record ResolveRequest(@NotNull Decision outcome, @Size(max = 500) String note) {
+    public record ResolveRequest(@NotNull Decision outcome, @Size(max = 500)
+            @Pattern(regexp = "[^\\u0000]*", message = "must not contain a NUL character") String note) {
     }
 
     private final DecisionStore store;

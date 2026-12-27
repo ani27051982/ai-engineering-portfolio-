@@ -35,6 +35,7 @@ configMapGenerator:
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
       - "KAFKA_CREATE_TOPICS=false"
+      - KAFKA_COMPRESSION=gzip   # Event Hubs accepts only gzip or no compression
 secretGenerator:
   - name: ledger-secrets
     behavior: replace

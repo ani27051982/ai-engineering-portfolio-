@@ -11,8 +11,12 @@ import java.util.function.Function;
  */
 public interface Outbox {
 
-    /** Adds a message; called inside the transaction that made the change. */
-    void append(String eventId, String topic, String eventType, String key, String payload);
+    /** A message to add; its outbox id is the position it gets. */
+    record Entry(String eventId, String topic, String eventType, String key, String payload) {
+    }
+
+    /** Adds messages in this order; called inside the transaction that made the changes. */
+    void append(List<Entry> entries);
 
     /**
      * Hands up to {@code limit} unpublished messages, oldest first, to {@code publish} and marks the ones it

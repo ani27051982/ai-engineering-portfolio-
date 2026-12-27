@@ -261,4 +261,39 @@ class KafkaIntegrationTest {
                 .isZero();
         GatewayInstance.await("billing lag 0", WAIT, () -> lag() == 0);
     }
+
+    /** More failures than a bad record gets retries (2 here): the outage is waited for, nothing is dead-lettered. */
+    @Test
+    void databaseOutageIsWaitedForInsteadOfDeadLetteringTheRecord() throws Exception {
+        long failedBefore = stat("failedAttempts");
+        String id = requestId();
+        GatewayInstance.simulateOutage(jdbc, schema, id, 6);
+        send(gateway.bean(KafkaUsagePublisher.class).toRecord(event(id, "limited", Instant.now(), 8, 9)));
+
+        GatewayInstance.await("ledger row after the outage", WAIT, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM usage_ledger WHERE request_id = ?", Integer.class, id) == 1);
+        assertThat(stat("failedAttempts") - failedBefore).isGreaterThanOrEqualTo(6);
+        GatewayInstance.await("billing lag 0", WAIT, () -> lag() == 0);
+        assertThat(deadLetters()).noneMatch(r -> id.equals(header(r, UsageHeaders.REQUEST_ID)));
+    }
+
+    /** Everything in the dead-letter topic now, up to its end offsets. */
+    private List<ConsumerRecord<String, String>> deadLetters() {
+        Properties p = new Properties();
+        p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+        p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        List<ConsumerRecord<String, String>> found = new ArrayList<>();
+        try (KafkaConsumer<String, String> c = new KafkaConsumer<>(p)) {
+            List<TopicPartition> partitions = c.partitionsFor(dlt).stream()
+                    .map(i -> new TopicPartition(dlt, i.partition())).toList();
+            c.assign(partitions);
+            c.seekToBeginning(partitions);
+            Map<TopicPartition, Long> ends = c.endOffsets(partitions);
+            while (partitions.stream().anyMatch(tp -> c.position(tp) < ends.get(tp))) {
+                c.poll(Duration.ofMillis(200)).forEach(found::add);
+            }
+        }
+        return found;
+    }
 }

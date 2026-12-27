@@ -25,6 +25,7 @@ import logging
 import threading
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from .config import Settings
@@ -39,12 +40,17 @@ logger = logging.getLogger(__name__)
 
 
 class KafkaOutboxPublisher:
-    """Publishes an outbox row to Kafka and waits for the acknowledgement."""
+    """Publishes an outbox row to Kafka and waits for the acknowledgement. When the topics
+    could not be created yet, each pass tries that first (``ensure_topics`` is then set)."""
 
-    def __init__(self, sync_publisher: Any) -> None:
+    def __init__(self, sync_publisher: Any, ensure_topics: Callable[[], object] | None = None) -> None:
         self.sync = sync_publisher
+        self.ensure_topics = ensure_topics
 
     def __call__(self, row: OutboxRecord) -> None:
+        if self.ensure_topics is not None:
+            self.ensure_topics()
+            self.ensure_topics = None
         self.sync.publish(to_record(row))
 
     def close(self) -> None:
@@ -138,9 +144,15 @@ def build_publisher(settings: Settings, store: Store) -> Any:
     if settings.kafka_on:
         from .events.kafka import SyncPublisher, ensure_topics, make_producer
 
+        pending = None
         if settings.kafka_create_topics:
-            ensure_topics(settings)
-        return KafkaOutboxPublisher(SyncPublisher(make_producer(settings, "outbox-relay"), settings.publish_timeout_s))
+            try:
+                ensure_topics(settings)
+            except Exception as exc:  # noqa: BLE001 - payments must not wait for Kafka: the outbox keeps the events
+                logger.warning("could not create the kafka topics; the relay tries again: %r", exc)
+                pending = partial(ensure_topics, settings)
+        sync = SyncPublisher(make_producer(settings, "outbox-relay"), settings.publish_timeout_s)
+        return KafkaOutboxPublisher(sync, pending)
     return LocalProjectionPublisher(store, settings.statements_group)
 
 

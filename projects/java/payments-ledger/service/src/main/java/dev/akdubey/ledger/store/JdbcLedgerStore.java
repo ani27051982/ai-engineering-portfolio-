@@ -33,6 +33,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import javax.sql.DataSource;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -50,12 +51,17 @@ public class JdbcLedgerStore implements LedgerStore {
     /** pg_try_advisory_xact_lock key of the outbox relay ("ledgerJv" as a long), so one replica publishes at once. */
     static final long RELAY_LOCK_KEY = 0x6c65646765724a76L;
 
+    /** Rows per JDBC batch. */
+    private static final int BATCH = 1_000;
+
     private final JdbcClient jdbc;
+    private final JdbcTemplate batches;
     private final TransactionTemplate tx;
     private final Clock clock;
 
     public JdbcLedgerStore(DataSource dataSource, PlatformTransactionManager transactionManager, Clock clock) {
-        this.jdbc = JdbcClient.create(dataSource);
+        this.batches = new JdbcTemplate(dataSource);
+        this.jdbc = JdbcClient.create(batches);
         this.tx = new TransactionTemplate(transactionManager);
         this.clock = clock;
     }
@@ -142,16 +148,38 @@ public class JdbcLedgerStore implements LedgerStore {
 
     @Override
     public void insertTransaction(LedgerTransaction t) {
-        jdbc.sql("INSERT INTO ledger_transactions (id, type, payment_id, description, created_at) VALUES (?, ?, ?, ?, ?)")
-                .params(t.id(), t.type().name(), t.paymentId(), t.description(), utc(t.createdAt())).update();
-        for (Posting p : t.postings()) {
-            jdbc.sql("""
-                            INSERT INTO postings (transaction_id, account_id, currency, direction, amount, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?)""")
-                    .params(t.id(), p.accountId(), p.currency().name(), p.direction().name(), p.amount(),
-                            utc(p.createdAt()))
-                    .update();
+        insertTransactions(List.of(t));
+    }
+
+    @Override
+    public void insertTransactions(List<LedgerTransaction> transactions) {
+        batch("""
+                        INSERT INTO ledger_transactions (id, type, payment_id, description, created_at)
+                        VALUES (?, ?, ?, ?, ?)""",
+                transactions.stream().map(t -> new Object[] {t.id(), t.type().name(), t.paymentId(), t.description(),
+                        utc(t.createdAt())}).toList());
+        batch("""
+                        INSERT INTO postings (transaction_id, account_id, currency, direction, amount, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                transactions.stream().flatMap(t -> t.postings().stream().map(p -> new Object[] {t.id(), p.accountId(),
+                        p.currency().name(), p.direction().name(), p.amount(), utc(p.createdAt())})).toList());
+    }
+
+    @Override
+    public void checkJournalNow() {
+        // Fires the deferred constraint triggers for the rows written so far; later rows are checked at commit again.
+        batches.execute("SET CONSTRAINTS ALL IMMEDIATE");
+        batches.execute("SET CONSTRAINTS ALL DEFERRED");
+    }
+
+    /** Runs one statement for many rows in batches of {@link #BATCH}; returns the update count of every row. */
+    private int[] batch(String sql, List<Object[]> rows) {
+        int[] counts = new int[rows.size()];
+        for (int from = 0; from < rows.size(); from += BATCH) {
+            List<Object[]> chunk = rows.subList(from, Math.min(rows.size(), from + BATCH));
+            System.arraycopy(batches.batchUpdate(sql, chunk), 0, counts, from, chunk.size());
         }
+        return counts;
     }
 
     @Override
@@ -261,24 +289,36 @@ public class JdbcLedgerStore implements LedgerStore {
 
     @Override
     public void updatePayment(Payment p) {
-        int n = jdbc.sql("""
+        updatePayments(List.of(p));
+    }
+
+    @Override
+    public void updatePayments(List<Payment> payments) {
+        int[] counts = batch("""
                         UPDATE payments SET state = ?, authorized_amount = ?, captured_amount = ?, refunded_amount = ?,
                             fee_amount = ?, settled_amount = ?, processor_ref = ?, failure_reason = ?, version = ?,
                             updated_at = ?
-                        WHERE id = ? AND version = ?""")
-                .params(p.state().name(), p.authorizedAmount(), p.capturedAmount(), p.refundedAmount(), p.feeAmount(),
-                        p.settledAmount(), p.processorRef(), p.failureReason(), p.version(), utc(p.updatedAt()),
-                        p.id(), p.version() - 1)
-                .update();
-        if (n != 1) {
-            throw new ConcurrentUpdateException("payment " + p.id() + " changed concurrently");
+                        WHERE id = ? AND version = ?""",
+                payments.stream().map(p -> new Object[] {p.state().name(), p.authorizedAmount(), p.capturedAmount(),
+                        p.refundedAmount(), p.feeAmount(), p.settledAmount(), p.processorRef(), p.failureReason(),
+                        p.version(), utc(p.updatedAt()), p.id(), p.version() - 1}).toList());
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] != 1) {
+                throw new ConcurrentUpdateException("payment " + payments.get(i).id() + " changed concurrently");
+            }
         }
     }
 
     @Override
-    public Optional<Payment> findPaymentByProcessorRef(String processorRef) {
-        return jdbc.sql("SELECT * FROM payments WHERE processor_ref = ?").param(processorRef)
-                .query(JdbcLedgerStore::payment).optional();
+    public List<Payment> findPayments(Collection<String> ids) {
+        return jdbc.sql("SELECT * FROM payments WHERE id = ANY(?)").param(ids.toArray(String[]::new))
+                .query(JdbcLedgerStore::payment).list();
+    }
+
+    @Override
+    public List<Payment> findPaymentsByProcessorRef(Collection<String> processorRefs) {
+        return jdbc.sql("SELECT * FROM payments WHERE processor_ref = ANY(?)")
+                .param(processorRefs.toArray(String[]::new)).query(JdbcLedgerStore::payment).list();
     }
 
     @Override
@@ -310,13 +350,18 @@ public class JdbcLedgerStore implements LedgerStore {
 
     @Override
     public void insertPaymentEvent(PaymentEvent e) {
-        jdbc.sql("""
+        insertPaymentEvents(List.of(e));
+    }
+
+    @Override
+    public void insertPaymentEvents(List<PaymentEvent> events) {
+        batch("""
                         INSERT INTO payment_events (id, payment_id, seq, from_state, to_state, amount,
                             ledger_transaction_id, reason, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-                .params(e.id(), e.paymentId(), e.seq(), e.fromState() == null ? null : e.fromState().name(),
-                        e.toState().name(), e.amount(), e.ledgerTransactionId(), e.reason(), utc(e.createdAt()))
-                .update();
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                events.stream().map(e -> new Object[] {e.id(), e.paymentId(), e.seq(),
+                        e.fromState() == null ? null : e.fromState().name(), e.toState().name(), e.amount(),
+                        e.ledgerTransactionId(), e.reason(), utc(e.createdAt())}).toList());
     }
 
     @Override
@@ -332,6 +377,12 @@ public class JdbcLedgerStore implements LedgerStore {
     }
 
     // --- reconciliations ---
+
+    @Override
+    public void lockSettlementFile(String fileSha256) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))::text").param("ledger-file:" + fileSha256)
+                .query(String.class).single();
+    }
 
     @Override
     public void insertReconciliation(ReconciliationRecord r) {
@@ -363,18 +414,22 @@ public class JdbcLedgerStore implements LedgerStore {
 
     @Override
     public List<ReconciliationRecord> listReconciliations(int limit) {
-        return jdbc.sql("SELECT " + RECONCILIATION_COLUMNS + " FROM reconciliations ORDER BY created_at DESC LIMIT ?")
+        return jdbc.sql("""
+                        SELECT id, file_sha256, file_name, rows_in_file, NULL AS report, created_at
+                        FROM reconciliations ORDER BY created_at DESC LIMIT ?""")
                 .param(limit).query(JdbcLedgerStore::reconciliation).list();
     }
 
     // --- outbox ---
 
     @Override
-    public void append(String eventId, String topic, String eventType, String key, String payload) {
-        jdbc.sql("""
+    public void append(List<Entry> entries) {
+        OffsetDateTime now = utc(clock.instant());
+        batch("""
                         INSERT INTO outbox (event_id, topic, event_type, partition_key, payload, created_at)
-                        VALUES (CAST(? AS uuid), ?, ?, ?, CAST(? AS jsonb), ?)""")
-                .params(eventId, topic, eventType, key, payload, utc(clock.instant())).update();
+                        VALUES (CAST(? AS uuid), ?, ?, ?, CAST(? AS jsonb), ?)""",
+                entries.stream().map(e -> new Object[] {e.eventId(), e.topic(), e.eventType(), e.key(), e.payload(),
+                        now}).toList());
     }
 
     @Override

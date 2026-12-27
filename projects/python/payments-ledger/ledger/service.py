@@ -51,7 +51,7 @@ from .logging_setup import log_fields
 from .metrics import Metrics
 from .money import CURRENCIES, MAX_AMOUNT, capture_fee, format_minor
 from .processor import PaymentProcessor, SimulatedProcessor
-from .reconciliation import OUTCOMES, SettlementRow, is_uuid, parse_settlement_file
+from .reconciliation import OUTCOMES, SettlementRow, canonical_uuid, parse_settlement_file
 from .store.base import Store, UnitOfWork
 from .store.models import (
     Account,
@@ -79,7 +79,8 @@ ACCOUNT_CODE = re.compile(r"^[a-z][a-z0-9_-]*(:[a-z0-9_.-]+)*$")
 MERCHANT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{1,62}$")
 RESERVED_CODES = {code for code, _ in SYSTEM_ACCOUNTS}
 EVENT_SCHEMA_VERSION = 1
-PLATFORM_SCOPE = "platform"
+PLATFORM_SCOPE = "@platform"  # not a valid merchant id, so no merchant shares these keys
+WRONG_REF = "processor_ref is not the one of this payment_id"
 SETTLEABLE = (PaymentState.CAPTURED, PaymentState.PARTIALLY_REFUNDED, PaymentState.REFUNDED)
 
 
@@ -135,6 +136,7 @@ class LedgerService:
                 # Same transaction as the effects: a crash cannot leave effects without a
                 # stored response (which would let a retry run them twice) or the reverse.
                 work.complete_idempotency(idem.scope, idem.key, idem.lock_token, status, to_json(body), JSON, ctx.now)
+            work.flush_balances()  # last, so shared balance rows are locked only until the commit
         for action in ctx.after_commit:
             action()
         return status, body
@@ -157,10 +159,11 @@ class LedgerService:
         description: str,
         lines: list[tuple[Account, Direction, int]],
         reverses: str | None = None,
+        defer_balances: bool = False,
     ) -> LedgerTransaction:
         lines = [line for line in lines if line[2] != 0]  # a zero fee line is simply left out
         tx = LedgerTransaction(self.ids.new(), tx_type.value, payment_id, reverses, description, ctx.now)
-        ctx.work.post(tx, lines)
+        ctx.work.post(tx, lines, defer_balances)
         ctx.after_commit.append(lambda: self.metrics.inc("ledger_transactions_total", type=tx_type.value))
         return tx
 
@@ -250,7 +253,8 @@ class LedgerService:
         )
 
     def _locked_payment(self, work: UnitOfWork, payment_id: str) -> Payment:
-        payment = work.get_payment(payment_id, lock=True) if is_uuid(payment_id) else None
+        known = canonical_uuid(payment_id)
+        payment = work.get_payment(known, lock=True) if known else None
         if payment is None:
             raise not_found("payment", payment_id)
         return payment
@@ -259,7 +263,7 @@ class LedgerService:
     def create_account(
         self, code: str, type_: str, currency: str, idem: IdemTicket | None = None
     ) -> tuple[int, dict[str, Any]]:
-        if not ACCOUNT_CODE.match(code) or len(code) > 120:
+        if not ACCOUNT_CODE.fullmatch(code) or len(code) > 120:
             raise validation(
                 "code must look like 'kind:name' (lower case letters, digits, _ - . :)",
                 [{"field": "code", "value": code}],
@@ -319,7 +323,7 @@ class LedgerService:
     def create_merchant(
         self, merchant_id: str, name: str, fee_bps: int | None, fee_fixed: int | None, idem: IdemTicket | None = None
     ) -> tuple[int, dict[str, Any]]:
-        if not MERCHANT_ID.match(merchant_id):
+        if not MERCHANT_ID.fullmatch(merchant_id):
             raise validation(
                 "id must be 2 to 63 characters: lower case letters, digits, _ and -",
                 [{"field": "id", "value": merchant_id}],
@@ -346,14 +350,17 @@ class LedgerService:
 
         return self._mutate(idem, run)
 
-    def merchant_scope(self, merchant_id: str | None) -> str:
-        return merchant_id or PLATFORM_SCOPE
+    def merchant_scope(self, merchant_id: str) -> str:
+        if not MERCHANT_ID.fullmatch(merchant_id):  # so it can never be PLATFORM_SCOPE
+            raise not_found("merchant", merchant_id)
+        return merchant_id
 
     def payment_scope(self, payment_id: str) -> str:
         """Idempotency scope of a payment action: the payment's merchant."""
-        if not is_uuid(payment_id):
+        known = canonical_uuid(payment_id)
+        if known is None:
             return PLATFORM_SCOPE
-        payment = self._read(lambda w: w.get_payment(payment_id))
+        payment = self._read(lambda w: w.get_payment(known))
         return payment.merchant_id if payment else PLATFORM_SCOPE
 
     # ---- payments -----------------------------------------------------------------------------
@@ -402,6 +409,12 @@ class LedgerService:
                     )
                 )
                 return 201, self._detail(w, payment)
+            if capture:
+                # Two journal entries follow in this transaction: lock the balance rows of
+                # both now, in id order. Locking them entry by entry could deadlock with a
+                # plain capture, which takes all five at once.
+                accounts = self._capture_accounts(w, merchant, currency)
+                w.lock_balances([a.id for a in accounts.values()])
             tx = self._post(
                 ctx,
                 TxType.AUTHORIZE,
@@ -422,8 +435,15 @@ class LedgerService:
 
         return self._mutate(idem, run)
 
+    def _capture_accounts(self, w: UnitOfWork, merchant: Merchant, currency: str) -> dict[str, Account]:
+        """Every account a capture posts to (an authorization uses the two auth accounts)."""
+        merchant_account = w.find_account(merchant_account_code(merchant.id), currency)
+        if merchant_account is None:
+            raise ProblemError(500, "internal_error", f"merchant account for {merchant.id} ({currency}) is missing")
+        codes = ("auth:holds", "auth:receivable", "cash:clearing", "revenue:fees")
+        return {"merchant": merchant_account, **{code: self._system(w, code, currency) for code in codes}}
+
     def _capture(self, ctx: _Ctx, payment: Payment, merchant: Merchant, amount: int) -> None:
-        w = ctx.work
         if next_state(payment.state, Action.CAPTURE) is None:
             raise illegal_transition(payment, "capture")
         if not 0 < amount <= payment.authorized_amount:
@@ -432,10 +452,7 @@ class LedgerService:
                 authorized_amount=payment.authorized_amount,
             )
         fee = capture_fee(amount, merchant.fee_bps, merchant.fee_fixed)
-        cur = payment.currency
-        merchant_account = w.find_account(merchant_account_code(merchant.id), cur)
-        if merchant_account is None:
-            raise ProblemError(500, "internal_error", f"merchant account for {merchant.id} ({cur}) is missing")
+        accounts = self._capture_accounts(ctx.work, merchant, payment.currency)
         held = payment.authorized_amount
         tx = self._post(
             ctx,
@@ -443,11 +460,11 @@ class LedgerService:
             payment.id,
             f"capture {payment.id}",
             [
-                (self._system(w, "auth:holds", cur), Direction.DEBIT, held),
-                (self._system(w, "auth:receivable", cur), Direction.CREDIT, held),
-                (self._system(w, "cash:clearing", cur), Direction.DEBIT, amount),
-                (merchant_account, Direction.CREDIT, amount - fee),
-                (self._system(w, "revenue:fees", cur), Direction.CREDIT, fee),
+                (accounts["auth:holds"], Direction.DEBIT, held),
+                (accounts["auth:receivable"], Direction.CREDIT, held),
+                (accounts["cash:clearing"], Direction.DEBIT, amount),
+                (accounts["merchant"], Direction.CREDIT, amount - fee),
+                (accounts["revenue:fees"], Direction.CREDIT, fee),
             ],
         )
         payment.captured_amount = amount
@@ -536,7 +553,8 @@ class LedgerService:
 
     def get_payment(self, payment_id: str) -> dict[str, Any]:
         def run(w: UnitOfWork) -> dict[str, Any]:
-            payment = w.get_payment(payment_id) if is_uuid(payment_id) else None
+            known = canonical_uuid(payment_id)
+            payment = w.get_payment(known) if known else None
             if payment is None:
                 raise not_found("payment", payment_id)
             return self._detail(w, payment)
@@ -548,6 +566,8 @@ class LedgerService:
     ) -> dict[str, Any]:
         if not 1 <= limit <= 1000:
             raise validation("limit must be between 1 and 1000")
+        if merchant_id and "\x00" in merchant_id:
+            raise validation("merchant_id must not contain a NUL character")
         parsed = None
         if state:
             try:
@@ -630,7 +650,9 @@ class LedgerService:
     def reconcile(self, data: bytes, idem: IdemTicket | None = None) -> tuple[int, dict[str, Any]]:
         """Match a processor settlement file against the ledger. The file's SHA-256 is stored
         with the report: the same file again returns the stored report (200) and changes
-        nothing, whatever Idempotency-Key it comes with."""
+        nothing, whatever Idempotency-Key it comes with. The file is settled in one
+        transaction, all or nothing; ``settled_at`` of the payments and the settlement
+        postings carry the time of this call, not the file's ``settled_at``."""
         sha = hashlib.sha256(data).hexdigest()
         rows = parse_settlement_file(data)
 
@@ -660,28 +682,41 @@ class LedgerService:
 
         return self._mutate(idem, run)
 
-    def _resolve(self, w: UnitOfWork, row: SettlementRow) -> Payment | None:
-        if row.payment_id and is_uuid(row.payment_id):
-            payment = w.get_payment(row.payment_id)
-            if payment is not None:
-                return payment
-        if row.processor_ref:
-            return w.find_payment_by_processor_ref(row.processor_ref)
-        return None
+    def _resolve(self, w: UnitOfWork, rows: list[SettlementRow]) -> list[tuple[SettlementRow, str | None, str]]:
+        """The payment each row leads to, by payment_id, then by processor_ref; or None and why."""
+        ids = {row.payment_id: canonical_uuid(row.payment_id) for row in rows if row.payment_id}
+        refs = {row.processor_ref for row in rows if row.processor_ref}
+        own_ref = dict(w.payment_refs([i for i in ids.values() if i], list(refs)))
+        by_ref = {ref: payment_id for payment_id, ref in own_ref.items()}
+        out: list[tuple[SettlementRow, str | None, str]] = []
+        for row in rows:
+            by_id = ids.get(row.payment_id) or ""
+            payment_id = by_id if by_id in own_ref else by_ref.get(row.processor_ref) if row.processor_ref else None
+            if payment_id is None:
+                out.append((row, None, "no payment with this id or processor_ref"))
+            elif row.processor_ref and own_ref.get(by_id) not in (None, row.processor_ref):
+                # Another payment's reference or nobody's: settling would hide that one of the two is wrong.
+                out.append((row, None, WRONG_REF))
+            else:
+                out.append((row, payment_id, ""))
+        return out
 
     def _reconcile(self, ctx: _Ctx, sha: str, rows: list[SettlementRow]) -> dict[str, Any]:
         w = ctx.work
-        resolved = [(row, self._resolve(w, row)) for row in rows]
+        resolved = self._resolve(w, rows)
         # Lock every referenced payment in id order (the same order everywhere, so two
         # transactions can never wait on each other in a cycle), then work on fresh copies.
-        locked = {p.id: p for p in w.lock_payments([p.id for _, p in resolved if p is not None])}
+        locked = {p.id: p for p in w.lock_payments([pid for _, pid, _ in resolved if pid is not None])}
+        accounts: dict[str, tuple[Account, Account]] = {}  # bank and clearing per currency, looked up once
         seen: set[str] = set()
         report_rows: list[dict[str, Any]] = []
         settled_amounts: dict[str, int] = {}
         settlement_txs = 0
-        for row, found in resolved:
-            payment = locked.get(found.id) if found else None
+        for row, payment_id, problem in resolved:
+            payment = locked.get(payment_id) if payment_id else None
             identity = payment.id if payment else f"ref:{row.processor_ref or row.payment_id}"
+            if problem == WRONG_REF:
+                identity = f"line:{row.line}"  # it identifies no payment, so it is no duplicate of one
             out: dict[str, Any] = {
                 "line": row.line,
                 "outcome": "",
@@ -699,7 +734,7 @@ class LedgerService:
             if identity in seen:
                 out["outcome"], out["detail"] = "duplicate_in_file", "an earlier line already referenced this payment"
             elif payment is None:
-                out["outcome"], out["detail"] = "missing_in_ledger", "no payment with this id or processor_ref"
+                out["outcome"], out["detail"] = "missing_in_ledger", problem
             elif payment.currency != row.currency:
                 out["outcome"], out["detail"] = "currency_mismatch", f"ledger currency is {payment.currency}"
             elif payment.settled_at is not None or payment.state == PaymentState.SETTLED:
@@ -711,15 +746,22 @@ class LedgerService:
                 out["outcome"] = "amount_mismatch"
                 out["detail"] = f"file {row.amount} != captured {payment.captured_amount}"
             else:
+                if payment.currency not in accounts:
+                    accounts[payment.currency] = (
+                        self._system(w, "bank:settlement", payment.currency),
+                        self._system(w, "cash:clearing", payment.currency),
+                    )
+                bank, clearing = accounts[payment.currency]
                 tx = self._post(
                     ctx,
                     TxType.SETTLE,
                     payment.id,
                     f"settle {payment.id}",
                     [
-                        (self._system(w, "bank:settlement", payment.currency), Direction.DEBIT, row.amount),
-                        (self._system(w, "cash:clearing", payment.currency), Direction.CREDIT, row.amount),
+                        (bank, Direction.DEBIT, row.amount),
+                        (clearing, Direction.CREDIT, row.amount),
                     ],
+                    defer_balances=True,
                 )
                 payment.settled_amount = row.amount
                 payment.settled_at = ctx.now

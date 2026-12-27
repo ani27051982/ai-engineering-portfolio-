@@ -155,12 +155,16 @@ export class PlaygroundPage {
         next: (response) => {
           this.sending.set(false);
           this.response.set(response);
-          this.history.update((h) => [
-            ...h,
-            user,
-            { role: 'assistant', content: response.content },
-          ]);
-          this.draft.set('');
+          // The gateway refuses messages without text, so an empty answer (a filtered or cut-off one)
+          // must not enter the history; the message stays in the box to be sent again.
+          if (response.content?.trim()) {
+            this.history.update((h) => [
+              ...h,
+              user,
+              { role: 'assistant', content: response.content },
+            ]);
+            this.draft.set('');
+          }
           this.lookupCost(response.id, 0);
         },
         error: (error: unknown) => {

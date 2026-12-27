@@ -76,7 +76,16 @@ describe('ReviewsPage', () => {
     await settle();
     expect(text(el)).toContain('Already resolved by someone else');
     expect(text(el)).toContain('Review case tx-r1 is already resolved');
-    http.expectOne((r) => r.url === '/api/v1/reviews');
+    // The reloaded queue no longer holds the case: its panel closes, the explanation stays.
+    http.expectOne((r) => r.url === '/api/v1/reviews').flush([reviewCase('tx-r2')]);
+    await settle();
+    expect(el.querySelector('[data-testid="case-detail"]')).toBeNull();
+    expect(text(el)).toContain('Already resolved by someone else');
+    expect(text(el)).toContain('Review case tx-r1 is already resolved');
+
+    buttonByText(el, 'Review').click();
+    await settle();
+    expect(text(el)).not.toContain('Already resolved by someone else');
   });
 
   it('shows resolved cases with their outcome and note', async () => {

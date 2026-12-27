@@ -55,7 +55,7 @@ g.box(1500, Y0, 1760, Y1, "Tool loop", ["model replies", "/tool name args;", "ca
 
 # Row D: billing worker and stores
 Y0, Y1 = 880 + D4, 1090 + D4
-g.box(40, Y0, 380, Y1, "Dead-letter topic", ["gateway.usage.DLT", "poison: no retry;", "else 3 retries, 200 ms", "to 2 s; headers: error,", "original offset"], 'red')
+g.box(40, Y0, 380, Y1, "Dead-letter topic", ["gateway.usage.DLT", "poison: no retry;", "bad row: 3 retries;", "database down: not sent", "here, retried until it is up"], 'red')
 g.box(440, Y0, 800, Y1, "Billing worker", ["group gateway-billing", "validates schema v1,", "one DB transaction,", "dedupe on request id,", "ack after commit"], 'green', w=4)
 g.box(860, Y0, 1300, Y1, "PostgreSQL + pgvector", ["tenants, policies, key hashes", "(step 2); audit, ledger,", "daily totals; RAG chunks", "vector(512), HNSW (step 5);", "Flyway V1 to V3"], 'purp', w=4)
 g.box(1360, Y0, 1760, Y1, "Redis (DB 1, gw:)", ["token bucket Lua (step 3)", "cache with TTL (step 4)", "budget reserve Lua (step 6)", "down: local limiter, cache", "miss, budget fails open"], 'teal', w=4)
@@ -72,7 +72,7 @@ g.foot(1250 + D5,
        "1 audit  •  2 tenant auth  •  3 policy  •  4 cache  •  5 RAG  •  6 budget  •  7 route with fallback  •  8 tool loop  •  9 usage event",
        "Admin: audit, pipeline status, API key issue  •  GET /v1/usage  •  Liveness and readiness (Postgres only; Redis and Kafka outages degrade, not fail)",
        "Policy before spend; usage billed once: at-least-once delivery, idempotent writes keyed by request id",
-       "Without DATABASE_URL, REDIS_URL or KAFKA_BOOTSTRAP_SERVERS it runs in memory. 112 offline + 15 integration tests (Postgres, Redis, Kafka); 58 web UI tests.")
+       "Without DATABASE_URL, REDIS_URL or KAFKA_BOOTSTRAP_SERVERS it runs in memory. 170 offline + 28 integration tests (Postgres, Redis, Kafka); 61 web UI tests.")
 # Lines between the bands, drawn after every band so no band covers them
 g.arrow([(1620, 385), (1620, 488)], "miss", (1632, 412))
 g.arrow([(1500, 385), (1500, 436), (295, 436), (295, 488)],

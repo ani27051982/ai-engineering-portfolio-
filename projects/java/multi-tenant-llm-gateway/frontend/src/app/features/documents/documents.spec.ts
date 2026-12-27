@@ -60,7 +60,27 @@ describe('DocumentsPage', () => {
     expect(text(byTestId(el, 'documents-table'))).toContain('refund-policy');
   });
 
-  it('rejects a document id the gateway would refuse without calling it', async () => {
+  it('loads the tenant again on Retry when that call was the one that failed', async () => {
+    const { http, el, settle } = await render(DocumentsPage, { apiKey: 'alpha-key' });
+    http
+      .expectOne('/api/v1/tenant')
+      .flush('<html>Bad Gateway</html>', { status: 502, statusText: 'Bad Gateway' });
+    await settle();
+    expect(text(el)).toContain('not reachable');
+
+    Array.from(el.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('Retry'))
+      ?.click();
+    await settle();
+    http.expectOne('/api/v1/tenant').flush(tenant);
+    await settle();
+    http.expectOne('/api/v1/tenants/alpha/documents').flush([]);
+    await settle();
+    expect(text(el)).not.toContain('not reachable');
+    expect(text(el)).toContain('No documents yet');
+  });
+
+  it("rejects a document id outside the console's pattern without calling the gateway", async () => {
     const { http, el, settle } = await ready([]);
     typeInto(byTestId<HTMLInputElement>(el, 'document-id'), '../etc');
     typeInto(byTestId<HTMLTextAreaElement>(el, 'document-text'), 'x');

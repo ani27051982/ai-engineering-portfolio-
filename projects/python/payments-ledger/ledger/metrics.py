@@ -25,7 +25,10 @@ HELP = {
     "ledger_outbox_publish_failures_total": ("counter", "Outbox relay passes that stopped on a failed publish."),
     "ledger_outbox_pending": ("gauge", "Outbox rows not yet relayed."),
     "ledger_journal_transactions": ("gauge", "Ledger transactions stored in the journal."),
-    "ledger_redis_errors_total": ("counter", "Redis calls that failed (the request fell back to Postgres)."),
+    "ledger_redis_errors_total": (
+        "counter",
+        "Redis calls that failed, or were skipped just after one (Postgres answered).",
+    ),
 }
 
 
@@ -38,6 +41,11 @@ def _fmt(labels: tuple[tuple[str, str], ...]) -> str:
         return ""
     inner = ",".join(f'{k}="{v.replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}"' for k, v in labels)
     return "{" + inner + "}"
+
+
+def _number(value: float) -> str:
+    """All digits: ``:g`` would round a counter to six of them."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
 class Metrics:
@@ -85,13 +93,13 @@ class Metrics:
             lines.append(f"# HELP {name} {text}")
             lines.append(f"# TYPE {name} {kind}")
             for labels, value in sorted(values.get(name, {}).items()):
-                lines.append(f"{name}{_fmt(labels)} {value:g}")
+                lines.append(f"{name}{_fmt(labels)} {_number(value)}")
             for (hname, labels), state in sorted(hist.items()):
                 if hname != name:
                     continue
                 for i, bound in enumerate(LATENCY_BUCKETS):
-                    lines.append(f"{name}_bucket{_fmt(labels + (('le', f'{bound:g}'),))} {state[i]:g}")
-                lines.append(f"{name}_bucket{_fmt(labels + (('le', '+Inf'),))} {state[-1]:g}")
+                    lines.append(f"{name}_bucket{_fmt(labels + (('le', f'{bound:g}'),))} {_number(state[i])}")
+                lines.append(f"{name}_bucket{_fmt(labels + (('le', '+Inf'),))} {_number(state[-1])}")
                 lines.append(f"{name}_sum{_fmt(labels)} {state[-2]:.6f}")
-                lines.append(f"{name}_count{_fmt(labels)} {state[-1]:g}")
+                lines.append(f"{name}_count{_fmt(labels)} {_number(state[-1])}")
         return "\n".join(lines) + "\n"

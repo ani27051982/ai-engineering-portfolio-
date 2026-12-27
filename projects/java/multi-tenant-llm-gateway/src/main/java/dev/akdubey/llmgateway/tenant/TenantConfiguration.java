@@ -1,6 +1,9 @@
 package dev.akdubey.llmgateway.tenant;
 
 import dev.akdubey.llmgateway.config.GatewayProperties;
+import dev.akdubey.llmgateway.usage.JdbcUsageReader;
+import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -26,7 +29,7 @@ public class TenantConfiguration {
 
     @Bean
     @Profile("!redis")
-    TokenBudget localTokenBudget(UsageTracker usageTracker) {
-        return new LocalTokenBudget(usageTracker);
+    TokenBudget localTokenBudget(Clock clock, ObjectProvider<JdbcUsageReader> usageReader) {
+        return new LocalTokenBudget(clock, JdbcUsageReader.earlierUsage(usageReader));
     }
 }

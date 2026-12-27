@@ -21,7 +21,9 @@ import org.springframework.kafka.support.SendResult;
  * stay on one partition, in order), value = the validated JSON, plus event id, type, schema version and outbox id
  * headers. The producer is idempotent with acks=all (application-kafka.yml), so broker-side retries neither
  * duplicate nor reorder records within a partition. All sends of a batch are in flight together; the result
- * is the confirmed prefix, so a failure in the middle leaves the rest in the outbox for the next pass. A send
+ * is the confirmed prefix, so a failure in the middle leaves the rest in the outbox for the next pass. Records
+ * after the failed one may have reached the broker already and are then sent again, so around a failure a payment's
+ * events can arrive as 1, 3, 2, 3: consumers drop duplicates by event id and order by {@code sequence}. A send
  * that fails at once ends the batch, so an unreachable broker costs one max.block.ms per pass, not one per row.
  *
  * @author Animesh Kumar Dubey

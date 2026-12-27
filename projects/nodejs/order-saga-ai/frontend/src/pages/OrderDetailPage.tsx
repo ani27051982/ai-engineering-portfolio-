@@ -35,9 +35,10 @@ export function OrderDetailPage() {
       q.state.data && FINAL_STATES.has(q.state.data.saga.state) ? false : 2_000,
   });
   // The full guarded decisions (with the model's proposal) for this order's issues.
+  const filter = { orderId: id, limit: 200 };
   const decisions = useQuery({
-    queryKey: keys.decisions(),
-    queryFn: () => api.decisions({ limit: 200 }),
+    queryKey: keys.decisions(filter),
+    queryFn: () => api.decisions(filter),
     refetchInterval: 5_000,
   });
 
@@ -59,10 +60,7 @@ export function OrderDetailPage() {
   const compensations = o.timeline
     .filter((e) => isCompensation(e) && e.direction === 'out')
     .map((e) => e.type);
-  const orderDecisions: GuardedDecision[] = (decisions.data ?? [])
-    .filter((d) => d.orderId === o.id)
-    .map((d) => d.decision)
-    .reverse();
+  const orderDecisions: GuardedDecision[] = (decisions.data ?? []).map((d) => d.decision).reverse();
 
   return (
     <>
@@ -116,6 +114,14 @@ export function OrderDetailPage() {
                 value={<span className="font-mono text-xs break-all">{o.traceId ?? '-'}</span>}
               />
             </dl>
+            {o.status === 'on_hold' && o.saga.state === 'COMPENSATING' && (
+              <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                The cancellation is stuck: the command that undoes a step was dead-lettered.{' '}
+                <Link className="underline" to="/dead-letters">
+                  Replay it
+                </Link>
+              </p>
+            )}
             {compensations.length > 0 && (
               <p className="mt-4 rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-800">
                 Compensated in reverse order: {compensations.join(', then ')}.
@@ -132,8 +138,8 @@ export function OrderDetailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {o.lines.map((l) => (
-                  <tr key={l.sku}>
+                {o.lines.map((l, i) => (
+                  <tr key={i}>
                     <Td className="font-mono text-xs">{l.sku}</Td>
                     <Td className="text-right tabular-nums">{l.quantity}</Td>
                     <Td className="text-right tabular-nums">{formatCents(l.unitPriceCents)}</Td>

@@ -8,6 +8,7 @@ import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.idempotency.JdbcIdempotencyStore;
 import dev.akdubey.ledger.idempotency.RequestHasher;
+import dev.akdubey.ledger.idempotency.IdempotencyCache;
 import dev.akdubey.ledger.idempotency.IdempotencyService;
 import dev.akdubey.ledger.idempotency.StoredResponse;
 import dev.akdubey.ledger.ledger.AccountIds;
@@ -22,14 +23,18 @@ import dev.akdubey.ledger.store.JdbcLedgerStore;
 import dev.akdubey.ledger.store.SpringTransactor;
 import dev.akdubey.ledger.support.MutableClock;
 import dev.akdubey.ledger.support.TestLedger;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
@@ -40,8 +45,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The ledger on a real Postgres (DATABASE_URL), driven without Spring: migrations and system account ids, the
- * database triggers that keep the journal balanced and append-only, the full regression scenario producing the
- * same goldens as the in-memory store, and idempotency keys under concurrency and after a crash. Every test gets
+ * database triggers that keep the journal balanced and append-only (and are added under load), the full regression scenario producing the
+ * same goldens as the in-memory store, lock order under concurrent captures and settlement files, and idempotency
+ * keys under concurrency, in a long request and after a crash. Every test gets
  * its own schema it_<run>_<n>, dropped afterwards.
  *
  * @author Animesh Kumar Dubey
@@ -68,11 +74,16 @@ class PostgresLedgerIT {
 
     /** A freshly migrated schema and a backend over it. */
     private Function<MutableClock, TestLedger.Backend> postgres() {
+        return postgres("latest");
+    }
+
+    /** The same with the migrations up to {@code target} only. */
+    private Function<MutableClock, TestLedger.Backend> postgres(String target) {
         String schema = "it_" + RUN + "_" + (++counter);
         ds = IntegrationSupport.dataSource(schema);
         opened.add(ds);
         schemas.add(schema);
-        IntegrationSupport.migrate(ds, schema);
+        IntegrationSupport.migrate(ds, schema, target);
         jdbc = new JdbcTemplate(ds);
         var txm = IntegrationSupport.txManager(ds);
         return clock -> new TestLedger.Backend(new JdbcLedgerStore(ds, txm, clock), new SpringTransactor(txm),
@@ -128,8 +139,63 @@ class PostgresLedgerIT {
                 .hasStackTraceContaining("append-only");
         assertThatThrownBy(() -> jdbc.update("UPDATE payment_events SET amount = 0"))
                 .hasStackTraceContaining("append-only");
+        assertThatThrownBy(() -> jdbc.execute("TRUNCATE payment_events"))
+                .hasStackTraceContaining("payment_events is append-only: TRUNCATE is not allowed");
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO ledger_transactions (id, type) VALUES ('ltx_none',"
+                + " 'MANUAL')")).hasStackTraceContaining("ltx_none has 0 posting(s), needs at least 2");
         assertThat(t.ledger.trialBalance().balanced()).isTrue();
         assertThat(t.store.transactionIdsForPayment(p.id())).hasSize(2);
+    }
+
+    /**
+     * During a rolling update the old pods keep writing while the new one migrates. A capture writes the journal
+     * first and payment_events second, a new payment the other way round: neither may deadlock with a migration.
+     */
+    @Test
+    void theJournalGuardsAreAddedWhilePaymentsAreWritten() throws Exception {
+        for (List<String> order : List.of(List.of("ledger_transactions", "payment_events"),
+                List.of("payment_events", "ledger_transactions"))) {
+            TestLedger t = new TestLedger(17L, postgres("3"));
+            t.payments.createMerchant("cobalt-cycles", "Cobalt Cycles", 250, 25L);
+            Payment p = t.payments.create(t.payment("cobalt-cycles", 1_000, "USD", "c", false));
+            HikariDataSource live = ds;
+            String schema = schemas.getLast();
+            CountDownLatch halfWritten = new CountDownLatch(1);
+            together(List.of(() -> {
+                halfWritten.await();
+                IntegrationSupport.migrate(live, schema);
+                return null;
+            }, () -> {
+                new TransactionTemplate(IntegrationSupport.txManager(live)).executeWithoutResult(s -> {
+                    write(order.get(0), p);
+                    halfWritten.countDown();
+                    IntegrationSupport.await("the migration to wait for " + order.get(0), () -> jdbc.queryForObject(
+                            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = ?::regclass", Long.class,
+                            schema + "." + order.get(0)) > 0);
+                    write(order.get(1), p);
+                });
+                return null;
+            }));
+            assertThat(t.store.transactionIdsForPayment(p.id())).as("%s first", order.get(0)).hasSize(2);
+            assertThatThrownBy(() -> jdbc.execute("TRUNCATE payment_events"))
+                    .hasStackTraceContaining("payment_events is append-only");
+            assertThatThrownBy(() -> jdbc.update("INSERT INTO ledger_transactions (id, type) VALUES ('ltx_none',"
+                    + " 'MANUAL')")).hasStackTraceContaining("needs at least 2");
+        }
+    }
+
+    /** What a capture writes into {@code table}, in plain SQL. */
+    private void write(String table, Payment p) {
+        if (table.equals("payment_events")) {
+            jdbc.update("INSERT INTO payment_events (id, payment_id, seq, to_state, amount) VALUES"
+                    + " (gen_random_uuid(), ?, 99, 'CAPTURED', 1000)", p.id());
+            return;
+        }
+        jdbc.update("INSERT INTO ledger_transactions (id, type, payment_id) VALUES ('ltx_live', 'CAPTURE', ?)", p.id());
+        jdbc.update("INSERT INTO postings (transaction_id, account_id, currency, direction, amount) VALUES"
+                        + " ('ltx_live', ?, 'USD', 'DEBIT', 1000), ('ltx_live', ?, 'USD', 'CREDIT', 1000)",
+                AccountIds.of(AccountIds.CASH_CLEARING, CurrencyCode.USD),
+                AccountIds.of(AccountIds.REVENUE_FEES, CurrencyCode.USD));
     }
 
     @Test
@@ -235,5 +301,125 @@ class PostgresLedgerIT {
         assertThat(replay.replayed()).isTrue();
         assertThat(replay.response().body()).isEqualTo(outcome.response().body());
         assertThat(replay.response().body()).contains("pay_");
+    }
+
+    private static final String CSV = "processor_ref,payment_id,amount,currency,status,settled_at\n";
+
+    private static String row(Payment p) {
+        return p.processorRef() + "," + p.id() + "," + p.capturedAmount() + "," + p.currency()
+                + ",SETTLED,2026-12-02\n";
+    }
+
+    /** Runs the calls at the same moment, one thread each, and rethrows the first failure. */
+    private static <T> List<T> together(List<Callable<T>> calls) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(calls.size());
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<T>> futures = calls.stream().map(c -> pool.submit(() -> {
+                start.await();
+                return c.call();
+            })).toList();
+            start.countDown();
+            List<T> results = new ArrayList<>();
+            for (Future<T> f : futures) {
+                results.add(f.get());
+            }
+            return results;
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void aPaymentCapturedAtOnceNeverDeadlocksWithACapture() throws Exception {
+        TestLedger t = new TestLedger(13L, postgres());
+        t.payments.createMerchant("cobalt-cycles", "Cobalt Cycles", 250, 25L);
+        // In INR and GBP cash:clearing sorts before the accounts of the authorization, in the other two it does not.
+        for (int i = 0; i < 200; i++) {
+            String currency = i % 2 == 0 ? "GBP" : "INR";
+            Payment open = t.payments.create(t.payment("cobalt-cycles", 1_000, currency, "c", false));
+            together(List.of(() -> t.payments.create(t.payment("cobalt-cycles", 1_000, currency, "c", true)),
+                    () -> t.payments.capture(open.id(), null)));
+        }
+        assertThat(t.payments.countsByState()).containsEntry(PaymentState.CAPTURED, 400L);
+        assertThat(t.ledger.verifyBalances()).isEmpty();
+    }
+
+    @Test
+    void settlementFilesThatNameTheCurrenciesInAnotherOrderDoNotDeadlock() throws Exception {
+        TestLedger t = new TestLedger(14L, postgres());
+        t.payments.createMerchant("cobalt-cycles", "Cobalt Cycles", 250, 25L);
+        for (int i = 0; i < 25; i++) {
+            List<Callable<Integer>> files = new ArrayList<>();
+            for (List<String> order : List.of(List.of("USD", "EUR"), List.of("EUR", "USD"))) {
+                StringBuilder csv = new StringBuilder(CSV);
+                order.forEach(c -> csv.append(row(t.payments.create(t.payment("cobalt-cycles", 700, c, "c", true)))));
+                byte[] file = csv.toString().getBytes(StandardCharsets.UTF_8);
+                files.add(() -> t.reconciliation.reconcile(file, "f.csv").report().summary().get("matched"));
+            }
+            assertThat(together(files)).containsExactly(2, 2);
+        }
+        assertThat(t.ledger.verifyBalances()).isEmpty();
+    }
+
+    @Test
+    void oneFileUploadedManyTimesAtOnceSettlesOnceAndEveryUploadGetsTheReport() throws Exception {
+        TestLedger t = new TestLedger(15L, postgres());
+        t.payments.createMerchant("cobalt-cycles", "Cobalt Cycles", 250, 25L);
+        StringBuilder csv = new StringBuilder(CSV);
+        for (int i = 0; i < 20; i++) {
+            csv.append(row(t.payments.create(t.payment("cobalt-cycles", 900, "EUR", "c", true))));
+        }
+        byte[] file = csv.toString().getBytes(StandardCharsets.UTF_8);
+        List<Callable<String>> uploads = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            String key = "upload-" + i;
+            uploads.add(() -> {
+                var o = t.idempotency.execute(new IdempotencyService.Request("_platform", key, "POST",
+                        "/v1/reconciliations", RequestHasher.hashBytes(file)), () -> {
+                    var run = t.reconciliation.reconcile(file, "same.csv");
+                    return new IdempotencyService.Result(run.rerun() ? 200 : 201, Map.of("id", run.report().id()));
+                });
+                return o.response().status() + " " + o.response().body();
+            });
+        }
+        List<String> answers = together(uploads);
+        assertThat(answers).filteredOn(a -> a.startsWith("201")).hasSize(1);
+        assertThat(answers).extracting(a -> a.substring(4)).containsOnly(answers.get(0).substring(4));
+        assertThat(t.payments.countsByState()).containsOnly(Map.entry(PaymentState.SETTLED, 20L));
+        assertThat(t.reconciliation.recent(10)).singleElement()
+                .satisfies(r -> assertThat(r.reportJson()).isNull());
+    }
+
+    @Test
+    void aRunningRequestKeepsItsKeyPastTheLockTimeout() throws Exception {
+        TestLedger t = new TestLedger(16L, postgres());
+        t.payments.createMerchant("juniper-tea", "Juniper Tea House", 199, 0L);
+        IdempotencyService service = new IdempotencyService(t.idempotencyStore, IdempotencyCache.NONE, t.tx,
+                Clock.systemUTC(), Duration.ofHours(24), Duration.ofSeconds(1), t.mapper, t.metrics);
+        IdempotencyService.Request req = new IdempotencyService.Request("juniper-tea", "slow", "POST",
+                "/v1/payments", RequestHasher.hashJson("{}"));
+        CountDownLatch retried = new CountDownLatch(1);
+        List<String> answers = together(List.of(() -> service.execute(req, () -> {
+            try {
+                retried.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return new IdempotencyService.Result(201, Map.of("id", t.payments.create(
+                    t.payment("juniper-tea", 700, "GBP", "c1", false)).id()));
+        }).response().body(), () -> {
+            Thread.sleep(2_500); // two and a half lock timeouts
+            try {
+                return service.execute(req, () -> new IdempotencyService.Result(201, Map.of())).response().body();
+            } catch (LedgerException e) {
+                return e.code().code();
+            } finally {
+                retried.countDown();
+            }
+        }));
+        assertThat(answers.get(0)).contains("pay_");
+        assertThat(answers.get(1)).isEqualTo("request_in_progress");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payments", Long.class)).isEqualTo(1L);
     }
 }

@@ -3,6 +3,7 @@ package dev.akdubey.llmgateway.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,45 @@ class StoreProfilesTest {
                 .containsEntry("gateway.derived.redis.database", 0)
                 .containsEntry("gateway.derived.redis.ssl", true)
                 .containsEntry("gateway.derived.redis.password", "pw");
+    }
+
+    @Test
+    void plusInAPasswordIsAPlus() {
+        assertThat(StoreProfiles.redisProperties("rediss://:ab+cd%2FEF=@cache.internal:6380/0"))
+                .containsEntry("gateway.derived.redis.password", "ab+cd/EF=")
+                .containsEntry("gateway.derived.redis.port", 6380);
+        assertThat(StoreProfiles.databaseProperties("postgresql://u:a+b%20c@db/gw"))
+                .containsEntry("gateway.derived.datasource.password", "a+b c");
+    }
+
+    /** A wrong REDIS_URL stops the startup with the variable's name, and its password is not printed. */
+    @Test
+    void invalidRedisUrlsFailClearlyWithoutThePassword() {
+        for (String url : List.of("redis://my_redis:6379/1", "rediss://:ab/s3cret=@cache.internal:6380/0",
+                "rediss://:a b/s3cret@cache.internal:6380/0", "redis://cache.internal:6379/s3cret")) {
+            assertThatThrownBy(() -> StoreProfiles.redisProperties(url)).as(url)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("REDIS_URL").hasMessageNotContaining("s3cret").hasNoCause();
+        }
+        assertThatThrownBy(() -> StoreProfiles.databaseProperties("postgresql://u:s3cret^@db/gw"))
+                .hasMessageContaining("DATABASE_URL").hasMessageNotContaining("s3cret");
+    }
+
+    /** The default lz4 holds for an unset variable only; with an empty one the producer refused every event. */
+    @Test
+    void emptyKafkaCompressionStopsTheStartup() {
+        MockEnvironment env = new MockEnvironment().withProperty("KAFKA_COMPRESSION_TYPE", "");
+        assertThatThrownBy(() -> new StoreProfiles.Activation().postProcessEnvironment(env, new SpringApplication()))
+                .hasMessageContaining("KAFKA_COMPRESSION_TYPE must be one of none, gzip");
+    }
+
+    @Test
+    void unknownKafkaCompressionStopsTheStartup() {
+        MockEnvironment env = new MockEnvironment().withProperty("KAFKA_COMPRESSION_TYPE", "gzipp");
+        assertThatThrownBy(() -> new StoreProfiles.Activation().postProcessEnvironment(env, new SpringApplication()))
+                .hasMessageContaining("KAFKA_COMPRESSION_TYPE must be one of none, gzip");
+        new StoreProfiles.Activation().postProcessEnvironment(
+                new MockEnvironment().withProperty("KAFKA_COMPRESSION_TYPE", "gzip"), new SpringApplication());
     }
 
     @Test

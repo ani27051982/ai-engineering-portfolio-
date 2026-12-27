@@ -15,6 +15,14 @@ spring:
       connection-timeout: 2000
       # Long relay transactions (waiting on broker acks) never get near this.
       max-lifetime: 1800000
+      data-source-properties:
+        # Seconds to wait for an answer of the server; without it a lost host holds a request for minutes. The relay
+        # waits for broker acks between two statements, not for Postgres, so its ack-timeout is no lower bound.
+        socketTimeout: ${DB_SOCKET_TIMEOUT:10}
+        # The other direction: Postgres ends a transaction whose client went silent. Without it the transaction of a lost
+        # replica keeps the lock of its account until TCP keepalive gives up (2 hours on Linux). Has to stay above the
+        # relay's ack-timeout, because the relay waits for the broker inside a transaction.
+        options: -c idle_in_transaction_session_timeout=${DB_IDLE_IN_TRANSACTION_TIMEOUT:30s}
   flyway:
     enabled: true
     locations: classpath:db/migration

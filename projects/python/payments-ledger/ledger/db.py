@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,19 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 _FILE = re.compile(r"^(?P<version>\d{3})_(?P<name>[a-z0-9_]+)\.sql$")
 # Arbitrary constant key for pg_advisory_lock: "ledger-py migrations".
 _LOCK_KEY = 0x6C65_6467
+LOCK_TIMEOUT_MS = 5_000
+# A migration that waits for a table makes every later writer of it wait too, for as long as
+# the transaction in front of it runs (a settlement file: a minute). It gives way after this
+# time, lets the others pass for a moment and tries again. Below deadlock_timeout (1 s).
+MIGRATION_LOCK_TIMEOUT_MS = 500
+# A connection that died without a word (failover, network cut) is given up after about
+# 40 seconds, not the hours that the operating system allows. Settings in the URL win.
+TCP_TIMEOUTS = {
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 30_000,
+}
 
 
 class MigrationError(RuntimeError):
@@ -67,12 +81,22 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
     return [found[v] for v in versions]
 
 
-def _utc_session(conn: Any) -> None:
+def _session(conn: Any) -> None:
     """Every pooled session works in UTC, so timestamps come back with a +00:00 offset
-    (set here rather than in the URL, whose ``options`` may already carry a search_path)."""
+    (set here rather than in the URL, whose ``options`` may already carry a search_path),
+    and gives up waiting for a lock after LOCK_TIMEOUT_MS: requests that wait for a payment
+    in a long settlement file must not use up the pool. The API answers 503 then."""
     conn.autocommit = True
     conn.execute("SET TIME ZONE 'UTC'")
+    conn.execute(f"SET lock_timeout = {LOCK_TIMEOUT_MS}")
     conn.autocommit = False
+
+
+def tcp_timeouts(database_url: str) -> dict[str, int]:
+    from psycopg.conninfo import conninfo_to_dict
+
+    given = conninfo_to_dict(database_url)
+    return {name: value for name, value in TCP_TIMEOUTS.items() if name not in given}
 
 
 def make_pool(
@@ -81,8 +105,10 @@ def make_pool(
     max_size: int = 10,
     application_name: str = "ledger-py",
     open_wait_s: float = 10.0,
+    wait_s: float = 3.0,
 ) -> Any:
-    """A psycopg_pool.ConnectionPool. ``with pool.connection() as conn`` commits on exit.
+    """A psycopg_pool.ConnectionPool. ``with pool.connection() as conn`` commits on exit; it
+    raises PoolTimeout when no connection is free within ``wait_s``.
 
     The URL goes to libpq as is, so its query options apply: the Terraform DATABASE_URL
     (``postgresql://user:pass@host:5432/db?sslmode=require``) connects over TLS, and
@@ -95,13 +121,32 @@ def make_pool(
         database_url,
         min_size=min_size,
         max_size=max_size,
-        kwargs={"application_name": application_name},
-        configure=_utc_session,
+        kwargs={"application_name": application_name, **tcp_timeouts(database_url)},
+        configure=_session,
+        timeout=wait_s,
         name=application_name,
         open=False,
     )
     pool.open(wait=True, timeout=open_wait_s)
     return pool
+
+
+def _apply(conn: Any, m: Migration) -> None:
+    from psycopg.errors import LockNotAvailable
+
+    while True:
+        try:
+            with conn.transaction():
+                conn.execute(f"SET LOCAL lock_timeout = {MIGRATION_LOCK_TIMEOUT_MS}")
+                conn.execute(m.sql)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, checksum) VALUES (%s, %s, %s)",
+                    (m.version, m.name, m.checksum),
+                )
+            return
+        except LockNotAvailable:
+            logger.warning("migration %s: a table is in use; trying again", m.path.name)
+            time.sleep(MIGRATION_LOCK_TIMEOUT_MS / 1000)
 
 
 def migrate(pool: Any, directory: Path = MIGRATIONS_DIR) -> list[str]:
@@ -110,6 +155,7 @@ def migrate(pool: Any, directory: Path = MIGRATIONS_DIR) -> list[str]:
     applied_now: list[str] = []
     with pool.connection() as conn:
         conn.autocommit = True
+        conn.execute("SET lock_timeout = 0")  # another replica may be migrating: wait for it
         conn.execute("SELECT pg_advisory_lock(%s)", (_LOCK_KEY,))
         try:
             conn.execute(
@@ -128,16 +174,12 @@ def migrate(pool: Any, directory: Path = MIGRATIONS_DIR) -> list[str]:
                             f"{m.path.name} was changed after it was applied; add a new migration instead"
                         )
                     continue
-                with conn.transaction():
-                    conn.execute(m.sql)
-                    conn.execute(
-                        "INSERT INTO schema_migrations (version, name, checksum) VALUES (%s, %s, %s)",
-                        (m.version, m.name, m.checksum),
-                    )
+                _apply(conn, m)
                 applied_now.append(m.path.name)
                 logger.info("applied migration %s", m.path.name)
         finally:
             conn.execute("SELECT pg_advisory_unlock(%s)", (_LOCK_KEY,))
+            conn.execute(f"SET lock_timeout = {LOCK_TIMEOUT_MS}")
             conn.autocommit = False
     return applied_now
 

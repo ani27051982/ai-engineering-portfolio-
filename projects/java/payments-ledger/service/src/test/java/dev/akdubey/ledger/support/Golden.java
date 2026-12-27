@@ -9,7 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * Golden files for the regression tests. {@code mvn -B verify -Dgolden.update=true} (or {@code make golden})
+ * Golden files for the regression tests. {@code mvn -B verify -Dgolden.update=true} (or {@code make golden-update})
  * rewrites them from the current code instead of comparing; review the diff before committing it.
  *
  * @author Animesh Kumar Dubey

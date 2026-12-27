@@ -64,7 +64,9 @@ public class AnthropicProvider implements LlmProvider {
                 throw new ProviderException("anthropic returned an empty body");
             }
             if ("refusal".equals(json.path("stop_reason").asText())) {
-                throw new ProviderException("anthropic declined the request (stop_reason=refusal)");
+                throw new ProviderException("anthropic declined the request (stop_reason=refusal)",
+                        json.path("usage").path("input_tokens").asLong(0),
+                        json.path("usage").path("output_tokens").asLong(0));
             }
             StringBuilder text = new StringBuilder();
             for (JsonNode block : json.path("content")) {
@@ -78,7 +80,7 @@ public class AnthropicProvider implements LlmProvider {
                     usage.path("input_tokens").asLong(TokenEstimator.estimate(request.messages())),
                     usage.path("output_tokens").asLong(TokenEstimator.estimate(content)));
         } catch (RestClientException e) {
-            throw new ProviderException("anthropic call failed: " + e.getMessage(), e);
+            throw ProviderException.callFailed(name(), e);
         }
     }
 }

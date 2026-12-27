@@ -5,6 +5,7 @@ import dev.akdubey.llmgateway.config.KafkaPipelineProperties;
 import dev.akdubey.llmgateway.config.StoreProfiles;
 import dev.akdubey.llmgateway.config.UsageEventsProperties;
 import dev.akdubey.llmgateway.usage.AsyncUsageDispatcher;
+import dev.akdubey.llmgateway.usage.DatabaseOutage;
 import dev.akdubey.llmgateway.usage.PipelineStatus;
 import dev.akdubey.llmgateway.usage.UsageEventSink;
 import dev.akdubey.llmgateway.usage.UsageRecorder;
@@ -28,6 +29,8 @@ import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.ExponentialBackOff;
 
 /** The Kafka usage pipeline: topics, publisher, billing consumer and its error handling.
  *
@@ -87,7 +90,8 @@ public class KafkaPipelineConfiguration {
 
     /**
      * Manual acknowledgement after the database commit, exponential backoff between redeliveries,
-     * then the dead-letter topic. The recoverer adds the exception class, message and stack trace
+     * then the dead-letter topic. A database outage is not the record's fault: it is retried until the
+     * database is back, and the topic keeps the records behind it. The recoverer adds the exception class, message and stack trace
      * and the original topic, partition, offset, timestamp and consumer group as headers.
      */
     @Bean
@@ -100,18 +104,24 @@ public class KafkaPipelineConfiguration {
 
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(template,
                 (record, ex) -> new TopicPartition(p.deadLetterTopic(), record.partition()));
-        ExponentialBackOffWithMaxRetries backOff = new ExponentialBackOffWithMaxRetries(p.maxRetries());
-        backOff.setInitialInterval(p.retryInitialInterval().toMillis());
-        backOff.setMultiplier(2.0);
-        backOff.setMaxInterval(p.retryMaxInterval().toMillis());
-        DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer, backOff);
+        DefaultErrorHandler errorHandler =
+                new DefaultErrorHandler(recoverer, backOff(new ExponentialBackOffWithMaxRetries(p.maxRetries()), p));
         errorHandler.addNotRetryableExceptions(PoisonMessageException.class);
+        BackOff untilTheDatabaseIsBack = backOff(new ExponentialBackOff(), p);
+        errorHandler.setBackOffFunction((record, ex) -> DatabaseOutage.is(ex) ? untilTheDatabaseIsBack : null);
         errorHandler.setCommitRecovered(true);
         factory.setCommonErrorHandler(errorHandler);
 
         @SuppressWarnings({"unchecked", "rawtypes"})
         ConcurrentKafkaListenerContainerFactory<String, String> typed = (ConcurrentKafkaListenerContainerFactory) factory;
         return typed;
+    }
+
+    private static BackOff backOff(ExponentialBackOff backOff, KafkaPipelineProperties p) {
+        backOff.setInitialInterval(p.retryInitialInterval().toMillis());
+        backOff.setMultiplier(2.0);
+        backOff.setMaxInterval(p.retryMaxInterval().toMillis());
+        return backOff;
     }
 
     @Bean

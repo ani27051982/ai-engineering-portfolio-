@@ -6,7 +6,9 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import dev.akdubey.llmgateway.api.dto.ChatMessage;
@@ -14,6 +16,7 @@ import dev.akdubey.llmgateway.config.GatewayProperties.RemoteProvider;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -99,6 +102,41 @@ class RemoteProvidersTest {
         assertThatThrownBy(() -> provider.complete(request))
                 .isInstanceOf(ProviderException.class).hasMessageStartingWith("anthropic call failed")
                 .hasCauseInstanceOf(org.springframework.web.client.RestClientException.class);
+    }
+
+    @Test
+    void refusalCarriesTheTokensTheVendorReports() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        AnthropicProvider provider = new AnthropicProvider(config("sk-ant"), builder);
+        server.expect(requestTo(BASE + "/v1/messages")).andRespond(withSuccess("""
+                {"stop_reason":"refusal","content":[],"usage":{"input_tokens":42,"output_tokens":7}}
+                """, MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> provider.complete(new ProviderRequest("m", List.of(ChatMessage.user("hi")), List.of())))
+                .isInstanceOfSatisfying(ProviderException.class, e -> {
+                    assertThat(e.promptTokens()).isEqualTo(42);
+                    assertThat(e.completionTokens()).isEqualTo(7);
+                });
+    }
+
+    /** The message reaches the tenant in the routing attempts; the vendor's body names the operator's account. */
+    @Test
+    void upstreamErrorTextStaysOutOfTheMessage() {
+        ProviderRequest request = new ProviderRequest("m", List.of(ChatMessage.user("hi")), List.of());
+        String body = "{\"error\":{\"message\":\"Incorrect API key provided: sk-abc***xyz, org-1234\"}}";
+
+        RestClient.Builder openAi = RestClient.builder();
+        MockRestServiceServer.bindTo(openAi).build().expect(requestTo(BASE + "/v1/chat/completions"))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED).body(body).contentType(MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> new OpenAiProvider(config("k"), openAi).complete(request))
+                .isInstanceOf(ProviderException.class).hasMessage("openai call failed (HTTP 401)");
+
+        RestClient.Builder anthropic = RestClient.builder();
+        MockRestServiceServer.bindTo(anthropic).build().expect(requestTo(BASE + "/v1/messages"))
+                .andRespond(withException(new java.io.IOException("connect to 10.1.2.3 refused")));
+        assertThatThrownBy(() -> new AnthropicProvider(config("k"), anthropic).complete(request))
+                .isInstanceOf(ProviderException.class).hasMessage("anthropic call failed (ResourceAccessException)");
     }
 
     @Test

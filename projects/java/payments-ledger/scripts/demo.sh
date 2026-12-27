@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the demo client (scripts/demo.py) against the service. If nothing answers at BASE_URL it builds the jar
-# if needed, starts it with the demo profile (in memory, or on Postgres/Redis/Kafka when DATABASE_URL, REDIS_URL
-# and KAFKA_BOOTSTRAP_SERVERS are set), runs the demo, and stops it again.
+# if needed, starts it with the demo profile (in memory with reproducible ids, or on Postgres/Redis/Kafka with
+# random ones when DATABASE_URL, REDIS_URL and KAFKA_BOOTSTRAP_SERVERS are set), runs the demo, and stops it again.
 #   make demo                          # in memory
 #   DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/ledger_java \
 #   REDIS_URL=redis://localhost:6379/10 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 make demo

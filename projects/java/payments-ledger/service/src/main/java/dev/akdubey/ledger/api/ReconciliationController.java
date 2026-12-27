@@ -9,6 +9,7 @@ import dev.akdubey.ledger.reconciliation.ReconciliationService;
 import dev.akdubey.ledger.store.LedgerStore;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.http.MediaType;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.util.UriUtils;
 
 /**
  * Reconciliation of processor settlement files, sent as {@code text/csv} or as the {@code file} part of a
@@ -51,7 +53,8 @@ public class ReconciliationController {
                                       @RequestHeader(value = "X-File-Name", required = false) String fileName,
                                       @RequestBody(required = false) byte[] body, HttpServletRequest request) {
         IdempotencyService.requireKey(key);
-        return run(key, fileName == null ? "upload.csv" : fileName, body == null ? new byte[0] : body, request);
+        return run(key, fileName == null ? "upload.csv" : decoded(fileName), body == null ? new byte[0] : body,
+                request);
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -67,8 +70,18 @@ public class ReconciliationController {
                 file.getBytes(), request);
     }
 
+    /** Header values are Latin-1, so a client percent-encodes other names; a name that is not encoded stays as it is. */
+    private static String decoded(String fileName) {
+        try {
+            return UriUtils.decode(fileName, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return fileName;
+        }
+    }
+
     private ResponseEntity<String> run(String key, String fileName, byte[] body, HttpServletRequest request) {
-        String name = fileName.length() > 200 ? fileName.substring(0, 200) : fileName;
+        String printable = fileName.replaceAll("\\p{Cntrl}", "");
+        String name = printable.length() > 200 ? printable.substring(0, 200) : printable;
         return idem.bytes(Idempotent.PLATFORM_SCOPE, key, request, body, () -> {
             ReconciliationService.Run run = service.reconcile(body, name);
             return new Result(run.rerun() ? 200 : 201, run.report());

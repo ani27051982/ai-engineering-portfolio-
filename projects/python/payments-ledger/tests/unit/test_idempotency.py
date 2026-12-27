@@ -1,6 +1,7 @@
 # Unit tests for Idempotency-Key semantics: replay, body mismatch, in-progress conflicts,
 # takeover after a crash, the lost-lock rollback, stored 4xx answers, released 5xx, expiry,
-# the Redis fast path and twenty concurrent identical requests.
+# the lock renewal of running requests, the Redis fast path and its outages, and twenty
+# concurrent identical requests.
 #
 # Author: Animesh Kumar Dubey
 
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
@@ -16,10 +18,13 @@ from fastapi.testclient import TestClient
 
 from ledger.api import create_app
 from ledger.cache import RedisIdempotencyCache
-from ledger.ids import TickingClock
+from ledger.errors import ProblemError
+from ledger.idempotency import IdempotencyExecutor
+from ledger.ids import TickingClock, utc_now
 from ledger.jsonutil import canonical_body, request_hash
 from ledger.metrics import Metrics
 from ledger.store.base import IdemRequest
+from ledger.store.memory import MemoryStore
 from tests.conftest import make_runtime
 
 BODY = {"merchant_id": "acme-books", "amount": 1_500, "currency": "USD", "customer_ref": "c-1"}
@@ -50,6 +55,15 @@ def test_key_order_and_whitespace_do_not_change_the_hash():
     assert canonical_body(b'{"b": 1, "a": [1, 2]}') == canonical_body(b'{"a":[1,2],"b":1}')
     assert request_hash(b"") == request_hash(b"   ")
     assert request_hash(b'{"a":1}') != request_hash(b'{"a":2}')
+
+
+def test_a_merchant_called_platform_has_its_own_keys(api):
+    api.merchant("platform")
+    account = {"code": "expense:x", "type": "EXPENSE", "currency": "USD"}
+    assert api.post("/v1/accounts", account, key="k1").status_code == 201
+    assert api.post("/v1/payments", {**BODY, "merchant_id": "platform"}, key="k1").status_code == 201
+    # and nobody can reach the platform's keys by sending its scope as a merchant id
+    assert api.post("/v1/payments", {**BODY, "merchant_id": "@platform"}, key="k1").status_code == 404
 
 
 def test_same_key_different_body_is_422(api, merchant):
@@ -114,6 +128,7 @@ def test_lost_lock_rolls_back_the_effects(runtime, merchant):
     with pytest.raises(Exception) as exc:
         svc.create_payment("acme-books", 1_000, "USD", "c", "", idem=ticket)
     assert getattr(exc.value, "code", "") == "request_in_progress"
+    assert exc.value.headers["Retry-After"] == "1"
     assert svc.list_payments()["count"] == 0
     assert svc.trial_balance()["transaction_count"] == 0
     assert runtime.store.outbox_pending() == 0
@@ -172,18 +187,134 @@ def test_twenty_concurrent_identical_requests_make_one_payment(api, merchant, ru
     assert runtime.service.trial_balance()["transaction_count"] == 1
 
 
+def _execute(executor, run, key="slow-1"):
+    return executor.execute(
+        scope="s", key=key, method="POST", path="/p", raw_body=b"{}", run=run, problem_body=lambda e: e.body()
+    )
+
+
+def test_a_running_request_is_never_taken_over():
+    class FlakyRenewal(MemoryStore):
+        renewals = 0
+
+        def idem_renew(self, held, now):
+            self.renewals += 1
+            if self.renewals == 1:
+                raise ConnectionError("one failed renewal does no harm")
+            super().idem_renew(held, now)
+
+    store = FlakyRenewal()
+    executor = IdempotencyExecutor(store, Metrics(), utc_now, lock_timeout_s=0.6, ttl_s=60)
+    started, finish = threading.Event(), threading.Event()
+
+    def slow(ticket):
+        started.set()
+        finish.wait(10)
+        store.idem_complete("s", "slow-1", ticket.lock_token, 201, "{}", "application/json", utc_now())
+        return 201, {}
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(_execute, executor, slow)
+        started.wait(5)
+        time.sleep(1.5)  # more than twice the lock timeout
+        try:
+            with pytest.raises(ProblemError) as exc:
+                _execute(executor, lambda ticket: pytest.fail("ran a second time"))
+            assert exc.value.code == "request_in_progress"
+        finally:
+            finish.set()
+        assert first.result(5).status == 201
+    assert _execute(executor, slow).replayed
+    time.sleep(0.5)
+    assert executor.heartbeat._thread is None  # nothing is running: the heartbeat has ended
+
+
+def test_a_request_that_hangs_loses_its_key_in_the_end(monkeypatch):
+    # Its database connection died silently, for example. The process lives and renews the
+    # key, but not for ever: a retry gets it, and the first request can no longer commit.
+    monkeypatch.setattr("ledger.idempotency.RENEW_FOR_TIMEOUTS", 3, raising=False)
+    store = MemoryStore()
+    executor = IdempotencyExecutor(store, Metrics(), utc_now, lock_timeout_s=0.3, ttl_s=60)
+    started, wake = threading.Event(), threading.Event()
+
+    def complete(ticket):
+        store.idem_complete("s", "slow-1", ticket.lock_token, 201, "{}", "application/json", utc_now())
+        return 201, {}
+
+    def hangs(ticket):
+        started.set()
+        wake.wait(20)
+        return complete(ticket)
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(_execute, executor, hangs)
+        started.wait(5)
+        try:
+            time.sleep(0.6)  # two timeouts: still renewed
+            with pytest.raises(ProblemError, match="still running"):
+                _execute(executor, complete)
+            time.sleep(1.4)
+            assert _execute(executor, complete).status == 201
+        finally:
+            wake.set()
+        with pytest.raises(ProblemError, match="taken over by a newer attempt"):
+            first.result(5)
+    assert executor.heartbeat._running == {}
+
+
+def test_a_heartbeat_that_cannot_start_is_started_by_the_next_request(monkeypatch):
+    executor = IdempotencyExecutor(MemoryStore(), Metrics(), utc_now, lock_timeout_s=0.3, ttl_s=60)
+    real, failures = threading.Thread.start, []
+
+    def start(self):
+        if self.name == "idempotency-heartbeat" and not failures:
+            failures.append(self)
+            raise RuntimeError("can't start new thread")
+        real(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+
+    def run(ticket):
+        executor.store.idem_complete("s", ticket.key, ticket.lock_token, 201, "{}", "application/json", utc_now())
+        return 201, {}
+
+    def next_run(ticket):
+        assert executor.heartbeat._thread.is_alive()
+        return run(ticket)
+
+    assert _execute(executor, run, key="a").status == 201  # served without a heartbeat
+    assert failures and executor.heartbeat._running == {}
+    assert _execute(executor, next_run, key="b").status == 201
+
+
+def test_a_failed_release_does_not_hide_the_first_error():
+    class Gone(MemoryStore):
+        def idem_release(self, scope, key, lock_token):
+            raise ConnectionError("database gone")
+
+    def run(ticket):
+        raise RuntimeError("the first error")
+
+    with pytest.raises(RuntimeError, match="the first error"):
+        _execute(IdempotencyExecutor(Gone(), Metrics(), utc_now, 30.0, 60), run)
+
+
 class FakeRedis:
+    calls = 0
+
     def __init__(self, broken: bool = False) -> None:
         self.data: dict[str, bytes] = {}
         self.broken = broken
         self.ttls: dict[str, int] = {}
 
     def get(self, key):
+        self.calls += 1
         if self.broken:
             raise ConnectionError("redis down")
         return self.data.get(key)
 
     def set(self, key, value, px=None):
+        self.calls += 1
         if self.broken:
             raise ConnectionError("redis down")
         self.data[key] = value.encode()
@@ -233,3 +364,34 @@ def test_redis_outage_falls_back_to_the_store():
     assert first.status_code == 201 and again.headers["Idempotent-Replayed"] == "true"
     assert metrics.total("ledger_redis_errors_total") >= 2
     assert client.get("/readyz").json()["checks"]["redis"].startswith("degraded")
+
+
+def test_redis_is_left_alone_for_a_while_after_a_failure(monkeypatch):
+    from ledger import cache as cache_mod
+
+    redis_client = FakeRedis(broken=True)
+    client, rt, metrics = _app_with_cache(redis_client)
+    now = [1_000.0]
+    monkeypatch.setattr(cache_mod.time, "monotonic", lambda: now[0])
+    for n in range(3):
+        client.post("/v1/merchants", json={"id": f"shop-{n}", "name": "x"}, headers={"Idempotency-Key": f"m-{n}"})
+    assert redis_client.calls == 1  # one slow call, then none
+    assert metrics.total("ledger_redis_errors_total") == 6
+    redis_client.broken = False
+    now[0] += cache_mod.PAUSE_S
+    client.post("/v1/merchants", json={"id": "shop-9", "name": "x"}, headers={"Idempotency-Key": "m-9"})
+    assert redis_client.calls == 3 and len(redis_client.data) == 1
+
+
+def test_a_cached_response_expires_with_its_row():
+    redis_client = FakeRedis()
+    client, rt, _ = _app_with_cache(redis_client)
+    client.post("/v1/merchants", json={"id": "acme-books", "name": "Acme"}, headers={"Idempotency-Key": "m"})
+    raw = json.dumps(BODY).encode()
+    req = IdemRequest("acme-books", "old-1", "POST", "/v1/payments", request_hash(raw))
+    rt.store.idem_begin(req, datetime.now(UTC) - timedelta(hours=1), 30.0, 86_400)  # died an hour ago
+    redis_client.ttls.clear()
+    r = client.post("/v1/payments", content=raw, headers={"Idempotency-Key": "old-1"})
+    assert r.status_code == 201
+    (ttl_ms,) = redis_client.ttls.values()
+    assert ttl_ms <= 23 * 3_600_000

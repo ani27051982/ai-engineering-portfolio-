@@ -82,6 +82,18 @@ describe('api client', () => {
     expect(result.replayed).toBe(false);
   });
 
+  it('sends a file name that is not Latin-1', async () => {
+    const names: string[] = [];
+    server.use(
+      http.post('/api/v1/reconciliations', ({ request }) => {
+        names.push(request.headers.get('X-File-Name') ?? '');
+        return HttpResponse.json({ id: 'rec_1' }, { status: 201 });
+      }),
+    );
+    await reconcile('a,b\n', '\u7d50\u7b97 2026\u201312.csv', 'key-3');
+    expect(decodeURIComponent(names[0] ?? '')).toBe('\u7d50\u7b97 2026\u201312.csv');
+  });
+
   it('makes distinct keys with a prefix', () => {
     const a = newIdempotencyKey('ui-pay');
     expect(a).toMatch(/^ui-pay-[0-9a-f-]{36}$/);

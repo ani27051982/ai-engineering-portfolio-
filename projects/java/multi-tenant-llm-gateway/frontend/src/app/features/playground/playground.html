@@ -153,6 +153,13 @@
         </dd>
       </dl>
 
+      @if (!r.content.trim()) {
+        <p class="muted">
+          The model answered without any text. The message is not part of the conversation; it is
+          still in the box, to change or send again.
+        </p>
+      }
+
       @if (r.attempts?.length) {
         <h3>Routing attempts</h3>
         <table class="data">

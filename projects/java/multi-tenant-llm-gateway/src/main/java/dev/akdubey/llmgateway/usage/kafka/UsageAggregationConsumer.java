@@ -24,9 +24,10 @@ import org.springframework.kafka.support.Acknowledgment;
  * transaction. If the process dies in between, the record is delivered again and the recorder's
  * dedupe on request id makes the second delivery a no-op.
  *
- * <p>Failures: a {@link PoisonMessageException} goes straight to the dead-letter topic; any other
- * exception (database down, constraint violation) is retried with exponential backoff by the
- * container's DefaultErrorHandler and dead-lettered when the retries run out.
+ * <p>Failures: a {@link PoisonMessageException} goes straight to the dead-letter topic. A database
+ * outage is retried with backoff until the database is back. Any other exception (a constraint
+ * violation) is retried by the container's DefaultErrorHandler and dead-lettered when the retries
+ * run out.
  *
  * @author Animesh Kumar Dubey
  */

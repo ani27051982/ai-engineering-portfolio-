@@ -25,6 +25,7 @@ import { isStandIn } from '../lib/saga';
 
 const STATUSES: OrderStatus[] = ['processing', 'on_hold', 'completed', 'cancelled'];
 const SAMPLE = 200;
+const LATEST = { limit: 5 };
 
 export function OverviewPage() {
   const health = useQuery({ queryKey: keys.health, queryFn: api.health, refetchInterval: 10_000 });
@@ -34,8 +35,8 @@ export function OverviewPage() {
     refetchInterval: 5_000,
   });
   const decisions = useQuery({
-    queryKey: keys.decisions(),
-    queryFn: () => api.decisions({ limit: 5 }),
+    queryKey: keys.decisions(LATEST),
+    queryFn: () => api.decisions(LATEST),
     refetchInterval: 5_000,
   });
 

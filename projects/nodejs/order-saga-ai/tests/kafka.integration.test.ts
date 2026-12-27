@@ -18,7 +18,8 @@ import { createKafkaJsClient } from "../src/messaging/kafka/kafkajs.js";
 import { SqliteStore } from "../src/store/sqlite.js";
 import type { Store } from "../src/store/types.js";
 import type { OrderSystem } from "../src/system.js";
-import { ADDRESS, deleteKafkaRun, kafkaSecurityEnv, makeKafkaSystem, place, view } from "./helpers.js";
+import { NOTHING, failing, force, held, intercept, letterOf } from "./compensation.scenarios.js";
+import { ADDRESS, breakable, deleteKafkaRun, kafkaSecurityEnv, makeKafkaSystem, place, view } from "./helpers.js";
 
 const BOOTSTRAP = process.env.KAFKA_BOOTSTRAP_SERVERS;
 const RUN_PREFIX = `it-order-saga-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -198,5 +199,43 @@ describe.skipIf(!BOOTSTRAP)("saga over a real Kafka broker", { timeout: 120_000 
     expect(await free()).toBe(5);
     expect((await view(second.system, orderId)).saga.state).toBe("COMPLETED");
     expect(await second.system.payments.authorizations(orderId)).toHaveLength(1);
+  });
+
+  it("a shipment that a broker redelivery creates for a cancelled order is cancelled too", async () => {
+    const { system } = await realSystem("late", { maxAttempts: 1 });
+    const restore = failing(system, "shipping", "CreateShipment");
+    const orderId = await place(system, {}, "it-late-1");
+    await system.drain();
+    expect((await view(system, orderId)).saga.state).toBe("CANCELLED");
+    restore();
+    const letter = await letterOf(system, "CreateShipment");
+    expect(await system.replayDeadLetter(letter.id)).toMatchObject({ ok: false, status: 409 });
+    await force(system, letter.id);
+    await system.drain();
+    expect((await view(system, orderId)).timeline.slice(-3).map((t) => t.type)).toEqual(["ShipmentCreated", "CancelShipment", "ShipmentCancelled"]);
+    expect(await held(system, orderId)).toEqual(NOTHING);
+    expect((await view(system, orderId)).saga.state).toBe("CANCELLED");
+  });
+
+  it("holds records while the database is away, stops at once meanwhile, and finishes after the restart", async () => {
+    const { control, store } = breakable();
+    const first = await realSystem("outage", { store, maxAttempts: 1 });
+    const ids = [await place(first.system, {}, "it-out-1"), await place(first.system, { lines: [{ sku: "BOTTLE-1L", quantity: 1 }] }, "it-out-2")];
+    intercept(first.system, "inventory", (original) => async (delivery, hc) => {
+      control.down = true;
+      return original(delivery, hc);
+    });
+    await first.system.start();
+    await waitFor(() => control.refused > 5, 60_000);
+    systems.splice(systems.indexOf(first.system), 1);
+    const started = Date.now();
+    await first.system.stop();
+    expect(Date.now() - started).toBeLessThan(10_000);
+
+    control.down = false;
+    const second = await realSystem("outage", { store, maxAttempts: 1 });
+    await second.system.drain();
+    for (const id of ids) expect((await view(second.system, id)).saga.state).toBe("COMPLETED");
+    expect(await second.system.broker.deadLetters()).toEqual([]);
   });
 });

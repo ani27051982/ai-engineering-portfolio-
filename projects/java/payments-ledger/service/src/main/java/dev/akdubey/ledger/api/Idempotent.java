@@ -1,5 +1,6 @@
 package dev.akdubey.ledger.api;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
@@ -34,12 +35,29 @@ public class Idempotent {
 
     /** Parses a JSON body into {@code type}; an empty body becomes an empty object. */
     public <T> T parse(String body, Class<T> type) {
+        T parsed;
         try {
-            return mapper.readValue(body == null || body.isBlank() ? "{}" : body, type);
+            parsed = mapper.readValue(body == null || body.isBlank() ? "{}" : body, type);
+        } catch (JsonMappingException e) {
+            // A value of the wrong type: name the field. Jackson's text ends with advice for the service's developer.
+            String field = e.getPath().isEmpty() ? "" : e.getPath().get(0).getFieldName() + ": ";
+            throw malformed(field + firstLine(e).replaceFirst(" \\(but could if coercion.*", ""));
         } catch (Exception e) {
-            throw new LedgerException(ErrorCode.MALFORMED_REQUEST, "request body is not valid JSON for this call: "
-                    + e.getMessage().lines().findFirst().orElse(""));
+            throw malformed(firstLine(e));
         }
+        if (parsed == null) { // the JSON literal null
+            throw new LedgerException(ErrorCode.MALFORMED_REQUEST, "request body must be a JSON object");
+        }
+        return parsed;
+    }
+
+    private static String firstLine(Exception e) {
+        return e.getMessage().lines().findFirst().orElse("");
+    }
+
+    private static LedgerException malformed(String detail) {
+        return new LedgerException(ErrorCode.MALFORMED_REQUEST, "request body is not valid JSON for this call: "
+                + detail);
     }
 
     public ResponseEntity<String> json(String scope, String key, HttpServletRequest request, String body,

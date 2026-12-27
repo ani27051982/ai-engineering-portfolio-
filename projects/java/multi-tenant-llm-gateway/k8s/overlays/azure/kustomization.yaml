@@ -36,6 +36,8 @@ configMapGenerator:
       - KAFKA_REPLICATION_FACTOR="3"
       - GATEWAY_KAFKA_REPLICATIONFACTOR="3"
       - KAFKA_CREATE_TOPICS="false"
+      # The Kafka endpoint of Event Hubs accepts gzip or no compression; the default here is lz4.
+      - KAFKA_COMPRESSION_TYPE=gzip
 patches:
   - target:
       kind: ServiceAccount

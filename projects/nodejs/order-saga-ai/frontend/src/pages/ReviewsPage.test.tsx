@@ -82,7 +82,7 @@ describe('ReviewsPage', () => {
     expect(await screen.findByText(/by ops-kim/)).toHaveTextContent(
       'Resolved as retry payment by ops-kim',
     );
-    expect(calls[0]!.path).toBe('/api/reviews?status=resolved');
+    expect(calls[0]!.path).toBe('/api/reviews?status=resolved&limit=200');
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
   });
 });

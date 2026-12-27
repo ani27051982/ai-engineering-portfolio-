@@ -13,7 +13,8 @@ import org.springframework.kafka.support.Acknowledgment;
  * Consumer group {@code <prefix>.merchant-statements} on {@code <prefix>.payment-events.v1}. Builds the daily
  * merchant statements. The offset is committed (manual, immediate ack) only after the projection's transaction
  * commits, so a crash in between redelivers the event and the event-id dedupe makes the second apply a no-op.
- * Invalid messages go straight to the dead-letter topic; other failures are retried with backoff first.
+ * Invalid messages go straight to the dead-letter topic; other failures are retried with backoff first, and for as
+ * long as it takes while the database is unreachable (see KafkaConfig).
  *
  * @author Animesh Kumar Dubey
  */

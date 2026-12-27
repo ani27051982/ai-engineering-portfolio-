@@ -26,5 +26,10 @@ public record ReconciliationReport(String id, String fileSha256, String fileName
     public record Row(Integer line, String outcome, String paymentId, String processorRef, Long fileAmount,
                       Long ledgerAmount, String fileCurrency, String ledgerCurrency, String ledgerTransactionId,
                       String detail) {
+
+        Row withLedgerTransaction(String id) {
+            return new Row(line, outcome, paymentId, processorRef, fileAmount, ledgerAmount, fileCurrency,
+                    ledgerCurrency, id, detail);
+        }
     }
 }

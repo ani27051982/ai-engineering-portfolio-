@@ -76,15 +76,25 @@ class RedisUnavailableTest {
     }
 
     @Test
+    void usedTokensComeFromTheLedgerAsLongAsThatAnswers() {
+        assertThat(new RedisTokenBudget(redis, "gw:test:", Clock.systemUTC(), (t, p) -> 500).used("alpha"))
+                .isEqualTo(500);
+        assertThat(new RedisTokenBudget(redis, "gw:test:", Clock.systemUTC(), (t, p) -> {
+            throw new IllegalStateException("database down too");
+        }).used("alpha")).isZero();
+    }
+
+    @Test
     void responseCacheBehavesAsAMiss() {
         RedisResponseCache cache = new RedisResponseCache(redis, new ObjectMapper(), "gw:test:", Duration.ofMinutes(5));
-        CacheKey key = ResponseCache.key("alpha",
-                new ChatRequest("fast", List.of(ChatMessage.user("hello")), false, List.of()));
+        CacheKey key = cache.current(ResponseCache.key("alpha",
+                new ChatRequest("fast", List.of(ChatMessage.user("hello")), false, List.of())));
 
         cache.put(key, new ChatResponse("req_1", "fast", "echo", "echo-fast", "hi", false, List.of(), List.of(),
                 List.of(), new ChatResponse.Usage(1, 1, 2)));
 
         assertThat(cache.get(key)).isEmpty();
-        assertThat(cache.errors()).isEqualTo(2);
+        // One failed read of the generation; without it put and get do not go to Redis at all.
+        assertThat(cache.errors()).isEqualTo(1);
     }
 }

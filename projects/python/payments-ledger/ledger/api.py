@@ -8,6 +8,7 @@ routes with the same request and response bodies."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -19,14 +20,16 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .config import Settings, postgres_sslmode
-from .errors import ProblemError, validation
+from .errors import ProblemError, not_found, unavailable, validation
 from .idempotency import HEADER, PROBLEM_JSON, REPLAYED_HEADER, IdempotencyExecutor, StoredResponse, validate_key
 from .ids import IdGenerator, utc_now
 from .logging_setup import configure_logging, log_fields, request_id_var
@@ -40,11 +43,22 @@ from .store.base import Store
 logger = logging.getLogger("ledger.api")
 
 MAX_CSV_BYTES = 10 * 1024 * 1024
+MAX_JSON_BYTES = 64 * 1024
+MULTIPART_ENVELOPE_BYTES = 16 * 1024  # boundaries and part headers around an uploaded file
+REDIS_PING_LIMIT_S = 0.25
+RECONCILIATIONS_PATH = "/v1/reconciliations"
 
 
 # ---- request bodies (unknown fields and floats are rejected) ----------------------------------
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*")
+    @classmethod
+    def _no_nul(cls, value: Any) -> Any:
+        if isinstance(value, str) and "\x00" in value:  # PostgreSQL text cannot store it
+            raise ValueError("must not contain a NUL character")
+        return value
 
 
 class AccountCreate(_Body):
@@ -80,6 +94,41 @@ class RefundRequest(_Body):
 
 class EmptyBody(_Body):
     pass
+
+
+class BodyLimitMiddleware:
+    """Refuses a body over its route's limit with 413 while it is being received (or by its
+    Content-Length, before the first byte), so a huge upload never fills the pod's memory."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        csv_route = scope["path"] == RECONCILIATIONS_PATH
+        limit = MAX_CSV_BYTES + MULTIPART_ENVELOPE_BYTES if csv_route else MAX_JSON_BYTES
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        received = 0
+
+        async def limited() -> Message:
+            nonlocal received
+            if declared.isdigit() and int(declared[:20]) > limit:
+                raise too_large(csv_route)
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise too_large(csv_route)
+            return message
+
+        # Raised inside the route's own read of the body, so it becomes a normal problem response.
+        await self.app(scope, limited, send)
+
+
+def too_large(csv_route: bool) -> ProblemError:
+    what, limit = ("settlement files", MAX_CSV_BYTES) if csv_route else ("JSON bodies", MAX_JSON_BYTES)
+    return ProblemError(413, "payload_too_large", f"{what} are limited to {limit} bytes")
 
 
 def parse_body(model: type[BaseModel], raw: bytes, allow_empty: bool = False) -> Any:
@@ -183,15 +232,21 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
     app.state.runtime = rt
     svc = rt.service
 
-    # ---- middleware: request id, request log, metrics ----------------------------------------
+    # ---- middleware: body limit, request id, request log, metrics -----------------------------
+    app.add_middleware(BodyLimitMiddleware)  # added first, so it runs inside request_context
+
     @app.middleware("http")
     async def request_context(request: Request, call_next):  # noqa: ANN001, ANN202
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
-        token = request_id_var.set(request_id[:64])
+        request.state.request_id = request_id[:64]  # for on_error, which runs outside this function
+        token = request_id_var.set(request.state.request_id)
         start = time.perf_counter()
         status = 500
         try:
-            response = await call_next(request)
+            if "\x00" in request.url.path:  # %00: no id can contain it, and PostgreSQL cannot compare it
+                response: Response = problem_response(not_found("resource", request.url.path), request)
+            else:
+                response = await call_next(request)
             status = response.status_code
             response.headers["X-Request-ID"] = request_id_var.get() or ""
             return response
@@ -223,10 +278,31 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
         code = "not_found" if exc.status_code == 404 else "validation_error"
         return problem_response(ProblemError(exc.status_code, code, str(exc.detail)), request)
 
+    @app.exception_handler(RequestValidationError)
+    async def on_invalid_parameter(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = [{"field": str(e["loc"][-1]), "message": e["msg"]} for e in exc.errors()]
+        return problem_response(validation("request parameters are not valid", errors), request)
+
+    if rt.store.kind == "postgres":
+        from psycopg import OperationalError
+
+        # No connection (also PoolTimeout), a lock not granted in time, a deadlock, a restart:
+        # sending the same request again is safe, because its key either runs it or replays it.
+        @app.exception_handler(OperationalError)
+        async def on_database_unavailable(request: Request, exc: OperationalError) -> JSONResponse:
+            logger.error("database unavailable", extra=log_fields(error=type(exc).__name__, detail=str(exc)[:300]))
+            return problem_response(unavailable("the database did not answer in time; retry"), request)
+
     @app.exception_handler(Exception)
     async def on_error(request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("unhandled error")
-        return problem_response(ProblemError(500, "internal_error", "unexpected error; see the server log"), request)
+        token = request_id_var.set(getattr(request.state, "request_id", None))
+        try:
+            logger.error("unhandled error", exc_info=exc)
+            err = ProblemError(500, "internal_error", "unexpected error; see the server log")
+            err.headers["X-Request-ID"] = request_id_var.get() or ""
+            return problem_response(err, request)
+        finally:
+            request_id_var.reset(token)
 
     # ---- idempotent mutation helper ----------------------------------------------------------
     async def mutate(
@@ -343,7 +419,7 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
         return svc.trial_balance()
 
     # ---- reconciliation ----------------------------------------------------------------------
-    @app.post("/v1/reconciliations")
+    @app.post(RECONCILIATIONS_PATH)
     async def reconcile(request: Request) -> Response:
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if content_type == "multipart/form-data":
@@ -361,7 +437,7 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
                 "send the settlement file as text/csv or multipart/form-data (part 'file')",
             )
         if len(data) > MAX_CSV_BYTES:
-            raise ProblemError(413, "payload_too_large", f"settlement files are limited to {MAX_CSV_BYTES} bytes")
+            raise too_large(csv_route=True)
         # The hash covers the file itself, not the multipart envelope, whose boundary changes.
         return await mutate(request, PLATFORM_SCOPE, data, lambda t: svc.reconcile(data, idem=t))
 
@@ -371,22 +447,23 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
 
     # ---- operations --------------------------------------------------------------------------
     @app.get("/healthz")
-    def healthz() -> dict[str, Any]:
+    async def healthz() -> dict[str, Any]:  # async: it answers even when every worker thread is busy
         return {"status": "ok", "version": __version__}
 
     @app.get("/readyz")
-    def readyz() -> JSONResponse:
+    async def readyz() -> JSONResponse:
+        # to_thread uses other threads than the routes, which may all be waiting for the database.
         checks: dict[str, str] = {}
         ready = True
         try:
-            rt.store.ping()
+            await asyncio.to_thread(rt.store.ping)
             checks["store"] = f"ok ({rt.store.kind})"
         except Exception as exc:  # noqa: BLE001
             checks["store"] = f"error: {type(exc).__name__}"
             ready = False
         if rt.cache is not None:
             try:
-                rt.cache.ping()
+                await asyncio.wait_for(asyncio.to_thread(rt.cache.ping), REDIS_PING_LIMIT_S)
                 checks["redis"] = "ok"
             except Exception as exc:  # noqa: BLE001 - Redis is a cache: degraded, still ready
                 checks["redis"] = f"degraded: {type(exc).__name__}"

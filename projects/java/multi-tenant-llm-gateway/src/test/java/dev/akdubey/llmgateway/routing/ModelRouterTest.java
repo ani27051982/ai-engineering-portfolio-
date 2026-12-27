@@ -8,7 +8,9 @@ import dev.akdubey.llmgateway.config.GatewayProperties;
 import dev.akdubey.llmgateway.config.GatewayProperties.RouteTarget;
 import dev.akdubey.llmgateway.provider.EchoProvider;
 import dev.akdubey.llmgateway.provider.FailingProvider;
+import dev.akdubey.llmgateway.provider.LlmProvider;
 import dev.akdubey.llmgateway.provider.ProviderRequest;
+import dev.akdubey.llmgateway.provider.ProviderResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +59,26 @@ class ModelRouterTest {
         assertThat(result.attempts()).extracting(a -> a.outcome())
                 .containsExactly("SKIPPED", "FAILED", "TIMEOUT", "OK");
         assertThat(result.response().content()).isEqualTo("[echo:echo-1] hi");
+    }
+
+    @Test
+    void unexpectedErrorIsNamedWithoutItsText() {
+        var properties = new GatewayProperties("admin", null, new GatewayProperties.RoutingProperties(
+                Duration.ofMillis(500), 3, Map.of("m", List.of(new RouteTarget("broken", "x")))), null, null, List.of());
+        router = new ModelRouter(properties, List.of(new LlmProvider() {
+            @Override
+            public String name() {
+                return "broken";
+            }
+
+            @Override
+            public ProviderResponse complete(ProviderRequest request) {
+                throw new IllegalStateException("secret detail");
+            }
+        }));
+        assertThatThrownBy(() -> router.route("m", request()))
+                .isInstanceOfSatisfying(AllProvidersFailedException.class, e -> assertThat(e.attempts().get(0).error())
+                        .isEqualTo("unexpected IllegalStateException"));
     }
 
     @Test

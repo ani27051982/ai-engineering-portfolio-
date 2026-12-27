@@ -6,7 +6,7 @@
   "main": "dist/src/main.js",
   "private": true,
   "engines": {
-    "node": ">=22"
+    "node": ">=22.16"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

@@ -12,11 +12,12 @@ import type { Cache } from "../cache.js";
 import type { Clock } from "../db.js";
 import { writeOutbox } from "../messaging/outbox.js";
 import type { Store } from "../store/types.js";
+import { storableString } from "../text.js";
 import { injectTraceparent } from "../tracing.js";
-import { orderStatus, type SagaOrchestrator, type SagaState } from "./saga.js";
+import { orderStatus, withoutPaymentToken, type SagaOrchestrator, type SagaState } from "./saga.js";
 
 export const CreateOrderSchema = z.object({
-  customerId: z.string().min(1).max(64),
+  customerId: storableString().min(1).max(64),
   lines: z
     .array(
       z.object({
@@ -26,15 +27,15 @@ export const CreateOrderSchema = z.object({
     )
     .min(1)
     .max(20),
-  paymentToken: z.string().min(1).max(64),
+  paymentToken: storableString().min(1).max(64),
   shippingAddress: z.object({
-    name: z.string().max(100),
-    street: z.string().max(200),
-    city: z.string().max(100),
-    postalCode: z.string().max(20),
-    country: z.string().length(2),
+    name: storableString().max(100),
+    street: storableString().max(200),
+    city: storableString().max(100),
+    postalCode: storableString().max(20),
+    country: storableString().length(2),
   }),
-  note: z.string().max(500).optional(),
+  note: storableString().max(500).optional(),
 });
 export type CreateOrderInput = z.infer<typeof CreateOrderSchema>;
 
@@ -183,7 +184,7 @@ export class OrdersService {
           emit: (message) => writeOutbox(tx, this.clock, { ...message, headers: { ...message.headers, orderId, traceparent } }),
         },
       );
-      return { kind: "created", orderId, status: orderStatus(saga.state), traceId };
+      return { kind: "created", orderId, status: orderStatus(saga), traceId };
     });
   }
 
@@ -223,7 +224,8 @@ export class OrdersService {
         type: e.type,
         state: e.state,
         messageId: e.messageId,
-        detail: e.detail,
+        // Entries written by earlier versions still hold the token.
+        detail: withoutPaymentToken(e.detail),
       })),
     };
   }

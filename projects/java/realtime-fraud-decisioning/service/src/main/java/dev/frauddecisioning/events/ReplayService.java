@@ -6,9 +6,13 @@ import dev.frauddecisioning.store.DecisionStore;
 import java.util.function.Consumer;
 
 /**
- * Rebuilds online feature state from the system of record: clear the store, then re-apply every decided
- * transaction in recording order (the in-memory event log, or the Postgres decisions table streamed with a
- * cursor). Because features are windowed on event time, the rebuilt state equals the state before the replay.
+ * Rebuilds online feature state from the system of record: re-applies every decided transaction in recording order
+ * (the in-memory event log, or the Postgres decisions table streamed with a cursor).
+ *
+ * <p>The store is not emptied first, because requests are scored meanwhile and would find every account new.
+ * Recording is idempotent per transaction id and does not depend on the order of arrival, so what is there already
+ * stays as it is, what is missing comes back, and a transaction decided meanwhile counts once. A replay that fails
+ * half way has only added correct history and can simply run again; two replicas may replay at the same time.
  *
  * @author Animesh Kumar Dubey
  */
@@ -39,7 +43,6 @@ public class ReplayService {
 
     public synchronized ReplayResult replay() {
         long start = System.nanoTime();
-        featureStore.clear();
         int[] replayed = {0};
         source.accept(tx -> {
             featureStore.record(tx);

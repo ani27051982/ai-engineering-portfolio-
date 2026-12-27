@@ -4,7 +4,11 @@ import static dev.frauddecisioning.TestData.T0;
 import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -13,7 +17,16 @@ import org.junit.jupiter.api.Test;
  *
  * @author Animesh Kumar Dubey
  */
-class InMemoryFeatureStoreTest {
+class InMemoryFeatureStoreTest extends FeatureStoreContract {
+
+    /** In memory each replica has its own state, so "the other replica" is the same store. */
+    private InMemoryFeatureStore shared;
+
+    @Override
+    protected FeatureStore replica(Clock clock) {
+        shared = shared == null ? new InMemoryFeatureStore(clock) : shared;
+        return shared;
+    }
 
     private final InMemoryFeatureStore store = new InMemoryFeatureStore();
 
@@ -64,5 +77,37 @@ class InMemoryFeatureStoreTest {
         store.record(tx("t1", "a1", "10.00", T0));
         store.record(tx("t2", "a1", "10.00", T0.plus(Duration.ofHours(30))));
         assertThat(store.describe("a1")).get().extracting(AccountView::transactionsRetained).isEqualTo(1);
+    }
+
+    @Test
+    void theSnapshotKeptForRetriesExpires() {
+        Instant[] now = {T0};
+        InMemoryFeatureStore moving = new InMemoryFeatureStore(new Clock() {
+            @Override
+            public Instant instant() {
+                return now[0];
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        });
+        moving.snapshotAndRecord(tx("t1", "a1", "10.00", T0));
+        now[0] = T0.plus(FeatureStore.SNAPSHOT_TTL).minusSeconds(1);
+        moving.snapshotAndRecord(tx("t2", "a2", "10.00", T0));
+        assertThat(moving.snapshotsKept()).isEqualTo(2);
+
+        now[0] = T0.plus(FeatureStore.SNAPSHOT_TTL);
+        moving.snapshotAndRecord(tx("t3", "a3", "10.00", T0));
+
+        assertThat(moving.snapshotsKept()).as("t1 is dropped, t2 and t3 are kept").isEqualTo(2);
+        // Expired means expired for a retry too: other details are no conflict any more.
+        assertThat(moving.snapshotAndRecord(tx("t1", "a1", "11.00", T0)).count1h()).isEqualTo(1);
     }
 }

@@ -29,10 +29,6 @@ public class UsageTracker implements UsageReader {
         return YearMonth.now(clock.withZone(ZoneOffset.UTC));
     }
 
-    public long tokensUsed(String tenantId) {
-        return countersFor(tenantId).totalTokens();
-    }
-
     public void recordRequest(String tenantId, boolean cacheHit, long promptTokens, long completionTokens) {
         recordRequest(tenantId, cacheHit, promptTokens, completionTokens, BigDecimal.ZERO);
     }
@@ -85,10 +81,6 @@ public class UsageTracker implements UsageReader {
 
         Counters(YearMonth period) {
             this.period = period;
-        }
-
-        long totalTokens() {
-            return promptTokens.get() + completionTokens.get();
         }
     }
 }

@@ -67,6 +67,25 @@ public class AsyncUsageDispatcherTest {
     }
 
     @Test
+    void refusedRequestsCannotFillTheSlotsOfBillableEvents() {
+        BlockingHandler handler = new BlockingHandler();
+        AsyncUsageDispatcher dispatcher = new AsyncUsageDispatcher(handler, 8, Duration.ofSeconds(5));
+        for (int i = 0; i < 20; i++) {
+            dispatcher.accept(new UsageEvent(1, "refused_" + i, Instant.parse("2026-12-16T10:00:00Z"),
+                    UsageEvent.UNAUTHENTICATED, "POST", "/v1/chat", 401, 1, null, null, null, false, false, 0, 0, 0,
+                    BigDecimal.ZERO));
+        }
+        dispatcher.accept(event("paid_1"));
+        dispatcher.accept(event("paid_2"));
+
+        assertThat(dispatcher.stats()).containsEntry("accepted", 8L).containsEntry("dropped", 14L);
+        handler.release.countDown();
+        dispatcher.start();
+        dispatcher.stop();
+        assertThat(handler.handled).hasSize(8).contains("paid_1", "paid_2");
+    }
+
+    @Test
     void stopDrainsTheBufferAndFlushesTheHandler() {
         BlockingHandler handler = new BlockingHandler();
         handler.release.countDown();

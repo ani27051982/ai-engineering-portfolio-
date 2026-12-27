@@ -1,9 +1,12 @@
 package dev.frauddecisioning.features;
 
 import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.decision.TransactionConflictException;
+import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -12,13 +15,26 @@ import java.util.concurrent.ConcurrentMap;
 /**
  * Default feature store: per account state guarded by the account's own lock, so accounts never
  * contend with each other. Entries older than the long window (relative to the newest event seen
- * for the account) are pruned on write.
+ * for the account) are pruned on write. The snapshot given to a transaction id is kept for its retries and dropped
+ * after {@link FeatureStore#SNAPSHOT_TTL}.
  *
  * @author Animesh Kumar Dubey
  */
 public class InMemoryFeatureStore implements FeatureStore {
 
     private final ConcurrentMap<String, AccountState> accounts = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Attempt> attempts = new ConcurrentHashMap<>();
+    /** The attempts in expiry order; guarded by itself. */
+    private final ArrayDeque<Attempt> expiry = new ArrayDeque<>();
+    private final Clock clock;
+
+    public InMemoryFeatureStore() {
+        this(Clock.systemUTC());
+    }
+
+    public InMemoryFeatureStore(Clock clock) {
+        this.clock = clock;
+    }
 
     @Override
     public FeatureSnapshot snapshot(Transaction tx) {
@@ -33,6 +49,9 @@ public class InMemoryFeatureStore implements FeatureStore {
 
     @Override
     public void record(Transaction tx) {
+        if (tx.timestamp().isAfter(clock.instant().plus(MAX_CLOCK_SKEW))) {
+            return;
+        }
         AccountState state = accounts.computeIfAbsent(tx.accountId(), id -> new AccountState());
         synchronized (state) {
             state.record(tx);
@@ -43,10 +62,36 @@ public class InMemoryFeatureStore implements FeatureStore {
     public FeatureSnapshot snapshotAndRecord(Transaction tx) {
         AccountState state = accounts.computeIfAbsent(tx.accountId(), id -> new AccountState());
         synchronized (state) {
-            FeatureSnapshot snapshot = state.snapshot(tx);
-            state.record(tx);
+            FeatureSnapshot snapshot = firstSnapshot(tx, state);
+            record(tx);
             return snapshot;
         }
+    }
+
+    /** The snapshot of the first attempt at this transaction id: the kept one, or a new one that is kept from now on. */
+    private FeatureSnapshot firstSnapshot(Transaction tx, AccountState state) {
+        Instant now = clock.instant();
+        Attempt mine = new Attempt(tx.transactionId(), tx.fingerprint(), state.snapshot(tx), now.plus(SNAPSHOT_TTL));
+        Attempt first = attempts.compute(tx.transactionId(),
+                (id, kept) -> kept == null || !kept.expiresAt().isAfter(now) ? mine : kept);
+        if (!first.fingerprint().equals(mine.fingerprint())) {
+            throw new TransactionConflictException(tx.transactionId());
+        }
+        synchronized (expiry) {
+            if (first == mine) {
+                expiry.addLast(mine);
+            }
+            while (!expiry.isEmpty() && !expiry.peekFirst().expiresAt().isAfter(now)) {
+                Attempt expired = expiry.removeFirst();
+                attempts.computeIfPresent(expired.transactionId(), (id, kept) -> kept == expired ? null : kept);
+            }
+        }
+        return first.snapshot();
+    }
+
+    /** How many transaction ids have a snapshot kept for a retry. */
+    int snapshotsKept() {
+        return attempts.size();
     }
 
     @Override
@@ -56,7 +101,10 @@ public class InMemoryFeatureStore implements FeatureStore {
             return Optional.empty();
         }
         synchronized (state) {
-            double total = state.entries.stream().mapToDouble(Entry::amount).sum();
+            if (state.lastSeen == null) {
+                return Optional.empty();
+            }
+            double total = state.entries.values().stream().mapToDouble(Entry::amount).sum();
             return Optional.of(new AccountView(accountId, state.entries.size(), total,
                     state.lastDeviceId, state.lastCountry, state.lastSeen));
         }
@@ -65,18 +113,25 @@ public class InMemoryFeatureStore implements FeatureStore {
     @Override
     public void clear() {
         accounts.clear();
+        synchronized (expiry) {
+            attempts.clear();
+            expiry.clear();
+        }
     }
 
     @Override
     public long accountCount() {
-        return accounts.size();
+        return accounts.keySet().stream().filter(id -> describe(id).isPresent()).count();
+    }
+
+    private record Attempt(String transactionId, String fingerprint, FeatureSnapshot snapshot, Instant expiresAt) {
     }
 
     private record Entry(Instant timestamp, double amount) {
     }
 
     private static final class AccountState {
-        private final List<Entry> entries = new ArrayList<>();
+        private final Map<String, Entry> entries = new LinkedHashMap<>();
         private String lastDeviceId;
         private String lastCountry;
         private Instant lastSeen;
@@ -92,7 +147,7 @@ public class InMemoryFeatureStore implements FeatureStore {
             long count24h = 0;
             double sum1h = 0;
             double sum24h = 0;
-            for (Entry e : entries) {
+            for (Entry e : entries.values()) {
                 if (e.timestamp().isAfter(now)) {
                     continue;
                 }
@@ -111,14 +166,17 @@ public class InMemoryFeatureStore implements FeatureStore {
         }
 
         void record(Transaction tx) {
-            entries.add(new Entry(tx.timestamp(), tx.amount().doubleValue()));
+            Entry entry = new Entry(tx.timestamp(), tx.amount().doubleValue());
+            if (entries.putIfAbsent(tx.transactionId(), entry) != null) {
+                return;
+            }
             if (lastSeen == null || !tx.timestamp().isBefore(lastSeen)) {
                 lastSeen = tx.timestamp();
                 lastDeviceId = tx.deviceId();
                 lastCountry = tx.country();
             }
             Instant cutoff = lastSeen.minus(LONG_WINDOW);
-            entries.removeIf(e -> !e.timestamp().isAfter(cutoff));
+            entries.values().removeIf(e -> !e.timestamp().isAfter(cutoff));
         }
     }
 }

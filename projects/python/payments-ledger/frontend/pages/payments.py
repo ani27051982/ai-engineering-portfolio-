@@ -10,6 +10,8 @@ import streamlit as st
 from ledger_ui import state, views
 from ledger_ui.client import ApiError
 
+LIMIT = 200  # newest payments loaded
+
 st.title("Payments")
 st.caption("Every payment with its state; pick one to see its state history and its double-entry postings.")
 
@@ -18,7 +20,7 @@ state_filter = c1.selectbox("State", ["all", *views.STATES], key="state_filter")
 merchant_filter = c2.text_input("Merchant id", key="merchant_filter", placeholder="any merchant")
 
 try:
-    listing = state.read("payments", None if state_filter == "all" else state_filter, merchant_filter or None, 200)
+    listing = state.read("payments", None if state_filter == "all" else state_filter, merchant_filter or None, LIMIT)
 except ApiError as exc:
     state.show_error(exc)
     st.stop()
@@ -28,6 +30,8 @@ if not items:
     st.info("No payments match. Run `make demo-live` against this API to create some.")
     st.stop()
 
+if len(items) >= LIMIT:
+    st.caption(f"Showing the latest {LIMIT} payments; the counts below cover only these. Filter to see older ones.")
 counts = views.state_counts(items)
 st.markdown("  ".join(f"{views.badge(s)} {n}" for s, n in counts.items()))
 st.dataframe(views.payments_frame(items), hide_index=True, width="stretch")

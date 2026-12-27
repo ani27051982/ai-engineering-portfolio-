@@ -11,6 +11,9 @@ import java.util.Optional;
  */
 public interface CaseNotifications {
 
+    /** Longest list {@link #list} returns. */
+    int LIST_LIMIT = 1_000;
+
     enum Result {
         /** Opened or closed a case. */
         APPLIED,
@@ -22,6 +25,10 @@ public interface CaseNotifications {
 
     Result apply(DecisionEventMessage event, String consumerGroup);
 
+    /**
+     * At most {@link #LIST_LIMIT} cases: open cases oldest first, closed cases with the last closed first, and without
+     * a status the newest cases first.
+     */
     List<CaseNotification> list(Optional<CaseNotification.Status> status);
 
     Optional<CaseNotification> find(String transactionId);

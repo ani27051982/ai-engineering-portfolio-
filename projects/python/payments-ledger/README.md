@@ -29,7 +29,7 @@ flowchart LR
     OP["Operator"] --> UI["Ledger Console (Streamlit)<br/>payments, accounts,<br/>trial balance, reconciliation"]
     UI -->|"HTTP /v1/*"| API
     CL["Client"] -->|"POST /v1/payments, /capture, /void, /refunds<br/>Idempotency-Key"| API["API replicas<br/>FastAPI, problem+json"]
-    API <-->|"completed responses, TTL 24 h"| RD[("Redis DB 11<br/>ledger-py:idem:*")]
+    API <-->|"completed responses, up to 24 h"| RD[("Redis DB 11<br/>ledger-py:idem:*")]
     API <-->|"authorize: simulated, no network"| PSP["Simulated processor"]
 
     subgraph TX["One Postgres transaction per request"]
@@ -56,23 +56,23 @@ flowchart LR
 ### Request flow
 
 1. The API validates the body (strict integers, no unknown fields) and requires an `Idempotency-Key` of 1 to 255 characters on every mutating POST.
-2. Redis is checked for a completed response under the key; then the `idempotency_keys` row is inserted or locked. A completed key with the same request replays the stored response with `Idempotent-Replayed: true`; the same key with a different method, path or body is a 422 `idempotency_key_reused`; a key whose first request is still running is a 409 `request_in_progress` with `Retry-After`. An `IN_PROGRESS` row older than 30 seconds can be taken over, because its owner most likely died.
+2. Redis is checked for a completed response under the key; then the `idempotency_keys` row is inserted or locked. A completed key with the same request replays the stored response with `Idempotent-Replayed: true`; the same key with a different method, path or body is a 422 `idempotency_key_reused`; a key whose first request is still running is a 409 `request_in_progress` with `Retry-After`. A running request renews its `IN_PROGRESS` row every 10 seconds on a connection of its own, so a row that was not renewed for 30 seconds has lost its owner and can be taken over. The renewals stop after 10 minutes (20 lock timeouts), so a request that hangs does not keep its key; if it wakes up after a takeover, it is rolled back.
 3. The state machine checks the move (`CREATED`, `AUTHORIZED`, `CAPTURED`, `SETTLED`, `VOIDED`, `FAILED`, `PARTIALLY_REFUNDED`, `REFUNDED`); an illegal move is a 409 `illegal_transition` with the current state.
-4. The journal posts a balanced transaction. Cached balance rows are locked `ORDER BY account_id FOR UPDATE`, so two requests touching the same accounts always lock in the same order and never deadlock.
+4. The journal posts a balanced transaction. The cached balance rows of every account the request will touch are locked at once, `ORDER BY account_id FOR UPDATE` (also for `capture: true`, which writes two transactions), so two requests touching the same accounts always lock in the same order and never deadlock.
 5. A `payment_events` row and an `outbox` row are written in the same transaction.
 6. The idempotency row is completed with the response in the same commit, so a response is never stored for a change that rolled back, and a change is never committed without its response.
 
 ## Design decisions
 
 - **Money is `int` minor units everywhere.** No float and no `Decimal` in the code, the JSON or the database (`bigint`). The fee is `round_half_even(amount * fee_bps / 10000) + fee_fixed` computed with integer arithmetic (defaults 290 bps + 30), capped at the captured amount. Four currencies: USD, EUR, INR, GBP.
-- **Double entry is enforced twice.** `LedgerService` refuses an unbalanced transaction before it reaches the database, and migration `001` adds a deferred constraint trigger that checks at commit that a transaction has at least two postings, that debits equal credits per currency, and that each posting's currency is its account's currency. Further triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on the journal tables. The integration tests write around the service to prove the database alone rejects bad data.
+- **Double entry is enforced twice.** `LedgerService` refuses an unbalanced transaction before it reaches the database, and migration `001` adds a deferred constraint trigger that checks at commit that a transaction has at least two postings (migration `004` adds the case of none at all), that debits equal credits per currency, and that each posting's currency is its account's currency. Further triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on the journal tables. The integration tests write around the service to prove the database alone rejects bad data.
 - **Ledger effects per transition.** Authorize: debit `auth:receivable`, credit `auth:holds`. Void: the exact reverse of the authorize transaction (`reverses_transaction_id` points at it). Capture: reverse the whole hold, debit `cash:clearing` by the amount, credit `merchant:<id>` by amount minus fee, credit `revenue:fees` by the fee (one five-posting transaction). Refund: debit the merchant, credit `cash:clearing`; the fee is not returned. Settle: debit `bank:settlement`, credit `cash:clearing`.
 - **Cached balances, verified.** `account_balances` holds a running debit and credit total per account, updated under the row lock in the same transaction as the postings. `verify_balances()` recomputes every balance from the postings; the tests and the demo assert it finds no drift.
-- **Idempotency in Postgres, Redis only as a cache.** The `idempotency_keys` table (primary key: scope and key) is the source of truth, so the guarantee holds with Redis down. The scope is the merchant of the request, so two merchants may use the same key. Deterministic 4xx results (validation, illegal transition, not found) are stored and replayed like successes; 5xx results release the key so a retry runs again. Rows expire after 24 hours.
+- **Idempotency in Postgres, Redis only as a cache.** The `idempotency_keys` table (primary key: scope and key) is the source of truth, so the guarantee holds with Redis down. The scope is the merchant of the request, so two merchants may use the same key. Deterministic 4xx results (illegal transition, not found, an amount or a settlement file that is refused) are stored and replayed like successes; 5xx results release the key so a retry runs again. A body that does not fit the request model at all (`amount: 10.5`, an unknown field) is refused before the key is claimed, so the same key still works with a corrected body. A key can be used again 24 hours after its first request.
 - **Declines are payments too.** The simulated processor declines a `customer_ref` containing `decline` and amounts over `PROCESSOR_MAX_AMOUNT`; the API answers 201 with state `FAILED` and a `failure_reason`, and no ledger postings are written. It is labelled as a stand-in and makes no network call.
-- **Reconciliation is idempotent by file hash.** The report is stored with the SHA-256 of the file; the same file returns the stored report with 200 instead of 201. Matched rows are settled under row locks in payment id order. Outcomes, checked in this order per row: `duplicate_in_file`, `missing_in_ledger`, `currency_mismatch`, `already_settled`, `missing_in_ledger` (not captured), `amount_mismatch`, `matched`; captured payments with no row are `missing_in_file`. A payment fully refunded before settlement still settles (the money did move), with a `payment.settled` event whose state does not change.
+- **Reconciliation is idempotent by file hash.** The report is stored with the SHA-256 of the file; the same file returns the stored report with 200 instead of 201. A row is matched by `payment_id`, then by `processor_ref`; a row whose reference is not the one of the payment its id names (another payment's or nobody's) settles nothing and is reported as `missing_in_ledger` with that detail. The whole file is one transaction, all or nothing. Its payments are locked in id order until it ends, but the shared balance rows only for its last statements, so other captures and refunds go on. The settlement is booked at the time of the upload: the file's `settled_at` is checked, not stored. Outcomes, checked in this order per row: `duplicate_in_file`, `missing_in_ledger`, `currency_mismatch`, `already_settled`, `missing_in_ledger` (not captured), `amount_mismatch`, `matched`; captured payments with no row are `missing_in_file`. A payment fully refunded before settlement still settles (the money did move), with a `payment.settled` event whose state does not change.
 - **Deterministic ids and clock for goldens.** The service takes an id generator and a clock. The demo and the regression tests seed both, so two runs, and a run on Postgres instead of memory, produce byte-identical reports.
-- **Structured logs.** The stdlib `logging` module is configured once to write JSON lines with the request id (taken from `X-Request-ID` or generated), the idempotency scope and key, transitions, relay batches, consumer retries and dead letters. Amounts are logged; nothing secret is.
+- **Structured logs.** The stdlib `logging` module is configured once to write JSON lines with the request id (taken from `X-Request-ID` or generated), the idempotency scope and key, transitions, failed relay passes, consumer retries and dead letters. Amounts are logged; nothing secret is.
 
 ## Quick start
 
@@ -95,8 +95,10 @@ curl -s -X POST localhost:8000/v1/merchants -H 'content-type: application/json' 
   -d '{"id":"acme-books","name":"Acme Books (fictional)","fee_bps":290,"fee_fixed":30}'
 # {"id":"acme-books",...,"accounts":{"EUR":"...","GBP":"...","INR":"...","USD":"..."}}
 
-curl -s -X POST localhost:8000/v1/payments -H 'content-type: application/json' -H 'Idempotency-Key: pay-1' \
-  -d '{"merchant_id":"acme-books","amount":10000,"currency":"USD","customer_ref":"cust-1"}'
+PAYMENT=$(curl -s -X POST localhost:8000/v1/payments -H 'content-type: application/json' -H 'Idempotency-Key: pay-1' \
+  -d '{"merchant_id":"acme-books","amount":10000,"currency":"USD","customer_ref":"cust-1"}')
+ID=$(echo "$PAYMENT" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+echo "$PAYMENT"
 # {"id":"d94c0ebc-...","state":"AUTHORIZED","authorized_amount":10000,"processor_ref":"psp_1b7d8e677145add1",
 #  "allowed_actions":["capture","void"],"history":[...],...}
 
@@ -145,8 +147,17 @@ Every simulated timeout was answered by a replay (49 of 49), so no payment was c
 
 ### Shared mode: Postgres, Redis and Kafka
 
+The `make` targets expect a role `portfolio` (password `portfolio`) and a database `ledger_py` on `localhost:5432`, Redis on 6379 and Kafka on 9092. Create the role and the database once, as a PostgreSQL superuser:
+
 ```bash
-make migrate        # applies 001_ledger_core.sql, 002_payments_outbox_idempotency.sql, 003_reconciliation_statements.sql
+psql -U postgres -c "CREATE ROLE portfolio LOGIN PASSWORD 'portfolio'"
+createdb -U postgres -O portfolio ledger_py
+```
+
+With the services of the compose file instead, add `DATABASE_URL=postgresql://ledger:ledger@localhost:5432/ledger_py` to each `make` command.
+
+```bash
+make migrate        # applies the five files in migrations/
 make run-shared     # API on :8000 with DATABASE_URL, REDIS_URL (DB 11) and Kafka (prefix ledger-py)
 make consumer       # merchant statements consumer group
 make demo-live      # the same demo over HTTP against the running API
@@ -169,7 +180,7 @@ On Postgres, 20 threads sending the same `POST /v1/payments` with the same key a
 
 `frontend/` holds the Ledger Console, a Streamlit app that talks to the API over HTTP only (`API_BASE_URL`, default `http://localhost:8000`). It has four pages:
 
-- **Payments**: the payments list with a colored state badge, filters by state and merchant, and counts per state; picking a payment shows its amounts and fee, the allowed actions, the event timeline and every posting of its ledger transactions.
+- **Payments**: the payments list with a colored state badge, filters by state and merchant, and counts per state (it loads the latest 200 that match and says so when there are more); picking a payment shows its amounts and fee, the allowed actions, the event timeline and every posting of its ledger transactions.
 - **Accounts**: pick any account from the trial balance to see its balance on its normal side and its latest postings.
 - **Trial balance**: one table per currency with debits, credits and balances per account, and a clear error if any currency does not balance.
 - **Reconciliation**: upload or paste a settlement CSV, run it (the Idempotency-Key is derived from the file's hash, so pressing the button twice replays) and see the summary and the rows filtered by outcome; a stored report can be opened by id.
@@ -180,17 +191,19 @@ The UI is read only apart from the reconciliation upload. The sidebar shows whet
 
 ### PostgreSQL (`DATABASE_URL`)
 
-Three numbered migrations in `migrations/`, applied by `python -m ledger.migrate` (or at API start when `DB_MIGRATE_ON_START=true`) under an advisory lock, each in its own transaction, with a checksum per file so an edited migration is refused:
+Five numbered migrations in `migrations/`, applied by `python -m ledger.migrate` (or at API start when `DB_MIGRATE_ON_START=true`) under an advisory lock, each in its own transaction, with a checksum per file so an edited migration is refused. A migration that finds a table in use gives way after half a second and tries again, so payments go on during a rolling update; while a settlement file runs, `004` and `005` wait for its end:
 
 - `001_ledger_core.sql`: `accounts`, `account_balances`, `ledger_transactions`, `postings`, the balance trigger, the append-only triggers, and the system accounts per currency (`cash:clearing`, `bank:settlement`, `revenue:fees`, `auth:holds`, `auth:receivable`) with ids derived from code and currency, so every database gets the same ids.
 - `002_payments_outbox_idempotency.sql`: `merchants`, `payments` (with a version column for optimistic checks), `payment_events` (append-only), `refunds`, `outbox`, `idempotency_keys`.
 - `003_reconciliation_statements.sql`: `reconciliations` (report and file hash), `merchant_statements`, `processed_events`.
+- `004_journal_guards.sql`: refuses a ledger transaction without postings.
+- `005_payment_events_guard.sql`: refuses `TRUNCATE` of `payment_events`; apart from `004`, so that no transaction locks both tables.
 
-The pool sets `TimeZone=UTC` on each connection. Balance rows are locked in account id order, payments by id, and reconciliation and the relay use advisory locks.
+The pool sets `TimeZone=UTC` and `lock_timeout=5s` on each connection; a capture, void or refund waits only 1 second for its payment, and a settlement file 30 seconds for the balance rows, its last step. A connection that died silently is given up after about 40 seconds (TCP keepalives and `tcp_user_timeout`; `keepalives_*` settings in the URL win). When no connection is free within `DB_POOL_TIMEOUT_S`, a lock is not granted in time or the database is down, the API answers 503 `service_unavailable` with `Retry-After`, and the same Idempotency-Key can be sent again. Balance rows are locked in account id order, payments by id, and reconciliation and the relay use advisory locks.
 
 ### Redis (`REDIS_URL`, DB 11, key prefix `ledger-py:`)
 
-Only completed idempotent responses, under `ledger-py:idem:<sha256(scope, key)>` with the remaining TTL of the database row. A Redis error is counted (`ledger_redis_errors_total`) and the request falls back to Postgres; `/readyz` reports Redis as degraded but stays ready. `rediss://` URLs and `REDIS_CA_CERT` are supported for managed Redis.
+Only completed idempotent responses, under `ledger-py:idem:<sha256(scope, key)>` with the remaining TTL of the database row. A Redis error is counted (`ledger_redis_errors_total`), the request falls back to Postgres and Redis is left alone for 5 seconds, so an outage does not slow every request; `/readyz` reports Redis as degraded but stays ready. `rediss://` URLs and `REDIS_CA_CERT` are supported for managed Redis.
 
 ## Kafka design
 
@@ -200,11 +213,11 @@ Only completed idempotent responses, under `ledger-py:idem:<sha256(scope, key)>`
 | `ledger-py.payment-events.v1.dlt` | 1 | original key | 30 days | statements consumer | none (inspection and replay) |
 
 - **Transactional outbox.** A transition, its postings, its `payment_events` row and its `outbox` row commit together, so Kafka never sees an event for a change that rolled back and never misses one that committed. The relay reads unpublished rows in order, publishes them and marks them published. Every API replica runs the relay thread; `pg_try_advisory_xact_lock` lets only one drain at a time, so per-payment order is kept. `python -m ledger.relay` runs it on its own.
-- **Idempotent producer.** `acks=all`, `enable.idempotence=true`, lz4 compression; a record counts as sent only after the delivery report. A failed publish leaves the row unpublished for the next pass, so delivery is at least once.
+- **Idempotent producer.** `acks=all`, `enable.idempotence=true`, lz4 compression (`KAFKA_COMPRESSION`); a record counts as sent only after the delivery report. A failed publish leaves the row unpublished for the next pass, so delivery is at least once.
 - **Messages.** JSON value with sorted keys, validated against `schemas/payment-event.v1.json`; headers `event-type`, `schema-version` and `content-type`. Each event carries a per-payment `sequence`, so a consumer can see order and gaps.
-- **Consumer.** Manual commit and cooperative-sticky assignment. Each event is applied in one Postgres transaction that first inserts `(consumer_group, event_id)` into `processed_events`, so a redelivered event changes nothing. Offsets are committed synchronously after the batch is in the database. A record that cannot be decoded or fails schema validation goes to the DLT at once; a record that keeps failing is retried with exponential backoff (`KAFKA_MAX_ATTEMPTS`, `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS`) and then dead-lettered with `retries-exhausted`. If the database itself is down, the consumer stops without committing instead of dead-lettering good records; on restart it reads them again. DLT records keep the key, value and headers and add `dlt-reason`, `dlt-error-type`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group` and `dlt-failed-at`.
+- **Consumer.** Manual commit and cooperative-sticky assignment. Each event is applied in one Postgres transaction that first inserts `(consumer_group, event_id)` into `processed_events`, so a redelivered event changes nothing. Offsets are committed synchronously after the batch is in the database. A record that cannot be decoded or fails schema validation goes to the DLT at once; a record that keeps failing is retried with exponential backoff (`KAFKA_MAX_ATTEMPTS`, `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS`) and then dead-lettered with `retries-exhausted`. If the database itself is down, the consumer stops without committing instead of dead-lettering good records; on restart it reads them again. DLT records keep the key, value and headers and add `dlt-reason`, `dlt-error-type`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group` and `dlt-failed-at`; a record too large to be copied with them goes without its value and headers and says so in `dlt-value-omitted`.
 - **Without Kafka.** The API applies the outbox to the statement projection in process, so the offline mode has the same statements.
-- **Managed Kafka.** `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` and `KAFKA_SSL_CA_LOCATION` reach every client; `KAFKA_CREATE_TOPICS=true` creates both topics with `KAFKA_REPLICATION_FACTOR`.
+- **Managed Kafka.** `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` and `KAFKA_SSL_CA_LOCATION` reach every client; `KAFKA_CREATE_TOPICS=true` makes the API create both topics with `KAFKA_REPLICATION_FACTOR` when it starts; if Kafka is down then, the API starts anyway and the relay creates them before its first publish. Azure Event Hubs accepts only gzip or no compression, so its overlay sets `KAFKA_COMPRESSION=gzip`.
 
 ## Run on Docker and Kubernetes
 
@@ -235,7 +248,7 @@ kubectl apply -k k8s/overlays/local
 
 ### Run on AWS, Azure or Google Cloud
 
-`k8s/overlays/aws` (EKS, RDS, ElastiCache with TLS, MSK with SASL/SCRAM), `k8s/overlays/azure` (AKS, Flexible Server, Azure Cache for Redis, Event Hubs Kafka endpoint) and `k8s/overlays/gcp` (GKE, Cloud SQL with an optional Auth Proxy sidecar, Memorystore, Managed Kafka) follow the repository's other projects: a SecretStore and an ExternalSecret write `ledger-secrets` (`DATABASE_URL` with `sslmode=require`, `REDIS_URL` with `rediss://`, the `KAFKA_*` client settings) from the cloud's secret manager, a workload identity service account, and a load balancer that sends `/v1`, `/healthz` and `/readyz` to the API and everything else to the UI. Every `REPLACE_WITH_...` placeholder has to be filled from your own cloud resources first.
+`k8s/overlays/aws` (EKS, RDS, ElastiCache with TLS, MSK with SASL/SCRAM), `k8s/overlays/azure` (AKS, Flexible Server, Azure Cache for Redis, Event Hubs Kafka endpoint) and `k8s/overlays/gcp` (GKE, Cloud SQL with an optional Auth Proxy sidecar, Memorystore, Managed Kafka) follow the repository's other projects: a SecretStore and an ExternalSecret write `ledger-secrets` (`DATABASE_URL` with `sslmode=require`, `REDIS_URL` with `rediss://`, the `KAFKA_*` client settings) from the cloud's secret manager, a workload identity service account, and a load balancer that sends `/v1`, `/healthz` and `/readyz` to the API and everything else to the UI. Neither the API nor the console has a login, so each Ingress admits only the source ranges you set (`REPLACE_WITH_ALLOWED_CIDRS` on AWS and Azure, a Cloud Armor policy on Google Cloud); put your own access control in front before widening them. The comments point at the outputs of the repository's `infra/terraform`; for those to exist, `payments-ledger-py` has to be added to its `projects` list, which this project does not change. Every `REPLACE_WITH_...` placeholder has to be filled from your own cloud resources first.
 
 ## API
 
@@ -256,31 +269,34 @@ All bodies are JSON unless noted. Errors are `application/problem+json` with `ty
 | `GET /v1/payments?state=&merchant_id=` | Payment list |
 | `GET /v1/ledger/transactions/{id}` | A ledger transaction with its postings and totals per currency |
 | `GET /v1/ledger/trial-balance` | Every account per currency, and whether each currency balances |
-| `POST /v1/reconciliations` | Settlement file as `text/csv` or `multipart/form-data` (part `file`), up to 10 MB; 201 new, 200 same file |
+| `POST /v1/reconciliations` | Settlement file as `text/csv` or `multipart/form-data` (part `file`), up to 10 MB and 50,000 rows; 201 new, 200 same file, 503 while another file runs |
 | `GET /v1/reconciliations/{id}` | A stored report |
 | `GET /healthz` | Liveness, no dependency checks |
 | `GET /readyz` | Readiness: 503 when the store is unreachable |
-| `GET /metrics` | Prometheus text: requests, transitions, replays, relay and consumer counters, outbox pending, journal size |
+| `GET /metrics` | Prometheus text: requests, ledger transactions, refused transitions, replays, reconciliation outcomes, relay counters, Redis errors, outbox pending, journal size (the statements consumer is another process and logs its counters when it stops) |
 
-Settlement file columns: `processor_ref`, `payment_id`, `amount`, `currency`, `status`, `settled_at` (a BOM, any column order and blank lines are accepted; extra columns are ignored).
+Settlement file columns: `processor_ref`, `payment_id`, `amount`, `currency`, `status`, `settled_at` (a BOM, any column order and blank lines are accepted; extra columns are ignored). A quoted field cannot contain a line break: a quote that is never closed would otherwise swallow the rows after it. JSON bodies are limited to 64 KB; a larger body, or a file over 10 MB, is refused with 413 while it is still arriving.
+
+A settlement file took about 1.3 ms a row in a local run on PostgreSQL 16 (50,000 rows in 63 s), so the largest one keeps its caller waiting for a minute or two; captures in the same currency went on meanwhile, the slowest in 0.22 s. A client that gives up can send the same request again: 409 while the first is running, then the stored report.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `DATABASE_URL` | unset (memory) | Postgres URL; `sslmode` in the URL reaches libpq |
-| `DB_POOL_MIN`, `DB_POOL_MAX` | 1, 10 | Connection pool size |
+| `DB_POOL_MIN`, `DB_POOL_MAX`, `DB_POOL_TIMEOUT_S` | 1, 10, 3 | Connection pool size, and how long a request waits for a free connection |
 | `DB_MIGRATE_ON_START` | true | Apply migrations when the API starts |
 | `REDIS_URL`, `REDIS_KEY_PREFIX`, `REDIS_CA_CERT` | unset, `ledger-py:`, unset | Redis fast path |
 | `KAFKA_BOOTSTRAP_SERVERS` | unset (in-process projection) | Kafka brokers |
 | `KAFKA_TOPIC_PREFIX` | `ledger-py` | Prefix of both topics and the consumer group |
 | `KAFKA_PARTITIONS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | 6, 1, false | Topic creation |
+| `KAFKA_COMPRESSION` | `lz4` | `none`, `gzip`, `snappy`, `lz4` or `zstd`; Azure Event Hubs accepts only `gzip` or `none` |
 | `KAFKA_MAX_ATTEMPTS`, `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS` | 5, 200, 5000 | Consumer retries before the DLT |
 | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`, `KAFKA_SSL_CA_LOCATION` | PLAINTEXT | Managed Kafka |
 | `OUTBOX_RELAY_ENABLED`, `OUTBOX_RELAY_INTERVAL_S`, `OUTBOX_BATCH` | true, 0.5, 200 | Relay thread in the API |
 | `DEFAULT_FEE_BPS`, `DEFAULT_FEE_FIXED` | 290, 30 | Merchant fee when a merchant gives none |
 | `PROCESSOR_MAX_AMOUNT` | 5000000 | Simulated processor declines above this |
-| `IDEMPOTENCY_TTL_S` | 86400 | Idempotency key lifetime |
+| `IDEMPOTENCY_TTL_S`, `IDEMPOTENCY_LOCK_TIMEOUT_S` | 86400, 30 | Idempotency key lifetime; how long after its last renewal a running request counts as dead (it is renewed for 20 times as long at most) |
 | `LOG_LEVEL`, `REPLICA_ID` | INFO, host name | Logging |
 
 ## Tests
@@ -289,14 +305,14 @@ Settlement file columns: `processor_ref`, `payment_id`, `amount`, `currency`, `s
 make test             # offline: python -m pytest
 ```
 
-Offline: **209 run, 15 skipped**. The 15 integration tests skip themselves without services, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service.
+Offline: **256 run, 26 skipped**. The 26 integration tests skip themselves without services, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service.
 
 | Kind | Where | Count | What it covers |
 |------|-------|-------|----------------|
-| Unit | `tests/unit` | 203 | money and fee rounding, the state machine, every ledger effect, balanced and unbalanced transactions, the API with every error code, idempotency (replay, 422, 409, takeover after 30 s, 4xx stored and 5xx released, 20 concurrent identical requests on the memory store, Redis fast path and Redis outage with a fake), reconciliation outcomes and parsing, the event codec and schema, the relay and the consumer with fake Kafka clients (broker down, buffer full, poison records, retries, stop without commit), settings, logging and metrics |
+| Unit | `tests/unit` | 250 | money and fee rounding, the state machine, every ledger effect, balanced and unbalanced transactions, the API's error codes, body limits and unusable input, health checks with a silent Redis and with every worker busy, idempotency (replay, 422, 409, lock renewal and its end, takeover after 30 s, 4xx stored and 5xx released, 20 concurrent identical requests on the memory store, Redis fast path and Redis outage with a fake), reconciliation outcomes and parsing, the event codec and schema, the relay and the consumer with fake Kafka clients (broker down at start and later, buffer full, poison and oversized records, retries, stop without commit), settings, logging and metrics |
 | Regression | `tests/regression` | 6 | goldens in `tests/fixtures/golden/` for both reconciliation reports, the trial balance, the demo summary, the statements and a fee table, plus the committed CSVs in `data/` |
-| Integration | `tests/integration` | 15 | on real Postgres, Redis and Kafka (below) |
-| Web UI | `frontend/tests` | 28 | the HTTP client against a mocked API (respx), the table builders, and every page with `streamlit.testing.v1.AppTest` |
+| Integration | `tests/integration` | 26 | on real Postgres, Redis and Kafka (below) |
+| Web UI | `frontend/tests` | 32 | the HTTP client against a mocked API (respx), the table builders, and every page with `streamlit.testing.v1.AppTest` |
 
 Regenerate the goldens after an intended change with `make update-goldens` (`UPDATE_GOLDENS=1 python -m pytest tests/regression`) and review the diff; `make data` rewrites the sample CSVs.
 
@@ -304,17 +320,19 @@ Integration tests are selected by the `integration` marker (with `postgres`, `re
 
 | Command | Needs | Tests |
 |---------|-------|--------------------|
-| `make integration` (`DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=... python -m pytest tests/integration`) | PostgreSQL, Redis, Kafka | 15 |
-| `make test-all` (all three variables, `python -m pytest`) | all three | 224 |
+| `make integration` (`DATABASE_URL=... REDIS_URL=... KAFKA_BOOTSTRAP_SERVERS=... python -m pytest tests/integration`) | PostgreSQL, Redis, Kafka | 26 |
+| `make test-all` (all three variables, `python -m pytest`) | all three | 282 |
 
-They cover the full payment flow with cached balances equal to the postings, system account ids equal across stores, the database rejecting an unbalanced or single-posting transaction written around the service, the append-only triggers, migrations applied once with checksums, pooled connections keeping their row factory, the seeded demo on Postgres reproducing the in-memory goldens exactly, 20 concurrent identical requests, racing captures with different keys (one 200, nine 409), 16 concurrent payments and refunds on shared accounts with no deadlock or drift, the Redis cache and Redis failure, and the outbox through a live broker to the statements consumer with order per payment and a poison record in the DLT. An earlier set of 14 was run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9 on localhost. `ruff check` and `ruff format --check` pass for the service and the UI. GitHub Actions runs the offline suite and the demo on Python 3.12 and 3.13, the UI tests, the integration tests with service containers, and the container checks.
+They cover the full payment flow with cached balances equal to the postings, system account ids equal across stores, the database rejecting an unbalanced, single-posting or empty transaction written around the service, the append-only triggers, migrations applied once with checksums and without stopping live payments, pooled connections keeping their row factory, the seeded demo on Postgres reproducing the in-memory goldens exactly, 20 concurrent identical requests, racing captures with different keys (one 200, nine 409), 16 concurrent payments and refunds on shared accounts with no deadlock or drift, authorize-and-capture mixed with plain captures, a settlement file that blocks no other payment, keeps its key while it runs, leaves connections free and leaves nothing behind when it fails, a 503 when no connection is free, the limits for dead connections, the Redis cache and Redis failure, and the outbox through a live broker to the statements consumer with order per payment and a poison record in the DLT. All of them were run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9 on localhost. `ruff check` and `ruff format --check` pass for the service and the UI. GitHub Actions runs the offline suite and the demo on Python 3.12 and 3.13, the UI tests, the integration tests with service containers, and the container checks.
 
 ## Limitations
 
 - `missing_in_file` lists every captured payment that has not settled yet, including ones captured after the file's cut-off, because the file carries no cut-off time. A real reconciler would bound it by date.
-- A refund after settlement takes money out of `cash:clearing`, which can leave that asset account with a credit balance until the next settlement; the demo shows this in EUR and INR.
+- Refund payouts are not modelled. A refund credits `cash:clearing`, and nothing debits the account again when the money leaves the bank, so it keeps a credit for the refunds: once every capture is settled, its balance is minus the sum of all refunds. The demo shows a credit balance in EUR and INR.
+- While a settlement file runs, its own payments are locked: a refund of one of them waits 1 second with a pooled connection and is then told to retry in 5 seconds (503). Many such refunds at once can still use up the pool for a moment: in a local run with 60 of them against a pool of 10, all other refunds went through, but one `/readyz` probe in five answered 503. Files run one at a time.
+- Nothing deletes old rows: expired idempotency keys (their stored responses include whole reconciliation reports), published outbox rows and `processed_events` stay until you remove them.
 - Settlement expects the gross captured amount per payment; netting, fees charged by the processor, chargebacks and FX are out of scope.
-- The processor is a simulated stand-in. There is no authentication on the API; it is meant to sit behind a gateway.
+- The processor is a simulated stand-in. There is no authentication on the API or the console; they are meant to sit behind your own gateway, and the cloud overlays only limit who can reach them by source address.
 - Merchant statements are built and stored but not exposed over HTTP.
 - The Docker, Compose and Kubernetes files were not run here (no Docker daemon or cluster); CI builds and renders them. The cloud overlays need the repository's Terraform to provide this project's secrets and identities.
 
@@ -338,7 +356,8 @@ ledger/
   db.py, migrate.py  pool, migration runner and CLI
   demo.py          200 payment demo and settlement file builder
   config.py, logging_setup.py, metrics.py, ids.py, errors.py
-migrations/        001 ledger core, 002 payments, outbox and idempotency, 003 reconciliation and statements
+migrations/        001 ledger core, 002 payments, outbox and idempotency, 003 reconciliation and statements,
+                   004 journal guards, 005 payment events guard
 schemas/           payment-event.v1.json
 data/              settlement-day1.csv, settlement-day2.csv (synthetic)
 tests/unit, tests/regression, tests/integration, tests/fixtures/golden

@@ -50,7 +50,7 @@ h.arrow([(620,457),(562,457)]); h.arrow([(1158,457),(1102,457)],"retry",(1108,42
 Y0,Y1=615,765
 h.box(40,Y0,410,Y1,"Inventory",["stock rows locked in SKU","order; reserve all or","nothing, release on cancel"],'gray')
 h.box(470,Y0,840,Y1,"Payments",["authorize, void;","simulated card processor"],'gray')
-h.box(900,Y0,1270,Y1,"Shipping",["address check, label","and tracking number"],'gray')
+h.box(900,Y0,1270,Y1,"Shipping",["address check, label and","tracking number; cancels a","label that comes too late"],'gray')
 h.box(1330,Y0,1760,Y1,"Saga orchestrator",["saga row locked per message; on","cancel compensates in reverse,","then bumps the order's cache version"],'blue',w=4,step=6)
 # Every service has its own consumer group, so a delivery goes to each of them.
 h.arrow([(520,535),(520,570),(225,570),(225,613)],"deliver",(532,543))
@@ -94,9 +94,9 @@ h.arrow([(900,1270),(900,1237)],dash=True)
 h.foot(1450,"1 order + saga  •  2 outbox  •  3 relay  •  4 Kafka topics  •  5 consumer groups  •  6 saga step  •  7 issue  •  8 LLM  •  9 guardrails  •  10 decision",
        "One trace per order through traceparent headers  •  replies go through the outbox too  •  MESSAGE_TRANSPORT=queue runs the same code on a database queue",
        "Malformed or out-of-policy agent output becomes escalate_to_human; the saga only runs the action the guardrails allow",
-       "Synthetic catalog of a fictional outdoor shop. 94 offline tests and 17 integration tests (Postgres 8, Redis 5, Kafka 3, all three 1) pass locally; 45 UI tests.")
+       "Synthetic catalog of a fictional outdoor shop. 166 offline tests and 66 integration tests (Postgres 55, Redis 5, Kafka 5, all three 1) pass locally; 48 UI tests.")
 # Drawn last so the bands below do not cover it.
-g.arrow([(700,305),(700,368)],"HTTPS /api",(712,318))
+g.arrow([(700,305),(700,368)],"HTTP /api",(712,318))
 g.key([('blue',"main steps of the order flow: UI, orders, Kafka topics, saga, Postgres"),('amber',"outbox and issues"),
        ('teal',"Kafka consumers"),('red',"retries, guardrails, Redis"),('purp',"LLM"),('green',"read-only listings and the agent's decision"),
        ('gray',"clients, nginx, step services, SQLite, deployment"),('band',"layer")],

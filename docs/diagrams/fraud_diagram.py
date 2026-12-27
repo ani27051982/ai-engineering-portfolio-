@@ -49,9 +49,9 @@ g.arrow([(820,305),(820,345),(270,345),(270,378)],"seen before: same decision re
 # data stores
 Y0,Y1=615,790
 g.box(40,Y0,500,Y1,"In memory (default)",["no services needed: event log,","review queue, features, stats;","replay reads the event log;","same API, same tests"],'gray')
-g.box(560,Y0,990,Y1,"PostgreSQL 16",["decisions, review_cases, outbox,","processed_events, case_notifications;","Flyway V1 and V2; replay reads it;","down: 503, not ready"],'blue',w=4)
-g.box(1080,Y0,1420,Y1,"Redis 7, DB 2",["prefix fraud:","acct:<id>:* TTL 7 days","idem:<tx> TTL 24 h","down: 503, not ready"],'red')
-g.box(1480,Y0,1735,Y1,"Rules fallback",["review over 2,000 or","more than 5 an hour;","fallbackUsed = true"],'gray')
+g.box(560,Y0,990,Y1,"PostgreSQL 16",["decisions, review_cases, outbox,","processed_events, case_notifications;","Flyway V1 to V3; replay reads it;","down: 503, not ready"],'blue',w=4)
+g.box(1080,Y0,1420,Y1,"Redis 7, DB 2",["prefix fraud:","acct:<id>:* TTL 7 days","idem, snap:<tx> TTL 24 h","down: 503, not ready"],'red')
+g.box(1480,Y0,1735,Y1,"Rules fallback",["review: over 2,000;","over 5 an hour; new","device and country;","fallbackUsed = true"],'gray')
 g.arrow([(1735,280),(1759,280),(1759,700),(1737,700)],"model error or timeout",(1500,586),dash=True)
 g.arrow([(1480,700),(1446,700),(1446,560),(1235,560),(1235,537)],None)
 g.arrow([(775,535),(775,613)])
@@ -93,7 +93,7 @@ g.d.text((182,sy(Y0)+18),"API, worker, UI, Postgres, Redis, Kafka",font=_f(19),f
 g.box(690,Y0,1150,Y1,"Docker",[],'gray')
 g.d.text((810,sy(Y0)+18),"2 images (JRE, nginx), non-root",font=_f(19),fill=Q)
 g.box(1262,Y0,1760,Y1,"Kubernetes",[],'gray')
-g.d.text((1440,sy(Y0)+18),"kustomize base + kind overlay",font=_f(19),fill=Q)
+g.d.text((1440,sy(Y0)+18),"kustomize: kind, EKS, AKS, GKE",font=_f(19),fill=Q)
 _arrow([(690,1626),(562,1626)],"images",(600,1599)); _arrow([(1150,1626),(1260,1626)],"images",(1174,1599))
 _arrow([(40,1626),(10,1626),(10,216),(38,216)]); _arrow([(10,1012),(38,1012)])
 _arrow([(530,1536),(530,1326),(630,1326),(630,1277)])
@@ -103,7 +103,7 @@ g.d.text((546,1511),"compose and Kubernetes each run the UI, the API (steps 1 to
 g.foot(1550,"1 validate  •  2 idempotency  •  3 features  •  4 score  •  5 rules  •  6 decide  •  7 store decision and outbox event  •  8 relay to Kafka",
        "One image, two processes: the API (scoring, reviews, cases, outbox relay) and the worker (both consumer groups)  •  fault injection off by default",
        "A decision and its event commit together; Kafka gets each event at least once, in order per account",
-       "Synthetic data only. 128 offline tests (83 Java, 13 Python, 32 web UI); 20 integration tests (Postgres, Redis, Kafka).")
+       "Synthetic data only. 150 offline tests (102 Java, 13 Python, 35 web UI); 37 integration tests (Postgres, Redis, Kafka).")
 g.arrow=_arrow
 g.key([('blue','UI, API steps, Postgres, Kafka consumers'),('teal','idempotency check, Kafka topics'),('purp','feature store, model training'),
        ('red','rules engine, Redis, dead-letter topics'),('amber','decision store step, outbox relay'),('green','response, case projection'),

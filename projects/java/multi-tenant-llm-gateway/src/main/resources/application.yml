@@ -1,11 +1,14 @@
 server:
   port: ${PORT:8080}
-  # Finish in-flight requests on SIGTERM, then the usage dispatcher drains and the Kafka producer flushes.
+  # Finish in-flight requests on SIGTERM (up to 30 s), then the usage dispatcher drains (up to 10 s) and the
+  # Kafka producer flushes (up to its delivery.timeout.ms, 30 s). Give the process longer than the sum.
   shutdown: graceful
 
 spring:
   application:
     name: multi-tenant-llm-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   jackson:
     serialization:
       write-dates-as-timestamps: false
@@ -23,6 +26,9 @@ management:
 gateway:
   # Demo keys for local use only. Override with environment variables in any shared environment.
   admin-api-key: ${GATEWAY_ADMIN_KEY:admin-local-key}
+
+  # Largest request body; a document of 200,000 characters fits. More is refused with 413.
+  max-request-size: 2MB
 
   cache:
     ttl: 5m
@@ -71,14 +77,15 @@ gateway:
       enabled: true
 
   # USD per million tokens by provider model, used for the cost in the usage ledger.
-  # Illustrative rates for the demo, not vendor price lists: set your own.
+  # Illustrative rates for the demo, not vendor price lists: set your own. The brackets are needed for
+  # an id with a dot, "[gpt-4.1-mini]"; without them Spring Boot splits the key at the dot.
   pricing:
     models:
-      gpt-4o-mini: { input-per-million: 0.50, output-per-million: 1.50 }
-      claude-sonnet-5-5: { input-per-million: 3.00, output-per-million: 15.00 }
-      echo-fast: { input-per-million: 0.50, output-per-million: 1.50 }
-      echo-smart: { input-per-million: 3.00, output-per-million: 15.00 }
-      echo-resilient: { input-per-million: 0.50, output-per-million: 1.50 }
+      "[gpt-4o-mini]": { input-per-million: 0.50, output-per-million: 1.50 }
+      "[claude-sonnet-5-5]": { input-per-million: 3.00, output-per-million: 15.00 }
+      "[echo-fast]": { input-per-million: 0.50, output-per-million: 1.50 }
+      "[echo-smart]": { input-per-million: 3.00, output-per-million: 15.00 }
+      "[echo-resilient]": { input-per-million: 0.50, output-per-million: 1.50 }
 
   # Bounded buffer between the request path and the usage sink (Kafka or Postgres).
   usage-events:

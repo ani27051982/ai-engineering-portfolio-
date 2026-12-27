@@ -7,8 +7,10 @@ import { SpanStatusCode, type Context, type Span } from "@opentelemetry/api";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
 import { CATALOG } from "./catalog.js";
+import { redactPayload } from "./messaging/redact.js";
 import { CreateOrderSchema } from "./services/orders.js";
 import type { OrderSystem } from "./system.js";
+import { isStorableText, storableString } from "./text.js";
 import { SpanKind, extractTraceparent, startSpan } from "./tracing.js";
 
 declare module "fastify" {
@@ -20,15 +22,16 @@ declare module "fastify" {
 
 const ResolveReviewSchema = z.object({
   action: z.string().min(1),
-  reviewer: z.string().min(1).max(64),
-  note: z.string().max(500).optional(),
-  substituteSku: z.string().optional(),
+  reviewer: storableString().min(1).max(64),
+  note: storableString().max(500).optional(),
+  substituteSku: storableString().optional(),
 });
 
 const ORDER_STATUSES = ["processing", "on_hold", "completed", "cancelled"] as const;
 
 const ListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  orderId: storableString().optional(),
 });
 
 function issues(error: z.ZodError): { path: string; message: string }[] {
@@ -54,6 +57,11 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     );
     request.otelSpan = span;
     request.otelCtx = ctx;
+  });
+  // No id holds a character the database cannot store; Postgres would answer such a lookup with an error.
+  app.addHook("preValidation", async (request, reply) => {
+    const params = Object.values((request.params ?? {}) as Record<string, string>);
+    if (!params.every(isStorableText)) return reply.code(404).send({ error: "not found" });
   });
   app.addHook("onResponse", async (request, reply) => {
     const span = request.otelSpan;
@@ -93,14 +101,14 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     return { orders: await system.store.orders.list({ status, limit: query.data.limit }) };
   });
 
-  app.get<{ Querystring: { outcome?: string; limit?: string } }>("/agent/decisions", async (request, reply) => {
+  app.get<{ Querystring: { outcome?: string; orderId?: string; limit?: string } }>("/agent/decisions", async (request, reply) => {
     const query = ListQuerySchema.safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: "invalid query", issues: issues(query.error) });
     const outcome = request.query.outcome;
     if (outcome !== undefined && outcome !== "accepted" && outcome !== "escalated") {
       return reply.code(400).send({ error: "outcome must be accepted or escalated" });
     }
-    return { decisions: await system.store.agent.decisions({ outcome, limit: query.data.limit }) };
+    return { decisions: await system.store.agent.decisions({ outcome, orderId: query.data.orderId, limit: query.data.limit }) };
   });
 
   // The synthetic catalog with the stock that is free right now, so a client can build a valid order.
@@ -122,12 +130,14 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     return order;
   });
 
-  app.get<{ Querystring: { status?: string } }>("/reviews", async (request, reply) => {
+  app.get<{ Querystring: { status?: string; limit?: string } }>("/reviews", async (request, reply) => {
+    const query = ListQuerySchema.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "invalid query", issues: issues(query.error) });
     const status = request.query.status ?? "open";
     if (status !== "open" && status !== "resolved" && status !== "all") {
       return reply.code(400).send({ error: "status must be open, resolved or all" });
     }
-    return { reviews: await system.agent.listReviews(status === "all" ? undefined : status) };
+    return { reviews: await system.agent.listReviews(status === "all" ? undefined : status, query.data.limit) };
   });
 
   app.post<{ Params: { id: string } }>("/reviews/:id/resolve", async (request, reply) => {
@@ -138,13 +148,19 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     return result.review;
   });
 
-  app.get("/dead-letters", async () => ({ deadLetters: await system.broker.deadLetters() }));
+  // Payloads without payment tokens, addresses and free text: an operator does not need them to decide.
+  app.get("/dead-letters", async (request, reply) => {
+    const query = ListQuerySchema.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "invalid query", issues: issues(query.error) });
+    const letters = await system.broker.deadLetters(query.data.limit);
+    return { deadLetters: letters.map((d) => ({ ...d, payload: redactPayload(d.payload) })) };
+  });
 
   app.post<{ Params: { id: string } }>("/dead-letters/:id/replay", async (request, reply) => {
     const id = Number(request.params.id);
-    if (!Number.isInteger(id)) return reply.code(400).send({ error: "id must be an integer" });
-    if (!(await system.store.deadLetters.get(id))) return reply.code(404).send({ error: "dead letter not found" });
-    if (!(await system.replayDeadLetter(id))) return reply.code(409).send({ error: "dead letter already replayed" });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: "id must be an integer" });
+    const result = await system.replayDeadLetter(id);
+    if (!result.ok) return reply.code(result.status).send({ error: result.error });
     return { replayed: id };
   });
 
@@ -167,8 +183,8 @@ export function registerProbes(app: FastifyInstance, system: OrderSystem): void 
       const [queueDepth, outboxPending, deadLetters, openReviews, redis] = await Promise.all([
         system.queueDepth(),
         system.relay.pending(),
-        system.broker.deadLetters(),
-        system.agent.listReviews("open"),
+        system.store.deadLetters.countNotReplayed(),
+        system.store.agent.countOpenReviews(),
         system.cache.health(),
       ]);
       return {
@@ -179,8 +195,8 @@ export function registerProbes(app: FastifyInstance, system: OrderSystem): void 
         agent: { provider: system.agent.provider.name, model: system.agent.provider.model },
         queueDepth,
         outboxPending,
-        deadLetters: deadLetters.filter((d) => d.replayedAt === null).length,
-        openReviews: openReviews.length,
+        deadLetters,
+        openReviews,
       };
     } catch (err) {
       return reply.code(503).send({ status: "unavailable", database: system.store.kind, error: (err as Error).message });

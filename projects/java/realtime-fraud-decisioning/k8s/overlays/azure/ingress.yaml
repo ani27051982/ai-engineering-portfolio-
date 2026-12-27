@@ -2,6 +2,10 @@
 # the Fraud Operations web UI, whose nginx proxies /api/ to the API itself. The service has no
 # authentication of its own, so NGINX only admits the CIDRs in whitelist-source-range (your office or
 # VPN ranges); put your own access control in front before widening it.
+# Nothing here creates the TLS secret fraud-decisioning-tls: create it from your certificate,
+#   kubectl -n fraud-decisioning create secret tls fraud-decisioning-tls --cert=<file> --key=<file>
+# or let the add-on read it from Key Vault (annotation kubernetes.azure.com/tls-cert-keyvault-uri, which creates a
+# secret named keyvault-fraud-decisioning). Without a secret NGINX serves its self-signed default certificate.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

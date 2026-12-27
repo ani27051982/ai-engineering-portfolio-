@@ -134,7 +134,10 @@ describe("Postgres sslmode", () => {
 
   it("maps the Terraform URL (sslmode=require) to TLS without verification unless a CA is given", () => {
     expect(postgresConfig(`${url}?sslmode=require`)).toEqual({ connectionString: url, ssl: { rejectUnauthorized: false } });
-    expect(postgresConfig(`${url}?sslmode=require`, PEM).ssl).toEqual({ rejectUnauthorized: true, ca: PEM });
+    // With a CA the chain is checked but not the host name, as in libpq: Cloud SQL is reached by IP address.
+    const required = postgresConfig(`${url}?sslmode=require`, PEM).ssl as { checkServerIdentity: () => unknown };
+    expect(required).toEqual({ rejectUnauthorized: true, ca: PEM, checkServerIdentity: expect.any(Function) });
+    expect(required.checkServerIdentity()).toBeUndefined();
     expect(postgresConfig(`${url}?sslmode=disable`).ssl).toBe(false);
     expect(postgresConfig(`${url}?sslmode=verify-full`).ssl).toEqual({ rejectUnauthorized: true });
     const verifyCa = postgresConfig(`${url}?sslmode=verify-ca&application_name=x`);

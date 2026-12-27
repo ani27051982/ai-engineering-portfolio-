@@ -1,6 +1,7 @@
 package dev.akdubey.llmgateway.config;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -107,8 +108,10 @@ public final class StoreProfiles {
     }
 
     /**
-     * {@code KAFKA_REPLICATION_FACTOR} (default 1) and {@code KAFKA_CREATE_TOPICS} (default true) are read by
-     * application-kafka.yml; checked here so a typo fails at startup with the variable's name.
+     * {@code KAFKA_REPLICATION_FACTOR} (default 1), {@code KAFKA_CREATE_TOPICS} (default true) and
+     * {@code KAFKA_COMPRESSION_TYPE} (default lz4) are read by application-kafka.yml; checked here so a typo
+     * fails at startup with the variable's name. An empty compression type is refused too: the file's default
+     * holds only for an unset variable, and the producer would fail on every event.
      */
     static void validateKafkaTopicSettings(ConfigurableEnvironment environment) {
         String replication = environment.getProperty("KAFKA_REPLICATION_FACTOR");
@@ -129,7 +132,14 @@ public final class StoreProfiles {
                 && !Set.of("true", "false").contains(create.strip().toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("KAFKA_CREATE_TOPICS must be true or false, got '" + create + "'");
         }
+        String compression = environment.getProperty("KAFKA_COMPRESSION_TYPE");
+        if (compression != null && !COMPRESSION_TYPES.contains(compression)) {
+            throw new IllegalArgumentException("KAFKA_COMPRESSION_TYPE must be one of none, gzip, snappy, lz4, zstd, "
+                    + "got '" + compression + "'");
+        }
     }
+
+    static final Set<String> COMPRESSION_TYPES = Set.of("none", "gzip", "snappy", "lz4", "zstd");
 
     /** After config data: exclude the auto-configuration of stores that are off. */
     public static final class Exclusions implements EnvironmentPostProcessor, Ordered {
@@ -169,13 +179,13 @@ public final class StoreProfiles {
      * with {@code verify-ca} or {@code verify-full}. Without {@code sslmode} pgJDBC uses {@code prefer}.
      */
     public static Map<String, Object> databaseProperties(String url) {
-        URI uri = URI.create(url.strip());
+        URI uri = parse("DATABASE_URL", url);
         String scheme = uri.getScheme();
         if (!"postgresql".equals(scheme) && !"postgres".equals(scheme)) {
             throw new IllegalArgumentException("DATABASE_URL must start with postgresql://");
         }
         if (uri.getHost() == null) {
-            throw new IllegalArgumentException("DATABASE_URL has no host");
+            throw noHost("DATABASE_URL");
         }
         String sslMode = queryParameter(uri, "sslmode");
         if (sslMode != null && !SSL_MODES.contains(sslMode)) {
@@ -202,15 +212,22 @@ public final class StoreProfiles {
 
     /** {@code redis://[:password@]host:6379/N} or {@code rediss://...} to host, port, database, password, ssl. */
     public static Map<String, Object> redisProperties(String url) {
-        URI uri = URI.create(url.strip());
+        URI uri = parse("REDIS_URL", url);
         if (!"redis".equals(uri.getScheme()) && !"rediss".equals(uri.getScheme())) {
             throw new IllegalArgumentException("REDIS_URL must start with redis:// or rediss://");
         }
+        if (uri.getHost() == null) {
+            throw noHost("REDIS_URL");
+        }
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        if (!path.matches("/?[0-9]{0,4}/?")) {
+            throw new IllegalArgumentException("REDIS_URL must end in a database number, such as /1, or in nothing");
+        }
+        String database = path.replace("/", "");
         Map<String, Object> props = new LinkedHashMap<>();
         props.put("gateway.derived.redis.host", uri.getHost());
         props.put("gateway.derived.redis.port", uri.getPort() > 0 ? uri.getPort() : 6379);
-        String path = uri.getPath() == null ? "" : uri.getPath().replace("/", "");
-        props.put("gateway.derived.redis.database", path.isEmpty() ? 0 : Integer.parseInt(path));
+        props.put("gateway.derived.redis.database", database.isEmpty() ? 0 : Integer.parseInt(database));
         props.put("gateway.derived.redis.ssl", "rediss".equals(uri.getScheme()));
         String[] userInfo = userInfo(uri);
         if (userInfo[1] != null) {
@@ -220,6 +237,21 @@ public final class StoreProfiles {
             props.put("gateway.derived.redis.username", userInfo[0]);
         }
         return props;
+    }
+
+    /** Like URI.create, but its message would quote the whole URL, password included. */
+    private static URI parse(String variable, String url) {
+        try {
+            return new URI(url.strip());
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(variable + " is not a valid URL (" + e.getReason() + "); "
+                    + "special characters in the password must be percent-encoded");
+        }
+    }
+
+    private static IllegalArgumentException noHost(String variable) {
+        return new IllegalArgumentException(variable + " has no valid host; a host name must not contain '_', and '/' "
+                + "in the password must be percent-encoded as %2F");
     }
 
     private static String queryParameter(URI uri, String name) {
@@ -248,7 +280,8 @@ public final class StoreProfiles {
         return new String[] {decode(user), password == null ? null : decode(password)};
     }
 
+    /** Percent-decoding only: URLDecoder is for form data, where a plus means a space; in a URL it is a plus. */
     private static String decode(String value) {
-        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 }

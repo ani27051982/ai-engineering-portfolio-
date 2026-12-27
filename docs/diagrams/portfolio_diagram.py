@@ -79,7 +79,7 @@ g.arrow([(1460,1774),(1460,1681)],"managed Postgres and Redis",(1472,1717),dash=
 g.arrow([(1460,1711),(460,1711),(460,1681)],dash=True)
 g.foot(1941,"Blue: Java and Postgres • Teal: Python • Purple: Node.js • Cyan: Go • Orange: Rust • Pink: GenAI • Indigo: agentic • Amber: Kafka • Red: Redis",
        "Kafka: keyed topics, idempotent producers, commit after the database write, dead-letter topics; MSK, Event Hubs or Google Managed Kafka in the cloud",
-       "About 2,890 offline, 413 integration and 783 web UI tests across the twenty-one projects, run in GitHub Actions.",
+       "About 3,100 offline, 510 integration and 802 web UI tests across the twenty-one projects, run in GitHub Actions.",
        "Every project has local, aws, azure and gcp overlays; managed Postgres, Redis and Kafka over TLS and SASL, workload identity and External Secrets.")
 g.key([('blue',"Java service, or Postgres"),('teal',"Python service"),('purp',"Node.js service"),('go',"Go service"),('rust',"Rust service"),
        ('genai',"GenAI service"),('agent',"agentic service"),('amber',"Kafka topics"),('red',"Redis"),('green',"CI"),

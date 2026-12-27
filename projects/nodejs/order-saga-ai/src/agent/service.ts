@@ -12,10 +12,12 @@ import type { Clock } from "../db.js";
 import type { Handler } from "../messaging/consumer.js";
 import { writeOutbox } from "../messaging/outbox.js";
 import type { ModelCallRecord, ReviewRecord, Store } from "../store/types.js";
+import { toStorableText } from "../text.js";
 import { SpanKind, inSpan, injectTraceparent } from "../tracing.js";
 import {
   ACTIONS_BY_CATEGORY,
   CATEGORIES_BY_TRIGGER,
+  anythingToShip,
   applyGuardrails,
   offeredSubstitutes,
   type Action,
@@ -88,9 +90,9 @@ export class IssueAgent {
         this.calls++;
         let record: ModelCallRecord;
         try {
-          record = { raw: await this.provider.complete(SYSTEM_PROMPT, buildUserPrompt(context), context), error: null };
+          record = { raw: toStorableText(await this.provider.complete(SYSTEM_PROMPT, buildUserPrompt(context), context)), error: null };
         } catch (err) {
-          record = { raw: null, error: (err as Error).message };
+          record = { raw: null, error: toStorableText((err as Error).message) };
           span.setAttribute("error.type", (err as Error).name);
         }
         await this.store.agent.insertCall(context.issueId, this.provider.name, record, Math.round(performance.now() - wallStart), started);
@@ -149,14 +151,19 @@ export class IssueAgent {
     });
   }
 
-  /** Actions a reviewer may pick: the category's allowlist (or every category of the trigger) minus escalation. */
-  static humanActions(trigger: IssueContext["trigger"], category: string | null): Action[] {
+  /**
+   * Actions a reviewer may pick: the category's allowlist (or every category of the trigger) minus
+   * escalation, and minus ship_partial when nothing is available to ship.
+   */
+  static humanActions(context: IssueContext, category: string | null): Action[] {
+    const { trigger } = context;
     const categories: readonly Category[] =
       category && (CATEGORIES_BY_TRIGGER[trigger] as readonly string[]).includes(category)
         ? [category as Category]
         : CATEGORIES_BY_TRIGGER[trigger];
     const actions = new Set(categories.flatMap((c) => ACTIONS_BY_CATEGORY[c]));
     actions.delete("escalate_to_human");
+    if (!anythingToShip(context)) actions.delete("ship_partial");
     return [...actions];
   }
 
@@ -169,7 +176,7 @@ export class IssueAgent {
       category: r.category,
       proposedAction: r.proposedAction,
       reasons: r.reasons,
-      allowedActions: IssueAgent.humanActions(r.trigger, r.category),
+      allowedActions: IssueAgent.humanActions(r.context, r.category),
       status: r.status,
       resolutionAction: r.resolutionAction,
       reviewer: r.reviewer,
@@ -179,8 +186,8 @@ export class IssueAgent {
     };
   }
 
-  async listReviews(status?: "open" | "resolved"): Promise<Review[]> {
-    return (await this.store.agent.reviews(status)).map((r) => this.toReview(r));
+  async listReviews(status?: "open" | "resolved", limit = 200): Promise<Review[]> {
+    return (await this.store.agent.reviews({ status, limit })).map((r) => this.toReview(r));
   }
 
   /** Records a reviewer's decision and sends it to the saga through the outbox, in one transaction. */

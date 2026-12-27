@@ -76,14 +76,11 @@ public class JdbcCaseNotifications implements CaseNotifications {
 
     @Override
     public List<CaseNotification> list(Optional<CaseNotification.Status> status) {
-        if (status.isPresent()) {
-            return jdbc.sql("SELECT " + COLUMNS + " FROM case_notifications WHERE status = ? "
-                            + "ORDER BY transaction_id LIMIT 1000")
-                    .param(status.get().name())
-                    .query(JdbcCaseNotifications::map)
-                    .list();
-        }
-        return jdbc.sql("SELECT " + COLUMNS + " FROM case_notifications ORDER BY transaction_id LIMIT 1000")
+        String rows = status.map(s -> switch (s) {
+            case OPEN -> "WHERE status = 'OPEN' ORDER BY opened_at, transaction_id";
+            case CLOSED -> "WHERE status = 'CLOSED' ORDER BY closed_at DESC, transaction_id DESC";
+        }).orElse("ORDER BY COALESCE(opened_at, closed_at) DESC, transaction_id DESC");
+        return jdbc.sql("SELECT " + COLUMNS + " FROM case_notifications " + rows + " LIMIT " + LIST_LIMIT)
                 .query(JdbcCaseNotifications::map)
                 .list();
     }

@@ -21,6 +21,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # The listeners stop first (up to 10 s), then the web server that only answers probes (up to 30 s).
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true

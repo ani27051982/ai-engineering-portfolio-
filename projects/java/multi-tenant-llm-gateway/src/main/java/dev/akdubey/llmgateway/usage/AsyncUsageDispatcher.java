@@ -14,6 +14,8 @@ import org.springframework.context.SmartLifecycle;
  * Decouples the request path from the usage sink. {@link #accept} is a non-blocking
  * {@code offer} into a bounded queue; when the queue is full the event is dropped and counted,
  * so a slow or absent broker or database can never add latency to a request or exhaust memory.
+ * A quarter of the slots is kept for billable events: refused requests are not rate limited, and a
+ * flood of them must not push out the usage of served ones.
  * One background thread drains the queue into the {@link UsageEventHandler}.
  *
  * <p>Shutdown order: this lifecycle stops after the web server (lower phase), so no new events
@@ -28,6 +30,7 @@ public class AsyncUsageDispatcher implements UsageEventSink, SmartLifecycle {
 
     private final UsageEventHandler handler;
     private final BlockingQueue<UsageEvent> queue;
+    private final int billableOnlySlots;
     private final Duration shutdownTimeout;
     private final AtomicLong accepted = new AtomicLong();
     private final AtomicLong dropped = new AtomicLong();
@@ -39,16 +42,18 @@ public class AsyncUsageDispatcher implements UsageEventSink, SmartLifecycle {
     public AsyncUsageDispatcher(UsageEventHandler handler, int capacity, Duration shutdownTimeout) {
         this.handler = handler;
         this.queue = new ArrayBlockingQueue<>(capacity);
+        this.billableOnlySlots = (capacity + 3) / 4;
         this.shutdownTimeout = shutdownTimeout;
     }
 
     @Override
     public void accept(UsageEvent event) {
-        if (queue.offer(event)) {
+        boolean mayQueue = event.billable() || queue.remainingCapacity() > billableOnlySlots;
+        if (mayQueue && queue.offer(event)) {
             accepted.incrementAndGet();
         } else if (dropped.incrementAndGet() % 1000 == 1) {
-            log.warn("usage event buffer full ({} slots), dropping events; dropped so far: {}",
-                    queue.size() + queue.remainingCapacity(), dropped.get());
+            log.warn("usage event buffer full ({} slots, {} of them for billable events only), dropping events; "
+                    + "dropped so far: {}", queue.size() + queue.remainingCapacity(), billableOnlySlots, dropped.get());
         }
     }
 
@@ -102,6 +107,8 @@ public class AsyncUsageDispatcher implements UsageEventSink, SmartLifecycle {
                 handler.handle(event);
                 handled.incrementAndGet();
             } catch (InterruptedException e) {
+                failed.incrementAndGet();
+                log.warn("usage sink {} stopped before {} was written", handler.name(), event.requestId());
                 Thread.currentThread().interrupt();
                 return;
             } catch (Exception e) {

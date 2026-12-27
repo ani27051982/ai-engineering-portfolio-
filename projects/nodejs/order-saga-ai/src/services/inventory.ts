@@ -29,21 +29,30 @@ export class InventoryService {
       const cmd = delivery.payload as ReserveInventory;
       await hc.transact(async ({ repos, emit }) => {
         const inv = repos.inventory;
-        // A reservation that already exists (the saga re-reserves after ship_partial or substitute_item) is replaced.
-        await inv.releaseAll(cmd.orderId);
-        const substitutes = cmd.lines.flatMap((l) => product(l.sku).substitutes);
+        // Several lines may hold one SKU; stock is checked and reserved for their sum.
+        const wanted = new Map<string, { quantity: number; unitPriceCents: number }>();
+        for (const { sku, quantity, unitPriceCents } of cmd.lines) {
+          wanted.set(sku, { quantity: quantity + (wanted.get(sku)?.quantity ?? 0), unitPriceCents: wanted.get(sku)?.unitPriceCents ?? unitPriceCents });
+        }
+        const skus = [...wanted.keys(), ...[...wanted.keys()].flatMap((sku) => product(sku).substitutes)];
+        // A reservation that already exists is replaced. Its rows are locked together with the new ones, in SKU order.
+        const held = await inv.reservationsFor(cmd.orderId);
+        if (held.length > 0) {
+          await inv.lockStock([...skus, ...held.map((r) => r.sku)]);
+          await inv.releaseAll(cmd.orderId);
+        }
         // Locks the order's stock rows (and the substitutes shown to the agent) until commit.
-        const free = await inv.lockStock([...cmd.lines.map((l) => l.sku), ...substitutes]);
+        const free = await inv.lockStock(skus);
         const shortages: Shortage[] = [];
-        for (const line of cmd.lines) {
-          const available = free.get(line.sku) ?? 0;
-          if (available < line.quantity) {
+        for (const [sku, { quantity, unitPriceCents }] of wanted) {
+          const available = free.get(sku) ?? 0;
+          if (available < quantity) {
             shortages.push({
-              sku: line.sku,
-              requested: line.quantity,
+              sku,
+              requested: quantity,
               available,
-              unitPriceCents: line.unitPriceCents,
-              substitutes: product(line.sku).substitutes.map((sku) => ({
+              unitPriceCents,
+              substitutes: product(sku).substitutes.map((sku) => ({
                 sku,
                 unitPriceCents: product(sku).priceCents,
                 available: free.get(sku) ?? 0,
@@ -55,7 +64,7 @@ export class InventoryService {
           await emit({ topic: TOPICS.saga, type: "StockShortage", payload: { orderId: cmd.orderId, shortages } });
           return;
         }
-        for (const line of cmd.lines) await inv.reserve(cmd.orderId, line.sku, line.quantity);
+        for (const [sku, { quantity }] of wanted) await inv.reserve(cmd.orderId, sku, quantity);
         await emit({ topic: TOPICS.saga, type: "InventoryReserved", payload: { orderId: cmd.orderId } });
       });
     } else if (delivery.type === "ReleaseInventory") {

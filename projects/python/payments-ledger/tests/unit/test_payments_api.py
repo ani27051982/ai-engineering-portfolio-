@@ -179,6 +179,7 @@ def test_accounts_api(api):
         {"code": "Bad Code", "type": "ASSET", "currency": "USD"},
         {"code": "asset:x", "type": "WEIRD", "currency": "USD"},
         {"code": "asset:x", "type": "ASSET", "currency": "JPY"},
+        {"code": "cash:clearing\n", "type": "ASSET", "currency": "USD"},
     ],
 )
 def test_account_validation(api, body):
@@ -200,6 +201,7 @@ def test_merchant_create_and_duplicate(api):
     assert set(m["accounts"]) == {"USD", "EUR", "INR", "GBP"}
     r = api.post("/v1/merchants", {"id": "zephyr-travel", "name": "again"})
     assert r.status_code == 409
+    assert api.post("/v1/merchants", {"id": "zephyr-travel\n", "name": "look-alike"}).status_code == 400
 
 
 @pytest.mark.parametrize(

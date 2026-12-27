@@ -30,19 +30,23 @@ function UploadCard() {
   const navigate = useNavigate();
   const [csv, setCsv] = useState('');
   const [fileName, setFileName] = useState('pasted.csv');
+  const [loaded, setLoaded] = useState<{ bytes: ArrayBuffer; text: string } | null>(null);
+  // An unedited file goes out as its own bytes: decoding drops a byte order mark, and the service
+  // recognizes a file it has seen by its hash.
   const run = useIdempotentAction(
-    ({ text, name }: { text: string; name: string }, key: string) => reconcile(text, name, key),
-    {
-      prefix: 'ui-rec',
-      invalidate: [['reconciliations'], ['payments'], ['stats'], ['trial-balance']],
-    },
+    ({ text, name }: { text: string; name: string }, key: string) =>
+      reconcile(loaded?.text === text ? loaded.bytes : text, name, key),
+    { prefix: 'ui-rec', invalidate: [['reconciliations']] },
   );
 
   async function loadFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    const bytes = await file.arrayBuffer();
+    const text = new TextDecoder().decode(bytes);
     setFileName(file.name);
-    setCsv(await file.text());
+    setLoaded({ bytes, text });
+    setCsv(text);
   }
 
   function submit(e: SubmitEvent) {

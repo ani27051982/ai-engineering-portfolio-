@@ -93,7 +93,7 @@ def decode(message: Any, schemas: SchemaRegistry | None = None) -> DecodedEvent:
     if headers.get(H_SCHEMA, PAYMENT_EVENT_SCHEMA) != PAYMENT_EVENT_SCHEMA:
         raise PoisonMessage(f"unexpected schema {headers.get(H_SCHEMA)!r}")
     raw_version = headers.get(H_SCHEMA_VERSION, "")
-    if not raw_version.isdigit():
+    if not (raw_version.isascii() and raw_version.isdigit() and len(raw_version) < 10):
         raise PoisonMessage(f"missing or invalid {H_SCHEMA_VERSION} header: {raw_version!r}")
     version = int(raw_version)
     raw = message.value()
@@ -101,11 +101,11 @@ def decode(message: Any, schemas: SchemaRegistry | None = None) -> DecodedEvent:
         raise PoisonMessage("record has no value")
     try:
         payload = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # not JSON, a number of 5000 digits, 100000 brackets
         raise PoisonMessage(f"value is not JSON: {exc}") from exc
     try:
         schemas.validate(PAYMENT_EVENT_SCHEMA, version, payload)
-    except SchemaError as exc:
+    except (SchemaError, RecursionError) as exc:
         raise PoisonMessage(str(exc)) from exc
     raw_key = message.key()
     key = raw_key.decode("utf-8", errors="replace") if isinstance(raw_key, bytes) else raw_key

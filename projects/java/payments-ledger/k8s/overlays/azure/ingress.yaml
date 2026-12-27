@@ -10,6 +10,8 @@ metadata:
   name: payments-ledger-java
   annotations:
     nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+    # NGINX's own default is 1 MB; settlement files may have 10 MB.
+    nginx.ingress.kubernetes.io/proxy-body-size: 11m
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

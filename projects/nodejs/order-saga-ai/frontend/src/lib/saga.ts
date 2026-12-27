@@ -32,6 +32,8 @@ export function sagaTone(state: string | null): Tone {
 
 /** Commands that undo a completed step, and the replies that confirm the undo. */
 const COMPENSATION_TYPES = new Set([
+  'CancelShipment',
+  'ShipmentCancelled',
   'VoidPayment',
   'PaymentVoided',
   'ReleaseInventory',

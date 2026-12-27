@@ -3,7 +3,6 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { HttpErrorResponse } from '@angular/common/http';
 import { TenantProfile, UsageBreakdown, UsageSummary } from '../../core/api.models';
 import { render, text } from '../../../testing/test-setup';
 import { OverviewPage } from './overview';
@@ -116,8 +115,8 @@ describe('OverviewPage', () => {
   });
 
   it('does not call the API without a key', async () => {
-    const { http } = await render(OverviewPage);
+    const { http, el } = await render(OverviewPage);
     http.expectNone(() => true);
-    expect(HttpErrorResponse).toBeDefined();
+    expect(text(el)).not.toContain('Could not load the overview');
   });
 });

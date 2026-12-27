@@ -21,10 +21,20 @@ from .codec import OutgoingRecord
 logger = logging.getLogger(__name__)
 
 PARTITION_EOF = -191  # librdkafka RD_KAFKA_RESP_ERR__PARTITION_EOF
+MSG_SIZE_TOO_LARGE = 10  # RD_KAFKA_RESP_ERR_MSG_SIZE_TOO_LARGE
 
 
 class PublishError(RuntimeError):
     """The broker did not acknowledge the record in time, or rejected it."""
+
+
+class RecordTooLarge(PublishError):
+    """The record is over the size limit: sending it again cannot help."""
+
+
+def _publish_error(what: str, err: Any) -> PublishError:
+    too_large = hasattr(err, "code") and err.code() == MSG_SIZE_TOO_LARGE
+    return (RecordTooLarge if too_large else PublishError)(f"{what}: {err}")
 
 
 @dataclass(frozen=True)
@@ -77,7 +87,7 @@ def producer_config(settings: Settings, role: str) -> dict[str, Any]:
         "acks": "all",
         "enable.idempotence": True,
         "linger.ms": 5,
-        "compression.type": "lz4",
+        "compression.type": settings.kafka_compression,
         "message.timeout.ms": max(1000, int(settings.publish_timeout_s * 1000)),
         "error_cb": _error_logger(f"{role} producer"),
     }
@@ -168,6 +178,9 @@ class SyncPublisher:
         except BufferError as exc:
             self.failed += 1
             raise PublishError(f"producer queue full: {exc}") from exc
+        except Exception as exc:  # KafkaException: refused before it was queued
+            self.failed += 1
+            raise _publish_error(f"record for {record.topic} refused", exc.args[0] if exc.args else exc) from exc
         deadline = time.monotonic() + self.timeout_s
         while not done.is_set():
             remaining = deadline - time.monotonic()
@@ -177,7 +190,7 @@ class SyncPublisher:
             self.producer.poll(min(0.1, remaining))  # serves delivery callbacks
         if box["err"] is not None:
             self.failed += 1
-            raise PublishError(f"delivery to {record.topic} failed: {box['err']}")
+            raise _publish_error(f"delivery to {record.topic} failed", box["err"])
         self.published += 1
 
     def close(self, timeout_s: float = 5.0) -> int:

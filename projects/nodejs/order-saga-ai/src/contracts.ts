@@ -62,6 +62,7 @@ export interface ReleaseInventory { orderId: string }
 export interface AuthorizePayment { orderId: string; amountCents: number; paymentToken: string; attempt: number }
 export interface VoidPayment { orderId: string; authorizationId: string }
 export interface CreateShipment { orderId: string; address: Address; lines: Line[] }
+export interface CancelShipment { orderId: string }
 export interface ResolveIssue { issueId: string; orderId: string; context: IssueContext }
 
 // Replies to the saga
@@ -72,6 +73,7 @@ export interface PaymentAuthorized { orderId: string; authorizationId: string; a
 export interface PaymentDeclined { orderId: string; attempt: number; declineCode: string }
 export interface PaymentVoided { orderId: string; authorizationId: string }
 export interface ShipmentCreated { orderId: string; shipmentId: string; trackingNumber: string }
+export interface ShipmentCancelled { orderId: string }
 export interface AddressRejected { orderId: string; problems: string[] }
 export interface ReviewResolved {
   issueId: string;
@@ -82,4 +84,5 @@ export interface ReviewResolved {
   reviewer: string;
   note?: string;
 }
-export interface StepDeadLettered { orderId: string; commandType: string; error: string }
+/** messageId is the dead command's own id; messages written before the field existed lack it. */
+export interface StepDeadLettered { orderId: string; commandType: string; error: string; messageId?: string }

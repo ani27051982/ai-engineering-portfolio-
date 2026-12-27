@@ -1,18 +1,19 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate,
 # replacing the base Ingress (UI only, NGINX annotations). The API's public paths
-# (/v1/... and the health checks) go to the API (health check /health through its
+# (/v1/... and the health checks) go to the API (health check /healthz through its
 # BackendConfig); everything else goes to the Ledger Console (cookie affinity and a
 # long timeout for its WebSocket sessions). /metrics stays inside.
+# GKE's controller picks the Ingress by the annotation; it does not act on ingressClassName.
 #
 # Author: Animesh Kumar Dubey
 - op: replace
   path: /metadata/annotations
   value:
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: payments-ledger-py
 - op: replace
   path: /spec
   value:
-    ingressClassName: gce
     rules:
       - host: REPLACE_WITH_HOSTNAME
         http:

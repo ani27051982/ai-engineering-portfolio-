@@ -9,6 +9,7 @@ import dev.akdubey.ledger.metrics.LedgerMetrics;
 import dev.akdubey.ledger.store.Transactor;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -27,9 +28,12 @@ import org.slf4j.LoggerFactory;
  *       {@code Idempotent-Replayed: true}, from Redis when it has them, else from Postgres.</li>
  *   <li>Same key, different body, method or path: 422 {@code idempotency_key_reused}.</li>
  *   <li>Same key while the first request still runs: 409 {@code request_in_progress} with {@code Retry-After}.</li>
- *   <li>A crash leaves IN_PROGRESS behind: once the lock is older than the lock timeout (30s) the next identical
- *       request takes the key over with a new fencing token. Should the original request still be alive, its
- *       completion no longer matches the token and its transaction rolls back, so only one result is ever stored.</li>
+ *   <li>A running request renews its lock ({@link LockHeartbeat}) for up to ten lock timeouts, so it is not taken
+ *       over while it works. A crash leaves IN_PROGRESS behind: once the lock is older than the lock timeout (30s)
+ *       the next identical request takes the key over with a new fencing token. Should the original request still
+ *       be alive after all (its process was frozen, could not reach the database, or it hung for longer than the
+ *       renewals last), its completion no longer matches the token and its transaction rolls back, so only one
+ *       result is ever stored.</li>
  * </ol>
  *
  * @author Animesh Kumar Dubey
@@ -46,6 +50,7 @@ public class IdempotencyService {
     private final Clock clock;
     private final Duration ttl;
     private final Duration lockTimeout;
+    private final LockHeartbeat heartbeat;
     private final ObjectMapper mapper;
     private final Problems problems;
     private final LedgerMetrics metrics;
@@ -59,6 +64,7 @@ public class IdempotencyService {
         this.clock = clock;
         this.ttl = ttl;
         this.lockTimeout = lockTimeout;
+        this.heartbeat = new LockHeartbeat(lockTimeout);
         this.mapper = mapper;
         this.problems = new Problems(mapper);
         this.metrics = metrics;
@@ -109,7 +115,7 @@ public class IdempotencyService {
                 metrics.replay(storeName);
                 log.info("Idempotent replay of {} {} key={} scope={} from {}", request.method(), request.path(),
                         request.key(), request.scope(), storeName);
-                cacheAfterCommit(request, existing.response());
+                cacheAfterCommit(request, existing.response(), existing.expiresAt());
                 return new Outcome(existing.response(), true, storeName);
             }
             metrics.idempotencyConflict("request_in_progress");
@@ -125,17 +131,21 @@ public class IdempotencyService {
             log.warn("Took over stale IN_PROGRESS key={} scope={} (lock older than {})", request.key(),
                     request.scope(), lockTimeout);
         }
-        return run(request, started.lockToken(), handler);
+        try (var beat = heartbeat.start("key=" + request.key() + " scope=" + request.scope(),
+                () -> store.renew(request.scope(), request.key(), started.lockToken(), clock.instant()))) {
+            return run(request, started, handler);
+        }
     }
 
-    private Outcome run(Request request, String token, Supplier<Result> handler) {
+    private Outcome run(Request request, IdempotencyStore.Started started, Supplier<Result> handler) {
+        String token = started.lockToken();
         try {
             StoredResponse response = tx.inTransaction(() -> {
                 StoredResponse r = serialize(handler.get());
                 completeOrFail(request, token, r);
                 return r;
             });
-            cacheAfterCommit(request, response);
+            cacheAfterCommit(request, response, started.expiresAt());
             return new Outcome(response, false, null);
         } catch (LedgerException e) {
             if (!e.code().status().is4xxClientError()) {
@@ -148,7 +158,7 @@ public class IdempotencyService {
                 completeOrFail(request, token, problem);
                 return null;
             });
-            cacheAfterCommit(request, problem);
+            cacheAfterCommit(request, problem, started.expiresAt());
             return new Outcome(problem, false, null);
         } catch (RuntimeException | Error e) {
             store.release(request.scope(), request.key(), token);
@@ -163,9 +173,15 @@ public class IdempotencyService {
         }
     }
 
-    private void cacheAfterCommit(Request request, StoredResponse response) {
-        tx.afterCommit(() -> cache.put(request.scope(), request.key(),
-                new IdempotencyCache.Cached(request.method(), request.path(), request.requestHash(), response), ttl));
+    /** Caches the response for what is left of the key's lifetime, so the cache never outlives the stored row. */
+    private void cacheAfterCommit(Request request, StoredResponse response, Instant expiresAt) {
+        tx.afterCommit(() -> {
+            Duration left = Duration.between(clock.instant(), expiresAt);
+            if (left.toMillis() > 0) {
+                cache.put(request.scope(), request.key(), new IdempotencyCache.Cached(request.method(),
+                        request.path(), request.requestHash(), response), left);
+            }
+        });
     }
 
     private void requireSameRequest(Request request, String method, String path, String hash) {

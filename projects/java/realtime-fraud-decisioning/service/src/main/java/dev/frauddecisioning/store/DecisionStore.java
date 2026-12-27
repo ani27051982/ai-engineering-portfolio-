@@ -20,20 +20,26 @@ import java.util.function.Consumer;
  */
 public interface DecisionStore {
 
+    /** Longest list {@link #reviews} returns. */
+    int LIST_LIMIT = 1_000;
+
     /** True when decisions survive a restart and are shared by replicas (Postgres). */
     boolean durable();
 
     /**
-     * The stored decision for a transaction id, if any. The in-memory store answers empty: there the decision
+     * The stored decision for this transaction, if any. The in-memory store answers empty: there the decision
      * service's own in-process map is the idempotency store.
+     *
+     * @throws dev.frauddecisioning.decision.TransactionConflictException the id is stored with other details
      */
-    Optional<ScoreResponse> findDecision(String transactionId);
+    Optional<ScoreResponse> findDecision(Transaction tx);
 
     /**
      * Records a decision, its DECISION event and, for REVIEW, a pending review case, atomically.
      *
      * @return empty when this call recorded the decision; the already stored response when another request
      *         (another replica, or a retry after a lost response) recorded the same transaction id first
+     * @throws dev.frauddecisioning.decision.TransactionConflictException the id is stored with other details
      */
     Optional<ScoreResponse> recordDecision(Transaction tx, ScoreResponse response);
 
@@ -47,6 +53,10 @@ public interface DecisionStore {
 
     Optional<ReviewCase> findReview(String transactionId);
 
+    /**
+     * At most {@link #LIST_LIMIT} cases: the pending queue oldest first, resolved cases with the last resolved first,
+     * and without a status the newest cases first.
+     */
     List<ReviewCase> reviews(Optional<ReviewCase.Status> status);
 
     long pendingReviews();

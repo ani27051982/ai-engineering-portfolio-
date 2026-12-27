@@ -55,7 +55,8 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
             failureThreshold: 60
-          # Ready only when Postgres and Redis answer (readiness group readinessState,db,redis).
+          # Ready only when Postgres answers (readiness group readinessState,db). Redis is a cache: without it the
+          # API is slower on replays, not down.
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10

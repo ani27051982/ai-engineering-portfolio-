@@ -3,6 +3,7 @@ package dev.frauddecisioning.review;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.decision.ScoreResponse;
 import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.store.DecisionStore;
 import java.time.Clock;
 import java.util.Comparator;
 import java.util.List;
@@ -11,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 /**
- * In-memory manual review queue. Oldest pending cases first.
+ * In-memory manual review queue, listed in the order {@link DecisionStore#reviews} promises.
  *
  * @author Animesh Kumar Dubey
  */
@@ -47,9 +48,15 @@ public class ReviewQueue {
     }
 
     public List<ReviewCase> list(Optional<ReviewCase.Status> status) {
+        Comparator<ReviewCase> byCreation = Comparator.comparing(ReviewCase::createdAt).thenComparing(ReviewCase::id);
+        Comparator<ReviewCase> order = status.map(s -> switch (s) {
+            case PENDING -> byCreation;
+            case RESOLVED -> Comparator.comparing(ReviewCase::resolvedAt).thenComparing(ReviewCase::id).reversed();
+        }).orElse(byCreation.reversed());
         return cases.values().stream()
                 .filter(c -> status.isEmpty() || c.status() == status.get())
-                .sorted(Comparator.comparing(ReviewCase::createdAt).thenComparing(ReviewCase::id))
+                .sorted(order)
+                .limit(DecisionStore.LIST_LIMIT)
                 .toList();
     }
 

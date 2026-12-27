@@ -204,8 +204,9 @@ def run_demo(http: Any, *, seed: int = 42, payments: int = 200, tag: str | None 
         final[pid] = payment
 
     # Two client mistakes the API must refuse without side effects.
-    voided = next(p for p in final.values() if p["state"] == "VOIDED")
-    _expect(client.post(f"/v1/payments/{voided['id']}/capture", "capture-after-void", {}), 409)
+    voided = next((p for p in final.values() if p["state"] == "VOIDED"), None)
+    if voided is not None:  # a very short run may have voided nothing
+        _expect(client.post(f"/v1/payments/{voided['id']}/capture", "capture-after-void", {}), 409)
     _expect(client.post("/v1/payments", "pay-0", {"merchant_id": "acme-books", "amount": 1, "currency": "USD"}), 422)
 
     # Settlement files, built from what the ledger holds.
@@ -285,8 +286,7 @@ def build_settlement_files(payments: list[dict[str, Any]], rng: random.Random) -
             lines.append(line(p, day=2, with_id=False))  # matched by processor_ref only
         else:
             lines.append(line(p, day=2))
-    for n in range(2):  # duplicates of lines already in this file
-        lines.append(lines[n * 5 + 1])
+    lines += [lines[n] for n in (1, 6) if n < len(lines)]  # duplicates of lines already in this file
     for p in first[:3]:  # settled yesterday already
         lines.append(line(p, day=2))
     for n in range(2):  # payments the ledger never saw (fictional ids)
@@ -367,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-data", type=Path, help="write the settlement files to this folder")
     parser.add_argument("--json", type=Path, help="write the full result as JSON")
     args = parser.parse_args(argv)
+    if args.payments < 1:
+        parser.error("--payments must be at least 1")
     import logging
     import os
 

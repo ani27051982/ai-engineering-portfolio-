@@ -10,6 +10,7 @@ from typing import Any
 
 PARTITION_EOF = -191
 MSG_TIMED_OUT = -192
+MSG_SIZE_TOO_LARGE = 10
 
 
 class FakeKafkaError:
@@ -63,9 +64,13 @@ class FakeMessage:
 
 
 class FakeProducer:
-    """mode "ok" delivers, "down" fails every delivery, "buffer_full" raises on produce."""
+    """mode "ok" delivers, "down" fails every delivery, "buffer_full" raises on produce. A value
+    over ``max_bytes`` is refused as too large, by the client (on produce) or by the broker."""
 
-    def __init__(self, partitions: int = 6, mode: str = "ok") -> None:
+    def __init__(
+        self, partitions: int = 6, mode: str = "ok", max_bytes: int | None = None, refused_by: str = "client"
+    ) -> None:
+        self.max_bytes, self.refused_by = max_bytes, refused_by
         self.partitions = partitions
         self.mode = mode
         self.messages: list[FakeMessage] = []
@@ -83,6 +88,8 @@ class FakeProducer:
     ) -> None:
         if self.mode == "buffer_full":
             raise BufferError("Local: Queue full")
+        if self._too_large(value) and self.refused_by == "client":
+            raise RuntimeError(FakeKafkaError(MSG_SIZE_TOO_LARGE, "Message size too large"))
         partition = zlib.crc32(key or b"") % self.partitions
         offset = self._offsets.get((topic, partition), 0)
         self._offsets[(topic, partition)] = offset + 1
@@ -93,12 +100,17 @@ class FakeProducer:
         while self._pending:
             callback, msg = self._pending.pop(0)
             err = FakeKafkaError(MSG_TIMED_OUT, "Message timed out") if self.mode == "down" else None
+            if self._too_large(msg.value()):
+                err = FakeKafkaError(MSG_SIZE_TOO_LARGE, "Message size too large")
             if err is None:
                 self.messages.append(msg)
             if callback:
                 callback(err, msg)
             served += 1
         return served
+
+    def _too_large(self, value: bytes | None) -> bool:
+        return self.max_bytes is not None and len(value or b"") > self.max_bytes
 
     def flush(self, timeout: float = -1) -> int:
         self.poll(0)

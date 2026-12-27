@@ -6,17 +6,18 @@
 import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
 import type { BrokerSettings, KafkaSettings } from "../../config.js";
 import type { Clock } from "../../db.js";
-import type { Store } from "../../store/types.js";
+import { StoreUnavailable, type Store } from "../../store/types.js";
+import { toStorableText } from "../../text.js";
 import { SpanKind, extractTraceparent, injectTraceparent, startSpan } from "../../tracing.js";
 import { backoffDelay, type Delivery, type FaultInjection, type MessageHeaders } from "../broker.js";
 import type { Consumer } from "../consumer.js";
 import { SimulatedCrash, writeOutbox, type OutgoingMessage } from "../outbox.js";
 import { validatePayload, schemaVersion } from "../schemas.js";
 import type { AdminPort, ConsumerPort, IncomingRecord, KafkaPort, OutgoingRecord, ProducerPort, TopicBatch, WireHeaders } from "./client.js";
-import { H, decodeRecord, encodeMessage, originHeaders, truncate } from "./codec.js";
+import { H, attemptOf, decodeRecord, encodeMessage, headerCount, headerTime, originHeaders, originalValue, storeValue, truncate } from "./codec.js";
 
 /** Builds the message that tells the saga a command was dead-lettered; null when nobody needs telling. */
-export type DeadLetterFollowUp = (letter: Pick<Delivery, "topic" | "type" | "headers">, error: string) => OutgoingMessage | null;
+export type DeadLetterFollowUp = (letter: Pick<Delivery, "messageId" | "topic" | "type" | "headers">, error: string) => OutgoingMessage | null;
 
 export interface KafkaTransportDeps {
   store: Store;
@@ -79,7 +80,9 @@ const nextOffset = (offset: string) => (BigInt(offset) + 1n).toString();
  * record goes to <consumer>.retry with an attempt count and a not-before time; a separate retry
  * group waits for that time and runs the same handler. After the last attempt, or at once for a
  * poison record, it goes to the dead-letter topic. The dead-letter recorder group stores it in
- * dead_letters and, for a command, tells the saga in the same transaction.
+ * dead_letters and, for a command, tells the saga in the same transaction. While the database cannot
+ * be reached, a consumer holds its record, uncommitted and with no attempt counted, and tries again
+ * with backoff.
  */
 export class KafkaTransport {
   readonly relayStats = { published: 0, sendErrors: 0, rejectedOnProduce: 0 };
@@ -163,18 +166,21 @@ export class KafkaTransport {
    * handlers wrote to the outbox, then disconnect the producer and the admin client.
    */
   async stop(): Promise<void> {
-    if (!this.started) return;
-    await this.started.catch(() => undefined);
+    // An API process never starts, but its lag queries and replays have opened connections.
+    await this.started?.catch(() => undefined);
     this.running = false;
     await this.relayLoop;
     await Promise.all(this.runners.map((r) => r.stop()));
     if (this.producerConnected) {
-      await withTimeout(this.relayOnce(), 10_000, "final relay pass").catch((err) =>
-        this.log(`${(err as Error).message}; the rows stay in the outbox for the next start`),
-      );
+      if (this.started) {
+        await withTimeout(this.relayOnce(), 10_000, "final relay pass").catch((err) =>
+          this.log(`${(err as Error).message}; the rows stay in the outbox for the next start`),
+        );
+      }
       await this.producer?.disconnect();
     }
-    await this.admin?.then((a) => a.disconnect()).catch(() => undefined);
+    // The admin client may still be connecting to a broker that is down: do not wait for that.
+    if (this.admin) await withTimeout(this.admin.then((a) => a.disconnect()), 2000, "admin disconnect").catch(() => undefined);
     this.producer = null;
     this.producerConnected = false;
     this.admin = null;
@@ -245,9 +251,15 @@ export class KafkaTransport {
         failures++;
         this.relayStats.sendErrors++;
         this.log(`outbox relay: ${(err as Error).message}; retrying`);
-        await this.sleep(backoffDelay(this.deps.retry, failures, this.random));
+        await this.pause(backoffDelay(this.deps.retry, failures, this.random));
       }
     }
+  }
+
+  /** Sleeps in short steps, so that a long backoff does not hold up a shutdown. */
+  async pause(ms: number): Promise<void> {
+    const until = Date.now() + ms;
+    while (this.running && Date.now() < until) await this.sleep(Math.min(200, until - Date.now()));
   }
 
   /** Publishes one batch of outbox rows. Never runs twice at the same time. */
@@ -353,7 +365,8 @@ export class KafkaTransport {
   async recordDeadLetter(record: IncomingRecord): Promise<void> {
     const { store, clock, tracer } = this.deps;
     const identity = `${record.topic}:${record.partition}:${record.offset}`;
-    const h = record.headers;
+    // A record from anywhere can end here, so its headers are cleaned: a letter that cannot be stored would block the partition.
+    const h: WireHeaders = Object.fromEntries(Object.entries(record.headers).map(([name, value]) => [name, toStorableText(value)]));
     const { span, ctx } = startSpan(tracer, "record dead letter", extractTraceparent(h[H.traceparent]), SpanKind.CONSUMER, {
       "messaging.consumer.group.name": this.group(RECORDER),
       "messaging.destination.name": record.topic,
@@ -365,32 +378,30 @@ export class KafkaTransport {
         const originalTopic = this.logical(h[H.originalTopic] ?? record.topic);
         const type = h[H.type] ?? "unknown";
         const error = h[H.error] ?? "unknown error";
-        let payload: unknown;
-        try {
-          payload = JSON.parse(record.value ?? "null");
-        } catch {
-          payload = record.value;
-        }
+        const { payload, rawValue } = storeValue(record.value ?? "null");
         const headers: MessageHeaders = {
-          orderId: h[H.orderId] ?? record.key ?? undefined,
+          orderId: h[H.orderId] ?? (record.key === null ? undefined : toStorableText(record.key)),
           traceparent: h[H.traceparent],
           causationId: h[H.causationId],
           consumerGroup: h[H.consumerGroup],
           originalPartition: h[H.originalPartition],
           originalOffset: h[H.originalOffset],
           poison: h[H.poison],
+          schemaVersion: h[H.schemaVersion],
+          rawValue,
         };
+        const messageId = h[H.messageId] ?? `unknown:${identity}`;
         await tx.deadLetters.insert({
-          messageId: h[H.messageId] ?? `unknown:${identity}`,
+          messageId,
           topic: originalTopic,
           type,
           payload,
           headers,
-          attempts: Number(h[H.attempts] ?? 0),
+          attempts: headerCount(h[H.attempts], 0),
           lastError: error,
-          deadAt: Number(h[H.deadLetteredAt] ?? clock.now()),
+          deadAt: headerTime(h[H.deadLetteredAt], clock.now()),
         });
-        const follow = this.deps.followUp({ topic: originalTopic, type, headers }, error);
+        const follow = this.deps.followUp({ messageId, topic: originalTopic, type, headers }, error);
         if (follow) {
           await writeOutbox(tx, clock, { ...follow, headers: { ...follow.headers, traceparent: injectTraceparent(ctx) } });
         }
@@ -406,7 +417,7 @@ export class KafkaTransport {
   }
 
   /**
-   * Puts a dead letter back on its original topic once; consumers validate it again. The letter is
+   * Puts a dead letter back on its original topic once, with the schema version it had; consumers validate it again. The letter is
    * marked replayed in the same transaction as the send, so two concurrent replays send it once.
    */
   replay(id: number): Promise<boolean> {
@@ -416,13 +427,16 @@ export class KafkaTransport {
       if (!letter || letter.replayedAt !== null) return false;
       if (!(await tx.deadLetters.markReplayed(id, clock.now()))) return false;
       const headers = letter.headers;
-      const record = encodeMessage({
-        messageId: letter.messageId,
-        topic: letter.topic,
-        type: letter.type,
-        payload: letter.payload,
-        headers: { orderId: headers.orderId, traceparent: headers.traceparent, causationId: headers.causationId },
-      });
+      const record = encodeMessage(
+        {
+          messageId: letter.messageId,
+          topic: letter.topic,
+          type: letter.type,
+          payload: letter.payload,
+          headers: { orderId: headers.orderId, traceparent: headers.traceparent, causationId: headers.causationId },
+        },
+        { schemaVersion: headers.schemaVersion, value: originalValue(letter.payload, headers.rawValue) },
+      );
       await this.send([{ topic: this.topic(letter.topic), messages: [record] }]);
       return true;
     });
@@ -430,25 +444,38 @@ export class KafkaTransport {
 
   // ---------------------------------------------------------------- observability
 
-  /** Committed offset versus log end, per group and partition. Unconsumed and in-retry records both count. */
-  async lag(timeoutMs = 5000): Promise<GroupLag[]> {
-    const admin = await withTimeout(this.adminClient(), timeoutMs, "admin connect");
-    const result: GroupLag[] = [];
-    for (const runner of this.runners) {
-      const [ends, committed] = await withTimeout(
-        Promise.all([admin.topicOffsets(runner.topicName), admin.groupOffsets(runner.groupId, [runner.topicName])]),
-        timeoutMs,
-        "offset fetch",
-      );
-      const partitions = ends.map((end) => {
-        const c = Number(committed.find((o) => o.partition === end.partition)?.offset ?? -1);
-        const from = c >= 0 ? c : Number(end.low);
-        const high = Number(end.high);
-        return { partition: end.partition, committed: c, high, lag: Math.max(0, high - from) };
-      });
-      result.push({ group: runner.groupId, topic: runner.topicName, lag: partitions.reduce((s, p) => s + p.lag, 0), partitions });
-    }
-    return result;
+  /** Every consumer group of the system with its topic, whether this process runs it or not. */
+  groups(): { group: string; topic: string }[] {
+    return [
+      ...this.deps.consumers.flatMap((c) => [
+        { group: this.group(c.name), topic: this.topic(c.topic) },
+        { group: this.group(`${c.name}.retry`), topic: this.retryTopic(c.name) },
+      ]),
+      { group: this.group(RECORDER), topic: this.deadLetterTopic },
+    ];
+  }
+
+  /**
+   * Committed offset versus log end, per group and partition. Unconsumed and in-retry records both
+   * count. The timeout covers the whole answer, because /health waits for it.
+   */
+  lag(timeoutMs = 5000): Promise<GroupLag[]> {
+    return withTimeout(
+      this.adminClient().then((admin) => Promise.all(this.groups().map((g) => this.groupLag(admin, g.group, g.topic)))),
+      timeoutMs,
+      "reading the consumer lag",
+    );
+  }
+
+  private async groupLag(admin: AdminPort, group: string, topic: string): Promise<GroupLag> {
+    const [ends, committed] = await Promise.all([admin.topicOffsets(topic), admin.groupOffsets(group, [topic])]);
+    const partitions = ends.map((end) => {
+      const c = Number(committed.find((o) => o.partition === end.partition)?.offset ?? -1);
+      const from = c >= 0 ? c : Number(end.low);
+      const high = Number(end.high);
+      return { partition: end.partition, committed: c, high, lag: Math.max(0, high - from) };
+    });
+    return { group, topic, lag: partitions.reduce((s, p) => s + p.lag, 0), partitions };
   }
 
   inFlight(): number {
@@ -463,11 +490,12 @@ export class KafkaTransport {
     await this.start();
     const deadline = Date.now() + timeoutMs;
     let quiet = 0;
+    // An unreachable broker or database is not idle: keep waiting until the deadline.
+    const nothingPending = () => this.pending().then((n) => n === 0 && this.inFlight() === 0, () => false);
     while (Date.now() < deadline) {
-      if ((await this.pending()) === 0 && this.inFlight() === 0) {
-        // An unreachable broker is not idle: keep waiting until the deadline.
+      if (await nothingPending()) {
         const lag = await this.lag().then((groups) => groups.reduce((s, g) => s + g.lag, 0), () => -1);
-        quiet = lag === 0 && (await this.pending()) === 0 && this.inFlight() === 0 ? quiet + 1 : 0;
+        quiet = lag === 0 && (await nothingPending()) ? quiet + 1 : 0;
         if (quiet >= 2) return;
       } else {
         quiet = 0;
@@ -520,7 +548,7 @@ class Runner {
         return;
       } catch (err) {
         this.t.log(`${this.groupId}: ${(err as Error).message}; retrying`);
-        await this.t.sleep(backoffDelay(this.t.deps.retry, attempt, this.t.random));
+        await this.t.pause(backoffDelay(this.t.deps.retry, attempt, this.t.random));
       }
     }
   }
@@ -560,47 +588,64 @@ class Runner {
   private async onRecord(record: IncomingRecord, heartbeat: () => Promise<void>): Promise<void> {
     this.inFlight++;
     try {
-      if (this.role === "dead-letters") {
-        await this.t.recordDeadLetter(record);
-        await this.commit(record);
-        return;
+      for (let failures = 1; ; failures++) {
+        try {
+          return await this.process(record, heartbeat);
+        } catch (err) {
+          if (!(err instanceof StoreUnavailable)) throw err;
+          // Not this record's fault: keep it, uncommitted, and use up no attempt.
+          if (failures === 1) this.t.log(`${this.groupId}: ${err.message}; holding ${record.topic}:${record.partition}:${record.offset} until the database answers`);
+          await this.waitUntil(this.t.deps.clock.now() + backoffDelay(this.t.deps.retry, failures, this.t.random), heartbeat);
+        }
       }
-      const consumer = this.consumer!;
-      if (this.role === "retry") await this.waitUntil(Number(record.headers[H.retryAt] ?? 0), heartbeat);
-
-      const attempts = Math.max(1, Number(record.headers[H.attempt] ?? "1") || 1);
-      const decoded = decodeRecord(record, consumer.topic);
-      if (!decoded.ok) {
-        consumer.stats.poison++;
-        await this.t.sendToDeadLetter(record, this.groupId, `poison message: ${decoded.error}`, attempts, true);
-        await this.commit(record);
-        return;
-      }
-      await consumer.handle(decoded.delivery, {
-        ack: () => this.commit(record),
-        nack: async (error) => {
-          if (attempts < this.t.deps.retry.maxAttempts) {
-            await this.t.sendToRetry(record, consumer.name, attempts + 1, error);
-            await this.commit(record);
-            return "retry";
-          }
-          await this.t.sendToDeadLetter(record, this.groupId, error, attempts, false);
-          await this.commit(record);
-          return "dead";
-        },
-      });
     } finally {
       this.inFlight--;
     }
   }
 
-  /** Retry records carry a not-before time; wait for it, heartbeating so the group keeps the member. */
+  private async process(record: IncomingRecord, heartbeat: () => Promise<void>): Promise<void> {
+    if (this.role === "dead-letters") {
+      await this.t.recordDeadLetter(record);
+      await this.commit(record);
+      return;
+    }
+    const consumer = this.consumer!;
+    // No retry is ever due later than the longest backoff; a header that says so was not written here.
+    if (this.role === "retry") await this.waitUntil(Math.min(headerTime(record.headers[H.retryAt], 0), this.t.deps.clock.now() + this.t.deps.retry.backoffMaxMs), heartbeat);
+
+    const attempts = attemptOf(record);
+    const decoded = decodeRecord(record, consumer.topic);
+    if (!decoded.ok) {
+      consumer.stats.poison++;
+      await this.t.sendToDeadLetter(record, this.groupId, `poison message: ${decoded.error}`, attempts, true);
+      await this.commit(record);
+      return;
+    }
+    await consumer.handle(decoded.delivery, {
+      ack: () => this.commit(record),
+      nack: async (error) => {
+        if (attempts < this.t.deps.retry.maxAttempts) {
+          await this.t.sendToRetry(record, consumer.name, attempts + 1, error);
+          await this.commit(record);
+          return "retry";
+        }
+        await this.t.sendToDeadLetter(record, this.groupId, error, attempts, false);
+        await this.commit(record);
+        return "dead";
+      },
+    });
+  }
+
+  /**
+   * Waits for a retry record's not-before time, or before the next try of a held record, heartbeating
+   * so the group keeps the member. The steps are short so that a shutdown is not held up.
+   */
   private async waitUntil(due: number, heartbeat: () => Promise<void>): Promise<void> {
     const clock = this.t.deps.clock;
     while (clock.now() < due) {
       // Shutting down: leave the record uncommitted; the next start redelivers it.
-      if (this.stopped) throw new Error("consumer stopping before the retry was due");
-      await this.t.sleep(Math.min(1000, due - clock.now()));
+      if (this.stopped) throw new Error("consumer stopping before the record was due");
+      await this.t.sleep(Math.min(200, due - clock.now()));
       await heartbeat();
     }
   }

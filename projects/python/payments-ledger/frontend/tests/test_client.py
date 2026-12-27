@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from ledger_ui.client import ApiError, LedgerClient
+from ledger_ui.client import RECONCILE_TIMEOUT_S, ApiError, LedgerClient
 
 from .conftest import BASE
 
@@ -58,6 +58,19 @@ def test_problem_json_becomes_api_error():
         with pytest.raises(ApiError) as exc:
             c.reconcile(b"bad")
         assert "(line 3)" in exc.value.message
+
+
+def test_a_file_that_takes_very_long_is_not_an_offline_api():
+    with respx.mock(base_url=BASE) as mock:
+        route = mock.post("/v1/reconciliations").mock(side_effect=httpx.ReadTimeout("slow"))
+        with pytest.raises(ApiError) as exc:
+            LedgerClient(BASE).reconcile(b"x")
+        assert "still working" in exc.value.message and not exc.value.unreachable
+        assert route.calls.last.request.extensions["timeout"]["read"] == RECONCILE_TIMEOUT_S
+        route.mock(side_effect=httpx.ConnectTimeout("no route"))
+        with pytest.raises(ApiError) as exc:
+            LedgerClient(BASE).reconcile(b"x")
+        assert exc.value.unreachable
 
 
 def test_unreachable_api():

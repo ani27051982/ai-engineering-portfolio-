@@ -131,6 +131,14 @@ export const PRESETS: Preset[] = [
   },
 ];
 
+/** The ids the service accepts (ScoreRequest): both are path segments of other endpoints. */
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const ID_VALIDATORS = [
+  Validators.required,
+  Validators.maxLength(64),
+  Validators.pattern(ID_PATTERN),
+];
+
 const AMOUNT_PATTERN = /^\d{1,12}(\.\d{1,2})?$/;
 
 /**
@@ -164,15 +172,17 @@ export class ScorePage {
   protected readonly model = this.api.modelResource();
   protected readonly presets = PRESETS;
   protected readonly categories = MERCHANT_CATEGORIES;
+  protected readonly idError =
+    'Up to 64 letters, digits and . _ : -, starting with a letter or digit';
 
   protected readonly form = new FormGroup({
     transactionId: new FormControl(newTransactionId(), {
       nonNullable: true,
-      validators: [Validators.required, Validators.maxLength(64)],
+      validators: ID_VALIDATORS,
     }),
     accountId: new FormControl('acct-demo-001', {
       nonNullable: true,
-      validators: [Validators.required, Validators.maxLength(64)],
+      validators: ID_VALIDATORS,
     }),
     amount: new FormControl('42.50', {
       nonNullable: true,
@@ -224,6 +234,10 @@ export class ScorePage {
     const at = new Date();
     if (hourUtc != null) {
       at.setUTCHours(hourUtc, 30, 0, 0);
+      if (at.getTime() > Date.now()) {
+        // Before that hour the scenario is the night before: the service refuses a time in the future.
+        at.setUTCDate(at.getUTCDate() - 1);
+      }
     }
     this.form.patchValue({
       ...values,
