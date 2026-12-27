@@ -1,0 +1,262 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${SERVER_PORT:8080}
+spring:
+  application:
+    name: ${GATEWAY_NAME:sign-in-gateway}
+  # Carries the trace id across reactive threads, into log lines and the X-Trace-Id header.
+  reactor:
+    context-propagation: auto
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+      # The limits per caller have a shorter time limit of their own, in TimedRateLimiter.
+      timeout: 1s
+      connect-timeout: 500ms
+  session:
+    # Half an hour without a request ends the session. gateway.session-max ends it however busy it is.
+    timeout: ${SESSION_IDLE:30m}
+    data:
+      redis:
+        namespace: ${REDIS_PREFIX:gateway}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${gateway.issuer}
+          jwk-set-uri: ${gateway.internal-issuer}/protocol/openid-connect/certs
+          audiences: ${OIDC_AUDIENCE:api}
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 1000
+            response-timeout: ${API_TIMEOUT:10s}
+            websocket:
+              # Streamlit sends whole tables in one frame.
+              max-frame-payload-length: 12582912
+          # Behind a load balancer the gateway itself hears http, so its own address must be named here.
+          websocket:
+            allowed-origins: ${gateway.public-url}
+          default-filters:
+            - RemoveResponseHeader=Server
+          routes:
+            # Files, such as a settlement file: bigger, slower, and with a breaker and a bulkhead of their own.
+            - id: uploads
+              uri: ${API_URL:http://localhost:8081}
+              predicates:
+                - Path=${UPLOAD_PATHS:/api/no-uploads}
+                - Method=POST
+              metadata:
+                response-timeout: ${UPLOAD_TIMEOUT_MS:60000}
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${UPLOAD_SIZE:11MB}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@callerKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_UPLOAD_RATE:1}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_UPLOAD_BURST:5}
+                - StripPrefix=1
+                - name: CircuitBreaker
+                  args:
+                    name: uploads
+                    fallbackUri: forward:/fallback/writes
+            # Other systems bring their own token. They have limits and a breaker of their own, so that a busy system
+            # cannot keep people from working.
+            - id: system-reads
+              uri: ${API_URL:http://localhost:8081}
+              predicates:
+                - Path=${API_PATHS:/api/v1/**}
+                - Method=GET
+                - Header=Authorization, (?i)bearer .+
+              filters:
+                - name: RequestRateLimiter
+                  args: &systemLimit
+                    key-resolver: "#{@callerKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_SYSTEM_RATE:200}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_SYSTEM_BURST:400}
+                - StripPrefix=1
+                - name: CircuitBreaker
+                  args:
+                    name: systems
+                    fallbackUri: forward:/fallback/reads
+                # Reading is safe to repeat. Changes are never sent twice by the gateway.
+                - name: Retry
+                  args: &retry
+                    retries: 2
+                    methods: GET
+                    statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE,GATEWAY_TIMEOUT
+                    backoff:
+                      firstBackoff: 50ms
+                      maxBackoff: 200ms
+                      factor: 2
+            - id: system-changes
+              uri: ${API_URL:http://localhost:8081}
+              predicates:
+                - Path=${API_PATHS:/api/v1/**}
+                - Header=Authorization, (?i)bearer .+
+              filters:
+                - name: RequestSize
+                  args: &size
+                    maxSize: ${REQUEST_SIZE:256KB}
+                - name: RequestRateLimiter
+                  args: *systemLimit
+                - StripPrefix=1
+                - name: CircuitBreaker
+                  args:
+                    name: systems
+                    fallbackUri: forward:/fallback/writes
+            - id: reads
+              uri: ${API_URL:http://localhost:8081}
+              predicates:
+                - Path=${API_PATHS:/api/v1/**}
+                - Method=GET
+              filters:
+                - name: RequestRateLimiter
+                  args: &personLimit
+                    key-resolver: "#{@callerKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_PERSON_RATE:20}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_PERSON_BURST:60}
+                - StripPrefix=1
+                - name: CircuitBreaker
+                  args:
+                    name: api
+                    fallbackUri: forward:/fallback/reads
+                - name: Retry
+                  args: *retry
+            - id: changes
+              uri: ${API_URL:http://localhost:8081}
+              predicates:
+                - Path=${API_PATHS:/api/v1/**}
+              filters:
+                - name: RequestSize
+                  args: *size
+                - name: RequestRateLimiter
+                  args: *personLimit
+                - StripPrefix=1
+                - name: CircuitBreaker
+                  args:
+                    name: api
+                    fallbackUri: forward:/fallback/writes
+            # Everything else under /api, such as metrics and health details, is not for the outside.
+            - id: nothing-else
+              uri: no://op
+              predicates:
+                - Path=/api/**
+              filters:
+                - SetStatus=404
+            # The screens have the same address as the API, so no cross-site rules are needed.
+            - id: screens
+              uri: ${SCREENS_URL:http://localhost:8082}
+              predicates:
+                - Path=/**
+                - Method=${SCREENS_METHODS:GET,HEAD}
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${UPLOAD_SIZE:11MB}
+gateway:
+  public-url: ${PUBLIC_URL:http://localhost:8080}
+  issuer: ${OIDC_ISSUER_URI:http://localhost:8082/realms/project}
+  internal-issuer: ${OIDC_INTERNAL_ISSUER_URI:${gateway.issuer}}
+  client-id: ${OIDC_CLIENT_ID:gateway}
+  client-secret: ${OIDC_CLIENT_SECRET:}
+  assertion-file: ${OIDC_CLIENT_ASSERTION_FILE:}
+  session-keys: ${SESSION_KEYS:}
+  session-max: ${SESSION_MAX:10h}
+  renew-early: ${RENEW_EARLY:60s}
+  screens-need-session: ${SCREENS_NEED_SESSION:false}
+  # Paths of the screens' own server that check changes themselves. The Origin header is still checked here.
+  screens-own-forgery-check: ${SCREENS_OWN_FORGERY_CHECK:/none}
+  address-limit:
+    rate: ${LIMIT_ADDRESS_RATE:500}
+    burst: ${LIMIT_ADDRESS_BURST:1000}
+  # How many of our own load balancers stand in front and add to X-Forwarded-For.
+  trusted-proxies: ${TRUSTED_PROXIES:0}
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: ${BREAKER_REST:10s}
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        # Too many calls at once is our own limit, not a failure of the API. An ended sign-in is an answer.
+        ignore-exceptions:
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+          - dev.akdubey.gateway.Keycloak$SignInEnded
+    instances:
+      api: {}
+      systems: {}
+      uploads: {}
+      keycloak: {}
+  bulkhead:
+    instances:
+      # Without these the default is only 25.
+      api:
+        max-concurrent-calls: ${MAX_CONCURRENT_CALLS:100}
+        max-wait-duration: 0
+      systems:
+        max-concurrent-calls: ${MAX_CONCURRENT_SYSTEM_CALLS:200}
+        max-wait-duration: 0
+      uploads:
+        max-concurrent-calls: ${MAX_CONCURRENT_UPLOADS:5}
+        max-wait-duration: 0
+  timelimiter:
+    instances:
+      # A second more than the time limit of the call itself.
+      api: &answer
+        timeout-duration: ${BREAKER_TIMEOUT:11s}
+      systems: *answer
+      uploads:
+        timeout-duration: ${UPLOAD_BREAKER_TIMEOUT:61s}
+management:
+  # Health has its own port, which the outside never reaches.
+  server:
+    port: ${MANAGEMENT_PORT:9080}
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: false
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${OTEL_LOGS_ENABLED:false}
+  opentelemetry:
+    resource-attributes:
+      service.name: ${spring.application.name}
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
+  otlp:
+    metrics:
+      export:
+        enabled: ${OTEL_ENABLED:false}
+        url: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/metrics
+        step: 15s

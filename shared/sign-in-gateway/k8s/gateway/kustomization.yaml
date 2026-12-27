@@ -1,0 +1,15 @@
+# Author: Animesh Kumar Dubey
+# The way in for one project, used by the project's own k8s/base. It expects in the same namespace:
+#   - pods with the label app.kubernetes.io/component: api or ui, behind the Services that API_URL and SCREENS_URL name
+#   - the ConfigMap gateway-config with PUBLIC_URL, OIDC_ISSUER_URI, OIDC_INTERNAL_ISSUER_URI, OIDC_AUDIENCE, API_URL,
+#     SCREENS_URL and API_PATHS
+#   - the Secret gateway-secrets with REDIS_URL and SESSION_KEYS
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: sign-in-gateway
+    includeSelectors: false
+resources:
+  - gateway.yaml
+  - network.yaml

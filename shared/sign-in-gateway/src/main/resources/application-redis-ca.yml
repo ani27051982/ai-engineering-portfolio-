@@ -1,0 +1,14 @@
+# Author: Animesh Kumar Dubey
+# For a Redis whose certificate comes from a private authority, such as Memorystore on Google Cloud. REDIS_CA_CERT holds
+# the authority's certificate as PEM text, and REDIS_URL starts with rediss://.
+spring:
+  ssl:
+    bundle:
+      pem:
+        redis:
+          truststore:
+            certificate: ${REDIS_CA_CERT}
+  data:
+    redis:
+      ssl:
+        bundle: redis

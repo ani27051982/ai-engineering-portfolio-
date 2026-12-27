@@ -1,0 +1,13 @@
+# Author: Animesh Kumar Dubey
+# AKS with Azure Database for PostgreSQL. Replace every REPLACE_WITH_... and <...> placeholder, also in ../../base/configmap.yaml's values below.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: identity
+resources:
+  - ../../base
+  - secrets.yaml
+  - gateway.yaml
+images:
+  - name: sign-in-keycloak
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/sign-in-keycloak
+    newTag: REPLACE_WITH_IMAGE_TAG

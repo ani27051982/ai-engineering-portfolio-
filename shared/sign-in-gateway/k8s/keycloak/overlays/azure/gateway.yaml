@@ -1,0 +1,60 @@
+# Author: Animesh Kumar Dubey
+# AKS application routing with Gateway API. Only the sign-in pages are public. Keycloak's admin pages have no route here:
+# reach them with
+#   kubectl -n identity port-forward svc/keycloak 8081:80
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: sign-in
+spec:
+  gatewayClassName: approuting-istio
+  infrastructure:
+    annotations:
+      # The same addresses as the projects. Widen both together when you open a project.
+      service.beta.kubernetes.io/azure-allowed-ip-ranges: REPLACE_WITH_ALLOWED_CIDRS
+  listeners:
+    - name: https
+      hostname: REPLACE_WITH_SIGN_IN_HOSTNAME
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        # The add-on copies the certificate from Key Vault with the identity of this service account.
+        options:
+          kubernetes.azure.com/tls-cert-keyvault-uri: https://REPLACE_WITH_KEY_VAULT_NAME.vault.azure.net/certificates/REPLACE_WITH_CERTIFICATE_NAME
+          kubernetes.azure.com/tls-cert-service-account: identity-secrets
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sign-in
+spec:
+  parentRefs:
+    - name: sign-in
+  hostnames: ["REPLACE_WITH_SIGN_IN_HOSTNAME"]
+  rules:
+    # The admins' own realm is not public either: the longest path wins, and /not-public has no rule.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /realms/master
+      filters:
+        - type: RequestRedirect
+          requestRedirect:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /not-public
+            statusCode: 302
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /realms
+        - path:
+            type: PathPrefix
+            value: /resources
+      backendRefs:
+        - name: keycloak
+          port: 80

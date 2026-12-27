@@ -1,0 +1,47 @@
+# Author: Animesh Kumar Dubey
+# kind or any other cluster on your own computer: one replica, its own PostgreSQL and the realms with test people.
+#   docker build -t sign-in-keycloak:local shared/sign-in-gateway/keycloak
+#   kind load docker-image sign-in-keycloak:local
+#   kubectl -n identity port-forward svc/keycloak 8082:80
+# The values below are for development and public.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: identity
+resources:
+  - ../../base
+  - postgres.yaml
+images:
+  - name: sign-in-keycloak
+    newTag: local
+secretGenerator:
+  - name: keycloak-secrets
+    literals:
+      - KC_DB_URL=jdbc:postgresql://postgres:5432/keycloak
+      - KC_DB_USERNAME=keycloak
+      - KC_DB_PASSWORD=keycloak-local
+      - KC_BOOTSTRAP_ADMIN_USERNAME=admin
+      - KC_BOOTSTRAP_ADMIN_PASSWORD=local-development-only
+      - TEST_PASSWORD=local-development-only
+      - GATEWAY_SECRET=unused-in-kubernetes
+      - DEMO_SHOP_SECRET=local-shop-secret
+patches:
+  - target:
+      kind: ConfigMap
+      name: keycloak-config
+    patch: |-
+      - op: replace
+        path: /data/KC_HOSTNAME
+        value: http://localhost:8082
+      - op: replace
+        path: /data/ORDER_SAGA_URL
+        value: http://localhost:8080
+  - target:
+      kind: Deployment
+      name: keycloak
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent

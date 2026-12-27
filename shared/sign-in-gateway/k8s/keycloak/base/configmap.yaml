@@ -1,0 +1,18 @@
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-config
+data:
+  # Browsers and tokens use this address. The gateways inside the cluster may call the Service directly.
+  KC_HOSTNAME: https://REPLACE_WITH_SIGN_IN_HOSTNAME
+  KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+  # The load balancer ends TLS and says so in X-Forwarded-Proto.
+  KC_HTTP_ENABLED: "true"
+  KC_PROXY_HEADERS: xforwarded
+  # Lets Keycloak ask the cluster who signs its service account tokens.
+  KUBERNETES_URL: https://kubernetes.default.svc
+  KC_TRUSTSTORE_PATHS: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+  # Where each project's gateway is, and where its systems publish their public keys.
+  ORDER_SAGA_URL: https://REPLACE_WITH_ORDER_SAGA_HOSTNAME
+  DEMO_SHOP_JWKS_URL: https://REPLACE_WITH_SHOP_HOSTNAME/jwks.json

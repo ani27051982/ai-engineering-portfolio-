@@ -1,0 +1,19 @@
+{
+  "realm": "project",
+  "displayName": "Test project",
+  "namespace": "shop",
+  "audience": "project-api",
+  "publicUrl": "http://localhost:8080",
+  "roles": {
+    "viewer": {"description": "May look"},
+    "finance": {"description": "May pay money back", "secondStep": true},
+    "merchant": {"description": "A shop's own system", "system": true}
+  },
+  "people": [
+    {"username": "vera", "firstName": "Vera", "lastName": "Viewer", "roles": ["viewer"]},
+    {"username": "finn", "firstName": "Finn", "lastName": "Finance", "roles": ["viewer", "finance"]}
+  ],
+  "systems": [
+    {"clientId": "demo-shop", "name": "Demo shop", "roles": ["merchant"], "claims": {"merchant_id": "m-1"}}
+  ]
+}

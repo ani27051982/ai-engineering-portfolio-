@@ -1,0 +1,16 @@
+# Author: Animesh Kumar Dubey
+# One Keycloak for all projects, each with a realm of its own. Every project brings its realm as a ConfigMap in this
+# namespace (projects/<...>/sign-in/kustomization.yaml): apply those first, because Keycloak reads them when it starts.
+# An overlay provides the Secret keycloak-secrets with KC_DB_URL, KC_DB_USERNAME, KC_DB_PASSWORD and, for the first
+# start only, KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: identity
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: sign-in-gateway
+    includeSelectors: false
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - keycloak.yaml

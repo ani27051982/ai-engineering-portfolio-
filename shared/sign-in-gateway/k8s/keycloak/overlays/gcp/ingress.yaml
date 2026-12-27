@@ -1,0 +1,57 @@
+# Author: Animesh Kumar Dubey
+# GKE Ingress: a global Application Load Balancer with a Google-managed certificate. Only the sign-in pages are public.
+# Keycloak's admin pages have no route here: reach them with
+#   kubectl -n identity port-forward svc/keycloak 8081:80
+# Paths without a rule go to the cluster's default backend, which answers 404. Block /realms/master in the Cloud Armor
+# policy, together with the addresses that may not come in.
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: sign-in
+spec:
+  domains:
+    - REPLACE_WITH_SIGN_IN_HOSTNAME
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: keycloak
+spec:
+  healthCheck:
+    type: HTTP
+    port: 9000
+    requestPath: /health/ready
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
+---
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: sign-in
+spec:
+  redirectToHttps:
+    enabled: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sign-in
+  annotations:
+    kubernetes.io/ingress.class: gce
+    networking.gke.io/managed-certificates: sign-in
+    networking.gke.io/v1beta1.FrontendConfig: sign-in
+spec:
+  rules:
+    - host: REPLACE_WITH_SIGN_IN_HOSTNAME
+      http:
+        paths:
+          - path: /realms/
+            pathType: Prefix
+            backend: &keycloak
+              service:
+                name: keycloak
+                port:
+                  name: http
+          - path: /resources/
+            pathType: Prefix
+            backend: *keycloak

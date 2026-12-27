@@ -1,0 +1,43 @@
+# Author: Animesh Kumar Dubey
+# Only the sign-in pages are public. Keycloak's admin pages have no route here: reach them with
+#   kubectl -n identity port-forward svc/keycloak 8081:80
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sign-in
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-port: "9000"
+    alb.ingress.kubernetes.io/healthcheck-path: /health/ready
+    # The admins' own realm is not public either.
+    alb.ingress.kubernetes.io/actions.not-public: >-
+      {"type":"fixed-response","fixedResponseConfig":{"contentType":"text/plain","statusCode":"404","messageBody":"Not found"}}
+    # The same addresses as the projects. Widen both together when you open a project.
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
+spec:
+  ingressClassName: alb
+  rules:
+    - host: REPLACE_WITH_SIGN_IN_HOSTNAME
+      http:
+        paths:
+          - path: /realms/master
+            pathType: Prefix
+            backend:
+              service:
+                name: not-public
+                port:
+                  name: use-annotation
+          - path: /realms
+            pathType: Prefix
+            backend: &keycloak
+              service:
+                name: keycloak
+                port:
+                  name: http
+          - path: /resources
+            pathType: Prefix
+            backend: *keycloak
