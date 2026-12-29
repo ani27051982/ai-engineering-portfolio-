@@ -1,6 +1,5 @@
 package dev.frauddecisioning.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.frauddecisioning.decision.DecisionService;
 import dev.frauddecisioning.events.DecisionEventSink;
 import dev.frauddecisioning.events.EventLog;
@@ -26,11 +25,12 @@ import org.hibernate.validator.HibernateValidatorConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.validation.ValidationConfigurationCustomizer;
+import org.springframework.boot.validation.autoconfigure.ValidationConfigurationCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.ResourceLoader;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Spring bean wiring for the clock, feature store, fault-injecting scorer,

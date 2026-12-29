@@ -1,11 +1,11 @@
 package dev.frauddecisioning.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Loads and validates the exported fraud model JSON from a Spring resource

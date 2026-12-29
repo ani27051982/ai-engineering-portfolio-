@@ -5,12 +5,12 @@ import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.frauddecisioning.features.FeatureSnapshot;
 import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.DefaultResourceLoader;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Tests for the logistic model scorer: parity with scikit-learn, vectorizing,

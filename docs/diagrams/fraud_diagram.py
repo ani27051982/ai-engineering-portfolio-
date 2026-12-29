@@ -5,7 +5,7 @@
 
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f; Q=(75,85,99)
-g=D(1800,1940,"Real-time Fraud Decisioning: transaction to decision to Kafka","Java 21 • Spring Boot 3.4 • PostgreSQL 16 • Redis 7 • Kafka (KRaft) • Angular UI • Python training • Kubernetes")
+g=D(1800,1940,"Real-time Fraud Decisioning: transaction to decision to Kafka","Java 21 • Spring Boot 4.2 • PostgreSQL 16 • Redis 7 • Kafka (KRaft) • Angular UI • Python training • Kubernetes")
 # The top band is DY px taller than the original layout, to hold the web UI above the client. Every y from 150 on
 # moves down by DY, except the two caller boxes, which are drawn with the unshifted functions.
 DY=80

@@ -2,8 +2,8 @@ package dev.frauddecisioning.decision;
 
 import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.features.FeatureSnapshot;
-import dev.frauddecisioning.idempotency.IdempotencyGuard;
 import dev.frauddecisioning.features.FeatureStore;
+import dev.frauddecisioning.idempotency.IdempotencyGuard;
 import dev.frauddecisioning.model.FeatureVectorizer;
 import dev.frauddecisioning.model.ModelResult;
 import dev.frauddecisioning.model.ModelScorer;

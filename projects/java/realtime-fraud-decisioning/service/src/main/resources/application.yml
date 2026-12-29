@@ -6,13 +6,20 @@ spring:
       enabled: true
   jackson:
     default-property-inclusion: always
+    mapper:
+      # Fields in the order the records declare them.
+      sort-properties-alphabetically: false
+    deserialization:
+      # As with Jackson 2, so callers get the answers they know.
+      fail-on-null-for-primitives: false
+      fail-on-trailing-tokens: false
   # Offline default: no database. The postgres profile (switched on by DATABASE_URL) replaces this list,
   # which turns the DataSource, transaction manager and Flyway auto-configuration back on.
   autoconfigure:
     exclude:
-      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
-      - org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration
-      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration
+      - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
   lifecycle:
     # SIGTERM: stop taking requests, let in-flight ones finish, stop consumers, drain the outbox relay.
     timeout-per-shutdown-phase: 20s

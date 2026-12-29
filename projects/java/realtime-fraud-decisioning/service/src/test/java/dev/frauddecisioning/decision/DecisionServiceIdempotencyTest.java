@@ -6,7 +6,6 @@ import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.frauddecisioning.events.DecisionEvent;
 import dev.frauddecisioning.events.ReplayService;
 import dev.frauddecisioning.features.FeatureSnapshot;
@@ -33,6 +32,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.DefaultResourceLoader;
+import tools.jackson.databind.ObjectMapper;
 
 /** The guard and durable store paths of DecisionService, with fakes in place of Redis and Postgres.
  *

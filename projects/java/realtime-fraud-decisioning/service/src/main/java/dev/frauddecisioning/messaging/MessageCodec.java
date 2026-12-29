@@ -1,14 +1,9 @@
 package dev.frauddecisioning.messaging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
-import com.networknt.schema.ValidationMessage;
+import com.networknt.schema.Error;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.decision.Transaction;
 import dev.frauddecisioning.events.DecisionEvent;
@@ -19,9 +14,14 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Encodes and decodes Kafka messages and validates every one against its JSON Schema, on produce and on consume.
@@ -37,22 +37,24 @@ public class MessageCodec {
 
     private final ObjectMapper mapper = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            // Fields in the order the records declare them.
+            .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
             .build();
-    private final JsonSchema decisionsSchema;
-    private final JsonSchema resolutionsSchema;
+    private final Schema decisionsSchema;
+    private final Schema resolutionsSchema;
 
     public MessageCodec() {
-        JsonSchemaFactory factory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
-        this.decisionsSchema = load(factory, DECISIONS_SCHEMA);
-        this.resolutionsSchema = load(factory, RESOLUTIONS_SCHEMA);
+        SchemaRegistry registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
+        this.decisionsSchema = load(registry, DECISIONS_SCHEMA);
+        this.resolutionsSchema = load(registry, RESOLUTIONS_SCHEMA);
     }
 
-    private static JsonSchema load(JsonSchemaFactory factory, String path) {
+    private static Schema load(SchemaRegistry registry, String path) {
         try (InputStream in = MessageCodec.class.getClassLoader().getResourceAsStream(path)) {
             if (in == null) {
                 throw new IllegalStateException("Schema not on the classpath: " + path);
             }
-            return factory.getSchema(in);
+            return registry.getSchema(in);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -117,7 +119,7 @@ public class MessageCodec {
         }
         try {
             return mapper.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new InvalidMessageException("Not valid JSON: " + e.getOriginalMessage(), e);
         }
     }
@@ -130,18 +132,18 @@ public class MessageCodec {
         }
     }
 
-    private static void validate(JsonSchema schema, JsonNode node, String topic) {
-        Set<ValidationMessage> errors = schema.validate(node);
+    private static void validate(Schema schema, JsonNode node, String topic) {
+        List<Error> errors = schema.validate(node);
         if (!errors.isEmpty()) {
             throw new InvalidMessageException("Message breaks the " + topic + " v" + SCHEMA_VERSION + " schema: "
-                    + errors.stream().map(ValidationMessage::getMessage).sorted().collect(Collectors.joining("; ")));
+                    + errors.stream().map(Error::toString).sorted().collect(Collectors.joining("; ")));
         }
     }
 
     private String write(JsonNode node) {
         try {
             return mapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }

@@ -3,7 +3,7 @@
 [![java / realtime-fraud-decisioning](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml/badge.svg?branch=main)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/ai-engineering-portfolio-/badges/java-realtime-fraud-decisioning.json)](https://github.com/ani27051982/ai-engineering-portfolio-/actions/workflows/java-realtime-fraud-decisioning.yml)
 ![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
-![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F?logo=springboot&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2-6DB33F?logo=springboot&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.13%20Training-3776AB?logo=python&logoColor=white)
 ![Scikit-learn](https://img.shields.io/badge/Scikit--learn-Logistic%20Regression-F7931E?logo=scikitlearn&logoColor=white)
 ![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)
@@ -14,7 +14,7 @@
 ![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
 
-A reference implementation of a real-time card fraud decisioning service, built from scratch on synthetic data. A Python pipeline generates a seeded synthetic transaction dataset, trains a logistic regression and exports it as a small JSON file. A Java 21 and Spring Boot 3.4 service loads that file and, for each transaction, checks idempotency, reads online velocity features, scores the transaction under a time budget, applies hard rules and score bands, and returns APPROVE, REVIEW or DECLINE with reason codes. The service falls back to rules only when the model fails or is too slow.
+A reference implementation of a real-time card fraud decisioning service, built from scratch on synthetic data. A Python pipeline generates a seeded synthetic transaction dataset, trains a logistic regression and exports it as a small JSON file. A Java 21 and Spring Boot 4.2 service loads that file and, for each transaction, checks idempotency, reads online velocity features, scores the transaction under a time budget, applies hard rules and score bands, and returns APPROVE, REVIEW or DECLINE with reason codes. The service falls back to rules only when the model fails or is too slow.
 
 Two ways to run it. With no configuration everything lives in process memory (event log, review queue, feature store), which is how the offline tests and `make run` work. With `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` set, Postgres is the system of record for decisions, the review queue and a transactional outbox; Redis holds feature state and an idempotency fast path; an outbox relay publishes every decision to Kafka, where a separate worker process runs two consumer groups (a case projection for reviewers and a consumer of analyst verdicts) with retries and dead letter topics. No real customer data is used; every number below was measured on synthetic data or on a local run of this repository, and the README says which.
 
@@ -131,7 +131,7 @@ Indexes:
 
 **If Redis runs full.** The compose and kind setups give Redis 256 MB with `volatile-ttl`, which evicts roughly the keys that expire soonest, so mostly the 24 hour keys, but it can also take one of an account's two keys. Without the profile key the history still counts, and only a change of device or country goes unnoticed until the account's next transaction or a replay writes the profile again. Without the history key the account's earlier transactions count as 0 until a replay. Give Redis enough memory for 7 days of active accounts, or run a replay after evictions (`evicted_keys` in `INFO stats`).
 
-**Database and key space.** The service uses only Redis logical database 2 and the key prefix `fraud:` (`REDIS_URL=redis://host:6379/2`, `fraud.redis.key-prefix`). Spring Boot 3.4 does not read the database index from the path of `spring.data.redis.url`, so the service sets `spring.data.redis.database` from `REDIS_URL` itself; a first local run without that wrote every key to database 0, and a unit test and an integration test now check the index.
+**Database and key space.** The service uses only Redis logical database 2 and the key prefix `fraud:` (`REDIS_URL=redis://host:6379/2`, `fraud.redis.key-prefix`). The service sets `spring.data.redis.database` from the path of `REDIS_URL` itself, so a path that is no number stops the start; a unit test and an integration test check the index.
 
 **If Redis is down.** Measured locally with `REDIS_URL` pointing at a port with nothing listening: `/actuator/health/readiness` reported `DOWN` (component `redis`), `/actuator/health/liveness` stayed `UP`, and `POST /v1/transactions/score` returned 503 with `Retry-After: 1` and stored no decision. In Kubernetes the pod leaves the Service and is not restarted. The idempotency guard on its own fails open (it answers "unknown" and the Postgres key decides), but the feature store cannot, which is why the request is refused. **If Postgres is down** the readiness group (`readinessState,db,redis`) reports `DOWN` and the same 503 handler covers connection and transaction failures. **If either stops answering without closing its connections** (a lost host, a cut network), a Redis command gives up after 200 ms (`spring.data.redis.timeout`) and a Postgres statement after 10 s (`DB_SOCKET_TIMEOUT`), and the answer is the same 503. `OutageIT` runs this case for both, through a proxy that swallows the traffic, with the Postgres limit lowered to 2 s. **If a replica is lost in the middle of a transaction**, Postgres ends that transaction after 30 s of silence (`DB_IDLE_IN_TRANSACTION_TIMEOUT`). Until then it holds the lock of its account, and requests for that account get the 503 after waiting 10 s, each on one of the pool's connections. Flyway uses the same connections and keeps one of them idle in a transaction while it migrates, so raise both timeouts for the one start that runs a long migration on a large table; a migration that outlasts either one fails the start.
 
@@ -235,7 +235,7 @@ Sending the same body again returns the stored decision unchanged, with response
 The same id with any other detail, here an amount of 9000.00, gets 409 instead of the first decision:
 
 ```json
-{"type":"about:blank","title":"Conflict","status":409,"detail":"transactionId tx-1001 was already used for a transaction with different details. Send a retry with exactly the same body, and a new transaction with a new transactionId.","instance":"/v1/transactions/score"}
+{"title":"Conflict","status":409,"detail":"transactionId tx-1001 was already used for a transaction with different details. Send a retry with exactly the same body, and a new transaction with a new transactionId."}
 ```
 
 Night time, new device, new country, electronics:
