@@ -2,7 +2,6 @@ package dev.akdubey.ledger.it;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import dev.akdubey.ledger.config.LedgerProperties;
 import dev.akdubey.ledger.metrics.LedgerMetrics;
 import java.time.Duration;
@@ -23,6 +22,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Postgres (DATABASE_URL) plus Kafka (KAFKA_BOOTSTRAP_SERVERS): the outbox relay publishes every payment event
@@ -73,7 +73,7 @@ class KafkaPlatformIT {
     @Autowired
     dev.akdubey.ledger.outbox.OutboxRelay relay;
     Http http;
-    private static final com.fasterxml.jackson.databind.ObjectMapper MAPPER =
+    private static final tools.jackson.databind.ObjectMapper MAPPER =
             dev.akdubey.ledger.config.Json.newMapper();
 
     @BeforeAll
@@ -108,11 +108,11 @@ class KafkaPlatformIT {
     @Test
     void paymentEventsReachKafkaAndTheConsumerBuildsStatements() {
         String a = http.post("/v1/payments", "ka-" + RUN, "{\"merchant_id\":\"cobalt-cycles\",\"amount\":20000,"
-                + "\"currency\":\"USD\",\"capture\":true}").json().path("id").asText();
+                + "\"currency\":\"USD\",\"capture\":true}").json().path("id").asString();
         assertThat(http.post("/v1/payments/" + a + "/refunds", "kr-" + RUN, "{\"amount\":5000}").status())
                 .isEqualTo(201);
         String b = http.post("/v1/payments", "kb-" + RUN, "{\"merchant_id\":\"cobalt-cycles\",\"amount\":700,"
-                + "\"currency\":\"USD\"}").json().path("id").asText();
+                + "\"currency\":\"USD\"}").json().path("id").asString();
         assertThat(http.post("/v1/payments/" + b + "/void", "kv-" + RUN, "{}").status()).isEqualTo(200);
         long events = jdbc.queryForObject("SELECT count(*) FROM outbox", Long.class);
         assertThat(events).isEqualTo(7); // created, authorized, captured, refunded; created, authorized, voided
@@ -136,7 +136,7 @@ class KafkaPlatformIT {
 
         IntegrationSupport.await("statements for all events", () -> processed() >= events);
         JsonNode statement = http.get("/v1/merchants/cobalt-cycles/statements").json().path("items").get(0);
-        assertThat(statement.path("currency").asText()).isEqualTo("USD");
+        assertThat(statement.path("currency").asString()).isEqualTo("USD");
         assertThat(statement.path("captured_amount").asLong()).isEqualTo(20_000);
         assertThat(statement.path("refunded_amount").asLong()).isEqualTo(5_000);
         assertThat(statement.path("fee_amount").asLong()).isEqualTo(525);

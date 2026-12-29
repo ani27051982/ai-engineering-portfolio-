@@ -1,7 +1,5 @@
 package dev.akdubey.ledger.reconciliation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.idempotency.RequestHasher;
 import dev.akdubey.ledger.ledger.LedgerTransaction;
@@ -26,6 +24,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Reconciles a processor settlement file against the ledger.
@@ -216,7 +216,7 @@ public class ReconciliationService {
     private String toJson(ReconciliationReport report) {
         try {
             return mapper.writeValueAsString(report);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -229,7 +229,7 @@ public class ReconciliationService {
             ReconciliationReport.OUTCOMES.forEach(o -> summary.put(o, r.summary().getOrDefault(o, 0)));
             return new ReconciliationReport(r.id(), r.fileSha256(), r.fileName(), r.rowsInFile(), r.createdAt(),
                     summary, new TreeMap<>(r.settledByCurrency()), r.rows());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("stored reconciliation report is unreadable", e);
         }
     }

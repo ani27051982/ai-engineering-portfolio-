@@ -1,6 +1,5 @@
 package dev.akdubey.ledger.api;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.Problems;
 import dev.akdubey.ledger.idempotency.StoredResponse;
@@ -18,6 +17,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Bounds how much of a request body is read into memory: 10 MB for a settlement file, 1 MB for every other call.

@@ -1,11 +1,11 @@
 package dev.akdubey.ledger.error;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.idempotency.StoredResponse;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.MDC;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Renders RFC 7807 problem documents. One place, used by the exception handler and by the idempotency layer (which
@@ -51,7 +51,7 @@ public final class Problems {
         try {
             return new StoredResponse(code.status().value(),
                     mapper.writeValueAsString(body(code, detail, instance, extra)));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("cannot render problem", e);
         }
     }

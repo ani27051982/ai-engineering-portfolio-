@@ -1,6 +1,5 @@
 package dev.akdubey.ledger.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.idempotency.RedisIdempotencyCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -8,6 +7,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Redis as the idempotency fast path ({@code redis} profile, switched on by REDIS_URL): completed responses are

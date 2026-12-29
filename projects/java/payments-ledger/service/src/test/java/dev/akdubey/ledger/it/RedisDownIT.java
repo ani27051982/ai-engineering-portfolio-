@@ -57,7 +57,7 @@ class RedisDownIT {
     void theServiceStaysReadyAndIdempotentWithoutRedis() {
         Http http = new Http(port);
         assertThat(http.get("/readyz").status()).isEqualTo(200);
-        assertThat(http.get("/health").json().path("components").path("redis").path("status").asText())
+        assertThat(http.get("/health").json().path("components").path("redis").path("status").asString())
                 .isEqualTo("DOWN");
         http.post("/v1/merchants", "m-1", "{\"id\":\"acme\",\"name\":\"Acme\"}");
         String body = "{\"merchant_id\":\"acme\",\"amount\":100,\"currency\":\"USD\"}";

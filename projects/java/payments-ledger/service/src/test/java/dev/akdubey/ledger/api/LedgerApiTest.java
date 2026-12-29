@@ -11,19 +11,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.outbox.OutboxRelay;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The HTTP API in its offline mode (in-memory store, local relay): status codes, problem documents, idempotency
@@ -33,7 +33,7 @@ import org.springframework.test.web.servlet.ResultActions;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@AutoConfigureObservability(tracing = false)
+@AutoConfigureMetrics
 class LedgerApiTest {
 
     @Autowired
@@ -102,7 +102,7 @@ class LedgerApiTest {
         String m = merchant();
         JsonNode p = json(postJson("/v1/payments", key(), "{\"merchant_id\":\"" + m
                 + "\",\"amount\":10000,\"currency\":\"USD\"}").andExpect(status().isCreated()));
-        String id = p.get("id").asText();
+        String id = p.get("id").asString();
         postJson("/v1/payments/" + id + "/capture", key(), "{\"amount\":9000}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("CAPTURED")).andExpect(jsonPath("$.fee_amount").value(291));
         postJson("/v1/payments/" + id + "/refunds", key(), "{\"amount\":1000,\"reason\":\"size\"}")
@@ -120,7 +120,7 @@ class LedgerApiTest {
         JsonNode detail = json(mvc.perform(get("/v1/payments/" + id)).andExpect(status().isOk()));
         assertThat(detail.get("history")).hasSize(4);
         assertThat(detail.get("ledger_transaction_ids")).hasSize(3);
-        String capture = detail.get("ledger_transaction_ids").get(1).asText();
+        String capture = detail.get("ledger_transaction_ids").get(1).asString();
         mvc.perform(get("/v1/ledger/transactions/" + capture)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.type").value("CAPTURE")).andExpect(jsonPath("$.postings", hasSize(5)))
                 .andExpect(jsonPath("$.postings[0].account_code").value("auth:holds"));
@@ -134,8 +134,8 @@ class LedgerApiTest {
         String code = "expense:test-" + UUID.randomUUID().toString().substring(0, 6);
         JsonNode a = json(postJson("/v1/accounts", key(), "{\"code\":\"" + code + "\",\"type\":\"EXPENSE\","
                 + "\"currency\":\"GBP\"}").andExpect(status().isCreated()));
-        String id = a.get("id").asText();
-        assertThat(a.get("normal_side").asText()).isEqualTo("DEBIT");
+        String id = a.get("id").asString();
+        assertThat(a.get("normal_side").asString()).isEqualTo("DEBIT");
         postJson("/v1/accounts", key(), "{\"code\":\"" + code + "\",\"type\":\"EXPENSE\",\"currency\":\"GBP\"}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("already_exists"));
         postJson("/v1/accounts", key(), "{\"code\":\"x\",\"type\":\"STOCK\",\"currency\":\"GBP\"}")
@@ -153,23 +153,23 @@ class LedgerApiTest {
         String m = merchant();
         JsonNode p = json(postJson("/v1/payments", key(), "{\"merchant_id\":\"" + m
                 + "\",\"amount\":777,\"currency\":\"INR\",\"capture\":true}"));
-        String csv = "processor_ref,payment_id,amount,currency,status,settled_at\n" + p.get("processor_ref").asText()
-                + "," + p.get("id").asText() + ",777,INR,SETTLED,2026-12-02\n";
+        String csv = "processor_ref,payment_id,amount,currency,status,settled_at\n" + p.get("processor_ref").asString()
+                + "," + p.get("id").asString() + ",777,INR,SETTLED,2026-12-02\n";
         JsonNode report = json(mvc.perform(post("/v1/reconciliations").contentType("text/csv").content(csv)
                 .header("Idempotency-Key", key()).header("X-File-Name", "inr.csv")).andExpect(status().isCreated()));
         assertThat(report.at("/summary/matched").asInt()).isEqualTo(1);
-        assertThat(report.get("file_name").asText()).isEqualTo("inr.csv");
+        assertThat(report.get("file_name").asString()).isEqualTo("inr.csv");
         // Same file again, new key, as multipart: the stored report, 200, nothing re-applied.
         mvc.perform(multipart("/v1/reconciliations").file(new MockMultipartFile("file", "again.csv", "text/csv",
                         csv.getBytes())).header("Idempotency-Key", key()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(report.get("id").asText()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(report.get("id").asString()))
                 .andExpect(jsonPath("$.summary.matched").value(1));
-        mvc.perform(get("/v1/reconciliations/" + report.get("id").asText())).andExpect(status().isOk())
+        mvc.perform(get("/v1/reconciliations/" + report.get("id").asString())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.rows[0].outcome").value("matched"));
         mvc.perform(post("/v1/reconciliations").contentType("text/csv").content("garbage\n")
                         .header("Idempotency-Key", key())).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid_settlement_file")).andExpect(jsonPath("$.line").value(1));
-        mvc.perform(get("/v1/payments/" + p.get("id").asText())).andExpect(jsonPath("$.state").value("SETTLED"));
+        mvc.perform(get("/v1/payments/" + p.get("id").asString())).andExpect(jsonPath("$.state").value("SETTLED"));
     }
 
     @Test
@@ -218,7 +218,7 @@ class LedgerApiTest {
         assertRefused("/v1/payments", payment.formatted("100", ",\"customer_ref\":5"), "customer_ref");
         mvc.perform(get("/v1/payments").param("merchant_id", m)).andExpect(jsonPath("$.count").value(0));
 
-        String id = json(postJson("/v1/payments", key(), payment.formatted("1000", ""))).get("id").asText();
+        String id = json(postJson("/v1/payments", key(), payment.formatted("1000", ""))).get("id").asString();
         assertRefused("/v1/payments/" + id + "/capture", "{\"amount\":\"\"}", "amount");
         mvc.perform(get("/v1/payments/" + id)).andExpect(jsonPath("$.state").value("AUTHORIZED"));
         postJson("/v1/payments/" + id + "/capture", key(), "{\"amount\":null}").andExpect(status().isOk());
@@ -244,7 +244,7 @@ class LedgerApiTest {
         assertRefused("/v1/payments", payment.formatted(m, ",\"customer_ref\":\"a\\u0000b\""), "customer_ref");
         assertRefused("/v1/payments", payment.formatted(m, ",\"description\":\"a\\u0000b\""), "description");
         assertRefused("/v1/payments/" + json(postJson("/v1/payments", key(), payment.formatted(m, ""))).get("id")
-                .asText() + "/refunds", "{\"amount\":1,\"reason\":\"\\u0000\"}", "reason");
+                .asString() + "/refunds", "{\"amount\":1,\"reason\":\"\\u0000\"}", "reason");
         assertRefused("/v1/merchants", "{\"id\":\"nul-shop\",\"name\":\"a\\u0000b\"}", "name");
         assertRefused("/v1/accounts", "{\"code\":\"a\\u0000b\",\"type\":\"ASSET\",\"currency\":\"USD\"}", "code");
         mvc.perform(get("/v1/payments").param("merchant_id", "a\0b")).andExpect(status().isBadRequest());
@@ -268,7 +268,7 @@ class LedgerApiTest {
                     + ",1,USD,SETTLED,2026-12-02\n";
             JsonNode report = json(mvc.perform(post("/v1/reconciliations").contentType("text/csv").content(csv)
                     .header("Idempotency-Key", key()).header("X-File-Name", name[0])).andExpect(status().isCreated()));
-            assertThat(report.get("file_name").asText()).isEqualTo(name[1]);
+            assertThat(report.get("file_name").asString()).isEqualTo(name[1]);
         }
     }
 }

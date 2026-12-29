@@ -2,8 +2,6 @@ package dev.akdubey.ledger.regression;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import dev.akdubey.ledger.config.Json;
 import dev.akdubey.ledger.ledger.TrialBalance;
 import dev.akdubey.ledger.reconciliation.ReconciliationReport;
@@ -15,6 +13,8 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 /**
  * Regression goldens on the committed sample data: the two settlement files in data/ are exactly what the fixed
@@ -26,7 +26,8 @@ import org.junit.jupiter.api.Test;
  */
 public class ReconciliationGoldenTest {
 
-    static final ObjectMapper PRETTY = Json.newMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    static final ObjectMapper PRETTY = Json.newMapper().rebuild().enable(SerializationFeature.INDENT_OUTPUT)
+            .build();
 
     static String pretty(Object value) throws Exception {
         return PRETTY.writeValueAsString(value) + "\n";

@@ -1,6 +1,5 @@
 package dev.akdubey.ledger.support;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.config.Json;
 import dev.akdubey.ledger.events.EventCodec;
 import dev.akdubey.ledger.idempotency.IdempotencyCache;
@@ -26,6 +25,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The whole service wired without Spring: what the unit, regression and store-level integration tests drive.

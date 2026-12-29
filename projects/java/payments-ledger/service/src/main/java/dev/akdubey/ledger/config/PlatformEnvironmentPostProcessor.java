@@ -7,9 +7,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
-import org.springframework.boot.env.EnvironmentPostProcessor;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
@@ -156,8 +156,7 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
 
     /**
      * {@code redis://[user:pass@]host:6379/N} to {@code spring.data.redis.url} plus {@code spring.data.redis.database}.
-     * Spring Boot 3.4 takes host, port and credentials from the URL but not the database index in its path, so the
-     * index is set explicitly; without it every key would land in database 0.
+     * The database index is set explicitly, so a path that is no number stops the startup with a clear message.
      */
     public static Map<String, Object> redisProperties(String redisUrl) {
         URI uri = URI.create(redisUrl.trim());

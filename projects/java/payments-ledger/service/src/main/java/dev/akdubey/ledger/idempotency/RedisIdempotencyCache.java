@@ -1,12 +1,12 @@
 package dev.akdubey.ledger.idempotency;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Completed idempotent responses in Redis under {@code <prefix>idem:<scope>:<key>} with the key's remaining TTL.
@@ -38,7 +38,7 @@ public class RedisIdempotencyCache implements IdempotencyCache {
         try {
             String json = redis.opsForValue().get(redisKey(scope, key));
             return json == null ? Optional.empty() : Optional.of(mapper.readValue(json, Cached.class));
-        } catch (RuntimeException | JsonProcessingException e) {
+        } catch (RuntimeException e) {
             log.warn("Idempotency cache read failed, using Postgres: {}", e.toString());
             return Optional.empty();
         }
@@ -48,7 +48,7 @@ public class RedisIdempotencyCache implements IdempotencyCache {
     public void put(String scope, String key, Cached value, Duration ttl) {
         try {
             redis.opsForValue().set(redisKey(scope, key), mapper.writeValueAsString(value), ttl);
-        } catch (RuntimeException | JsonProcessingException e) {
+        } catch (RuntimeException e) {
             log.warn("Idempotency cache write failed: {}", e.toString());
         }
     }

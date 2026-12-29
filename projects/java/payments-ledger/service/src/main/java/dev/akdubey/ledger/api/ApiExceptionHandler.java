@@ -1,6 +1,5 @@
 package dev.akdubey.ledger.api;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.error.Problems;
@@ -27,6 +26,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Turns every error into an RFC 7807 problem ({@code application/problem+json}) with a stable {@code code}.

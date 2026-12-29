@@ -4,7 +4,7 @@
 
 import sys; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D
 _f=__import__('dlib').f; Q=(75,85,99)
-g=D(1800,1700,"Payments Ledger (Java): double-entry journal with idempotent payments","Java 21 • Spring Boot 3.4 • PostgreSQL 16 + Flyway • Redis 7 • Kafka (KRaft) • React UI • Kubernetes")
+g=D(1800,1700,"Payments Ledger (Java): double-entry journal with idempotent payments","Java 21 • Spring Boot 4.2 • PostgreSQL 16 + Flyway • Redis 7 • Kafka (KRaft) • React UI • Kubernetes")
 g.band("Callers and request path: POST /v1/payments, /capture, /void, /refunds (Idempotency-Key required)",140,330,0)
 g.band("One Postgres transaction per request",350,580,1)
 g.band("",600,810,0); g.d.text((78,608),"Data stores (DATABASE_URL, REDIS_URL); otherwise in memory",font=_f(18,True),fill=Q)

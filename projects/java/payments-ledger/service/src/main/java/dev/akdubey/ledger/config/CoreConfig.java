@@ -1,6 +1,5 @@
 package dev.akdubey.ledger.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.events.EventCodec;
 import dev.akdubey.ledger.idempotency.IdempotencyCache;
 import dev.akdubey.ledger.idempotency.IdempotencyService;
@@ -30,10 +29,11 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Wiring shared by every mode, plus the offline defaults: in-memory store, idempotency keys and statements, and an
@@ -52,9 +52,9 @@ public class CoreConfig {
         return Clock.systemUTC();
     }
 
+    /** The type JsonMapper makes Spring MVC use this one instead of its own. */
     @Bean
-    @Primary
-    ObjectMapper objectMapper() {
+    JsonMapper jsonMapper() {
         return Json.newMapper();
     }
 

@@ -8,13 +8,13 @@ import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.postgresql.Driver;
 import org.postgresql.PGProperty;
-import org.springframework.boot.autoconfigure.AutoConfigurations;
-import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
 /**
  * Tests that platform variables for the database, Redis and Kafka become Spring
@@ -68,12 +68,11 @@ class PlatformEnvironmentPostProcessorTest {
 
     @Test
     void theDatabaseIndexOfRedisUrlReachesTheConnectionFactory() {
-        // Spring Boot 3.4 ignores the path of spring.data.redis.url; without the explicit index this would be 0.
         String[] properties = PlatformEnvironmentPostProcessor.redisProperties("redis://localhost:6379/2").entrySet()
                 .stream().map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new);
 
         new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(RedisAutoConfiguration.class))
+                .withConfiguration(AutoConfigurations.of(DataRedisAutoConfiguration.class))
                 .withPropertyValues(properties)
                 .run(context -> assertThat(context.getBean(LettuceConnectionFactory.class).getDatabase()).isEqualTo(2));
         assertThatThrownBy(() -> PlatformEnvironmentPostProcessor.redisProperties("redis://localhost:6379/two"))
@@ -134,7 +133,7 @@ class PlatformEnvironmentPostProcessorTest {
 
         String[] values = props.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new);
         new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(RedisAutoConfiguration.class))
+                .withConfiguration(AutoConfigurations.of(DataRedisAutoConfiguration.class))
                 .withPropertyValues(values)
                 .run(context -> {
                     LettuceConnectionFactory factory = context.getBean(LettuceConnectionFactory.class);

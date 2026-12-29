@@ -1,7 +1,5 @@
 package dev.akdubey.ledger.idempotency;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.error.Problems;
@@ -15,6 +13,8 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Stripe-style idempotency for every mutating request.
@@ -198,7 +198,7 @@ public class IdempotencyService {
     private StoredResponse serialize(Result result) {
         try {
             return new StoredResponse(result.status(), mapper.writeValueAsString(result.body()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("cannot serialize response", e);
         }
     }

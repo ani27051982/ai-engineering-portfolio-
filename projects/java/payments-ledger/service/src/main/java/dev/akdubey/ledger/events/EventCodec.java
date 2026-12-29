@@ -1,20 +1,20 @@
 package dev.akdubey.ledger.events;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
-import com.networknt.schema.ValidationMessage;
+import com.networknt.schema.Error;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.util.Set;
+import java.util.List;
 import java.util.stream.Collectors;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Encodes and decodes payment events and validates every one against schemas/payment-events.v1.schema.json, on
@@ -28,17 +28,17 @@ public class EventCodec {
 
     private final ObjectMapper mapper = JsonMapper.builder()
             .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
-            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
             .build();
-    private final JsonSchema schema;
+    private final Schema schema;
 
     public EventCodec() {
-        JsonSchemaFactory factory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
+        SchemaRegistry registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
         try (InputStream in = EventCodec.class.getClassLoader().getResourceAsStream(SCHEMA)) {
             if (in == null) {
                 throw new IllegalStateException("Schema not on the classpath: " + SCHEMA);
             }
-            this.schema = factory.getSchema(in);
+            this.schema = registry.getSchema(in);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -49,7 +49,7 @@ public class EventCodec {
         validate(node);
         try {
             return mapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
@@ -58,7 +58,7 @@ public class EventCodec {
         JsonNode node;
         try {
             node = mapper.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new InvalidMessageException("not JSON: " + e.getOriginalMessage());
         }
         if (node == null || !node.isObject()) {
@@ -69,10 +69,10 @@ public class EventCodec {
     }
 
     private void validate(JsonNode node) {
-        Set<ValidationMessage> errors = schema.validate(node);
+        List<Error> errors = schema.validate(node);
         if (!errors.isEmpty()) {
             throw new InvalidMessageException("payment event breaks " + SCHEMA + ": "
-                    + errors.stream().map(ValidationMessage::getMessage).sorted().collect(Collectors.joining("; ")));
+                    + errors.stream().map(Error::toString).sorted().collect(Collectors.joining("; ")));
         }
     }
 }

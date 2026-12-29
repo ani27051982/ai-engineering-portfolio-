@@ -1,7 +1,5 @@
 package dev.akdubey.ledger.api;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.idempotency.IdempotencyService;
@@ -10,6 +8,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.function.Supplier;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Controller side of idempotency: checks the {@code Idempotency-Key} header, parses and hashes the body, runs the
@@ -38,9 +38,9 @@ public class Idempotent {
         T parsed;
         try {
             parsed = mapper.readValue(body == null || body.isBlank() ? "{}" : body, type);
-        } catch (JsonMappingException e) {
+        } catch (DatabindException e) {
             // A value of the wrong type: name the field. Jackson's text ends with advice for the service's developer.
-            String field = e.getPath().isEmpty() ? "" : e.getPath().get(0).getFieldName() + ": ";
+            String field = e.getPath().isEmpty() ? "" : e.getPath().get(0).getPropertyName() + ": ";
             throw malformed(field + firstLine(e).replaceFirst(" \\(but could if coercion.*", ""));
         } catch (Exception e) {
             throw malformed(firstLine(e));

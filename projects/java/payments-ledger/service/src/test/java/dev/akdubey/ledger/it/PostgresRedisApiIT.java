@@ -2,6 +2,7 @@ package dev.akdubey.ledger.it;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.akdubey.ledger.config.PlatformEnvironmentPostProcessor;
 import dev.akdubey.ledger.metrics.LedgerMetrics;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +26,6 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import dev.akdubey.ledger.config.PlatformEnvironmentPostProcessor;
 
 /**
  * The whole service over HTTP on Postgres (DATABASE_URL) and Redis (REDIS_URL): twenty concurrent identical
@@ -97,7 +97,7 @@ class PostgresRedisApiIT {
         Http.Reply ready = http.get("/readyz");
         assertThat(ready.status()).isEqualTo(200);
         assertThat(ready.body()).contains("\"db\"").doesNotContain("\"redis\"");
-        assertThat(http.get("/health").json().path("components").path("redis").path("status").asText())
+        assertThat(http.get("/health").json().path("components").path("redis").path("status").asString())
                 .isEqualTo("UP");
         Http.Reply stats = http.get("/v1/stats");
         assertThat(stats.json().path("backends").path("postgres").asBoolean()).isTrue();
@@ -131,9 +131,9 @@ class PostgresRedisApiIT {
         List<Http.Reply> busy = replies.stream().filter(r -> r.status() == 409).toList();
         assertThat(fresh).hasSize(1);
         assertThat(replayed.size() + busy.size()).isEqualTo(n - 1);
-        busy.forEach(r -> assertThat(r.json().path("code").asText()).isEqualTo("request_in_progress"));
+        busy.forEach(r -> assertThat(r.json().path("code").asString()).isEqualTo("request_in_progress"));
         replayed.forEach(r -> assertThat(r.body()).isEqualTo(fresh.get(0).body()));
-        String id = fresh.get(0).json().path("id").asText();
+        String id = fresh.get(0).json().path("id").asString();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payments WHERE customer_ref = 'burst'", Long.class))
                 .isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ledger_transactions", Long.class) - txBefore)
@@ -159,24 +159,24 @@ class PostgresRedisApiIT {
         Http.Reply reused = http.post("/v1/payments", "redis-" + RUN,
                 "{\"merchant_id\":\"blue-heron-books\",\"amount\":901,\"currency\":\"GBP\"}");
         assertThat(reused.status()).isEqualTo(422);
-        assertThat(reused.json().path("code").asText()).isEqualTo("idempotency_key_reused");
+        assertThat(reused.json().path("code").asString()).isEqualTo("idempotency_key_reused");
     }
 
     @Test
     void lifecycleAndReconciliationEndToEnd() {
         Http.Reply created = http.post("/v1/payments", "life-" + RUN,
                 "{\"merchant_id\":\"blue-heron-books\",\"amount\":10000,\"currency\":\"EUR\"}");
-        String id = created.json().path("id").asText();
-        assertThat(created.json().path("state").asText()).isEqualTo("AUTHORIZED");
+        String id = created.json().path("id").asString();
+        assertThat(created.json().path("state").asString()).isEqualTo("AUTHORIZED");
         Http.Reply captured = http.post("/v1/payments/" + id + "/capture", "cap-" + RUN, "{\"amount\":8000}");
         assertThat(captured.status()).isEqualTo(200);
         assertThat(captured.json().path("fee_amount").asLong()).isEqualTo(262); // 8000 * 2.9% = 232, + 30
         Http.Reply voided = http.post("/v1/payments/" + id + "/void", "void-" + RUN, "{}");
         assertThat(voided.status()).isEqualTo(409);
-        assertThat(voided.json().path("from_state").asText()).isEqualTo("CAPTURED");
-        assertThat(voided.json().path("to_state").asText()).isEqualTo("VOIDED");
+        assertThat(voided.json().path("from_state").asString()).isEqualTo("CAPTURED");
+        assertThat(voided.json().path("to_state").asString()).isEqualTo("VOIDED");
 
-        String ref = captured.json().path("processor_ref").asText();
+        String ref = captured.json().path("processor_ref").asString();
         String csv = "processor_ref,payment_id,amount,currency,status,settled_at\n"
                 + ref + "," + id + ",8000,EUR,SETTLED,2026-12-02T06:00:00Z\n";
         Http.Reply run = http.postCsv("/v1/reconciliations", "rec-" + RUN, csv);
@@ -184,9 +184,9 @@ class PostgresRedisApiIT {
         assertThat(run.json().path("summary").path("matched").asInt()).isEqualTo(1);
         Http.Reply rerun = http.postCsv("/v1/reconciliations", "rec2-" + RUN, csv);
         assertThat(rerun.status()).isEqualTo(200);
-        assertThat(rerun.json().path("id").asText()).isEqualTo(run.json().path("id").asText());
+        assertThat(rerun.json().path("id").asString()).isEqualTo(run.json().path("id").asString());
         assertThat(rerun.json().path("summary")).isEqualTo(run.json().path("summary"));
-        assertThat(http.get("/v1/payments/" + id).json().path("state").asText()).isEqualTo("SETTLED");
+        assertThat(http.get("/v1/payments/" + id).json().path("state").asString()).isEqualTo("SETTLED");
 
         Http.Reply tb = http.get("/v1/ledger/trial-balance");
         assertThat(tb.json().path("balanced").asBoolean()).isTrue();
