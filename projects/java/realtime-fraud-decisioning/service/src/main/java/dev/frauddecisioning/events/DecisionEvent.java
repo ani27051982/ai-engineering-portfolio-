@@ -27,6 +27,15 @@ public record DecisionEvent(
         boolean fallbackUsed,
         String modelVersion) {
 
+    /** The same event for people who may see decisions but no account details. */
+    public DecisionEvent withoutAccount() {
+        Transaction masked = transaction == null ? null : new Transaction(transaction.transactionId(), null,
+                transaction.amount(), transaction.currency(), transaction.merchantCategory(), transaction.country(),
+                null, transaction.timestamp());
+        return new DecisionEvent(sequence, type, recordedAt, transactionId, null, masked, decision, score, reasons,
+                fallbackUsed, modelVersion);
+    }
+
     public enum Type {
         DECISION,
         REVIEW_RESOLVED

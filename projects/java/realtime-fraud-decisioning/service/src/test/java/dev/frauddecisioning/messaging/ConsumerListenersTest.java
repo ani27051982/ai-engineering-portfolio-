@@ -125,6 +125,7 @@ class ConsumerListenersTest {
         assertThat(store.findReview("tx-r")).get().satisfies(c -> {
             assertThat(c.status()).isEqualTo(ReviewCase.Status.RESOLVED);
             assertThat(c.note()).isEqualTo("[analyst-7] checked");
+            assertThat(c.resolvedBy()).isEqualTo("analyst-7");
         });
         assertThat(store.recentEvents(10)).extracting(DecisionEvent::type)
                 .containsExactly(DecisionEvent.Type.DECISION, DecisionEvent.Type.REVIEW_RESOLVED);

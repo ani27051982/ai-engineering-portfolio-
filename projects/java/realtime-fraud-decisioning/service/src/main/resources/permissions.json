@@ -1,0 +1,31 @@
+{
+  "about": "Who may use which route. A route that is missing here stops the server at start. Author: Animesh Kumar Dubey",
+  "roles": {
+    "viewer": "Sees live decisions, the numbers, the model and its rules, without account details",
+    "analyst": "Also sees account details and decides held payments",
+    "admin": "Also sends test payments, replays, sees messaging and uses the demo's fault switch",
+    "payment-switch": "A system: sends payments for scoring, and nothing else"
+  },
+  "routes": [
+    {"route": "GET /actuator", "allow": "anyone"},
+    {"route": "GET /actuator/health", "allow": "anyone"},
+    {"route": "GET /actuator/health/**", "allow": "anyone"},
+    {"route": "GET /actuator/info", "allow": "anyone"},
+    {"route": "GET /actuator/metrics", "allow": "anyone"},
+    {"route": "GET /actuator/metrics/{requiredMetricName}", "allow": "anyone"},
+    {"route": "GET /v1/me", "allow": "signed-in"},
+    {"route": "POST /v1/transactions/score", "allow": ["payment-switch", "admin"]},
+    {"route": "GET /v1/stats", "allow": ["viewer", "analyst", "admin"]},
+    {"route": "GET /v1/model", "allow": ["viewer", "analyst", "admin"]},
+    {"route": "GET /v1/admin/events", "allow": ["viewer", "analyst", "admin"], "note": "only an analyst reads the account and the device"},
+    {"route": "GET /v1/reviews", "allow": ["analyst"]},
+    {"route": "POST /v1/reviews/{id}/resolve", "allow": ["analyst"]},
+    {"route": "GET /v1/cases", "allow": ["analyst"]},
+    {"route": "GET /v1/cases/{transactionId}", "allow": ["analyst"]},
+    {"route": "GET /v1/admin/features/{accountId}", "allow": ["analyst"]},
+    {"route": "POST /v1/admin/replay", "allow": ["admin"]},
+    {"route": "GET /v1/admin/messaging", "allow": ["admin"]},
+    {"route": "GET /v1/admin/fault-injection", "allow": ["admin"]},
+    {"route": "PUT /v1/admin/fault-injection", "allow": ["admin"]}
+  ]
+}

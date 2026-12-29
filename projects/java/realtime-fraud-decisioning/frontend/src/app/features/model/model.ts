@@ -10,6 +10,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { ApiProblem, toApiProblem } from '../../core/api-error';
 import { FaultMode } from '../../core/api.models';
 import { FraudApi } from '../../core/fraud-api.service';
+import { Session } from '../../core/session';
 import { formatInt, formatMoney } from '../../shared/format';
 import { PageHeader } from '../../shared/page-header';
 import { Problem } from '../../shared/problem';
@@ -41,14 +42,16 @@ export const FAULT_MODES: { mode: FaultMode; label: string; hint: string }[] = [
 })
 export class ModelPage {
   private readonly api = inject(FraudApi);
+  private readonly session = inject(Session);
 
   protected readonly model = this.api.modelResource();
   protected readonly problem = computed(() => {
     const e = this.model.error();
     return e ? toApiProblem(e) : null;
   });
+  /** The demo's switch, for an admin only. */
   protected readonly faultEnabled = computed(
-    () => this.model.value()?.faultInjectionEnabled ?? false,
+    () => (this.model.value()?.faultInjectionEnabled ?? false) && this.session.may('admin'),
   );
   protected readonly fault = this.api.faultModeResource(this.faultEnabled);
 

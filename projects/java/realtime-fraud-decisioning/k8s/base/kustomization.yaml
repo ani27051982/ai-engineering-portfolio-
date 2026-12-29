@@ -1,13 +1,16 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # The application only: the API (scoring, reviews, cases, outbox relay), the worker (Kafka consumer groups
-# fraud-review-notifier and fraud-review-resolutions) and the Fraud Operations web UI (fraud-ui, nginx proxying
-# /api/ to fraud-api). Postgres, Redis and Kafka are external here (managed
-# services in production); overlays/local adds single replica StatefulSets of them for kind.
+# fraud-review-notifier and fraud-review-resolutions), the Fraud Operations web UI (fraud-ui) and the sign-in
+# gateway, which is the only way in to both, for people and for the card switch: its network rules close every other.
+# Postgres, Redis and Kafka are external here (managed services in production); overlays/local adds single
+# replica StatefulSets of them for kind.
 #
 # Both Deployments read the Secret fraud-decisioning-secrets (DATABASE_URL). It is named here and never given
-# values in base: overlays/local generates it with local-only values, production would sync it from a secret
-# manager.
+# values in base: overlays/local generates it with local-only values, production syncs it from a secret manager.
+# So is the gateway's own Secret gateway-secrets (REDIS_URL and SESSION_KEYS).
+#
+# Author: Animesh Kumar Dubey
 labels:
   - pairs:
       app.kubernetes.io/part-of: realtime-fraud-decisioning
@@ -22,3 +25,5 @@ resources:
   - worker-pdb.yaml
   - ui-deployment.yaml
   - ui-service.yaml
+  - gateway-config.yaml
+  - ../../../../../shared/sign-in-gateway/k8s/gateway

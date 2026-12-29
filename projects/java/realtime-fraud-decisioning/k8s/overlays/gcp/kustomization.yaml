@@ -3,7 +3,7 @@ kind: Kustomization
 # GKE with Cloud SQL for PostgreSQL (private IP, sslmode=require), Memorystore for Redis (TLS; the server
 # CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka (SASL_SSL with PLAIN). Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads   # from the project folder, like kubectl below
 # (gsa_email, secret_id, image, ui_image), project_id, region and the cluster name.
 #
 # Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
@@ -11,6 +11,8 @@ kind: Kustomization
 # and point DATABASE_URL at 127.0.0.1:5432 with sslmode=disable (the proxy encrypts the connection).
 #
 #   kubectl apply -k k8s/overlays/gcp
+#
+# Author: Animesh Kumar Dubey
 namespace: fraud-decisioning
 resources:
   - namespace.yaml
@@ -26,10 +28,24 @@ images:
   - name: realtime-fraud-decisioning-ui
     newName: <region>-docker.pkg.dev/<project-id>/realtime-fraud-decisioning/realtime-fraud-decisioning-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
+      # In front stands Google's load balancer, which adds its own address too.
+      - TRUSTED_PROXIES=2
+      # Memorystore's certificate comes from a private authority, in REDIS_CA_CERT.
+      - SPRING_PROFILES_ACTIVE=redis-ca
   - name: fraud-decisioning-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
       - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
@@ -37,6 +53,14 @@ configMapGenerator:
       - FRAUD_KAFKA_REPLICATIONFACTOR="3"
       - KAFKA_CREATE_TOPICS="true"
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
   - target:
       kind: ServiceAccount
       name: realtime-fraud-decisioning
@@ -48,7 +72,7 @@ patches:
   # The API and the worker run under the workload identity.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
     patch: |-
       - op: add
         path: /spec/template/spec/serviceAccountName
@@ -56,26 +80,17 @@ patches:
   - path: kafka-sasl-plain.yaml
     target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
   - target:
       kind: Service
-      name: fraud-api
+      name: gateway
     patch: |-
       - op: add
         path: /metadata/annotations
         value:
           cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "fraud-api"}'
-  - target:
-      kind: Service
-      name: fraud-ui
-    patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "fraud-ui"}'
+          cloud.google.com/backend-config: '{"default": "gateway"}'
   # - path: cloud-sql-proxy.yaml
   #   target:
   #     kind: Deployment
-  #     labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+  #     labelSelector: app.kubernetes.io/component in (api, worker)

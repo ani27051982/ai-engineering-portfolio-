@@ -14,8 +14,9 @@
     "build": "ng build",
     "test": "ng test --watch=false",
     "test:coverage": "ng test --watch=false --coverage",
+    "e2e": "playwright test",
     "lint": "ng lint",
-    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.spec.json --noEmit",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.spec.json --noEmit && tsc -p tsconfig.e2e.json",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
@@ -36,13 +37,15 @@
     "@angular/cli": "^22.3.1",
     "@angular/compiler-cli": "^22.3.0",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "^5.1.2",
-    "angular-eslint": "22.8.0",
+    "angular-eslint": "22.9.0",
     "eslint": "^10.14.0",
     "jsdom": "^31.0.0",
     "prettier": "^3.8.1",
     "typescript": "~6.0.2",
-    "typescript-eslint": "8.72.2",
+    "typescript-eslint": "8.79.0",
     "vitest": "^5.0.0"
   }
 }

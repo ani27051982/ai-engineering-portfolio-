@@ -4,6 +4,7 @@ import static dev.frauddecisioning.TestData.T0;
 import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.frauddecisioning.TestData;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.decision.ScoreResponse;
 import dev.frauddecisioning.events.EventLog;
@@ -100,7 +101,7 @@ class OutboxRelayTest {
     @Test
     void reviewResolutionsFollowTheirDecisionOnTheSameKey() {
         decide("tx-r", "acct-9", Decision.REVIEW);
-        store.resolveReview("tx-r", Decision.DECLINE, "confirmed fraud");
+        store.resolveReview("tx-r", Decision.DECLINE, "confirmed fraud", TestData.REVIEWER);
 
         relay(10).drainOnce();
 

@@ -5,6 +5,7 @@ import dev.frauddecisioning.decision.ScoreResponse;
 import dev.frauddecisioning.decision.Transaction;
 import dev.frauddecisioning.events.DecisionEvent;
 import dev.frauddecisioning.review.ReviewCase;
+import dev.frauddecisioning.review.Reviewer;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -44,12 +45,12 @@ public interface DecisionStore {
     Optional<ScoreResponse> recordDecision(Transaction tx, ScoreResponse response);
 
     /**
-     * Resolves a pending review case and records its REVIEW_RESOLVED event, atomically.
+     * Resolves a pending review case, keeps who did it and records its REVIEW_RESOLVED event, atomically.
      *
      * @throws dev.frauddecisioning.review.ReviewQueue.NotFoundException        no such case
      * @throws dev.frauddecisioning.review.ReviewQueue.AlreadyResolvedException the case is already resolved
      */
-    ReviewCase resolveReview(String transactionId, Decision outcome, String note);
+    ReviewCase resolveReview(String transactionId, Decision outcome, String note, Reviewer by);
 
     Optional<ReviewCase> findReview(String transactionId);
 

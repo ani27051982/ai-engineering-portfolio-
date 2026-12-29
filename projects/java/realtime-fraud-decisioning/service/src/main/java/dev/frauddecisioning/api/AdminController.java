@@ -4,8 +4,11 @@ import dev.frauddecisioning.events.DecisionEvent;
 import dev.frauddecisioning.events.ReplayService;
 import dev.frauddecisioning.features.AccountView;
 import dev.frauddecisioning.features.FeatureStore;
+import dev.frauddecisioning.security.Actor;
 import dev.frauddecisioning.store.DecisionStore;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,6 +26,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1/admin")
 public class AdminController {
 
+    private static final Logger log = LoggerFactory.getLogger(AdminController.class);
+
     private final ReplayService replayService;
     private final DecisionStore store;
     private final FeatureStore featureStore;
@@ -35,12 +40,15 @@ public class AdminController {
 
     @PostMapping("/replay")
     public ReplayService.ReplayResult replay() {
-        return replayService.replay();
+        ReplayService.ReplayResult result = replayService.replay();
+        log.info("Replayed {} events, asked for by {}", result.eventsReplayed(), Actor.current().name());
+        return result;
     }
 
     @GetMapping("/events")
     public List<DecisionEvent> events(@RequestParam(defaultValue = "20") int limit) {
-        return store.recentEvents(Math.max(1, Math.min(limit, 1000)));
+        List<DecisionEvent> events = store.recentEvents(Math.max(1, Math.min(limit, 1000)));
+        return Actor.current().maySeeAccounts() ? events : events.stream().map(DecisionEvent::withoutAccount).toList();
     }
 
     @GetMapping("/features/{accountId}")

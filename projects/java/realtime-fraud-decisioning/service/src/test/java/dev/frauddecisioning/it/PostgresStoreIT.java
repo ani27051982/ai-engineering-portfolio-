@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import com.zaxxer.hikari.HikariDataSource;
+import dev.frauddecisioning.TestData;
 import dev.frauddecisioning.config.PlatformEnvironmentPostProcessor;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.decision.DecisionService;
@@ -146,7 +147,7 @@ class PostgresStoreIT {
     @Test
     void flywayCreatedTheSchemaWithItsConstraintsAndIndexes() {
         assertThat(sql.queryForList("SELECT version FROM flyway_schema_history WHERE success AND version IS NOT NULL "
-                + "ORDER BY installed_rank", String.class)).containsExactly("1", "2", "3");
+                + "ORDER BY installed_rank", String.class)).containsExactly("1", "2", "3", "4");
         assertThat(sql.queryForList("SELECT indexname FROM pg_indexes WHERE schemaname = ?", String.class, schema))
                 .contains("review_cases_pending_idx", "outbox_unpublished_idx", "decisions_account_time_idx",
                         "case_notifications_open_idx", "review_cases_resolved_idx");
@@ -353,19 +354,23 @@ class PostgresStoreIT {
         service(new CountingScorer(0.55), IdempotencyGuard.NONE, new InMemoryFeatureStore())
                 .score(tx("tx-r", "acct-1", "899.00", T0));
 
-        ReviewCase resolved = store.resolveReview("tx-r", Decision.DECLINE, "cardholder confirmed fraud");
+        ReviewCase resolved = store.resolveReview("tx-r", Decision.DECLINE, "cardholder confirmed fraud",
+                TestData.REVIEWER);
 
         assertThat(resolved.status()).isEqualTo(ReviewCase.Status.RESOLVED);
         assertThat(resolved.note()).isEqualTo("cardholder confirmed fraud");
+        assertThat(resolved.resolvedBy()).isEqualTo("anna");
+        assertThat(sql.queryForObject("SELECT reviewer_id FROM review_cases WHERE transaction_id = 'tx-r'", String.class))
+                .isEqualTo("id-of-anna");
         assertThat(store.reviews(Optional.of(ReviewCase.Status.RESOLVED))).extracting(ReviewCase::id)
                 .containsExactly("tx-r");
         assertThat(sql.queryForList("SELECT event_type FROM outbox ORDER BY id", String.class))
                 .containsExactly("DECISION", "REVIEW_RESOLVED");
         assertThat(store.recentEvents(10)).extracting(DecisionEvent::type)
                 .containsExactly(DecisionEvent.Type.DECISION, DecisionEvent.Type.REVIEW_RESOLVED);
-        assertThatThrownBy(() -> store.resolveReview("tx-r", Decision.APPROVE, null))
+        assertThatThrownBy(() -> store.resolveReview("tx-r", Decision.APPROVE, null, TestData.REVIEWER))
                 .isInstanceOf(ReviewQueue.AlreadyResolvedException.class);
-        assertThatThrownBy(() -> store.resolveReview("nope", Decision.APPROVE, null))
+        assertThatThrownBy(() -> store.resolveReview("nope", Decision.APPROVE, null, TestData.REVIEWER))
                 .isInstanceOf(ReviewQueue.NotFoundException.class);
         assertThat(count("SELECT count(*) FROM outbox")).isEqualTo(2);
     }
@@ -449,7 +454,7 @@ class PostgresStoreIT {
         CaseNotifications cases = new JdbcCaseNotifications(ds, new DataSourceTransactionManager(ds));
         service(new CountingScorer(0.55), IdempotencyGuard.NONE, new InMemoryFeatureStore())
                 .score(tx("tx-r", "acct-1", "899.00", T0));
-        store.resolveReview("tx-r", Decision.APPROVE, "known traveller");
+        store.resolveReview("tx-r", Decision.APPROVE, "known traveller", TestData.REVIEWER);
         List<DecisionEventMessage> events = sql.queryForList("SELECT payload::text FROM outbox ORDER BY id",
                 String.class).stream().map(codec::decodeDecisionEvent).toList();
 

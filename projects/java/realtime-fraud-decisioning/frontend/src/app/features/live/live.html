@@ -61,7 +61,9 @@
         ' replays'
       "
     >
-      <a routerLink="/reviews" class="link">Open the queue</a>
+      @if (session.may('analyst')) {
+        <a routerLink="/reviews" class="link">Open the queue</a>
+      }
     </app-stat-card>
     <app-stat-card
       label="Latency p50 / p95 / p99"
@@ -124,7 +126,9 @@
               <td class="nowrap">{{ fmt.formatTime(e.recordedAt) }}</td>
               <td>
                 <code>{{ e.transactionId }}</code>
-                <div class="muted small">{{ e.accountId }}</div>
+                @if (e.accountId) {
+                  <div class="muted small">{{ e.accountId }}</div>
+                }
               </td>
               @if (e.type === 'DECISION' && e.transaction; as t) {
                 <td class="num nowrap">{{ fmt.formatMoney(t.amount, t.currency) }}</td>
@@ -162,8 +166,12 @@
       @if (events().length) {
         No decisions match the filter.
       } @else {
-        No decisions yet. <a routerLink="/score">Score a transaction</a> or run
-        <code>make demo</code> to see them arrive here.
+        @if (session.may('admin')) {
+          No decisions yet. <a routerLink="/score">Score a transaction</a> or run
+          <code>make demo</code> to see them arrive here.
+        } @else {
+          No decisions yet. They arrive here as soon as payments are scored.
+        }
       }
     </div>
   } @else if (!problem()) {

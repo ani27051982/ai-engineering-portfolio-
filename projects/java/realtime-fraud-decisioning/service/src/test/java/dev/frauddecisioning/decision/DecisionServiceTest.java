@@ -6,6 +6,7 @@ import static dev.frauddecisioning.TestData.tx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.frauddecisioning.TestData;
 import dev.frauddecisioning.events.EventLog;
 import dev.frauddecisioning.events.ReplayService;
 import dev.frauddecisioning.features.FeatureSnapshot;
@@ -252,7 +253,7 @@ class DecisionServiceTest {
         assertThat(queue.list(Optional.of(ReviewCase.Status.PENDING))).hasSize(1000)
                 .first().extracting(ReviewCase::id).isEqualTo("tx-1");
         for (int i = 1; i <= 1001; i++) {
-            queue.resolve("tx-" + i, Decision.APPROVE, null);
+            queue.resolve("tx-" + i, Decision.APPROVE, null, TestData.REVIEWER);
         }
         assertThat(queue.list(Optional.of(ReviewCase.Status.RESOLVED))).hasSize(1000)
                 .first().extracting(ReviewCase::id).isEqualTo("tx-1001");

@@ -74,7 +74,7 @@ Twenty-one reference implementations of production AI and ML systems, two or mor
 | Stack | Project | What it shows | Web UI | Offline tests | Integration tests | UI tests |
 |-------|---------|---------------|--------|---------------|-------------------|----------|
 | Java | [multi-tenant-llm-gateway](projects/java/multi-tenant-llm-gateway) | Spring Boot gateway in front of LLM providers: per-tenant keys and budgets, provider fallback, caching, tenant-isolated RAG on pgvector, usage billed through Kafka | Angular | 170 | 28 | 61 |
-| Java | [realtime-fraud-decisioning](projects/java/realtime-fraud-decisioning) | Spring Boot fraud scoring with idempotency, Redis features, a model trained in Python, hard rules, a review queue and a Postgres outbox relayed to Kafka | Angular | 102 Java, 13 Python | 37 | 35 |
+| Java | [realtime-fraud-decisioning](projects/java/realtime-fraud-decisioning) | Spring Boot fraud scoring with idempotency, Redis features, a model trained in Python, hard rules, a review queue and a Postgres outbox relayed to Kafka; sign-in with four roles, account details for analysts only | Angular | 164 Java, 13 Python | 37 | 54 |
 | Java | [payments-ledger](projects/java/payments-ledger) | Spring Boot double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements; sign-in with five roles, merchants limited to their own payments | React | 202 | 19 | 48 |
 | Java | [regulated-docs-rag-assistant](projects/java/regulated-docs-rag-assistant) | Spring Boot RAG over versioned policies: hybrid BM25 and pgvector search, cited answers, structured refusals, an eval gate on recall@k and hallucination rate | React | 129 | 14 | 27 |
 | Java | [llm-eval-observability-toolkit](projects/java/llm-eval-observability-toolkit) | Spring Boot LLM observability: OpenTelemetry GenAI spans, online evaluators, cost and latency metrics, alert rules and an offline regression gate | React | 151 | 13 | 33 |
@@ -103,7 +103,7 @@ Offline tests need no services. Integration tests run against real PostgreSQL 16
 projects/
   java/
     multi-tenant-llm-gateway/        Java 21, Spring Boot 3.4, spring-kafka, Flyway, Maven; Angular UI
-    realtime-fraud-decisioning/      Java 21 service plus a Python training pipeline; Angular UI
+    realtime-fraud-decisioning/      Java 21, Spring Boot 4.2, Keycloak sign-in, a Python training pipeline; Angular UI
     payments-ledger/                 Java 21, Spring Boot 4.2, Flyway, spring-kafka, Redis, Keycloak sign-in; React UI
     regulated-docs-rag-assistant/    Java 21, Spring Boot 3.4, pgvector, spring-kafka, Redis; React UI
     llm-eval-observability-toolkit/  Java 21, Spring Boot 3.4, Micrometer, spring-kafka, Redis; React UI
@@ -140,7 +140,7 @@ docs/diagrams/                       scripts that draw every diagram, the one ab
                                      for infra/, the sign-in gateway and the coverage scripts in .github/scripts/
 ```
 
-Every project is self contained: change into its folder and follow its README. One part is shared: [shared/sign-in-gateway](shared/sign-in-gateway) signs people in with Keycloak, keeps their tokens on the server and limits how much each caller may ask. order-saga-ai uses it, and still runs without it on your own computer.
+Every project is self contained: change into its folder and follow its README. One part is shared: [shared/sign-in-gateway](shared/sign-in-gateway) signs people in with Keycloak, keeps their tokens on the server and limits how much each caller may ask. order-saga-ai, both payments ledgers and realtime-fraud-decisioning use it, and still run without it on your own computer.
 
 ## Conventions across the projects
 

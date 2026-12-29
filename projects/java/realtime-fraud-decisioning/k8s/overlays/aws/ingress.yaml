@@ -1,8 +1,9 @@
-# AWS Load Balancer Controller: an ALB with TLS from ACM, routing to the pod IPs. /v1 goes to the
-# fraud API (health check /actuator/health/readiness); everything else goes to the Fraud Operations
-# web UI, whose nginx proxies /api/ to the API itself and whose Service sets its own health check
-# (/healthz). The service has no authentication of its own, so the ALB only admits the CIDRs in
-# inbound-cidrs (your office or VPN ranges); put your own access control in front before widening it.
+# AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM. Everything goes to the sign-in gateway,
+# which signs people in and sends /api to the fraud API and the rest to the Fraud Operations web UI, so they share
+# one origin and need no CORS. The ALB also admits only the CIDRs in inbound-cidrs (your office or VPN ranges); remove that
+# annotation when you open the project, here and for Keycloak.
+#
+# Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -13,7 +14,7 @@ metadata:
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
-    alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
+    alb.ingress.kubernetes.io/healthcheck-path: /auth/healthz
     alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: alb
@@ -21,18 +22,10 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /v1
-            pathType: Prefix
-            backend:
-              service:
-                name: fraud-api
-                port:
-                  name: http
-          # everything else is the Fraud Operations web UI
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: fraud-ui
+                name: gateway
                 port:
                   name: http

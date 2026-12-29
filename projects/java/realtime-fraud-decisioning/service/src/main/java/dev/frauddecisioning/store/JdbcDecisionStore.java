@@ -10,6 +10,7 @@ import dev.frauddecisioning.outbox.Outbox;
 import dev.frauddecisioning.outbox.OutboxMessage;
 import dev.frauddecisioning.outbox.OutboxPublisher;
 import dev.frauddecisioning.review.ReviewCase;
+import dev.frauddecisioning.review.Reviewer;
 import dev.frauddecisioning.review.ReviewQueue;
 import java.sql.Array;
 import java.sql.ResultSet;
@@ -59,7 +60,7 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     private static final String TRANSACTION_COLUMNS = "transaction_id, account_id, amount, currency, "
             + "merchant_category, country, device_id, event_time";
     private static final String REVIEW_COLUMNS = "transaction_id, account_id, amount, currency, score, reasons, "
-            + "created_at, status, outcome, note, resolved_at";
+            + "created_at, status, outcome, note, resolved_at, reviewer_name";
 
     private final JdbcClient jdbc;
     private final JdbcTemplate streaming;
@@ -155,16 +156,17 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
     }
 
     @Override
-    public ReviewCase resolveReview(String transactionId, Decision outcome, String note) {
+    public ReviewCase resolveReview(String transactionId, Decision outcome, String note, Reviewer by) {
         if (outcome == Decision.REVIEW) {
             throw new IllegalArgumentException("A review must resolve to APPROVE or DECLINE");
         }
         Instant now = clock.instant();
         return tx.execute(status -> {
             Optional<ReviewCase> updated = jdbc.sql("UPDATE review_cases SET status = 'RESOLVED', outcome = ?, "
-                            + "note = ?, resolved_at = ? WHERE transaction_id = ? AND status = 'PENDING' "
+                            + "note = ?, resolved_at = ?, reviewer_id = ?, reviewer_name = ? WHERE transaction_id = ? AND status = 'PENDING' "
                             + "RETURNING " + REVIEW_COLUMNS)
-                    .params(outcome.name(), new SqlParameterValue(Types.VARCHAR, note), utc(now), transactionId)
+                    .params(outcome.name(), new SqlParameterValue(Types.VARCHAR, note), utc(now), by.id(),
+                            new SqlParameterValue(Types.VARCHAR, by.name()), transactionId)
                     .query(JdbcDecisionStore::reviewCase)
                     .optional();
             if (updated.isEmpty()) {
@@ -290,7 +292,8 @@ public class JdbcDecisionStore implements DecisionStore, Outbox {
         return new ReviewCase(rs.getString("transaction_id"), rs.getString("account_id"), rs.getBigDecimal("amount"),
                 rs.getString("currency"), nullableDouble(rs, "score"), textArray(rs, "reasons"),
                 instant(rs, "created_at"), ReviewCase.Status.valueOf(rs.getString("status")),
-                outcome == null ? null : Decision.valueOf(outcome), rs.getString("note"), instant(rs, "resolved_at"));
+                outcome == null ? null : Decision.valueOf(outcome), rs.getString("note"), instant(rs, "resolved_at"),
+                rs.getString("reviewer_name"));
     }
 
     private static OffsetDateTime utc(Instant instant) {

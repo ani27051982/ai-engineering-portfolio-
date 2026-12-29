@@ -3,6 +3,7 @@ package dev.frauddecisioning.messaging;
 import dev.frauddecisioning.decision.Decision;
 import dev.frauddecisioning.review.ReviewCase;
 import dev.frauddecisioning.review.ReviewQueue;
+import dev.frauddecisioning.review.Reviewer;
 import dev.frauddecisioning.store.DecisionStore;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
@@ -43,7 +44,8 @@ public class ReviewResolutionListener {
                 : "[" + message.analyst() + "] " + (message.note() == null ? "" : message.note());
         String result;
         try {
-            store.resolveReview(message.transactionId(), outcome, note);
+            store.resolveReview(message.transactionId(), outcome, note,
+                    new Reviewer(record.topic(), message.analyst()));
             result = "applied";
             log.info("Review {} resolved to {} from {} (resolution {})", message.transactionId(), outcome,
                     record.topic(), message.resolutionId());

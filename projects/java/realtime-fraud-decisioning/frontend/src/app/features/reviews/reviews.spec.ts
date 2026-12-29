@@ -3,7 +3,7 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { MODEL, reviewCase } from '../../../testing/fixtures';
+import { MODEL, person, reviewCase } from '../../../testing/fixtures';
 import { buttonByText, byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { ReviewsPage } from './reviews';
 
@@ -101,11 +101,22 @@ describe('ReviewsPage', () => {
         outcome: 'DECLINE',
         note: 'Device seen in other fraud.',
         resolvedAt: '2026-12-16T10:05:00Z',
+        resolvedBy: 'anna',
       }),
     ]);
     await settle();
     const table = text(byTestId(el, 'cases-table'));
     expect(table).toContain('DECLINE');
     expect(table).toContain('Device seen in other fraud.');
+    expect(table).toContain('by anna');
+  });
+
+  it('points only an admin to the scoring page when the queue is empty', async () => {
+    const { http, el, settle } = await render(ReviewsPage, person('analyst'));
+    http.expectOne('/api/v1/model').flush(MODEL);
+    http.expectOne((r) => r.url === '/api/v1/reviews').flush([]);
+    await settle();
+    expect(text(el)).toContain('No transactions are waiting for review');
+    expect(text(el)).not.toContain('scoring page');
   });
 });

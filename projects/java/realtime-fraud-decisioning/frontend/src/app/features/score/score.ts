@@ -14,6 +14,7 @@ import { RouterLink } from '@angular/router';
 import { ApiProblem, toApiProblem } from '../../core/api-error';
 import { AccountView, ScoreRequest, ScoreResult } from '../../core/api.models';
 import { FraudApi } from '../../core/fraud-api.service';
+import { Session } from '../../core/session';
 import { describeReason } from '../../core/reasons';
 import { DecisionPill } from '../../shared/decision-pill';
 import { formatInt, formatMoney, formatMs, formatTime } from '../../shared/format';
@@ -168,6 +169,7 @@ const AMOUNT_PATTERN = /^\d{1,12}(\.\d{1,2})?$/;
 })
 export class ScorePage {
   private readonly api = inject(FraudApi);
+  protected readonly session = inject(Session);
 
   protected readonly model = this.api.modelResource();
   protected readonly presets = PRESETS;
@@ -297,7 +299,11 @@ export class ScorePage {
     });
   }
 
+  /** Only an analyst sees what is kept about an account. */
   private loadAccount(accountId: string): void {
+    if (!this.session.may('analyst')) {
+      return;
+    }
     this.accountProblem.set(null);
     this.api.accountFeatures(accountId).subscribe({
       next: (view) => this.account.set(view),

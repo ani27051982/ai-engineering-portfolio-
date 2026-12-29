@@ -2,12 +2,14 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK (SASL/SCRAM over TLS).
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../infra/terraform/aws output -json workloads
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads   # from the project folder, like kubectl below
 # (role_arn, secret_name, image, ui_image) before applying. The runtime secret that Terraform writes
 # holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External
 # Secrets Operator syncs it into the Secret fraud-decisioning-secrets that the Deployments read.
 #
 #   kubectl apply -k k8s/overlays/aws
+#
+# Author: Animesh Kumar Dubey
 namespace: fraud-decisioning
 resources:
   - namespace.yaml
@@ -23,10 +25,22 @@ images:
   - name: realtime-fraud-decisioning-ui
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/realtime-fraud-decisioning-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
+      # In front stands the ALB.
+      - TRUSTED_PROXIES=1
   - name: fraud-decisioning-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
       # MSK with SASL/SCRAM over TLS (port 9096), the default of infra/terraform/aws. The secret's
       # KAFKA_* values take precedence over these. Other MSK listeners:
       #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
@@ -41,6 +55,14 @@ configMapGenerator:
       # their .DLT topics at startup.
       - KAFKA_CREATE_TOPICS="true"
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
   - target:
       kind: ServiceAccount
       name: realtime-fraud-decisioning
@@ -52,17 +74,8 @@ patches:
   # The API and the worker run under the workload identity.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
     patch: |-
       - op: add
         path: /spec/template/spec/serviceAccountName
         value: realtime-fraud-decisioning
-  # The web UI's target group checks nginx's own health endpoint.
-  - target:
-      kind: Service
-      name: fraud-ui
-    patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          alb.ingress.kubernetes.io/healthcheck-path: /healthz

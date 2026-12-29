@@ -40,7 +40,7 @@ public class ReviewQueue {
     public void enqueue(Transaction tx, ScoreResponse response) {
         cases.putIfAbsent(tx.transactionId(), new ReviewCase(tx.transactionId(), tx.accountId(), tx.amount(),
                 tx.currency(), response.score(), response.reasons(), clock.instant(),
-                ReviewCase.Status.PENDING, null, null, null));
+                ReviewCase.Status.PENDING, null, null, null, null));
     }
 
     public Optional<ReviewCase> find(String id) {
@@ -60,7 +60,7 @@ public class ReviewQueue {
                 .toList();
     }
 
-    public ReviewCase resolve(String id, Decision outcome, String note) {
+    public ReviewCase resolve(String id, Decision outcome, String note, Reviewer by) {
         if (outcome == Decision.REVIEW) {
             throw new IllegalArgumentException("A review must resolve to APPROVE or DECLINE");
         }
@@ -71,7 +71,7 @@ public class ReviewQueue {
             if (current.status() == ReviewCase.Status.RESOLVED) {
                 throw new AlreadyResolvedException(id);
             }
-            return current.resolve(outcome, note, clock.instant());
+            return current.resolve(outcome, note, clock.instant(), by);
         });
         return updated;
     }

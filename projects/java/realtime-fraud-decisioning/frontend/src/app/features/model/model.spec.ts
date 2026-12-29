@@ -3,7 +3,7 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { MODEL } from '../../../testing/fixtures';
+import { MODEL, person } from '../../../testing/fixtures';
 import { buttonByText, byTestId, render, text } from '../../../testing/test-setup';
 import { ModelPage } from './model';
 
@@ -73,5 +73,13 @@ describe('ModelPage', () => {
     buttonByText(el, 'Retry').click();
     await settle();
     http.expectOne('/api/v1/model').flush(MODEL);
+  });
+
+  it('offers the fault switch to an admin only', async () => {
+    const { http, el, settle } = await render(ModelPage, person('viewer', 'analyst'));
+    http.expectOne('/api/v1/model').flush(MODEL);
+    await settle();
+    expect(el.querySelector('[data-testid="fault-panel"]')).toBeNull();
+    http.expectNone('/api/v1/admin/fault-injection');
   });
 });

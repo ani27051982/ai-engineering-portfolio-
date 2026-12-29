@@ -19,6 +19,7 @@ import { Subscription, forkJoin } from 'rxjs';
 import { ApiProblem, toApiProblem } from '../../core/api-error';
 import { Decision, DecisionEvent, Stats } from '../../core/api.models';
 import { FraudApi } from '../../core/fraud-api.service';
+import { Session } from '../../core/session';
 import { ruleHits } from '../../core/reasons';
 import { DecisionPill } from '../../shared/decision-pill';
 import { formatInt, formatMoney, formatMs, formatPercent, formatTime } from '../../shared/format';
@@ -61,6 +62,7 @@ type DecisionFilter = 'ALL' | Decision;
 })
 export class LivePage {
   private readonly api = inject(FraudApi);
+  protected readonly session = inject(Session);
 
   protected readonly stats = signal<Stats | null>(null);
   /** Newest first. */

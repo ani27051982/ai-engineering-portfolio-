@@ -5,6 +5,7 @@
 }
 
 .topbar {
+  --mat-toolbar-container-text-color: #fff;
   background: #1e3a8a;
   color: #fff;
   position: sticky;
@@ -64,4 +65,43 @@
   z-index: 10;
   background: #fff;
   padding: 8px;
+}
+
+.open-door {
+  margin: 0;
+  padding: 8px 16px;
+  background: #fef3c7;
+  color: #78350f;
+  font-size: 13px;
+  text-align: center;
+}
+
+.person {
+  margin: 0 12px 0 16px;
+  font-size: 14px;
+}
+
+.leaving-failed {
+  margin-right: 12px;
+  font-size: 13px;
+}
+
+.topbar .sign-out {
+  --mat-button-outlined-outline-color: rgb(255 255 255 / 60%);
+}
+
+.alone {
+  box-sizing: border-box;
+  width: min(440px, 100% - 32px);
+  margin: 20vh auto 0;
+}
+
+.alone h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.alone p {
+  margin: 0 0 16px;
 }

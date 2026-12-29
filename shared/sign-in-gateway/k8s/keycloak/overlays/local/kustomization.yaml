@@ -28,6 +28,7 @@ secretGenerator:
       - COBALT_CYCLES_SECRET=local-merchant-secret
       - ACME_BOOKS_SECRET=local-merchant-secret
       - NIMBUS_CAFE_SECRET=local-merchant-secret
+      - CARD_SWITCH_SECRET=local-card-switch-secret
       - DEMO_ROBOT_SECRET=local-demo-robot-secret
 patches:
   - target:
@@ -45,6 +46,9 @@ patches:
         value: http://localhost:8080
       - op: replace
         path: /data/PAYMENTS_LEDGER_PYTHON_URL
+        value: http://localhost:8080
+      - op: replace
+        path: /data/FRAUD_DECISIONING_URL
         value: http://localhost:8080
   - target:
       kind: Deployment

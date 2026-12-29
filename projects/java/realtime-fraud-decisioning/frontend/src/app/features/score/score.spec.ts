@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import { TestBed } from '@angular/core/testing';
-import { MODEL } from '../../../testing/fixtures';
+import { MODEL, person } from '../../../testing/fixtures';
 import { byTestId, render, text, typeInto } from '../../../testing/test-setup';
 import { ScorePage } from './score';
 
@@ -186,5 +186,27 @@ describe('ScorePage', () => {
     await settle();
     expect(text(el)).toContain('Request validation failed');
     expect(text(el)).toContain('currency: must be an ISO 4217 code');
+  });
+
+  it('shows an admin who is no analyst the decision, and nothing about the account', async () => {
+    const { http, el, settle } = await render(ScorePage, person('admin'));
+    http.expectOne('/api/v1/model').flush(MODEL);
+    await settle();
+    byTestId<HTMLButtonElement>(el, 'submit').click();
+    await settle();
+    http.expectOne('/api/v1/transactions/score').flush({
+      transactionId: 'ui-1',
+      decision: 'REVIEW',
+      score: 0.41,
+      reasons: ['NEW_DEVICE'],
+      modelVersion: 'fraud-lr-1.0.0',
+      latencyMs: 0.42,
+      fallbackUsed: false,
+    });
+    await settle();
+    expect(text(byTestId(el, 'decision'))).toContain('REVIEW');
+    expect(text(el)).toContain('review queue, where an analyst decides it');
+    expect(text(el)).not.toContain('Account in the feature store');
+    http.verify();
   });
 });

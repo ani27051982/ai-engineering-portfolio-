@@ -2,6 +2,7 @@ package dev.frauddecisioning;
 
 import dev.frauddecisioning.config.FraudProperties;
 import dev.frauddecisioning.decision.Transaction;
+import dev.frauddecisioning.review.Reviewer;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -13,6 +14,8 @@ import java.util.List;
  * @author Animesh Kumar Dubey
  */
 public final class TestData {
+
+    public static final Reviewer REVIEWER = new Reviewer("id-of-anna", "anna");
 
     public static final Instant T0 = Instant.parse("2026-12-01T14:00:00Z");
 

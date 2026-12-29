@@ -1,3 +1,8 @@
+# CI for the fraud decisioning project: the training pipeline, the service build and tests, the web UI checks,
+# integration tests against Postgres, Redis and Kafka service containers, the container images, and browser tests
+# that sign in at a real Keycloak.
+#
+# Author: Animesh Kumar Dubey
 name: java / realtime-fraud-decisioning
 
 on:
@@ -5,10 +10,12 @@ on:
     branches: [main]
     paths:
       - "projects/java/realtime-fraud-decisioning/**"
+      - "shared/sign-in-gateway/**"
       - ".github/workflows/java-realtime-fraud-decisioning.yml"
   pull_request:
     paths:
       - "projects/java/realtime-fraud-decisioning/**"
+      - "shared/sign-in-gateway/**"
       - ".github/workflows/java-realtime-fraud-decisioning.yml"
   workflow_dispatch:
 
@@ -166,10 +173,46 @@ jobs:
         run: docker build -t realtime-fraud-decisioning-ui:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
+      - name: The realm files are up to date
+        run: python3 ../../../shared/sign-in-gateway/keycloak/make_realm.py sign-in/sign-in.json --check
       - name: Render the Kubernetes manifests
         run: |
           kubectl kustomize k8s/base > /dev/null
+          kubectl kustomize sign-in > /dev/null
           for overlay in local aws azure gcp; do kubectl kustomize "k8s/overlays/$overlay" > /dev/null; done
+
+  # The whole stack as docker compose starts it, with the gateway and Keycloak: every role signs in with a browser.
+  sign-in:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: projects/java/realtime-fraud-decisioning/frontend/package-lock.json
+      - name: Install the browser
+        working-directory: projects/java/realtime-fraud-decisioning/frontend
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Build and start the stack
+        run: docker compose up --build --detach --wait --wait-timeout 600 gateway worker
+      - name: Every role signs in and does what it may
+        working-directory: projects/java/realtime-fraud-decisioning/frontend
+        run: npm run e2e
+      - name: The demo signs in as a system
+        run: bash scripts/demo.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-artifacts
+          path: projects/java/realtime-fraud-decisioning/frontend/e2e/artifacts
+          if-no-files-found: ignore
+      - name: Show the logs
+        if: failure()
+        run: docker compose ps --all && docker compose logs --tail 200
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes
 
   # The badges: the service (-api), the web UI (-ui) and the training module (-training) separately, and the project
   # figure, which is the line coverage of all of them added together. Each module's job already failed below 90%.

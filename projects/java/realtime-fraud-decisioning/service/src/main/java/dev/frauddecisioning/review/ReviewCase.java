@@ -8,6 +8,8 @@ import java.util.List;
 /**
  * A transaction in the REVIEW band waiting for, or resolved by, an analyst. The id is the transaction id.
  *
+ * @param resolvedBy the name of who decided it; null while it waits and for cases from before there was a sign-in
+ *
  * @author Animesh Kumar Dubey
  */
 public record ReviewCase(
@@ -21,15 +23,16 @@ public record ReviewCase(
         Status status,
         Decision outcome,
         String note,
-        Instant resolvedAt) {
+        Instant resolvedAt,
+        String resolvedBy) {
 
     public enum Status {
         PENDING,
         RESOLVED
     }
 
-    ReviewCase resolve(Decision outcome, String note, Instant at) {
+    ReviewCase resolve(Decision outcome, String note, Instant at, Reviewer by) {
         return new ReviewCase(id, accountId, amount, currency, score, reasons, createdAt,
-                Status.RESOLVED, outcome, note, at);
+                Status.RESOLVED, outcome, note, at, by.name());
     }
 }

@@ -119,6 +119,9 @@ spec:
               - configMap:
                   name: realm-payments-ledger-python
                   optional: true
+              - configMap:
+                  name: realm-fraud-decisioning
+                  optional: true
 ---
 apiVersion: v1
 kind: Service

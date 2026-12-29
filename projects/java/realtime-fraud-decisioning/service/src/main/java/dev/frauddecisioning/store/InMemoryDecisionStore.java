@@ -10,6 +10,7 @@ import dev.frauddecisioning.outbox.Outbox;
 import dev.frauddecisioning.outbox.OutboxMessage;
 import dev.frauddecisioning.outbox.OutboxPublisher;
 import dev.frauddecisioning.review.ReviewCase;
+import dev.frauddecisioning.review.Reviewer;
 import dev.frauddecisioning.review.ReviewQueue;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,8 +59,8 @@ public class InMemoryDecisionStore implements DecisionStore, Outbox {
     }
 
     @Override
-    public ReviewCase resolveReview(String transactionId, Decision outcome, String note) {
-        ReviewCase resolved = reviewQueue.resolve(transactionId, outcome, note);
+    public ReviewCase resolveReview(String transactionId, Decision outcome, String note, Reviewer by) {
+        ReviewCase resolved = reviewQueue.resolve(transactionId, outcome, note, by);
         eventLog.appendReviewResolved(transactionId, resolved.accountId(), outcome);
         return resolved;
     }

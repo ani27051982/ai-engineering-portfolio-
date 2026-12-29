@@ -1,33 +1,108 @@
-<a class="skip-link" href="#main">Skip to content</a>
-<mat-toolbar class="topbar">
-  <span class="brand">
-    <span class="logo" aria-hidden="true">F</span>
-    Fraud Operations
-  </span>
-  <span class="spacer"></span>
-  <span class="key-state">Synthetic transactions only</span>
-</mat-toolbar>
-<mat-sidenav-container class="container">
-  <mat-sidenav mode="side" opened class="sidenav">
-    <mat-nav-list aria-label="Main">
-      @for (item of nav; track item.path) {
-        <a
-          mat-list-item
-          [routerLink]="item.path"
-          routerLinkActive
-          #active="routerLinkActive"
-          [activated]="active.isActive"
-          [attr.aria-current]="active.isActive ? 'page' : null"
+@if (session.me(); as me) {
+  @if (session.hasRole()) {
+    <a class="skip-link" href="#main">Skip to content</a>
+    @if (!me.signIn) {
+      <p class="open-door" data-testid="sign-in-off">
+        Sign-in is off. This works on this computer only, and whoever uses it has every role.
+      </p>
+    }
+    <mat-toolbar class="topbar">
+      <span class="brand">
+        <span class="logo" aria-hidden="true">F</span>
+        Fraud Operations
+      </span>
+      <span class="spacer"></span>
+      <span class="key-state">Synthetic transactions only</span>
+      @if (me.signIn) {
+        <span class="person" data-testid="person" [title]="me.roles.join(', ')">{{
+          me.fullName
+        }}</span>
+        @if (session.leavingFailed()) {
+          <span class="leaving-failed" role="alert">Signing out did not work. Try again.</span>
+        }
+        <button
+          mat-stroked-button
+          type="button"
+          class="sign-out"
+          (click)="session.signOut()"
+          [disabled]="session.leaving()"
         >
-          <app-icon matListItemIcon [name]="item.icon" />
-          <span matListItemTitle>{{ item.label }}</span>
-        </a>
+          Sign out
+        </button>
       }
-    </mat-nav-list>
-  </mat-sidenav>
-  <mat-sidenav-content>
-    <main id="main" class="content">
-      <router-outlet />
+    </mat-toolbar>
+    <mat-sidenav-container class="container">
+      <mat-sidenav mode="side" opened class="sidenav">
+        <mat-nav-list aria-label="Main">
+          @for (item of nav(); track item.path) {
+            <a
+              mat-list-item
+              [routerLink]="item.path"
+              routerLinkActive
+              #active="routerLinkActive"
+              [activated]="active.isActive"
+              [attr.aria-current]="active.isActive ? 'page' : null"
+            >
+              <app-icon matListItemIcon [name]="item.icon" />
+              <span matListItemTitle>{{ item.label }}</span>
+            </a>
+          }
+        </mat-nav-list>
+      </mat-sidenav>
+      <mat-sidenav-content>
+        <main id="main" class="content">
+          @if (missingRole(); as role) {
+            <section class="panel" data-testid="missing-role">
+              <h2>This page needs the role {{ role }}</h2>
+              <p class="muted">
+                Your account does not have it. Ask whoever manages the accounts for it, or go to the
+                <a routerLink="/live">live decisions</a>.
+              </p>
+            </section>
+          } @else {
+            <router-outlet />
+          }
+        </main>
+      </mat-sidenav-content>
+    </mat-sidenav-container>
+  } @else {
+    <main class="alone panel">
+      <h1>Welcome, {{ me.fullName }}</h1>
+      <p class="muted">
+        Your account has no role here yet. Ask whoever manages the accounts for one.
+      </p>
+      @if (session.leavingFailed()) {
+        <p role="alert">Signing out did not work. Try again.</p>
+      }
+      <button
+        mat-stroked-button
+        type="button"
+        (click)="session.signOut()"
+        [disabled]="session.leaving()"
+      >
+        Sign out
+      </button>
     </main>
-  </mat-sidenav-content>
-</mat-sidenav-container>
+  }
+} @else if (start(); as s) {
+  <main class="alone panel" data-testid="start">
+    <h1>Fraud Operations</h1>
+    <p class="muted">{{ s.why }}</p>
+    <!-- A plain link: the gateway answers here, not the page's own router. -->
+    <a mat-flat-button [href]="s.address">Sign in</a>
+  </main>
+} @else if (session.problem(); as p) {
+  <main class="alone">
+    <app-problem
+      [problem]="p"
+      title="Could not ask who is signed in"
+      [retryable]="true"
+      (retry)="session.load()"
+    />
+  </main>
+} @else {
+  <main class="alone">
+    <p class="muted" role="status">Checking who is signed in…</p>
+    <mat-progress-bar mode="indeterminate" aria-label="Checking who is signed in" />
+  </main>
+}

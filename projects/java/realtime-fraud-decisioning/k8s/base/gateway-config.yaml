@@ -1,0 +1,21 @@
+# The sign-in gateway of this project (shared/sign-in-gateway). An overlay adds PUBLIC_URL and OIDC_ISSUER_URI.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  GATEWAY_NAME: fraud-decisioning-gateway
+  OIDC_INTERNAL_ISSUER_URI: http://keycloak.identity/realms/fraud-decisioning
+  OIDC_AUDIENCE: fraud-decisioning-api
+  REDIS_PREFIX: fraud-decisioning
+  API_URL: http://fraud-api
+  SCREENS_URL: http://fraud-ui:8080
+  # /actuator is missing on purpose: it is for the inside.
+  API_PATHS: /api/v1/**
+  # The card switch sends every payment through here, so a system may do more than the gateway's usual 200 a second.
+  LIMIT_SYSTEM_RATE: "1000"
+  LIMIT_SYSTEM_BURST: "2000"
+  LIMIT_ADDRESS_RATE: "1500"
+  LIMIT_ADDRESS_BURST: "3000"

@@ -3,7 +3,22 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { DecisionEvent, ModelInfo, ReviewCase, Stats } from '../app/core/api.models';
+import { DecisionEvent, Me, ModelInfo, ReviewCase, Stats } from '../app/core/api.models';
+
+/** What the service says of itself when sign-in is off: this computer, every role. */
+export const LOCAL_USER: Me = {
+  signIn: false,
+  name: 'local',
+  fullName: 'Local user',
+  roles: ['admin', 'analyst', 'payment-switch', 'viewer'],
+};
+
+export const person = (...roles: string[]): Me => ({
+  signIn: true,
+  name: 'anna',
+  fullName: 'Anna Analyst',
+  roles,
+});
 
 /** Synthetic API payloads shaped like the service's responses. */
 export const MODEL: ModelInfo = {
@@ -94,6 +109,7 @@ export function reviewCase(id: string, overrides: Partial<ReviewCase> = {}): Rev
     outcome: null,
     note: null,
     resolvedAt: null,
+    resolvedBy: null,
     ...overrides,
   };
 }

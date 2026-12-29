@@ -187,7 +187,9 @@
         </p>
       }
 
-      <h3>Account in the feature store</h3>
+      @if (session.may('analyst')) {
+        <h3>Account in the feature store</h3>
+      }
       @if (account(); as a) {
         <dl class="facts" data-testid="account">
           <dt>Account</dt>
@@ -209,7 +211,14 @@
         <app-problem [problem]="p" title="Could not read the account features" />
       }
       @if (r.response.decision === 'REVIEW') {
-        <p>This transaction is now in the <a routerLink="/reviews">review queue</a>.</p>
+        <p>
+          This transaction is now in the
+          @if (session.may('analyst')) {
+            <a routerLink="/reviews">review queue</a>.
+          } @else {
+            review queue, where an analyst decides it.
+          }
+        </p>
       }
     } @else {
       <div class="empty">Pick a scenario or fill in the form, then press Score.</div>

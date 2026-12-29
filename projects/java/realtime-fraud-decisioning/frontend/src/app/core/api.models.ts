@@ -2,6 +2,17 @@
 
 /** Types of the fraud decisioning API, written from the service's records (dev.frauddecisioning.*). */
 
+/** A role of a person; the payment switch has one of its own and never opens these pages. */
+export type Role = 'viewer' | 'analyst' | 'admin';
+
+/** GET /v1/me (api.MeController.MeView): who is signed in. `signIn` is false when sign-in is off. */
+export interface Me {
+  signIn: boolean;
+  name: string;
+  fullName: string;
+  roles: string[];
+}
+
 export type Decision = 'APPROVE' | 'REVIEW' | 'DECLINE';
 export const DECISIONS: readonly Decision[] = ['APPROVE', 'REVIEW', 'DECLINE'];
 
@@ -50,6 +61,8 @@ export interface ReviewCase {
   outcome: Decision | null;
   note: string | null;
   resolvedAt: string | null;
+  /** The name of the analyst; null while it waits, and for cases from before there was a sign-in. */
+  resolvedBy: string | null;
 }
 
 export interface LatencySummary {
@@ -74,12 +87,13 @@ export interface Stats {
 
 export interface TransactionView {
   transactionId: string;
-  accountId: string;
+  /** Null for everybody but an analyst, like the device. */
+  accountId: string | null;
   amount: number;
   currency: string;
   merchantCategory: string;
   country: string;
-  deviceId: string;
+  deviceId: string | null;
   timestamp: string;
 }
 
@@ -89,7 +103,7 @@ export interface DecisionEvent {
   type: 'DECISION' | 'REVIEW_RESOLVED';
   recordedAt: string;
   transactionId: string;
-  accountId: string;
+  accountId: string | null;
   transaction: TransactionView | null;
   decision: Decision;
   score: number | null;

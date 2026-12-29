@@ -8,6 +8,9 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { Type } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { Me } from '../app/core/api.models';
+import { Session } from '../app/core/session';
+import { LOCAL_USER } from './fixtures';
 
 export interface Harness<T> {
   fixture: ComponentFixture<T>;
@@ -20,12 +23,13 @@ export interface Harness<T> {
   settle: () => Promise<void>;
 }
 
-/** Renders a page against a mocked backend. */
-export async function render<T>(component: Type<T>): Promise<Harness<T>> {
+/** Renders a page against a mocked backend, for the local user with every role unless the test names somebody. */
+export async function render<T>(component: Type<T>, me: Me = LOCAL_USER): Promise<Harness<T>> {
   TestBed.configureTestingModule({
     imports: [component],
     providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
   });
+  TestBed.inject(Session).enter(me);
   const fixture = TestBed.createComponent(component);
   const http = TestBed.inject(HttpTestingController);
   const settle = async () => {

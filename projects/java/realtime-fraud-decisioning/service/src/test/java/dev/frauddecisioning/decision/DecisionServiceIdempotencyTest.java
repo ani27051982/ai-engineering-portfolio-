@@ -16,6 +16,7 @@ import dev.frauddecisioning.model.LogisticModelScorer;
 import dev.frauddecisioning.model.ModelLoader;
 import dev.frauddecisioning.model.ModelResult;
 import dev.frauddecisioning.review.ReviewCase;
+import dev.frauddecisioning.review.Reviewer;
 import dev.frauddecisioning.rules.RulesEngine;
 import dev.frauddecisioning.stats.DecisionStats;
 import dev.frauddecisioning.store.DecisionStore;
@@ -77,7 +78,7 @@ class DecisionServiceIdempotencyTest {
         }
 
         @Override
-        public ReviewCase resolveReview(String transactionId, Decision outcome, String note) {
+        public ReviewCase resolveReview(String transactionId, Decision outcome, String note, Reviewer by) {
             throw new UnsupportedOperationException();
         }
 

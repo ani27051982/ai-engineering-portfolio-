@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import { DecisionEvent } from '../../core/api.models';
-import { STATS, decisionEvent } from '../../../testing/fixtures';
+import { STATS, decisionEvent, person } from '../../../testing/fixtures';
 import { buttonByText, byTestId, render, text } from '../../../testing/test-setup';
 import { LivePage, POLL_INTERVAL_MS } from './live';
 
@@ -118,5 +118,20 @@ describe('LivePage', () => {
     await settle();
     expect(text(el)).not.toContain('not reachable');
     expect(text(el)).toContain('No decisions yet');
+  });
+
+  it('shows a viewer no account and no way to the pages of other roles', async () => {
+    const { http, el, settle } = await render(LivePage, person('viewer'));
+    const hidden = decisionEvent(1);
+    hidden.accountId = null;
+    flushPoll(http, [hidden]);
+    await settle();
+    expect(text(byTestId(el, 'events-table'))).toContain('tx-1');
+    expect(text(byTestId(el, 'events-table'))).not.toContain('acct');
+    expect(text(el)).not.toContain('Open the queue');
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    flushPoll(http, []);
+    await settle();
+    expect(text(el)).toContain('They arrive here as soon as payments are scored');
   });
 });

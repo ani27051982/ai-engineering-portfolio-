@@ -10,6 +10,7 @@ import dev.frauddecisioning.messaging.MessageCodec;
 import dev.frauddecisioning.messaging.MessageHeaders;
 import dev.frauddecisioning.messaging.ResolutionConflictException;
 import dev.frauddecisioning.messaging.ReviewResolutionMessage;
+import dev.frauddecisioning.support.TestRealm;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -64,6 +65,8 @@ class KafkaPlatformIT {
 
     @DynamicPropertySource
     static void platform(DynamicPropertyRegistry r) {
+        r.add("OIDC_ISSUER_URI", TestRealm.shared()::issuer);
+        r.add("OIDC_AUDIENCE", () -> TestRealm.AUDIENCE);
         IntegrationSupport.jdbcProperties(SCHEMA).forEach((k, v) -> r.add(k, () -> v));
         r.add("spring.flyway.schemas", () -> SCHEMA);
         PlatformEnvironmentPostProcessor.redisProperties(System.getenv("REDIS_URL")).forEach((k, v) -> r.add(k, () -> v));
@@ -101,7 +104,8 @@ class KafkaPlatformIT {
 
     private HttpResponse<String> call(String method, String path, String body) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
-                .header("Content-Type", "application/json");
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + TestRealm.shared().person("sam", "analyst", "admin"));
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }

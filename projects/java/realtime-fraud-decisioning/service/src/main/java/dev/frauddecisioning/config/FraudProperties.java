@@ -1,6 +1,9 @@
 package dev.frauddecisioning.config;
 
 import java.math.BigDecimal;
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URL;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -19,7 +22,8 @@ public record FraudProperties(
         @DefaultValue Admin admin,
         @DefaultValue Kafka kafka,
         @DefaultValue Redis redis,
-        @DefaultValue Idempotency idempotency) {
+        @DefaultValue Idempotency idempotency,
+        @DefaultValue SignIn signIn) {
 
     /**
      * @param path      Spring resource location of the exported model JSON
@@ -116,5 +120,29 @@ public record FraudProperties(
      * @param inFlightWait how long a duplicate waits for another replica's decision before deciding itself
      */
     public record Idempotency(@DefaultValue("24h") Duration ttl, @DefaultValue("2s") Duration inFlightWait) {
+    }
+
+    /**
+     * The Keycloak realm whose tokens are accepted (OIDC_ISSUER_URI, OIDC_AUDIENCE, OIDC_JWKS_URI, checked by
+     * PlatformEnvironmentPostProcessor). Without an issuer, sign-in is off.
+     *
+     * @param issuer   the realm, as tokens name it
+     * @param audience the name of this API; tokens for any other project are refused
+     * @param jwksUri  where this process reads the realm's public keys: inside a cluster, Keycloak's own Service
+     */
+    public record SignIn(@DefaultValue("") String issuer, @DefaultValue("") String audience,
+                         @DefaultValue("") String jwksUri) {
+
+        public boolean isOff() {
+            return issuer.isEmpty();
+        }
+
+        public URL keysUrl() {
+            try {
+                return URI.create(jwksUri.isEmpty() ? issuer + "/protocol/openid-connect/certs" : jwksUri).toURL();
+            } catch (MalformedURLException e) {
+                throw new IllegalArgumentException("OIDC_JWKS_URI is not an address: " + jwksUri, e);
+            }
+        }
     }
 }

@@ -3,11 +3,12 @@ kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on 6380) and Event
 # Hubs through its Kafka endpoint (SASL_SSL with PLAIN on 9093).
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../infra/terraform/azure output -json workloads
-# (client_id, secret_name, image, ui_image), tenant_id and key_vault_uri. Create the TLS secret
-# fraud-decisioning-tls for the Ingress as well (see ingress.yaml).
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads   # from the project folder, like kubectl below
+# (client_id, secret_name, image, ui_image), tenant_id and key_vault_uri.
 #
 #   kubectl apply -k k8s/overlays/azure
+#
+# Author: Animesh Kumar Dubey
 namespace: fraud-decisioning
 resources:
   - namespace.yaml
@@ -15,7 +16,7 @@ resources:
   - serviceaccount.yaml
   - secretstore.yaml
   - externalsecret.yaml
-  - ingress.yaml
+  - gateway.yaml
 images:
   - name: realtime-fraud-decisioning
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/realtime-fraud-decisioning
@@ -23,10 +24,22 @@ images:
   - name: realtime-fraud-decisioning-ui
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/realtime-fraud-decisioning-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
+      # In front stands the application routing gateway.
+      - TRUSTED_PROXIES=1
   - name: fraud-decisioning-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
       # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection
       # string (both from the secret). Each topic is an event hub: create fraud.decisions,
       # fraud.decisions.DLT, fraud.review-resolutions and fraud.review-resolutions.DLT with 3 partitions
@@ -39,6 +52,14 @@ configMapGenerator:
       - FRAUD_KAFKA_REPLICATIONFACTOR="3"
       - KAFKA_CREATE_TOPICS="false"
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/fraud-decisioning
   - target:
       kind: ServiceAccount
       name: realtime-fraud-decisioning
@@ -52,7 +73,7 @@ patches:
   # into pods with this label.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=realtime-fraud-decisioning,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
     patch: |-
       - op: add
         path: /spec/template/spec/serviceAccountName

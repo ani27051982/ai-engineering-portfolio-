@@ -1,14 +1,15 @@
-# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the
-# fraud API (health check /actuator/health/readiness through its BackendConfig); everything else goes
-# to the Fraud Operations web UI (health check /healthz), whose nginx proxies /api/ to the API itself.
-# The service has no authentication of its own, so both backends sit behind a Cloud Armor policy that
-# admits only your office or VPN ranges; put your own access control in front before widening it.
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything goes to the sign-in
+# gateway, which signs people in and sends /api to the fraud API and the rest to the Fraud Operations web UI, so
+# they share one origin and need no CORS. A Cloud Armor policy also admits only your office or VPN ranges; widen it when you open
+# the project, here and for Keycloak.
+# GKE acts on the kubernetes.io/ingress.class annotation and ignores spec.ingressClassName.
+#
+# Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: fraud-decisioning
   annotations:
-    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
     kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: fraud-decisioning
 spec:
@@ -16,19 +17,11 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /v1
-            pathType: Prefix
-            backend:
-              service:
-                name: fraud-api
-                port:
-                  name: http
-          # everything else is the Fraud Operations web UI
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: fraud-ui
+                name: gateway
                 port:
                   name: http
 ---
@@ -42,23 +35,11 @@ spec:
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
-  name: fraud-api
+  name: gateway
 spec:
   securityPolicy:
     name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
-    requestPath: /actuator/health/readiness
-    port: 8080
----
-apiVersion: cloud.google.com/v1
-kind: BackendConfig
-metadata:
-  name: fraud-ui
-spec:
-  securityPolicy:
-    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
-  healthCheck:
-    type: HTTP
-    requestPath: /healthz
+    requestPath: /auth/healthz
     port: 8080

@@ -84,7 +84,8 @@ class ScoringApiIntegrationTest {
                         .content("{\"outcome\":\"DECLINE\",\"note\":\"cardholder confirmed not theirs\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("RESOLVED"))
-                .andExpect(jsonPath("$.outcome").value("DECLINE"));
+                .andExpect(jsonPath("$.outcome").value("DECLINE"))
+                .andExpect(jsonPath("$.resolvedBy").value("local"));
 
         mvc.perform(post("/v1/reviews/it-2b/resolve").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"outcome\":\"APPROVE\"}"))

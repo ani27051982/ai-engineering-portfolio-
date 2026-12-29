@@ -4,12 +4,24 @@
 
 # Walks through the README examples against a freshly started service (demo profile).
 #   make run                          # in one terminal: everything in memory
-#   make run-platform                 # or: Postgres, Redis and Kafka (plus `make run-worker` for the consumers)
+#   make docker-up                    # or: the whole stack, which the demo enters through its sign-in gateway
+#   make run-platform                 # or: Postgres, Redis, Kafka and Keycloak (plus `make run-worker` for the consumers)
 #   make demo                         # in another; BASE_URL=http://host:port to point elsewhere
 set -euo pipefail
 
 BASE="${BASE_URL:-http://localhost:8080}"
 C=(curl -sS --noproxy '*')
+
+# 401: it is up and wants a sign-in. The gateway of docker compose has the API under /api.
+answer() { "${C[@]}" -o /dev/null -w '%{http_code}' "$1/v1/me" 2>/dev/null || true; }
+[[ "$(answer "$BASE")" != 401 && "$(answer "$BASE/api")" == 401 ]] && BASE="$BASE/api"
+if [[ "$(answer "$BASE")" == 401 ]]; then
+  realm="${OIDC_ISSUER_URI:-http://localhost:8082/realms/fraud-decisioning}"
+  token=$("${C[@]}" --fail "$realm/protocol/openid-connect/token" -d grant_type=client_credentials \
+    -d client_id=demo-robot -d client_secret="${DEMO_ROBOT_SECRET:-local-demo-robot-secret}" \
+    | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+  C+=(-H "Authorization: Bearer $token")
+fi
 
 score() {
   "${C[@]}" -X POST "$BASE/v1/transactions/score" -H 'Content-Type: application/json' -d "$1"
@@ -58,4 +70,8 @@ score '{"transactionId":"tx-bad","accountId":"acct-1","amount":-5,"currency":"US
 
 step "10. Stats and health"
 "${C[@]}" "$BASE/v1/stats"; echo
-"${C[@]}" "$BASE/actuator/health" | head -c 200; echo
+if [[ "$BASE" == */api ]]; then
+  echo "(the gateway keeps /actuator for the inside)"
+else
+  "${C[@]}" "$BASE/actuator/health" | head -c 200; echo
+fi

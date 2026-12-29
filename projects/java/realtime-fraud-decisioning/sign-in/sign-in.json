@@ -1,0 +1,24 @@
+{
+  "realm": "fraud-decisioning",
+  "displayName": "Fraud Operations",
+  "namespace": "fraud-decisioning",
+  "audience": "fraud-decisioning-api",
+  "publicUrl": "http://localhost:8080",
+  "roles": {
+    "viewer": {"description": "Sees live decisions, the numbers, the model and its rules, without account details"},
+    "analyst": {"description": "Also sees account details and decides held payments", "secondStep": true},
+    "admin": {"description": "Also sends test payments, replays, sees messaging and uses the demo's fault switch", "secondStep": true},
+    "payment-switch": {"description": "A system: sends payments for scoring, and nothing else", "system": true}
+  },
+  "people": [
+    {"username": "vera", "firstName": "Vera", "lastName": "Viewer", "roles": ["viewer"]},
+    {"username": "anna", "firstName": "Anna", "lastName": "Analyst", "roles": ["analyst"]},
+    {"username": "adam", "firstName": "Adam", "lastName": "Admin", "roles": ["admin"]},
+    {"username": "sam", "firstName": "Sam", "lastName": "Both", "roles": ["analyst", "admin"]},
+    {"username": "nora", "firstName": "Nora", "lastName": "Newcomer", "roles": []}
+  ],
+  "systems": [
+    {"clientId": "card-switch", "name": "Card payment switch", "roles": ["payment-switch"]},
+    {"clientId": "demo-robot", "name": "Runs the demo and the load test", "roles": ["analyst", "admin"], "localOnly": true}
+  ]
+}

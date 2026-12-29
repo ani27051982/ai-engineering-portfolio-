@@ -14,6 +14,7 @@ import { RouterLink } from '@angular/router';
 import { ApiProblem, toApiProblem } from '../../core/api-error';
 import { Decision, ReviewCase, ReviewStatus } from '../../core/api.models';
 import { FraudApi } from '../../core/fraud-api.service';
+import { Session } from '../../core/session';
 import { DecisionPill } from '../../shared/decision-pill';
 import { formatMoney, formatTime } from '../../shared/format';
 import { Icon } from '../../shared/icon';
@@ -52,6 +53,7 @@ export const MAX_NOTE_CHARS = 500;
 })
 export class ReviewsPage {
   private readonly api = inject(FraudApi);
+  protected readonly session = inject(Session);
 
   protected readonly status = signal<ReviewStatus>('PENDING');
   protected readonly cases = this.api.reviewsResource(this.status);

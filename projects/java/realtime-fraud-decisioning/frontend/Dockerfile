@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# Fraud Operations: the Angular build served by unprivileged nginx, which also proxies /api/ to the fraud API.
+# Fraud Operations: the Angular build served by unprivileged nginx. The sign-in gateway in front sends /api to the
+# fraud API, so the browser talks to one origin (no CORS).
 #
-#   docker build -t realtime-fraud-decisioning-ui:local frontend
-#   docker run --rm -p 4200:8080 -e API_UPSTREAM=http://host.docker.internal:8080 realtime-fraud-decisioning-ui:local
+# Author: Animesh Kumar Dubey
 
 FROM node:22-alpine AS build
 WORKDIR /app
@@ -12,11 +12,8 @@ COPY . .
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
-# Base URL of the fraud API; rendered into the nginx config at start. Only this variable is substituted.
-ENV API_UPSTREAM=http://api:8080 \
-    NGINX_ENVSUBST_FILTER=^API_UPSTREAM$
 COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
-COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist/fraud-operations/browser /usr/share/nginx/html
 # The base image already runs as the unprivileged nginx user (uid 101); stated here for clarity.
 USER 101

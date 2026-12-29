@@ -1,6 +1,6 @@
 <app-page-header
   heading="Review queue"
-  subtitle="Transactions scored into the review band wait here for an analyst. Resolving one records the outcome and your note, and adds a REVIEW_RESOLVED event to the decision stream."
+  subtitle="Transactions scored into the review band wait here for an analyst. Resolving one records the outcome, your name and your note, and adds a REVIEW_RESOLVED event to the decision stream."
 >
   <mat-button-toggle-group
     [value]="status()"
@@ -90,7 +90,12 @@
                     @if (c.outcome) {
                       <app-decision-pill [decision]="c.outcome" />
                     }
-                    <div class="muted small">{{ fmt.formatTime(c.resolvedAt) }}</div>
+                    <div class="muted small">
+                      {{ fmt.formatTime(c.resolvedAt) }}
+                      @if (c.resolvedBy) {
+                        by {{ c.resolvedBy }}
+                      }
+                    </div>
                   </td>
                   <td class="note">{{ c.note ?? '' }}</td>
                 } @else {
@@ -114,8 +119,11 @@
       <div class="empty">
         @if (status() === 'PENDING') {
           No transactions are waiting for review. Scores between the review and decline thresholds
-          land here: on the <a routerLink="/score">scoring page</a>, send Everyday purchase and then
-          Night electronics, new device for the same account.
+          land here.
+          @if (session.may('admin')) {
+            On the <a routerLink="/score">scoring page</a>, send Everyday purchase and then Night
+            electronics, new device for the same account.
+          }
         } @else {
           No resolved cases yet.
         }

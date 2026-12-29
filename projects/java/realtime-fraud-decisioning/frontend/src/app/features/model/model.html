@@ -166,7 +166,7 @@
     </div>
   </section>
 
-  @if (m.faultInjectionEnabled) {
+  @if (faultEnabled()) {
     <section class="panel" aria-labelledby="fault-heading" data-testid="fault-panel">
       <h2 id="fault-heading">Model fault injection (demo profile)</h2>
       <p class="muted">

@@ -6,6 +6,7 @@
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2-6DB33F?logo=springboot&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.13%20Training-3776AB?logo=python&logoColor=white)
 ![Scikit-learn](https://img.shields.io/badge/Scikit--learn-Logistic%20Regression-F7931E?logo=scikitlearn&logoColor=white)
+![Keycloak 26.8](https://img.shields.io/badge/Keycloak-26.8-4D4D4D?logo=keycloak&logoColor=white)
 ![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)
 ![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-Event%20Streaming-231F20?logo=apachekafka&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Outbox-4169E1?logo=postgresql&logoColor=white)
@@ -20,9 +21,11 @@ Two ways to run it. With no configuration everything lives in process memory (ev
 
 **Fraud Operations** (`frontend/`, Angular 22 with Angular Material) is a web UI on the same API for analysts and operators: the live decision stream with latency percentiles, a form to score synthetic transactions with the decision explained, the review queue with approve and decline, and the model and rules in force. See [Web UI](#web-ui).
 
+In front of all of it stands a sign-in gateway with Keycloak: four roles, of which the payment switch has one that can send payments for scoring and nothing else, account details for analysts only, and every review keeps who decided it. See [Sign-in](#sign-in).
+
 ## Architecture
 
-![Architecture: request path, Postgres and Redis, outbox relay and Kafka consumers, deployment](docs/architecture.png)
+![Architecture: sign-in through the gateway and Keycloak, request path, Postgres and Redis, outbox relay and Kafka consumers, training, deployment. The color key is in the picture](docs/architecture.png)
 
 <details>
 <summary>Text version of the diagram (Mermaid)</summary>
@@ -34,8 +37,14 @@ flowchart LR
         TRAIN --> MODEL[("model/fraud_model.json")]
     end
 
+    subgraph WAY["Way in"]
+        GW["Sign-in gateway<br/>limits, circuit breaker"] <-->|"sign-in, renewal"| KC["Keycloak<br/>four roles"]
+        GW -->|"pages"| UI["Fraud Operations UI<br/>Angular + nginx"]
+    end
+
     subgraph APIP["API process"]
-        API["REST API<br/>(validation)"] --> IDEM{"transactionId seen?<br/>in-flight map, Redis SET NX EX,<br/>Postgres primary key"}
+        CHECK["Sign-in check<br/>token, then role"] --> API["REST API<br/>(validation)"]
+        API --> IDEM{"transactionId seen?<br/>in-flight map, Redis SET NX EX,<br/>Postgres primary key"}
         IDEM -->|no| FS["Feature store<br/>velocity 1h and 24h,<br/>device and country"]
         FS --> SCORER["Model scorer<br/>(50 ms budget)"]
         SCORER -->|score and reasons| RULES["Rules engine<br/>hard rules and score bands"]
@@ -44,8 +53,10 @@ flowchart LR
         RELAY["Outbox relay<br/>advisory lock, id order,<br/>idempotent producer"]
     end
 
-    CLIENT["Client"] -->|"POST /v1/transactions/score"| API
-    UI["Fraud Operations UI<br/>Angular + nginx"] -->|"HTTPS /api<br/>score, events, stats,<br/>reviews, model"| API
+    CLIENT["Card switch"] -->|"POST /api/v1/transactions/score<br/>with its own token"| GW
+    PERSON["Person's browser"] -->|"cookie"| GW
+    GW -->|"/api with the caller's token<br/>score, events, stats,<br/>reviews, model"| CHECK
+    KC -->|"public keys"| CHECK
     IDEM -->|"yes: stored decision,<br/>Idempotent-Replay: true"| CLIENT
     TX --> CLIENT
 
@@ -56,6 +67,7 @@ flowchart LR
     TX --> PG
     FS <--> REDIS
     IDEM <--> REDIS
+    GW <-->|"sessions"| REDIS
     PG -->|"unpublished rows"| RELAY
     PG -.->|"POST /v1/admin/replay"| FS
 
@@ -81,6 +93,8 @@ flowchart LR
 
 </details>
 
+![Deployment on Kubernetes: load balancer, Keycloak, gateway, UI, API and worker pods, data services and platform on AWS, Azure or Google Cloud. The color key is in the picture](docs/deployment.png)
+
 ## Design decisions
 
 * **Event time windows.** Velocity features (count and sum over 1h and 24h) are computed against the transaction timestamp, not the wall clock. That makes replay deterministic: re-applying the decisions to an empty store gives back exactly the same state, which the tests assert for both the in-memory event log and the Postgres `decisions` table. It also means that one timestamp in the future would push every real transaction out of the windows, so the API refuses a timestamp more than 5 minutes ahead of its clock (this also catches epoch milliseconds, which JSON binding reads as seconds) and one before 1970.
@@ -96,7 +110,7 @@ flowchart LR
 * **Consumers commit after they write.** Both consumer groups use manual acknowledgement: the offset is committed only after the Postgres transaction that applied the message has committed. The case projection records each event id in `processed_events` in that same transaction, so a redelivered event changes nothing.
 * **Explainable reasons.** Model reasons are the features with the largest positive contribution in log odds (up to three, above 0.25), mapped to codes such as `NEW_DEVICE`, `VELOCITY_1H` or `RISKY_MERCHANT_GIFT_CARDS`. With the committed model five features can never add that much, because their coefficient is negative or small: `SPEND_VELOCITY_1H` and `RISKY_MERCHANT_` with `GROCERY`, `RESTAURANT`, `FUEL` or `TRAVEL` are listed by `GET /v1/model` but appear in no decision.
 
-Deliberately out of scope: authentication on the admin endpoints, currency conversion (amounts are treated as one currency), model monitoring, and a purge of `processed_events` (it grows by one row per consumed event).
+Deliberately out of scope: currency conversion (amounts are treated as one currency), model monitoring, and a purge of `processed_events` (it grows by one row per consumed event).
 
 ## Data stores
 
@@ -115,6 +129,7 @@ Deliberately out of scope: authentication on the admin endpoints, currency conve
 * `V1__decisions_reviews_outbox.sql`: `decisions` (primary key `transaction_id`, identity `seq` for replay order, amount, country, device, event time, decision, score, `reasons text[]`, `fallback_used`, model version, latency, checks on decision and score range), `review_cases` (primary key and foreign key `transaction_id`, status PENDING or RESOLVED with a check that outcome and `resolved_at` are set exactly when resolved, an analyst note), `outbox` (identity `id`, unique `event_id uuid`, `event_type`, `partition_key`, `payload jsonb`, `published_at`, `attempts`, `last_error`).
 * `V2__review_notifier_projection.sql`: `processed_events` (primary key `consumer_group, event_id`) and `case_notifications` (OPEN or CLOSED per transaction).
 * `V3__analyst_note_and_list_order.sql`: note limit of 600 characters (a verdict from Kafka is stored as `[analyst] note`, up to 567), and the index for the resolved list.
+* `V4__review_cases_reviewer.sql`: `reviewer_id` and `reviewer_name`, who decided the case. Empty on cases from before there was a sign-in, and on what an old replica writes during an update.
 
 Indexes:
 
@@ -196,7 +211,9 @@ python3 training/train.py
 cd service && mvn -B verify
 java -jar target/fraud-decisioning-service-0.1.0.jar --spring.profiles.active=demo
 
-# 3. Or against Postgres, Redis and Kafka: the API (scoring, reviews, outbox relay) and the worker (consumers)
+# 3. Or against Postgres, Redis and Kafka: the API (scoring, reviews, outbox relay) and the worker (consumers).
+#    With a real database the service insists on sign-in; this is the Keycloak of docker compose (make services).
+export OIDC_ISSUER_URI=http://localhost:8082/realms/fraud-decisioning OIDC_AUDIENCE=fraud-decisioning-api
 DATABASE_URL=postgresql://fraud:fraud-local@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 FRAUD_KAFKA_NOTIFIER_ENABLED=false FRAUD_KAFKA_RESOLUTIONS_ENABLED=false \
   java -jar target/fraud-decisioning-service-0.1.0.jar --spring.profiles.active=demo
@@ -207,7 +224,9 @@ KAFKA_BOOTSTRAP_SERVERS=localhost:9092 FRAUD_KAFKA_RELAY_ENABLED=false PORT=8081
 
 Or with make: `make install train test run`, `make run-platform` and `make run-worker`, then `make demo` in another terminal to replay every example below.
 
-To use the web UI against the service on port 8080 (Node 22):
+Everything, with sign-in: `make docker-up`, then open http://localhost:8080 and sign in as `anna` with the password `fraud-local`. The other names are under [Sign-in](#sign-in).
+
+To use the web UI against the service on port 8080, without sign-in (Node 22):
 
 ```bash
 cd frontend && npm ci && npm start     # ng serve on http://localhost:4200, /api proxied to localhost:8080
@@ -215,7 +234,7 @@ cd frontend && npm ci && npm start     # ng serve on http://localhost:4200, /api
 
 ### Examples
 
-These are the calls in `scripts/demo.sh`, run against a fresh API process with the worker beside it, both on local Postgres 16, Redis 7 and Kafka; responses are copied from that run (`latencyMs` and timestamps vary). `latencyMs` covers the features, the model and the rules; it leaves out the idempotency check before them and the database write after them, so a client waits longer than it says.
+These are the calls in `scripts/demo.sh`, run against a fresh API process with the worker beside it, both on local Postgres 16, Redis 7 and Kafka; responses are copied from that run (`latencyMs` and timestamps vary). `latencyMs` covers the features, the model and the rules; it leaves out the idempotency check before them and the database write after them, so a client waits longer than it says. That run was before the sign-in was added: today `scripts/demo.sh` signs in as the test system `demo-robot` when the service wants it, and a resolved review also says `resolvedBy`.
 
 Both ids are up to 64 letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit, because they are path segments of other endpoints. Earlier versions took any 64 characters. An id outside this pattern, such as the account `jane@example.com`, now gets 400, also in a retry of a transaction that was stored before; map such account ids to ones that fit before upgrading. An open review whose transaction id holds a slash can be resolved only through the topic `fraud.review-resolutions`.
 
@@ -402,9 +421,50 @@ From `training/metrics.json`: 60,000 synthetic transactions, seed 42, fraud rate
 
 These numbers describe how well the models recover patterns planted by `training/fraud_training/data.py`. They say nothing about performance on real transactions. On this data the simpler model ranks as well as the gradient boosting model, which is one reason the logistic regression is the one exported.
 
+## Sign-in
+
+![Inside the sign-in: the pages, the gateway, the token and role checks, the controllers, and the stores that keep who decided. The color key is in the picture](docs/sign-in.png)
+
+People sign in on Keycloak's page. The [sign-in gateway](../../../shared/sign-in-gateway) keeps their token on the server and gives the browser a cookie that scripts can't read. It passes each request on with the caller's token, and the service checks the token and the role again, for every route, before a controller runs.
+
+| Role | May |
+|---|---|
+| `viewer` | see live decisions, the numbers, and the model with its rules, without account and device |
+| `analyst` | also see account details, and decide held payments. Needs a second step in a cloud |
+| `admin` | everything a viewer may, and also send test payments, replay, see messaging and use the demo's fault switch. Needs a second step in a cloud |
+| `payment-switch` | a system, not a person: send payments for scoring, and nothing else. It can't read a single decision back |
+
+- **One table.** `service/src/main/resources/permissions.json` names every route and its roles. A route without a line stops the service at start (`SecurityConfig`), and a test asks for every route with every role.
+- **Accounts are for analysts.** For everybody else the event stream has `accountId` and `deviceId` as `null`, and the feature store, the review queue and the cases are closed.
+- **Who decided.** Every resolved review keeps the account's id, which never changes, and the name it had, and `GET /v1/reviews?status=RESOLVED` shows the name as `resolvedBy`. A verdict from Kafka keeps the analyst that its message names, and the topic it came from. The log names who decided, who asked for a replay and who used the fault switch.
+- **Keycloak away?** The service goes on with the public keys it has. A token it can't check at all gets a 503 with `Retry-After` and not a 401, so nobody is told to sign in again for nothing.
+- **Without sign-in** (`make run`) the service answers to this computer only, the page says so, and the service refuses to start with `DATABASE_URL`.
+
+`docker compose up --build` has one test person for each case. The password of all of them is `fraud-local` (`TEST_PASSWORD`):
+
+| Name | Roles |
+|---|---|
+| `vera`, `anna`, `adam` | viewer, analyst, admin |
+| `sam` | analyst and admin |
+| `nora` | none yet |
+
+The payment switch gets a token of its own and calls the same address:
+
+```bash
+TOKEN=$(curl -s localhost:8082/realms/fraud-decisioning/protocol/openid-connect/token \
+  -d grant_type=client_credentials -d client_id=card-switch -d client_secret=local-card-switch-secret | jq -r .access_token)
+curl -s -X POST localhost:8080/api/v1/transactions/score -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"transactionId":"tx-9001","accountId":"acct-9","amount":42.50,"currency":"USD","merchantCategory":"grocery","country":"US","deviceId":"dev-a","timestamp":"2026-12-01T14:05:00Z"}'
+curl -s localhost:8080/api/v1/stats -H "Authorization: Bearer $TOKEN"      # 403
+```
+
+In a cloud it signs its request for a token with its own key, and no secret is shared. Accounts, roles and systems are described in `sign-in/sign-in.json`; `make realm` writes the two realm files from it.
+
+What it costs, for one payment scored after the other over HTTP on Postgres and Redis, on a machine with 4 cores that runs everything: 3.7 ms before the sign-in was added and 4.1 ms after, straight from the service, and about 4 ms more through the gateway (medians). With eight callers at once a payment took 6.8 ms before and 7.9 ms after, and the machine did 15% fewer a second. The signature of a token is checked once and not with every payment; without that the drop was twice as large. Through the gateway this one machine scored about 450 payments a second. The gateway lets one system send 1,000 a second (`LIMIT_SYSTEM_RATE`); raise it, and the replicas, for more.
+
 ## Local load check
 
-`scripts/load_check.py` (standard library only) sends synthetic transactions from a thread pool to a running service, after 500 warm up requests, and reads `/v1/stats` afterwards.
+`scripts/load_check.py` (standard library only) sends synthetic transactions from a thread pool to a running service, after 500 warm up requests, and reads `/v1/stats` afterwards. Where the service wants a sign-in it signs in as `demo-robot`; through the gateway of docker compose, use `--url http://localhost:8080/api --rate 300`. The numbers below are from before the sign-in was added; what it costs is under [Sign-in](#sign-in).
 
 Method: 5,000 requests, 16 concurrent client threads, on one 4 vCPU Linux container (Intel Xeon, 2.1 GHz), Java 21, Python 3.13. The client, the service and (for the second column) Postgres 16, Redis 7, the Kafka broker and the worker process all shared those four cores, and other workloads were running on the machine. One run each:
 
@@ -429,14 +489,14 @@ Stack: Angular 22 (standalone components, signals and `httpResource`, the built-
 |---|---|---|
 | Live decisions | Polls every 2 seconds (pause and resume): decisions and their share by outcome, pending reviews, fallbacks, idempotent replays, latency p50, p95, p99 and max; the newest 100 events, newest first and new rows highlighted, each with amount, merchant, country, decision, score on a bar showing the live review and decline bands, reason codes, `rule hit` and `fallback` markers, and analyst resolutions; filter by decision or fallback only. Counters and percentiles are kept per API process, so with several replicas (2 in `k8s/base`) they change with the replica that answers a poll; pending reviews and the events come from the shared store | `GET /v1/stats`, `GET /v1/admin/events?limit=100` |
 | Score a transaction | A form for a synthetic transaction with five scenarios (everyday purchase, night electronics on a new device, gift cards abroad, blocked country, over the amount limit) and client-side checks matching the API's validation. The result: decision, score against the thresholds, hard and fallback rule hits, the model's reasons in order with plain labels, fallback, the latency the service measured, idempotent replay (from the `Idempotent-Replay` header, with a "Send again (same id)" button), and what the feature store now holds for the account | `POST /v1/transactions/score`, `GET /v1/admin/features/{accountId}`, `GET /v1/model` |
-| Review queue | Pending cases, oldest first, with amount, score and reasons; a case panel to approve or decline with a note (up to 500 characters); a 409 (resolved meanwhile) or 404 is explained and the list reloaded; the resolved tab shows outcome, note and time, last resolved first. Each list holds at most 1,000 cases | `GET /v1/reviews?status=`, `POST /v1/reviews/{id}/resolve` |
+| Review queue | Pending cases, oldest first, with amount, score and reasons; a case panel to approve or decline with a note (up to 500 characters); a 409 (resolved meanwhile) or 404 is explained and the list reloaded; the resolved tab shows outcome, who decided, note and time, last resolved first. Each list holds at most 1,000 cases | `GET /v1/reviews?status=`, `POST /v1/reviews/{id}/resolve` |
 | Model and rules | Model version, type, intercept, timeout and active stores; the approve, review and decline bands; hard rules (blocked countries, amount limit) and fallback rules; every feature with its reason code and coefficient, by weight; with the `demo` profile, model fault injection (off, error, slow) | `GET /v1/model`, `GET` and `PUT /v1/admin/fault-injection` |
 
-Every page has loading, empty and error states. When the service cannot be reached the page says so ("The fraud decisioning API is not reachable (HTTP 502). Check that the service is running.") with a Retry button, and the live page keeps polling until it is back; problem details from the service are shown with their field errors. Everything shown comes from the API; the UI has no sample data, and the toolbar says that the transactions are synthetic. The service has no authentication, so neither does the UI; put both behind your own access control before exposing them.
+Every page has loading, empty and error states. When the service cannot be reached the page says so ("The fraud decisioning API is not reachable (HTTP 502). Check that the service is running.") with a Retry button, and the live page keeps polling until it is back; problem details from the service are shown with their field errors. Everything shown comes from the API; the UI has no sample data, and the toolbar says that the transactions are synthetic. Who is not signed in sees the start page, and the pages follow the role: only an admin can score a test payment and use the fault switch, only an analyst sees the review queue and accounts. A page that somebody opens by its address names the role it needs.
 
 Per-event latency is not part of the decision event stream, so the live page shows latency as the service's percentiles; the scoring page shows the exact latency of each request.
 
-How it reaches the API: the browser calls `/api/...` on the UI's own origin. `ng serve` forwards it to `http://localhost:8080` (`frontend/proxy.conf.json`), and in the container nginx forwards it to `API_UPSTREAM` (default `http://api:8080`, the compose service), with the `/api` prefix removed. The service therefore needs no CORS configuration.
+How it reaches the API: the browser calls `/api/...` on the UI's own origin. `ng serve` forwards it to `http://localhost:8080` (`frontend/proxy.conf.json`), and in the stack the sign-in gateway sends it to the API and everything else to nginx, with the `/api` prefix removed. The service therefore needs no CORS configuration.
 
 ```bash
 cd frontend
@@ -444,18 +504,17 @@ npm ci
 npm start                 # dev server on :4200 with the /api proxy; the service must run on :8080
 npm run lint              # ESLint (angular-eslint, typescript-eslint)
 npm run format:check      # Prettier
-npm run typecheck         # tsc on the app and the specs
+npm run typecheck         # tsc on the app, the specs and the browser tests
 npm test                  # Vitest + jsdom, no browser
+npm run e2e               # every role signs in with a browser; the stack of docker compose must run
 npm run build             # production build in dist/fraud-operations/browser
 ```
 
-The container image (`frontend/Dockerfile`) builds with `node:22-alpine` and serves the result with `nginxinc/nginx-unprivileged:1.27-alpine` on port 8080 as a non-root user. The nginx config (`frontend/nginx/default.conf.template`, rendered by the image's envsubst step with `API_UPSTREAM` only) serves the single page app with a history fallback, sets a Content-Security-Policy (scripts from `'self'` only), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, gzips text responses, caches hashed assets for a year and `index.html` not at all, answers `/healthz` for the `HEALTHCHECK` and the probes, and proxies `/api/` to the service. No image was built here (no Docker daemon), but the same nginx config, rendered the same way, was run locally with nginx 1.24 in front of the jar (demo profile): deep links returned `index.html`, and scoring (including a 400 with field errors and an idempotent replay), the review queue (resolve, then 409 on a second resolve), fault injection with a fallback decision, the event stream, stats, account features and the model endpoint all worked through `/api/`.
-
-There are no screenshots: this environment has no browser to take one with.
+The container image (`frontend/Dockerfile`) builds with `node:22-alpine` and serves the result with `nginxinc/nginx-unprivileged:1.27-alpine` on port 8080 as a non-root user. The nginx config (`frontend/nginx/default.conf`) serves the single page app with a history fallback, sets a Content-Security-Policy (scripts from `'self'` only), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`, gzips text responses, caches hashed assets for a year and `index.html` not at all, and answers `/healthz` for the `HEALTHCHECK` and the probes. It has no way to the API.
 
 ## Run on Docker and Kubernetes
 
-None of this was run here: the environment has no Docker daemon and no Kubernetes cluster. The files were written for the commands below; `docker compose config --quiet` passes and `k8s/base` and the four overlays (local, aws, azure, gcp) render with `kubectl kustomize`; the YAML was parsed with PyYAML, the kustomize layout (resources, patch targets, image names, ConfigMap references, probes, `runAsNonRoot`, `readOnlyRootFilesystem`) was checked with a small Python script, and the image's health check command was run by hand against a locally started jar.
+The Compose stack was run here, with images built from the same files on this machine: the browser tests and the demo pass against it. CI builds every image itself, starts the stack and runs the same tests.
 
 **Image.** `Dockerfile` (build context: this directory) has a Maven stage (`maven:3.9.11-eclipse-temurin-21`) that resolves dependencies in their own layer and packages the jar with the model and schemas, and a runtime stage (`eclipse-temurin:21.0.8_9-jre-noble`) that runs as uid 10001 with a `HEALTHCHECK` on `/actuator/health/liveness` (bash `/dev/tcp`, because the JRE image has no curl).
 
@@ -463,29 +522,26 @@ None of this was run here: the environment has no Docker daemon and no Kubernete
 docker build -t realtime-fraud-decisioning:local .
 ```
 
-**docker compose.** `docker-compose.yml` starts `postgres` (`pgvector/pgvector:pg16`), `redis` (`redis:7-alpine`, append-only file), `kafka` (`apache/kafka:3.9.0`, KRaft, auto topic creation off), `kafka-init` (creates the four topics), `api` (port 8080, outbox relay on, consumers off), `worker` (consumers on, relay off) and `ui` (the web UI on port 4200, built from `frontend/`, proxying `/api/` to `http://api:8080`), with health checks, `depends_on` conditions and named volumes for the three stores.
+**docker compose.** `docker-compose.yml` starts `postgres` (`pgvector/pgvector:pg16`), `redis` (`redis:7-alpine`, append-only file), `kafka` (`apache/kafka:3.9.0`, KRaft, auto topic creation off), `kafka-init` (creates the four topics), `api` (outbox relay on, consumers off), `worker` (consumers on, relay off), `ui` (the web UI, built from `frontend/`), `keycloak` (port 8082) and `gateway` (port 8080), which is the only way to the API and the UI. Every port answers to this computer only. The stack has health checks, `depends_on` conditions and named volumes for the three stores.
 
 ```bash
-docker compose up --build             # web UI on http://localhost:4200
-BASE_URL=http://localhost:8080 bash scripts/demo.sh
+docker compose up --build             # http://localhost:8080, sign in as anna, adam, ... with the password fraud-local
+make demo                             # the walkthrough through the gateway, signed in as demo-robot
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --all-groups
 docker compose down -v
 ```
 
-**Kubernetes (kind).** `k8s/base` holds the application only: Deployments `fraud-api` and `fraud-worker` (startup, readiness and liveness probes on the actuator endpoints, requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, all capabilities dropped), a Service for the API, a ConfigMap, an HPA on CPU for the API (2 to 8 replicas at 70%), and a PodDisruptionBudget per Deployment; and the web UI as Deployment and Service `fraud-ui` (nginx as uid 101, `readOnlyRootFilesystem` with `emptyDir` volumes for `/tmp` and the rendered `/etc/nginx/conf.d`, `/healthz` probes, requests and limits), which proxies `/api/` to the `fraud-api` Service, so `/` and `/api` share one origin without an Ingress. The API and worker Deployments read `DATABASE_URL` from the Secret `fraud-decisioning-secrets`, which base names but never defines. `k8s/overlays/local` sets the images to `realtime-fraud-decisioning:local` and `realtime-fraud-decisioning-ui:local` with `imagePullPolicy: IfNotPresent`, generates that Secret with local-only values, sets one replica of each Deployment and a replication factor of 1, and adds single replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka plus a Job that creates the topics.
+**Kubernetes (kind).** `k8s/base` holds the application only: Deployments `fraud-api` and `fraud-worker` (startup, readiness and liveness probes on the actuator endpoints, requests and limits, `runAsNonRoot`, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, all capabilities dropped), a Service for the API, a ConfigMap, an HPA on CPU for the API (2 to 8 replicas at 70%), and a PodDisruptionBudget per Deployment; and the web UI as Deployment and Service `fraud-ui` (nginx as uid 101, `readOnlyRootFilesystem` with an `emptyDir` on `/tmp`, `/healthz` probes, requests and limits). It also takes in the sign-in gateway from `shared/sign-in-gateway/k8s/gateway`, with its settings in the ConfigMap `gateway-config` and the Secret `gateway-secrets`. Its network rules let only the gateway reach the API and the UI, on a cluster that enforces NetworkPolicy. The API and worker Deployments read `DATABASE_URL` from the Secret `fraud-decisioning-secrets`, which base names but never defines. `k8s/overlays/local` sets the images to `realtime-fraud-decisioning:local` and `realtime-fraud-decisioning-ui:local` with `imagePullPolicy: IfNotPresent`, generates that Secret with local-only values, sets one replica of each Deployment and a replication factor of 1, and adds single replica StatefulSets and Services for Postgres (pgvector image), Redis and Kafka plus a Job that creates the topics.
 
 ```bash
 kind create cluster --name fraud
-docker build -t realtime-fraud-decisioning:local .
-docker build -t realtime-fraud-decisioning-ui:local frontend
-kind load docker-image realtime-fraud-decisioning:local realtime-fraud-decisioning-ui:local --name fraud
-kubectl apply -k k8s/overlays/local
+make k8s-local                                                 # builds, loads the images, Keycloak, then the project
 kubectl -n fraud-decisioning rollout status deploy/fraud-api
-kubectl -n fraud-decisioning port-forward svc/fraud-api 8080:80
-kubectl -n fraud-decisioning port-forward svc/fraud-ui 4200:8080      # web UI
+kubectl -n identity port-forward svc/keycloak 8082:80 &        # the sign-in page
+kubectl -n fraud-decisioning port-forward svc/gateway 8080:80  # http://localhost:8080, password local-development-only
 ```
 
-`make k8s-local` runs the build, load and apply steps for the kind cluster `fraud` (`KIND_CLUSTER=<name>` for another one).
+`KIND_CLUSTER=<name> make k8s-local` takes another cluster than `fraud`.
 
 In production the StatefulSets are replaced by managed Postgres, Redis and Kafka and the Secret comes from a secret manager: see the next section.
 
@@ -496,16 +552,16 @@ The overlays `k8s/overlays/aws`, `azure` and `gcp` run the same base on EKS, AKS
 ```text
 k8s/overlays/aws    EKS: namespace fraud-decisioning (Pod Security restricted), ServiceAccount
                     realtime-fraud-decisioning with eks.amazonaws.com/role-arn (IRSA), SecretStore for
-                    Secrets Manager, ExternalSecret into fraud-decisioning-secrets, ALB Ingress with an ACM
+                    Secrets Manager, ExternalSecrets into fraud-decisioning-secrets and gateway-secrets, ALB Ingress with an ACM
                     certificate limited to inbound-cidrs, ECR images; RDS (sslmode=require), ElastiCache
                     rediss://, MSK SASL_SSL SCRAM-SHA-512 on 9096
 k8s/overlays/azure  AKS: the same ServiceAccount with azure.workload.identity/client-id and tenant-id, the
-                    azure.workload.identity/use pod label, SecretStore for Key Vault, web app routing
-                    Ingress limited by whitelist-source-range, ACR images; Flexible Server
+                    azure.workload.identity/use pod label, SecretStore for Key Vault, Gateway API with
+                    app routing, limited by azure-allowed-ip-ranges, ACR images; Flexible Server
                     (sslmode=require), Azure Cache for Redis rediss://...:6380, Event Hubs Kafka endpoint
                     :9093 with SASL_SSL PLAIN
 k8s/overlays/gcp    GKE: the same ServiceAccount with iam.gke.io/gcp-service-account, SecretStore for
-                    Secret Manager, gce Ingress with a ManagedCertificate and BackendConfigs that attach a
+                    Secret Manager, gce Ingress with a ManagedCertificate and a BackendConfig that attaches a
                     Cloud Armor policy, Artifact Registry images; Cloud SQL by private IP (sslmode=require;
                     Cloud SQL Auth Proxy sidecar patch included, commented out), Memorystore with
                     REDIS_CA_CERT, Managed Kafka bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092
@@ -513,10 +569,10 @@ k8s/overlays/gcp    GKE: the same ServiceAccount with iam.gke.io/gcp-service-acc
 
 They follow the Terraform contract (`infra/README.md`): namespace `fraud-decisioning`, ServiceAccount `realtime-fraud-decisioning` (the subject the workload identity trusts), and the runtime secret Terraform writes (`DATABASE_URL`, `REDIS_URL`, `REDIS_CA_CERT` on Google Cloud, `KAFKA_*`), which External Secrets Operator syncs into `fraud-decisioning-secrets`. The Deployments read that Secret after the ConfigMap, so its values win over the in-cluster hosts in the base ConfigMap. The API and worker Deployments run under the ServiceAccount; the web UI does not need it. The images are `<registry>/realtime-fraud-decisioning` and `<registry>/realtime-fraud-decisioning-ui`, and every account-specific value is a placeholder such as `<account-id>` or `REPLACE_WITH_IMAGE_TAG`.
 
-The Ingress sends `/v1` to `fraud-api` and everything else to `fraud-ui`, whose nginx proxies `/api/` to the API itself; the load balancer checks `/actuator/health/readiness` on the API and `/healthz` on the UI. The service has no authentication of its own, so each Ingress admits only the source ranges you set (`REPLACE_WITH_ALLOWED_CIDRS` on AWS and Azure, a Cloud Armor policy on Google Cloud); put your own access control in front before widening them.
+Everything goes to the sign-in gateway, and the load balancer checks `/auth/healthz` on it (on Azure through Gateway API, because support for the managed NGINX ended in November 2026). The gateway has an ExternalSecret of its own and never sees the database. Keycloak comes first and once for all projects: `kubectl apply -k sign-in`, then `shared/sign-in-gateway/k8s/keycloak/overlays/<cloud>`. Each cloud also admits only the source ranges you set (`REPLACE_WITH_ALLOWED_CIDRS` on AWS and Azure, a Cloud Armor policy on Google Cloud); widen them when you open the project.
 
 - **AWS:** MSK with SASL/SCRAM over TLS on 9096 (the Terraform default), replication factor 3, and the service creates its four topics. TLS only (9094) is `KAFKA_SECURITY_PROTOCOL=SSL`; IAM (9098) needs a signer this client does not ship.
-- **Azure:** Event Hubs with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as password, both from the secret. `KAFKA_CREATE_TOPICS=false`: create `fraud.decisions`, `fraud.decisions.DLT`, `fraud.review-resolutions` and `fraud.review-resolutions.DLT` (3 partitions each) as event hubs with Terraform's `kafka_topics`. Nothing creates the Ingress's TLS secret `fraud-decisioning-tls`: create it from your certificate or let the add-on read it from Key Vault (`k8s/overlays/azure/ingress.yaml` shows both); without it NGINX serves its self-signed default certificate.
+- **Azure:** Event Hubs with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as password, both from the secret. `KAFKA_CREATE_TOPICS=false`: create `fraud.decisions`, `fraud.decisions.DLT`, `fraud.review-resolutions` and `fraud.review-resolutions.DLT` (3 partitions each) as event hubs with Terraform's `kafka_topics`. The certificate comes from Key Vault, by the names in `k8s/overlays/azure/gateway.yaml`.
 - **Google Cloud:** the Terraform secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement. The overlay overrides it, as env entries on the API and worker containers, with SASL_SSL PLAIN: the service account email as user and its base64 encoded key from the secret `fraud-decisioning-kafka-sasl` as password, which Managed Kafka accepts. The Ingress names its class with the annotation `kubernetes.io/ingress.class: "gce"`, because GKE ignores `spec.ingressClassName`.
 
 ```bash
@@ -524,22 +580,25 @@ kubectl kustomize k8s/overlays/aws > /dev/null    # azure, gcp likewise
 kubectl apply -k k8s/overlays/aws                 # after replacing the placeholders
 ```
 
-Every overlay renders with `kubectl kustomize` (base 9 objects, local 18, aws 14, azure 14, gcp 18); none was applied to a real cluster, and the TLS and SASL paths were tested with unit tests, not against a managed service.
+Every overlay renders with `kubectl kustomize` (base 18 objects, local 29, aws 24, azure 25, gcp 27), and a real Kubernetes 1.35 API server accepted them in a dry run. No pod was started from them, none was applied to a real cloud, and the TLS and SASL paths were tested with unit tests, not against a managed service.
 
 ## Tests
 
 ```bash
 python3 -m pytest -q training/tests                 # 13 tests
-cd service && mvn -B verify                         # 102 tests, no services needed
-cd frontend && npm test                             # 35 web UI tests, no browser needed
+cd service && mvn -B verify                         # 164 tests, no services needed
+cd frontend && npm test                             # 54 web UI tests, no browser needed
 # integration tests (tag "integration"); each class is skipped unless its variables are set
 cd service && DATABASE_URL=postgresql://user:pass@localhost:5432/fraud REDIS_URL=redis://localhost:6379/2 \
   KAFKA_BOOTSTRAP_SERVERS=localhost:9092 mvn -B verify -Pintegration      # 37 tests
+make test-browser                                   # 12 tests; needs make docker-up in another terminal
 ```
 
-Offline (102 Java, 13 Python, 35 web UI):
+Offline (164 Java, 13 Python, 54 web UI):
 
 * Python: export format and array lengths, parity samples against the plain logistic formula, metrics file, rejection of malformed exports, seeded and imbalanced generator, validity of the committed model.
+* `PermissionTableTest` (45): every route with every role, without a sign-in, with an expired token and with another project's token; a route that is missing in the table stops the start.
+* `SignInCheckTest` (9), `ActorTest`, `WhoDecidedWhatTest`: whose tokens are refused, Keycloak away or with a new key, a token that is checked once and still ends on time; accounts hidden from everybody but an analyst; who decided, over HTTP and from Kafka.
 * `RulesEngineTest` (13): blocked country, amount limit, threshold band edges, invalid thresholds, rules only fallback.
 * `InMemoryFeatureStoreTest` (11): 1h and 24h windows, device and country flags, account isolation, pruning, expiry of the features kept for retries; and the 5 tests of `FeatureStoreContract`, which `RedisFeatureStoreIT` runs against Redis too: a retry gets the features of its first attempt and counts once, also with 16 concurrent attempts at one id; an id used for other details is a conflict; a future timestamp does not empty the windows; recording the history again changes nothing.
 * `LogisticModelScorerTest` (4): Java and scikit-learn parity, feature names, reason codes.
@@ -550,12 +609,14 @@ Offline (102 Java, 13 Python, 35 web UI):
 * `OutboxRelayTest` (4): backlog published in order and keyed by account, a failed send keeps it and everything after it, resolutions follow their decision on the same key, drain on shutdown.
 * `KafkaOutboxPublisherTest` (4): record key and headers, confirmed prefix on failure, ack timeout, a send that fails at once ends the batch.
 * `ConsumerListenersTest` (5): cases opened and closed with an ack after each message, redelivery is a duplicate, poison and conflicting messages are not acknowledged.
-* `PlatformEnvironmentPostProcessorTest` (9): `DATABASE_URL` to JDBC properties, profiles switched on by the variables, the Redis database index reaching the connection factory; the Terraform `DATABASE_URL` with `sslmode` as pgJDBC parses it, clear errors for invalid URLs that never show the password, the Kafka security and Redis CA settings reaching the environment, invalid Kafka or Redis settings stopping the startup.
+* `PlatformEnvironmentPostProcessorTest` (11): sign-in off keeps the service on this computer, `DATABASE_URL` to JDBC properties, profiles switched on by the variables, the Redis database index reaching the connection factory; the Terraform `DATABASE_URL` with `sslmode` as pgJDBC parses it, clear errors for invalid URLs that never show the password, the Kafka security and Redis CA settings reaching the environment, invalid Kafka or Redis settings stopping the startup.
 * `KafkaSecurityTest` (7): protocol, mechanism, JAAS line (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, quotes escaped) and PEM trust store from the `KAFKA_*` variables, validation messages that never contain the password, the settings reaching Spring's producer, consumer and admin factories, real Kafka clients built from them.
 * `RedisTlsTest` (4): `REDIS_CA_CERT` as PEM text or file, rejected without `rediss://` or without a certificate, TLS with the CA bundle reaching the Lettuce connection factory.
 * `ApiExceptionHandlerTest` (2): a store that is unreachable or does not answer in time is a 503 with `Retry-After`.
 * `ModelInfoApiTest` (2): `GET /v1/model` reports the loaded model, the configured thresholds next to the exported one, the rule settings, no stores and fault injection off; the reason code for each model feature.
-* Web UI (35, Vitest with jsdom, in 7 files): problem details and unreachable-service mapping, reason code labels and rule hit sorting, formatters, the transaction id and UTC time helpers; the live page (counters, newest-first stream with rule hits, fallback and resolutions, polling every 2 s, pause, decision filter, recovery after the service was unreachable); the scoring page (request body from a scenario, decision with rule hits, latency and account features, idempotent replay on resend, invalid input and ids never sent, no model reasons explained, no scenario in the future, 400 field errors shown); the review queue (list, resolve with a note and reload, 409 explained and still shown after the reload, resolved tab); the model page (thresholds, rules, features by weight, configured versus exported threshold, fault injection switch, retry); the app shell. All 35 pass locally, as do lint, the format check, the typecheck and the production build.
+* Web UI (54, Vitest with jsdom, in 7 files): signing in and out, an ended sign-in, the pages of each role; problem details and unreachable-service mapping, reason code labels and rule hit sorting, formatters, the transaction id and UTC time helpers; the live page (counters, newest-first stream with rule hits, fallback and resolutions, polling every 2 s, pause, decision filter, recovery after the service was unreachable); the scoring page (request body from a scenario, decision with rule hits, latency and account features, idempotent replay on resend, invalid input and ids never sent, no model reasons explained, no scenario in the future, 400 field errors shown); the review queue (list, resolve with a note and reload, 409 explained and still shown after the reload, resolved tab); the model page (thresholds, rules, features by weight, configured versus exported threshold, fault injection switch, retry); the app shell. All 54 pass locally, as do lint, the format check, the typecheck and the production build.
+
+Browser (12, `frontend/e2e`, Playwright on the whole Compose stack): every role signs in on Keycloak's page, does what it may and is refused the rest; no token reaches the browser; an analyst decides a held payment and others see who did; the payment switch reads nothing; a page of another site can change nothing; sign-out ends both sessions.
 
 Integration (37), run here against local Postgres 16.16, Redis 7.0.15 and the local Kafka broker, each with its own schema (`it_<run>`), key prefix (`fraud:it-<run>:`), topics (`it-<run>.fraud.*`) and consumer groups, all removed afterwards:
 
@@ -570,7 +631,7 @@ Integration (37), run here against local Postgres 16.16, Redis 7.0.15 and the lo
 
 Last local result: `Tests run: 37, Failures: 0, Errors: 0, Skipped: 0`, BUILD SUCCESS in 33.9 s, on a machine shared with other builds. With only `KAFKA_BOOTSTRAP_SERVERS` set, the 2 `KafkaInMemoryOutboxIT` tests run and the others are skipped; with only `DATABASE_URL` and `REDIS_URL`, the 32 Postgres and Redis tests run and 5 are skipped.
 
-CI: the repository workflow `java-realtime-fraud-decisioning.yml` runs the training script and the Python tests, `mvn -B verify` on Java 21, the integration tests against service containers, a `frontend` job (`npm ci`, lint, format check, typecheck, unit tests, production build) and a `container` job that builds both images and renders the compose file and manifests.
+CI: the repository workflow `java-realtime-fraud-decisioning.yml` runs the training script and the Python tests, `mvn -B verify` on Java 21, the integration tests against service containers, a `frontend` job (`npm ci`, lint, format check, typecheck, unit tests, production build) a `container` job that builds both images, checks the realm files and renders the compose file and manifests, and a `sign-in` job that starts the whole stack and runs the browser tests and the demo.
 
 ## Configuration
 
@@ -582,6 +643,8 @@ Connection variables (each one also switches on its Spring profile):
 | `REDIS_URL` | `redis://host:6379/2` or `rediss://` | `redis` profile: Redis feature store; with Postgres also the idempotency guard |
 | `KAFKA_BOOTSTRAP_SERVERS` | `host:9092` | `kafka` profile: relay, consumers, topics |
 | `REDIS_CA_CERT`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | unset, `PLAINTEXT`, `1`, `true` | TLS and SASL; see TLS and managed services |
+| `OIDC_ISSUER_URI`, `OIDC_AUDIENCE` | `http://localhost:8082/realms/fraud-decisioning`, `fraud-decisioning-api` | The Keycloak realm and the audience a token must have. Unset: no sign-in, this computer only, and no `DATABASE_URL` |
+| `OIDC_JWKS_URI` | the realm's own | Where to read the public keys, when the service reaches Keycloak by another name than the browser |
 | `PORT` | `8080` | HTTP port |
 | `DB_POOL_SIZE` | `10` | Hikari pool size |
 | `DB_SOCKET_TIMEOUT` | `10` | Seconds a Postgres statement may go without an answer (pgJDBC `socketTimeout`) |
@@ -616,7 +679,7 @@ Properties (as environment variables: upper case, dots to underscores, dashes re
 
 Profiles: `demo` (fault injection on), and `postgres`, `redis`, `kafka`, normally switched on by the variables above. The producer settings (`acks=all`, idempotence, `delivery.timeout.ms` 10 s, `max.block.ms` 2 s) and consumer settings (auto commit off, manual immediate ack, 3 listener threads) are in `application-kafka.yml`.
 
-What was run here: the offline build and the Python tests; the 37 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. The web UI's checks and its nginx config in front of a local jar were run too (see Web UI). What was not run here: Docker builds, docker compose up, kind or any Kubernetes cluster, and the managed cloud services.
+What was run here: the offline build and the Python tests; the 37 integration tests against local Postgres, Redis and Kafka; the API and worker as two local processes for the walkthrough, the Kafka checks, the load check and the broker-down and Redis-down checks above. The Compose stack ran with the browser tests and the demo, on images built from the same files. What was not run here: a Kubernetes cluster (the manifests passed a dry run on an API server) and the managed cloud services.
 
 ## Structure
 
@@ -645,22 +708,25 @@ What was run here: the offline build and the Python tests; the 37 integration te
 │       │   ├── outbox/               outbox relay
 │       │   ├── review/               in-memory review queue
 │       │   ├── rules/                hard rules, score bands, fallback
+│       │   ├── security/             SecurityConfig, the token check, the permission table, Actor (who is asking)
 │       │   ├── stats/                counters and latency percentiles
 │       │   └── store/                DecisionStore: in-memory and Postgres (JDBC)
-│       ├── main/resources/           application*.yml, db/migration (Flyway), redis (Lua script)
+│       ├── main/resources/           application*.yml, permissions.json, db/migration (Flyway), redis (Lua script)
 │       └── test/java/.../it/         integration tests
+├── sign-in/                          sign-in.json (roles, test people, systems) and the two Keycloak realms made from it
 ├── k8s/
-│   ├── base/                         API, worker and web UI Deployments, Services, ConfigMap, HPA, PDBs
-│   ├── overlays/local/               kind: images, Secret, Postgres, Redis, Kafka, topic Job
-│   └── overlays/aws, azure, gcp/     EKS, AKS, GKE: workload identity, External Secrets, Ingress, managed Kafka settings
+│   ├── base/                         API, worker and web UI Deployments, Services, ConfigMaps, HPA, PDBs, the sign-in gateway
+│   ├── overlays/local/               kind: images, Secrets, Postgres, Redis, Kafka, topic Job, network rules
+│   └── overlays/aws, azure, gcp/     EKS, AKS, GKE: workload identity, External Secrets, load balancer, managed Kafka settings
 ├── frontend/                         Fraud Operations web UI (Angular 22, Angular Material)
-│   ├── src/app/core/                 API client (httpResource), DTO types, error mapping, reason codes
+│   ├── src/app/core/                 API client (httpResource), the session, DTO types, error mapping, reason codes
 │   ├── src/app/features/             live, score, reviews, model pages (with specs)
 │   ├── src/app/shared/               decision pill, score bar, reason chips, page header, formatters
-│   ├── nginx/                        nginx config template and security headers
+│   ├── e2e/                          browser tests (Playwright)
+│   ├── nginx/                        nginx config and security headers
 │   └── Dockerfile                    node:22-alpine build, nginx-unprivileged runtime
 ├── scripts/                          demo.sh, load_check.py
-├── docs/architecture.png
+├── docs/                             architecture.png, deployment.png, sign-in.png
 ├── Dockerfile                        multi-stage, non-root, health check
 ├── docker-compose.yml
 └── Makefile

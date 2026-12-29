@@ -29,6 +29,10 @@ server:
   shutdown: graceful
 
 management:
+  observations:
+    enable:
+      # A timer for every filter of the sign-in check, on every payment, tells nobody anything here.
+      spring.security: false
   endpoints:
     web:
       exposure:
@@ -69,3 +73,8 @@ fraud:
   idempotency:
     ttl: 24h
     in-flight-wait: 2s
+  # Keycloak. Without these the service answers to its own computer only and refuses a real database.
+  sign-in:
+    issuer: ${OIDC_ISSUER_URI:}
+    audience: ${OIDC_AUDIENCE:}
+    jwks-uri: ${OIDC_JWKS_URI:}

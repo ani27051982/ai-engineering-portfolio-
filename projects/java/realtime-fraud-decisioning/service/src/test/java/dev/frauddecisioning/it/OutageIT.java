@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
 import dev.frauddecisioning.config.PlatformEnvironmentPostProcessor;
+import dev.frauddecisioning.support.TestRealm;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -111,6 +112,8 @@ class OutageIT {
 
     @DynamicPropertySource
     static void platform(DynamicPropertyRegistry r) {
+        r.add("OIDC_ISSUER_URI", TestRealm.shared()::issuer);
+        r.add("OIDC_AUDIENCE", () -> TestRealm.AUDIENCE);
         PlatformEnvironmentPostProcessor.datasourceProperties(POSTGRES.url).forEach((k, v) -> r.add(k, () -> v));
         r.add("spring.datasource.url", () -> PlatformEnvironmentPostProcessor.datasourceProperties(POSTGRES.url)
                 .get("spring.datasource.url") + "?currentSchema=" + SCHEMA);
@@ -142,6 +145,7 @@ class OutageIT {
     private HttpResponse<String> score(String id) throws Exception {
         return http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/transactions/score"))
                 .timeout(Duration.ofSeconds(20)).header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + TestRealm.shared().person("till", "payment-switch"))
                 .POST(HttpRequest.BodyPublishers.ofString("""
                         {"transactionId":"%s","accountId":"acct-%s","amount":42.50,"currency":"USD",
                          "merchantCategory":"grocery","country":"US","deviceId":"dev-a",
