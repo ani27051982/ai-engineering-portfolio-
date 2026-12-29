@@ -4,6 +4,7 @@
 import { loadSettings, type Settings } from "../src/config.js";
 import { MemoryCommerceStore } from "../src/commerce/memory.js";
 import { generateDataset } from "../src/commerce/dataset.js";
+import type { Dataset, OrderItem, Product, ReturnRecord } from "../src/commerce/types.js";
 import { MemoryHelpCenter } from "../src/helpcenter/search.js";
 import { HashingEmbedder } from "../src/helpcenter/text.js";
 import { InMemoryCustomerMemory } from "../src/agents/memory.js";
@@ -36,11 +37,18 @@ export interface TestRig {
   settings: Settings;
 }
 
-export async function makeRig(opts: { model?: ChatModel; env?: Record<string, string> } = {}): Promise<TestRig> {
+export interface RigOptions {
+  model?: ChatModel;
+  env?: Record<string, string>;
+  dataset?: Dataset;
+  bus?: MemoryBus;
+}
+
+export async function makeRig(opts: RigOptions = {}): Promise<TestRig> {
   const settings = testSettings(opts.env);
   const store = new MemorySupportStore();
-  const commerce = new MemoryCommerceStore(generateDataset({ businessDate: settings.businessDate }));
-  const bus = new MemoryBus(settings.kafka.topicPrefix);
+  const commerce = new MemoryCommerceStore(opts.dataset ?? generateDataset({ businessDate: settings.businessDate }));
+  const bus = opts.bus ?? new MemoryBus(settings.kafka.topicPrefix);
   const clock = new ManualClock(settings.businessDate);
   const platform = new MemoryPlatform(() => clock.now().getTime());
   const service = new SupportService({
@@ -58,6 +66,87 @@ export async function makeRig(opts: { model?: ChatModel; env?: Record<string, st
     log: silentLogger,
   });
   return { service, store, commerce, bus, platform, clock, settings };
+}
+
+/** A bus that counts as Kafka, so events go through the outbox. `down` makes it refuse to publish. */
+export class FakeKafkaBus extends MemoryBus {
+  override readonly kind = "kafka" as unknown as "memory";
+  down = false;
+  override async publish(...args: Parameters<MemoryBus["publish"]>): Promise<void> {
+    if (this.down) throw new Error("no broker");
+    return super.publish(...args);
+  }
+}
+
+/** What happens outside this service: the warehouse handles a return, a price changes. */
+export interface OutsideWorld {
+  setReturn(id: string, status: ReturnRecord["status"]): Promise<void>;
+  setPrice(sku: string, cents: number): Promise<void>;
+}
+
+export function memoryWorld(store: MemoryCommerceStore): OutsideWorld {
+  const s = store as unknown as { returns: ReturnRecord[]; products: Map<string, Product> };
+  return {
+    setReturn: async (id, status) => void (s.returns.find((r) => r.id === id)!.status = status),
+    setPrice: async (sku, cents) => void (s.products.get(sku)!.priceCents = cents),
+  };
+}
+
+/**
+ * The seeded store with four more orders of Ben Carter (cus_0022, moved to the plus tier) that the
+ * scenarios do not have: KE-9001 with three items, two of them received back; KE-9002 with two of one
+ * item; KE-9003 with an open-box item and headphones, both cheaper today; KE-9004 with three of one item,
+ * one of them received back, and a monitor.
+ */
+export function moneyDataset(): Dataset {
+  const d = generateDataset({ businessDate: BUSINESS_DATE });
+  const ben = d.customers.find((c) => c.id === "cus_0022")!;
+  ben.tier = "plus";
+  const at = (days: number) => new Date(Date.parse(BUSINESS_DATE) - days * 86_400_000).toISOString();
+  const add = (id: string, items: OrderItem[], returned: string[] = []) => {
+    const totalCents = items.reduce((s, i) => s + i.qty * i.unitPriceCents, 0);
+    d.orders.push({
+      id,
+      customerId: ben.id,
+      status: "delivered",
+      placedAt: at(8),
+      deliveredAt: at(5),
+      items,
+      totalCents,
+    });
+    d.payments.push({
+      id: `pay_${id}`,
+      orderId: id,
+      method: "card",
+      cardLast4: "4242",
+      amountCents: totalCents,
+      duplicateChargeCents: 0,
+      refundedCents: 0,
+      capturedAt: at(8),
+    });
+    returned.forEach((sku, i) =>
+      d.returns.push({
+        id: `ret_${id.slice(3)}_${i + 1}`,
+        orderId: id,
+        customerId: ben.id,
+        sku,
+        qty: 1,
+        reason: "changed_mind",
+        status: "received",
+        createdAt: at(3 - i),
+      } satisfies ReturnRecord),
+    );
+  };
+  const item = (sku: string, unitPriceCents: number, qty = 1): OrderItem => ({ sku, name: sku, qty, unitPriceCents });
+  add(
+    "KE-9001",
+    [item("KE-AUD-100", 14_900), item("KE-AUD-300", 5_999), item("KE-AUD-200", 8_900)],
+    ["KE-AUD-100", "KE-AUD-300"],
+  );
+  add("KE-9002", [item("KE-AUD-200", 8_900, 2)]);
+  add("KE-9003", [item("KE-OB-100", 12_900), item("KE-AUD-100", 16_900)]);
+  add("KE-9004", [item("KE-AUD-200", 8_900, 3), item("KE-MON-100", 32_900)], ["KE-AUD-200"]);
+  return d;
 }
 
 type Reply = Partial<ModelResponse> | ((req: ModelRequest) => Partial<ModelResponse>);

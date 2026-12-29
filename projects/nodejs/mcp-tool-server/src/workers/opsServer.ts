@@ -40,6 +40,17 @@ export function onShutdown(stop: () => Promise<void>): void {
   }
 }
 
+/**
+ * For a consumer that stopped after an error its client does not retry (a rejected password, for
+ * example): exits with 1, so that the process is started again instead of looking healthy and doing nothing.
+ */
+export function exitWhenStopped(label: string): (err: Error) => void {
+  return (err) => {
+    console.error(`${label}: the consumer stopped and is not restarted by the Kafka client: ${err.message}`);
+    process.exit(1);
+  };
+}
+
 /** Retries `start` with backoff until it succeeds, so a worker started before the broker waits for it. */
 export async function startWithRetry(label: string, start: () => Promise<void>, maxDelayMs = 30_000): Promise<void> {
   let delay = 1000;

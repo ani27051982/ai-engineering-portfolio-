@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::{ByteStream, Upstream, UpstreamError, UpstreamReply};
 use crate::policy::{UpstreamKind, UpstreamSpec};
-use crate::protocol::Protocol;
+use crate::protocol::{self, Protocol};
 
 /// Anthropic API version header value.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -76,20 +76,36 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|s| s.is_finite() && *s >= 0.0)
-        .map(Duration::from_secs_f64)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
 }
 
 fn map_send_error(e: reqwest::Error) -> UpstreamError {
     if e.is_timeout() { UpstreamError::timeout(e.to_string()) } else { UpstreamError::connect(e.to_string()) }
 }
 
-/// Reads an error body and classifies it: retryable statuses become errors, other
-/// client errors are returned as JSON for the caller.
-async fn error_or_passthrough(resp: reqwest::Response) -> Result<UpstreamReply, UpstreamError> {
+/// Reads an error body, for at most `limit`, and classifies it: retryable statuses become
+/// errors, other client errors are returned as JSON for the caller. A 401, 402 or 403 is
+/// about this proxy's key or account, not about the caller's: it is an error too, without
+/// the provider's text (which can quote part of the key). The exception is OpenAI's 403 for a
+/// model the account may not use: the caller chose the model, so it is told.
+async fn error_or_passthrough(resp: reqwest::Response, limit: Duration) -> Result<UpstreamReply, UpstreamError> {
     let status = resp.status().as_u16();
+    if matches!(status, 401..=403) {
+        let bytes = tokio::time::timeout(limit, resp.bytes()).await.ok().and_then(Result::ok).unwrap_or_default();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        if status == 403 && answer.pointer("/error/code").and_then(Value::as_str) == Some("model_not_found") {
+            let message = "the provider does not offer this model to the proxy's account";
+            let body = protocol::error_body(Protocol::ChatCompletions, status, "model_not_found", message);
+            return Ok(UpstreamReply::Json { status, body });
+        }
+        return Err(UpstreamError::status(
+            status,
+            format!("the provider refused the proxy's own key ({status})"),
+            None,
+        ));
+    }
     let after = retry_after(resp.headers());
-    let bytes = resp.bytes().await.unwrap_or_default();
+    let bytes = tokio::time::timeout(limit, resp.bytes()).await.ok().and_then(Result::ok).unwrap_or_default();
     let err =
         UpstreamError::status(status, String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).into_owned(), after);
     if err.retryable {
@@ -127,7 +143,7 @@ impl Upstream for HttpUpstream {
                 .map_err(|_| UpstreamError::timeout(format!("no response within {} ms", self.spec.timeout_ms)))?
                 .map_err(map_send_error)?;
             if !resp.status().is_success() {
-                return error_or_passthrough(resp).await;
+                return error_or_passthrough(resp, total).await;
             }
             let status = resp.status().as_u16();
             let bytes = tokio::time::timeout(total, resp.bytes())
@@ -146,13 +162,16 @@ impl Upstream for HttpUpstream {
             })?
             .map_err(map_send_error)?;
         if !resp.status().is_success() {
-            return error_or_passthrough(resp).await;
+            return error_or_passthrough(resp, first).await;
         }
         let ctype =
             resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         if !ctype.starts_with("text/event-stream") {
             // Some servers answer a streamed request with JSON (for example an error).
-            let bytes = resp.bytes().await.map_err(map_send_error)?;
+            let bytes = tokio::time::timeout(Duration::from_millis(self.spec.timeout_ms), resp.bytes())
+                .await
+                .map_err(|_| UpstreamError::timeout("reading the response body timed out"))?
+                .map_err(map_send_error)?;
             let body: Value = serde_json::from_slice(&bytes)
                 .map_err(|_| UpstreamError::protocol(format!("unexpected content type {ctype:?}")))?;
             return Ok(UpstreamReply::Json { status: 200, body });
@@ -252,6 +271,85 @@ mod tests {
                 assert_eq!(body["error"]["message"], "bad param");
             }
             _ => panic!("expected JSON"),
+        }
+    }
+
+    #[test]
+    fn an_absurd_retry_after_is_ignored() {
+        let with = |v: &'static str| {
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static(v));
+            retry_after(&h)
+        };
+        assert_eq!(with("1.5"), Some(Duration::from_millis(1500)));
+        for v in ["1e30", "-1", "NaN", "inf", "soon"] {
+            assert_eq!(with(v), None, "{v}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_provider_key_is_not_the_callers_error() {
+        let server = MockServer::start().await;
+        let text = serde_json::json!({"error": {"message": "Incorrect API key provided: sk-proj-abc***xyz"}});
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(text))
+            .mount(&server)
+            .await;
+        let up = HttpUpstream::new(spec("openai", &format!("{}/v1", server.uri())), Some(Some("old".into())));
+        for stream in [false, true] {
+            let e = up.send(Protocol::ChatCompletions, &serde_json::json!({}), stream).await.unwrap_err();
+            assert_eq!((e.status, e.retryable), (Some(401), false));
+            assert!(!e.message.contains("sk-proj"), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_the_account_may_not_use_is_the_callers_error() {
+        let server = MockServer::start().await;
+        let text = "Project `proj_abc` does not have access to model `not-mine`";
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error": {"message": text, "code": "model_not_found"}})),
+            )
+            .mount(&server)
+            .await;
+        let up = HttpUpstream::new(spec("openai", &format!("{}/v1", server.uri())), Some(Some("k".into())));
+        for stream in [false, true] {
+            let reply = up.send(Protocol::ChatCompletions, &serde_json::json!({}), stream).await.unwrap();
+            let UpstreamReply::Json { status: 403, body } = reply else { panic!("{reply:?}") };
+            assert_eq!(body["error"]["code"], "model_not_found");
+            assert!(!body.to_string().contains("proj_abc"), "{body}");
+        }
+    }
+
+    /// A server that answers with headers and the start of a body, and then hangs.
+    async fn hanging_server(status: &'static str, content_type: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = c.read(&mut [0u8; 4096]).await;
+                    let head =
+                        format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: 100\r\n\r\n{{");
+                    let _ = c.write_all(head.as_bytes()).await;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                });
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn a_body_that_never_ends_does_not_block_a_streamed_call() {
+        for (status, retryable) in [("503 Service Unavailable", true), ("200 OK", true)] {
+            let up = HttpUpstream::new(spec("openai", &hanging_server(status, "application/json").await), None);
+            let body = serde_json::json!({});
+            let call = up.send(Protocol::ChatCompletions, &body, true);
+            let e = tokio::time::timeout(Duration::from_secs(5), call).await.expect("must not hang").unwrap_err();
+            assert_eq!(e.retryable, retryable, "{status}: {e}");
         }
     }
 

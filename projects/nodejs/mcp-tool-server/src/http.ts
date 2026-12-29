@@ -5,7 +5,8 @@
  * ADMIN_KEY_SHA256 is set, the read-only admin API at /admin (src/admin.ts) for the web UI.
  *
  * The bearer check runs before the body is parsed and before any MCP object exists, so an
- * unauthenticated request costs one hash and gets a 401. Each authenticated POST gets a fresh,
+ * unauthenticated request costs one hash (with Postgres also a lookup of that hash) and gets a 401.
+ * Each authenticated POST gets a fresh,
  * stateless MCP server bound to that client's principal.
  */
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -54,7 +55,9 @@ export function createHttpApp(services: Services, opts: { allowedHosts?: string[
       });
     } catch (err) {
       // Postgres unreachable: the audit chain and the clients cannot be read, so the server is not ready.
-      res.status(503).json({ status: 'unavailable', error: err instanceof Error ? err.message : String(err) });
+      // Anyone can read /health, so the reason (host names, driver errors) goes to the log only.
+      console.error('health: a store cannot be read:', err);
+      res.status(503).json({ status: 'unavailable', error: 'the audit log or the clients cannot be read; see the server log' });
     }
   });
 
@@ -85,6 +88,7 @@ export function createHttpApp(services: Services, opts: { allowedHosts?: string[
       return;
     }
     res.locals.principal = principal;
+    res.setHeader('X-MCP-Client', principal.clientId); // whose key it was, for the web UI's playground
     next();
   };
 

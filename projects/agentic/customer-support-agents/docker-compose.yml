@@ -1,7 +1,7 @@
 # The full stack: PostgreSQL with pgvector (conversations, checkpoints, actions, approvals, the
 # hash-chained audit log, the synthetic commerce schema, help-centre chunks and customer memory),
-# Redis (sessions, live events over pub/sub, typing, per-conversation locks, rate limits,
-# idempotency claims), Kafka in KRaft mode, one-shot topic and seed jobs, the API, the Kafka
+# Redis (live events over pub/sub, typing, per-conversation locks, rate limits,
+# session snapshots), Kafka in KRaft mode, one-shot topic and seed jobs, the API, the Kafka
 # worker and the Kestrel Support web UI on http://localhost:8080 (nginx proxying /api/ to the API).
 #
 #   docker compose up --build

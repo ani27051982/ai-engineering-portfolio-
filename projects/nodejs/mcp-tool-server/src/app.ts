@@ -61,7 +61,7 @@ export function createServices(settings: Settings, overrides: ServiceOverrides =
   const audit: AuditStore = overrides.audit ?? auditLog!;
   const metrics = overrides.metrics ?? new Metrics();
   const llm = overrides.llm ?? createLlmClient(overrides.env ?? process.env);
-  const tickets = overrides.tickets ?? new TicketStore();
+  const tickets: TicketSink = overrides.tickets ?? new TicketStore();
   const limiter =
     overrides.limiter ??
     new RateLimiter({ capacity: settings.defaultRateCapacity, refillPerSecond: settings.defaultRatePerSecond }, overrides.clock);
@@ -70,6 +70,7 @@ export function createServices(settings: Settings, overrides: ServiceOverrides =
     if (!overrides.kafkaClients) throw new Error('KAFKA_ENABLED is true but no Kafka clients were created');
     kafka = createKafkaRuntime(overrides.kafkaClients, settings.kafka, metrics, {
       ...(overrides.kafkaStatusGroup ? { statusGroup: overrides.kafkaStatusGroup } : {}),
+      ...(tickets.findRequest ? { findRequest: (id) => tickets.findRequest!(id) } : {}),
     });
   }
   const gateway = new ToolGateway({

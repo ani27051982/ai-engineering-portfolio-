@@ -106,6 +106,38 @@ describe('customer chat', () => {
     expect(screen.getByLabelText('Your message')).toHaveValue('Where is my order?');
   });
 
+  it('sends a message again under the same id until its turn is done', async () => {
+    chatServer('unused');
+    const ids: unknown[] = [];
+    let attempt = 0;
+    server.use(
+      http.post('/api/conversations/conv_new/messages', async ({ request }) => {
+        ids.push(((await request.json()) as { client_message_id: unknown }).client_message_id);
+        attempt += 1;
+        if (attempt === 1) return HttpResponse.error();
+        if (attempt === 2) return sseResponse([{ type: 'error', message: 'the turn failed' }]);
+        return sseResponse([{ type: 'done', status: 'resolved', turn: 1 }]);
+      }),
+    );
+    const { user } = renderApp('/chat', { consoleKey: '' });
+    const input = screen.getByLabelText('Your message');
+    const send = async (text?: string) => {
+      const n = ids.length;
+      if (text) await user.type(input, text);
+      await user.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(ids).toHaveLength(n + 1));
+      await waitFor(() => expect(input).toBeEnabled());
+    };
+    await send('Refund my TV'); // the connection broke: the text is back in the box
+    expect(input).toHaveValue('Refund my TV');
+    await send();
+    await send('Refund my TV');
+    await send('Refund my TV');
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(ids.slice(0, 3)).toEqual([ids[0], ids[0], ids[0]]);
+    expect(ids[3]).not.toBe(ids[0]); // the turn was done, so this is a new message
+  });
+
   it('tells the customer when a refund waits for a team lead', async () => {
     chatServer('unused');
     server.use(

@@ -16,8 +16,10 @@ from incident_agents.llm.factory import RateLimitedModel, make_model
 from incident_agents.llm.guard import InvalidModelOutput, extract_json, structured_call
 from incident_agents.llm.http import AnthropicChatModel, OpenAIChatModel
 from incident_agents.models import TriageDecision
+from incident_agents.rag.retrieval import OpenAIEmbedder
+from incident_agents.service import IncidentService
 
-from .conftest import make_settings
+from .conftest import make_settings, run_to_end
 
 TOOLS = [ToolSpec("query_metrics", "metrics", {"type": "object", "properties": {}})]
 CONVO = [
@@ -238,3 +240,77 @@ def test_model_factory_and_rate_limit():
     )
     with pytest.raises(LLMError, match="rate limit"):
         stuck.complete([Message("user", "{}")])
+
+
+def _claude(route_url="https://api.anthropic.test/v1/messages", **reply):
+    body = {"model": "claude-sonnet-5-5", "usage": {"input_tokens": 1, "output_tokens": 1}, **reply}
+    return respx.post(route_url).mock(return_value=httpx.Response(200, json=body))
+
+
+@respx.mock
+def test_the_anthropic_request_has_no_sampling_parameters_and_returns_thinking_unchanged():
+    thinking = {"type": "thinking", "thinking": "", "signature": "sig=="}
+    call = {"type": "tool_use", "id": "tu_1", "name": "query_metrics", "input": {"service": "x"}}
+    route = _claude(stop_reason="tool_use", content=[thinking, call])
+    model = AnthropicChatModel("key", base_url="https://api.anthropic.test/v1", sleep=no_sleep)
+    first = model.complete([Message("system", "s"), Message("user", "go")], TOOLS)
+    body = json.loads(route.calls[0].request.content)
+    assert not {"temperature", "top_p", "top_k"} & set(body)
+    assert body["max_tokens"] >= 16_000  # thinking counts against it too
+    turn = Message(
+        "assistant", "", tool_calls=first.tool_calls, provider_content=first.provider_content
+    )
+    result = Message("tool", "data", tool_call_id="tu_1", name="query_metrics")
+    model.complete([Message("system", "s"), Message("user", "go"), turn, result], TOOLS)
+    sent = json.loads(route.calls[1].request.content)["messages"]
+    assert sent[1] == {"role": "assistant", "content": [thinking, call]}
+
+
+@respx.mock
+@pytest.mark.parametrize("stop", ["refusal", "max_tokens", "model_context_window_exceeded"])
+def test_an_answer_that_was_refused_or_cut_off_is_not_used(stop):
+    call = {"type": "tool_use", "id": "tu_1", "name": "query_metrics", "input": {}}
+    route = _claude(stop_reason=stop, content=[call])
+    model = AnthropicChatModel("key", base_url="https://api.anthropic.test/v1", sleep=no_sleep)
+    with pytest.raises(LLMError, match=stop):
+        model.complete([Message("user", "go")], TOOLS)
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_an_agent_sends_the_provider_turn_back(make_platform):
+    """Through the agent loop, not only the adapter."""
+    blocks = [
+        {"type": "thinking", "thinking": "", "signature": "s"},
+        {
+            "type": "tool_use",
+            "id": "tu_1",
+            "name": "describe_service",
+            "input": {"service": "recommendations"},
+        },
+    ]
+    route = respx.post("https://api.anthropic.test/v1/messages").mock(
+        side_effect=[
+            httpx.Response(200, json={"stop_reason": "tool_use", "content": blocks}),
+            httpx.Response(400, json={"error": "stop here"}),
+        ]
+        + [httpx.Response(400, json={})] * 10
+    )
+    model = AnthropicChatModel("key", base_url="https://api.anthropic.test/v1", sleep=no_sleep)
+    state = run_to_end(IncidentService(make_platform(model=model)), "s05")
+    sent = json.loads(route.calls[1].request.content)["messages"]
+    assert {"role": "assistant", "content": blocks} in sent
+    assert state.status == "escalated" and "HTTP 400" in state.escalation_reason
+
+
+@respx.mock
+def test_a_failing_embeddings_provider_is_a_tool_error_not_a_crash(make_platform):
+    respx.post("https://api.openai.com/v1/embeddings").mock(return_value=httpx.Response(500))
+    platform = make_platform()
+    kn = platform.knowledge
+    kn.runbooks, kn.memory = kn.runbooks.copy(), kn.memory.copy()  # shared between the tests
+    kn.runbooks.embedder = kn.memory.embedder = OpenAIEmbedder("key")
+    state = run_to_end(IncidentService(platform), "s05")
+    assert state.status == "escalated"  # no runbook, so no action
+    calls = platform.store.tool_calls(state.run_id)
+    assert "OpenAI embeddings returned HTTP 500" in {c["reason"] for c in calls}

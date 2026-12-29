@@ -27,8 +27,12 @@ import type { Logger } from "./util/logger.js";
 import type { CustomerMemory } from "./agents/memory.js";
 import { initialState, type ConversationState, type ConversationStatus } from "./agents/state.js";
 import { Orchestrator, type TurnResult } from "./agents/orchestrator.js";
-import type { EventSink } from "./agents/events.js";
-import { evaluateAction, loadFacts, performAction, type ToolDeps } from "./tools/runtime.js";
+import { nullSink, type EventSink } from "./agents/events.js";
+import { conversationResolved, EventPublisher } from "./events/publisher.js";
+import { ActionRefusedError } from "./commerce/ledger.js";
+import { isStoreOutage } from "./util/outage.js";
+import { cut, storable } from "./util/text.js";
+import { completeAction, countActions, findPerformed, performAction, type ToolDeps } from "./tools/runtime.js";
 import type { ActionTool } from "./policy/checker.js";
 
 export class NotFoundError extends Error {}
@@ -38,7 +42,10 @@ export class RateLimitedError extends Error {
     super("too many messages, slow down");
   }
 }
+/** Another turn or decision is running on the conversation. */
 export class BusyError extends Error {}
+/** The conversation's lock ran out while this process held it; whoever has it now continues. */
+export class LockLostError extends Error {}
 
 export interface ServiceDeps {
   settings: Settings;
@@ -55,28 +62,53 @@ export interface ServiceDeps {
   log: Logger;
 }
 
-export interface ConversationView {
+/** Conversation as its customer sees it (GET without a console key): none of the internal assessments. */
+export type PublicConversation = Omit<Conversation, "state"> & {
+  state: Pick<ConversationState, "status" | "turn" | "language" | "activeAgent" | "lastOutcome"> & {
+    customer: { verified: boolean; name?: string };
+  };
+};
+
+export interface PublicView {
+  conversation: PublicConversation;
+  messages: Message[];
+  typing: string | null;
+}
+
+export interface ConsoleView {
   conversation: Conversation;
   messages: Message[];
-  typing?: string | null;
-  trace?: TraceEvent[];
-  actions?: ActionRecord[];
-  approvals?: Approval[];
-  checkpoints?: number;
+  typing: string | null;
+  trace: TraceEvent[];
+  actions: ActionRecord[];
+  approvals: Approval[];
+  checkpoints: number;
 }
 
 const MAX_MESSAGE_CHARS = 2000;
-const LOCK_TTL_MS = 120_000;
+const LOCK_TTL_MS = 60_000;
+/** A turn that takes longer is taken to hang: its lock is no longer extended and somebody else may continue it. */
+export const MAX_TURN_MS = 15 * 60_000;
+const LOCK_WAIT_MS = 30_000;
+
+/** What the customer may read of a refusal. A fraud flag is the team's business, not theirs. */
+function customerReason(failure: string | undefined): string {
+  return failure && !/fraud/i.test(failure) ? `: ${failure}` : "";
+}
 
 export class SupportService {
   readonly orchestrator: Orchestrator;
   readonly toolDeps: ToolDeps;
+  readonly events: EventPublisher;
 
   constructor(readonly d: ServiceDeps) {
+    this.events = new EventPublisher(d.store, d.bus, d.log, d.settings.kafka.bootstrapServers.length > 0);
     this.toolDeps = {
       commerce: d.commerce,
       help: d.help,
       store: d.store,
+      platform: d.platform,
+      events: this.events,
       policy: d.settings.policy,
       clock: d.clock,
       ids: d.ids,
@@ -87,7 +119,7 @@ export class SupportService {
       toolDeps: this.toolDeps,
       memory: d.memory,
       platform: d.platform,
-      bus: d.bus,
+      events: this.events,
       clock: d.clock,
       ids: d.ids,
       log: d.log,
@@ -104,8 +136,8 @@ export class SupportService {
     const conv: Conversation = {
       id: this.d.ids.next("conv"),
       status: "open",
-      channel: (input.channel ?? "web").slice(0, 20),
-      ...(input.customerName ? { customerName: input.customerName.slice(0, 80) } : {}),
+      channel: cut(storable(input.channel ?? "web"), 20),
+      ...(input.customerName ? { customerName: cut(storable(input.customerName), 80) } : {}),
       state: initialState(),
       createdAt: at,
       updatedAt: at,
@@ -126,49 +158,95 @@ export class SupportService {
   ): Promise<{ message: Message; duplicate: boolean }> {
     const conv = await this.d.store.getConversation(conversationId);
     if (!conv) throw new NotFoundError(`conversation ${conversationId} not found`);
-    const trimmed = text.trim();
+    const trimmed = storable(text).trim();
     if (!trimmed) throw new ConflictError("message text is empty");
     if (trimmed.length > MAX_MESSAGE_CHARS)
       throw new ConflictError(`message text is longer than ${MAX_MESSAGE_CHARS} characters`);
     const rl = await this.d.platform.rateLimit(`msg:${conversationId}`, this.d.settings.messagesPerMinute, 60);
     if (!rl.allowed) throw new RateLimitedError(rl.resetSeconds);
-    const messages = await this.d.store.listMessages(conversationId);
-    const turn = messages.filter((m) => m.role === "customer").length + 1;
-    const result = await this.d.store.addMessage({
+    return this.d.store.addCustomerMessage({
       id: this.d.ids.next("msg"),
       conversationId,
-      turn,
-      role: "customer",
       text: trimmed,
-      ...(clientMessageId ? { clientMessageId: clientMessageId.slice(0, 100) } : {}),
+      ...(clientMessageId ? { clientMessageId: cut(storable(clientMessageId), 100) } : {}),
       createdAt: this.now(),
     });
-    if (!result.duplicate) {
-      await this.d.store.saveConversation({ ...conv, updatedAt: this.now() });
-    }
-    return result;
   }
 
-  /** Runs the turn for a stored message under the conversation's lock (one turn at a time per conversation). */
+  /**
+   * Runs `fn` as the only turn or decision on the conversation, over all replicas and workers. The lock
+   * is extended while `fn` runs, up to MAX_TURN_MS; `stillMine` throws once it is lost.
+   */
+  private async exclusively<T>(
+    conversationId: string,
+    waitMs: number,
+    fn: (stillMine: () => void) => Promise<T>,
+  ): Promise<T> {
+    const { platform, log } = this.d;
+    const name = `conv:${conversationId}`;
+    const deadline = Date.now() + waitMs;
+    let token = await platform.acquireLock(name, LOCK_TTL_MS);
+    while (!token) {
+      if (Date.now() >= deadline) throw new BusyError(`conversation ${conversationId} is busy`);
+      await sleep(100);
+      token = await platform.acquireLock(name, LOCK_TTL_MS);
+    }
+    const held = token;
+    const started = Date.now();
+    let lost = false;
+    const renew = async () => {
+      if (Date.now() - started > MAX_TURN_MS) return;
+      // Redis not answering is not the same as the lock being gone: try again at the next tick.
+      const mine = await platform.extendLock(name, held, LOCK_TTL_MS).catch(() => true);
+      if (!mine) lost = true;
+    };
+    const timer = setInterval(() => void renew(), LOCK_TTL_MS / 4);
+    timer.unref();
+    try {
+      return await fn(() => {
+        if (lost || Date.now() - started > MAX_TURN_MS)
+          throw new LockLostError(`the lock of conversation ${conversationId} was lost`);
+      });
+    } finally {
+      clearInterval(timer);
+      await platform
+        .releaseLock(name, held)
+        .catch((err: Error) => log.warn("lock not released, it will expire", { lock: name, error: err.message }));
+    }
+  }
+
+  /** Runs the turn for a stored message (one turn at a time per conversation). */
   async handleMessage(
     conversationId: string,
     messageId: string,
     sink: EventSink,
     opts: { crashAfterCheckpoints?: number; lockWaitMs?: number } = {},
   ): Promise<TurnResult> {
-    const lockName = `conv:${conversationId}`;
-    const deadline = Date.now() + (opts.lockWaitMs ?? 30_000);
-    let token = await this.d.platform.acquireLock(lockName, LOCK_TTL_MS);
-    while (!token) {
-      if (Date.now() > deadline) throw new BusyError(`conversation ${conversationId} is busy`);
-      await sleep(100);
-      token = await this.d.platform.acquireLock(lockName, LOCK_TTL_MS);
-    }
-    try {
-      return await this.orchestrator.runTurn(conversationId, messageId, sink, opts);
-    } finally {
-      await this.d.platform.releaseLock(lockName, token);
-    }
+    return this.exclusively(conversationId, opts.lockWaitMs ?? LOCK_WAIT_MS, async (stillMine) => {
+      // An earlier message whose turn was interrupted comes first: its refund may have run already.
+      const cp = await this.d.store.latestCheckpoint(conversationId);
+      if (cp && cp.node !== "done" && cp.turnState.messageId !== messageId) {
+        try {
+          await this.orchestrator.runTurn(conversationId, cp.turnState.messageId, nullSink, { stillMine });
+        } catch (err) {
+          if (isStoreOutage(err) || err instanceof LockLostError) throw err;
+          this.d.log.warn("an earlier turn could not be finished", {
+            conversation: conversationId,
+            turn: cp.turn,
+            error: (err as Error).message,
+          });
+        }
+      }
+      return this.orchestrator.runTurn(conversationId, messageId, sink, { ...opts, stillMine });
+    });
+  }
+
+  /** The answer the message already has, if any (then there is nothing to run or to publish again). */
+  async findAnswer(message: Message): Promise<TurnResult | undefined> {
+    const conv = await this.d.store.getConversation(message.conversationId);
+    if (!conv) return undefined;
+    const cp = await this.d.store.latestCheckpoint(conv.id);
+    return this.orchestrator.answered(conv, cp?.state ?? conv.state, message);
   }
 
   /** receiveMessage then handleMessage: the synchronous path used by the API in sync mode, the CLI and the evaluation. */
@@ -177,156 +255,237 @@ export class SupportService {
     return this.handleMessage(conversationId, message.id, sink);
   }
 
-  /** Turns left unfinished by a crash: the latest checkpoint is not at "done". Called by workers on start. */
+  /**
+   * Finishes the turns that a crash interrupted: the latest checkpoint is not at "done". Run by the CLI's
+   * `resume`. In Kafka mode the redelivered record does the same for its own message.
+   */
   async resumeInterrupted(sink: EventSink): Promise<TurnResult[]> {
     const out: TurnResult[] = [];
-    for (const status of ["open", "awaiting_customer", "awaiting_approval", "resolved"]) {
-      for (const c of await this.d.store.listConversations({ status, limit: 200 })) {
-        // One broken conversation must not stop the others from resuming.
-        try {
-          const cp = await this.d.store.latestCheckpoint(c.id);
-          if (cp && cp.node !== "done") {
-            this.d.log.info("resuming an interrupted turn", { conversation: c.id, turn: cp.turn, node: cp.node });
-            out.push(await this.handleMessage(c.id, cp.turnState.messageId, sink));
-          }
-        } catch (err) {
-          this.d.log.error("resume failed", { conversation: c.id, error: (err as Error).message });
-        }
+    for (const cp of await this.d.store.listInterrupted()) {
+      // One broken conversation must not stop the others from resuming.
+      try {
+        this.d.log.info("resuming an interrupted turn", {
+          conversation: cp.conversationId,
+          turn: cp.turn,
+          node: cp.node,
+        });
+        out.push(await this.handleMessage(cp.conversationId, cp.turnState.messageId, sink));
+      } catch (err) {
+        this.d.log.error("resume failed", { conversation: cp.conversationId, error: (err as Error).message });
       }
     }
     return out;
   }
 
+  /**
+   * A person's decision. It waits for the conversation's running turn, is recorded once, and is then
+   * carried out. If that is interrupted, the same decision can be sent again (and `maintain` repeats it):
+   * the payment has an idempotency key, the message has a fixed id.
+   */
   async decideApproval(
     id: string,
     decision: "approve" | "reject",
     reviewer: string,
     note?: string,
+    opts: { lockWaitMs?: number } = {},
   ): Promise<{ approval: Approval; action?: ActionRecord }> {
     const { store } = this.d;
-    const pending = await store.getApproval(id);
-    if (!pending) throw new NotFoundError(`approval ${id} not found`);
-    const decided = await store.decideApproval(
-      id,
-      decision === "approve" ? "approved" : "rejected",
-      reviewer,
-      note,
-      this.now(),
-    );
-    if (!decided) throw new ConflictError(`approval ${id} is already ${pending.status}`);
-    const conv = (await store.getConversation(decided.conversationId))!;
-    const action = (await store.getAction(decided.actionId))!;
-    const state = conv.state;
-    await store.appendAudit(
-      {
-        conversationId: conv.id,
+    const known = await store.getApproval(id);
+    if (!known) throw new NotFoundError(`approval ${id} not found`);
+    const status = decision === "approve" ? "approved" : "rejected";
+    const conflict = (a: Approval) => new ConflictError(`approval ${id} is already ${a.status}`);
+    if (known.status !== "pending" && (known.settledAt || known.status !== status)) throw conflict(known);
+    return this.exclusively(known.conversationId, opts.lockWaitMs ?? LOCK_WAIT_MS, async () => {
+      const at = this.now();
+      const decided = await store.decideApproval(id, status, reviewer, note, at, {
+        conversationId: known.conversationId,
         actor: `human:${reviewer}`,
-        event: `approval.${decided.status}`,
-        data: { approval_id: id, tool: decided.tool, amount_cents: decided.amountCents, note: note ?? null },
-      },
-      this.now(),
-    );
-    await store.addTrace({
-      conversationId: conv.id,
-      turn: state.turn,
-      type: "approval.decided",
-      agent: "human",
-      data: { approval_id: id, status: decided.status, reviewer, note: note ?? null },
-      at: this.now(),
+        event: `approval.${status}`,
+        data: { approval_id: id, tool: known.tool, amount_cents: known.amountCents, note: note ?? null },
+      });
+      if (decided) return this.settle(decided, true);
+      const current = (await store.getApproval(id))!;
+      if (current.settledAt || current.status !== status) throw conflict(current);
+      return this.settle(current, false);
     });
-
-    let text: string;
-    let executed: ActionRecord | undefined;
-    const amount = `${(decided.amountCents / 100).toFixed(2)} USD`;
-    if (decision === "approve") {
-      // The cap was the reason for the approval; every other rule is checked again against today's facts.
-      const facts = await loadFacts(
-        this.toolDeps,
-        state,
-        typeof decided.args.order_id === "string" ? decided.args.order_id : undefined,
-      );
-      const recheck = evaluateAction(decided.tool as ActionTool, decided.args, facts, this.d.settings.policy);
-      if (recheck.outcome === "deny") {
-        await store.updateAction(action.id, { status: "rejected", result: { reasons: recheck.reasons } });
-        text = `A team lead approved the request, but it can no longer be completed: ${recheck.reasons.join("; ")}. Reply here and we will help.`;
-      } else {
-        const { result } = await performAction(
-          this.toolDeps,
-          decided.tool as ActionTool,
-          decided.args,
-          action.idempotencyKey,
-          state.customer.customerId!,
-          reviewer,
-        );
-        await store.updateAction(action.id, { status: "executed", result, executedAt: this.now() });
-        executed = await store.getAction(action.id);
-        state.actionsExecuted += 1;
-        await store.appendAudit(
-          {
-            conversationId: conv.id,
-            actor: `human:${reviewer}`,
-            event: "action.executed",
-            data: { tool: decided.tool, action_id: action.id, idempotency_key: action.idempotencyKey, ...result },
-          },
-          this.now(),
-        );
-        await this.orchestrator.publishAction(
-          conv.id,
-          action.id,
-          decided.tool,
-          action.agent,
-          decided.args,
-          action.idempotencyKey,
-          reviewer,
-        );
-        text =
-          decided.tool === "issue_refund"
-            ? `Good news: a team lead approved your refund of ${amount}. It takes 3 to 5 business days to appear on your statement.`
-            : `Good news: a team lead approved ${amount} of store credit; it is on your account now.`;
-      }
-    } else {
-      await store.updateAction(action.id, { status: "rejected" });
-      text = `A team lead reviewed your request for ${amount} and could not approve it${note ? `: ${note}` : ""}. Reply here if you would like to talk it through.`;
-    }
-    const msg: Message = {
-      id: this.d.ids.next("msg"),
-      conversationId: conv.id,
-      turn: state.turn,
-      role: "human",
-      agent: reviewer,
-      text,
-      createdAt: this.now(),
-    };
-    await store.addMessage(msg);
-    const status: ConversationStatus = executed ? "resolved" : "awaiting_customer";
-    const { pendingApprovalId: _cleared, ...rest } = state;
-    const nextState: ConversationState = { ...rest, status, lastOutcome: executed ? "resolved" : "needs_customer" };
-    await store.saveConversation({ ...conv, status, state: nextState, updatedAt: this.now() });
-    await this.d.platform.publish(conv.id, { type: "reply", agent: "human", text, status }).catch(() => undefined);
-    if (executed) {
-      await this.d.bus
-        .publish(
-          "conversation.resolved",
-          conv.id,
-          {
-            event_type: "support.conversation.resolved",
-            schema_version: 1,
-            event_id: this.d.ids.next("evt"),
-            conversation_id: conv.id,
-            status: "resolved",
-            ...(state.intent ? { intent: state.intent } : {}),
-            turns: state.turn,
-            actions_executed: nextState.actionsExecuted,
-            resolved_at: this.now(),
-          },
-          conv.id,
-        )
-        .catch((err: Error) => this.d.log.warn("could not publish conversation.resolved", { error: err.message }));
-    }
-    return { approval: decided, ...(executed ? { action: executed } : {}) };
   }
 
-  async view(conversationId: string, full: boolean): Promise<ConversationView> {
+  /** Carries a recorded decision out. Every step may run twice; none has a second effect. */
+  private async settle(approval: Approval, first: boolean): Promise<{ approval: Approval; action?: ActionRecord }> {
+    const { store } = this.d;
+    const reviewer = approval.reviewer ?? "console";
+    const note = approval.note ? `: ${approval.note}` : "";
+    const conv = (await store.getConversation(approval.conversationId))!;
+    const cp = await store.latestCheckpoint(conv.id);
+    // The checkpoint is the newest state: the conversation is only written when a turn ends.
+    const state: ConversationState = structuredClone(cp?.state ?? conv.state);
+    let action = (await store.getAction(approval.actionId))!;
+    if (first) {
+      await store.addTrace({
+        conversationId: conv.id,
+        turn: state.turn,
+        type: "approval.decided",
+        agent: "human",
+        data: { approval_id: approval.id, status: approval.status, reviewer, note: approval.note ?? null },
+        at: this.now(),
+      });
+    }
+
+    const amount = `${(approval.amountCents / 100).toFixed(2)} USD`;
+    let failure: string | undefined;
+    if (approval.status === "rejected") {
+      await store.updateAction(action.id, { status: "rejected" });
+    } else if (!(action.status === "executed" && action.executedAt)) {
+      await store.updateAction(action.id, { status: "executing" });
+      try {
+        // The cap was the reason for the approval; the rules about money are checked again, on today's facts.
+        const result = await performAction(
+          this.toolDeps,
+          approval.tool as ActionTool,
+          approval.args,
+          action.idempotencyKey,
+          state,
+          { reviewer, requestedAt: approval.createdAt },
+        );
+        await completeAction(this.toolDeps, action, result, `human:${reviewer}`, reviewer);
+      } catch (err) {
+        if (!(err instanceof ActionRefusedError)) throw err;
+        failure = err.reasons.join("; ");
+        await store.updateAction(action.id, { status: "rejected", result: { reasons: err.reasons } });
+      }
+      action = (await store.getAction(action.id))!;
+    }
+    const executed = action.status === "executed";
+    await countActions(store, conv.id, state);
+
+    const text =
+      approval.status === "rejected"
+        ? `A team lead reviewed your request for ${amount} and could not approve it${note}. Reply here if you would like to talk it through.`
+        : !executed
+          ? `A team lead approved the request, but it can no longer be completed${customerReason(failure)}. Reply here and we will help.`
+          : approval.tool === "issue_refund"
+            ? `Good news: a team lead approved your refund of ${amount}${note}. It takes 3 to 5 business days to appear on your statement.`
+            : `Good news: a team lead approved ${amount} of store credit${note}; it is on your account now.`;
+    const messages = await store.listMessages(conv.id);
+    const messageId = `msg_${approval.id}`;
+    // The version before this one gave the message a random id: recognise that one as well.
+    const told = messages.some(
+      (m) =>
+        m.role === "human" &&
+        m.agent === reviewer &&
+        !m.id.startsWith("msg_apr") &&
+        m.createdAt >= (approval.decidedAt ?? ""),
+    );
+    if (first || !told)
+      await store.addMessage({
+        id: messageId,
+        conversationId: conv.id,
+        turn: state.turn,
+        role: "human",
+        agent: reviewer,
+        text,
+        createdAt: this.now(),
+      });
+
+    // A conversation that was handed to a person stays with that person.
+    const handedOff = state.status === "handed_off";
+    const status: ConversationStatus = handedOff ? "handed_off" : executed ? "resolved" : "awaiting_customer";
+    const next: ConversationState = {
+      ...state,
+      status,
+      lastOutcome: handedOff ? "handoff" : executed ? "resolved" : "needs_customer",
+    };
+    if (next.pendingApprovalId === approval.id) next.pendingApprovalId = undefined;
+    // The next turn (or the interrupted one, which keeps its node) starts from the latest checkpoint.
+    if (cp)
+      await store.saveCheckpoint(
+        {
+          conversationId: conv.id,
+          turn: cp.turn,
+          node: cp.node,
+          turnState: cp.turnState,
+          state: next,
+          createdAt: this.now(),
+        },
+        cp.seq,
+      );
+    await store.saveConversation({ ...conv, status, state: next, updatedAt: this.now() });
+    await this.d.platform.publish(conv.id, { type: "reply", agent: "human", text, status }).catch(() => undefined);
+    if (executed && !handedOff) await this.events.publish(conversationResolved(conv, next, approval.id, this.now()));
+    await store.settleApproval(approval.id, this.now(), failure);
+    return { approval: (await store.getApproval(approval.id))!, ...(executed ? { action } : {}) };
+  }
+
+  /**
+   * Repairs what a crash or an outage left behind: events the broker does not have yet, decisions that
+   * were not carried out completely, and actions whose turn was given up between payment and record.
+   */
+  async maintain(): Promise<void> {
+    const { store, log } = this.d;
+    await this.events.drain();
+    for (const a of await store.listUnsettledApprovals()) {
+      try {
+        const decision = a.status === "approved" ? "approve" : "reject";
+        await this.decideApproval(a.id, decision, a.reviewer ?? "console", a.note, { lockWaitMs: 0 });
+        log.info("finished an interrupted approval", { approval: a.id });
+      } catch (err) {
+        if (!(err instanceof BusyError || err instanceof ConflictError))
+          log.warn("approval not carried out yet", { approval: a.id, error: (err as Error).message });
+      }
+    }
+    // Page by page: actions that wait for their turn stay in the list and must not hide the ones behind them.
+    let page = await store.listUnfinishedActions();
+    while (page.length) {
+      for (const a of page) {
+        try {
+          await this.exclusively(a.conversationId, 0, () => this.reconcile(a.id));
+        } catch (err) {
+          if (!(err instanceof BusyError))
+            log.warn("action not reconciled yet", { action: a.id, error: (err as Error).message });
+        }
+      }
+      page = await store.listUnfinishedActions(page.at(-1));
+    }
+  }
+
+  /**
+   * An action without a result: record what the commerce store wrote, whether its turn is over or was
+   * interrupted (the resumed turn then finds the result). If nothing ran, a turn that can still be
+   * resumed carries the action out itself; otherwise it is recorded as given up.
+   */
+  private async reconcile(actionId: string): Promise<void> {
+    const { store, commerce } = this.d;
+    const a = await store.getAction(actionId);
+    if (!a || (a.status !== "executing" && a.status !== "executed") || (a.result && a.executedAt)) return;
+    const result = await findPerformed(commerce, a.tool as ActionTool, a.idempotencyKey);
+    if (result) return completeAction(this.toolDeps, a, result, `agent:${a.agent}`);
+    const cp = await store.latestCheckpoint(a.conversationId);
+    if (cp && cp.node !== "done" && cp.turnState.turn === a.turn) return;
+    await store.updateAction(a.id, {
+      status: "denied",
+      result: { reasons: ["the turn was given up before the action ran"] },
+    });
+  }
+
+  /** Calls `maintain` every `everyMs`, one run at a time. Returns a function that stops it. */
+  startMaintenance(everyMs = 10_000): () => Promise<void> {
+    let running: Promise<void> | undefined;
+    const timer = setInterval(() => {
+      running ??= this.maintain()
+        .catch((err: Error) => this.d.log.warn("maintenance failed", { error: err.message }))
+        .finally(() => (running = undefined));
+    }, everyMs);
+    timer.unref();
+    return async () => {
+      clearInterval(timer);
+      await running;
+    };
+  }
+
+  view(conversationId: string, full: true): Promise<ConsoleView>;
+  view(conversationId: string, full: false): Promise<PublicView>;
+  view(conversationId: string, full: boolean): Promise<ConsoleView | PublicView>;
+  async view(conversationId: string, full: boolean): Promise<ConsoleView | PublicView> {
     const conversation = await this.d.store.getConversation(conversationId);
     if (!conversation) throw new NotFoundError(`conversation ${conversationId} not found`);
     const messages = await this.d.store.listMessages(conversationId);
@@ -334,7 +493,20 @@ export class SupportService {
     if (!full) {
       const { state, ...rest } = conversation;
       return {
-        conversation: { ...rest, state: { ...state, handoff: undefined } },
+        conversation: {
+          ...rest,
+          state: {
+            status: state.status,
+            turn: state.turn,
+            customer: {
+              verified: state.customer.verified,
+              ...(state.customer.name ? { name: state.customer.name } : {}),
+            },
+            language: state.language,
+            ...(state.activeAgent ? { activeAgent: state.activeAgent } : {}),
+            ...(state.lastOutcome ? { lastOutcome: state.lastOutcome } : {}),
+          },
+        },
         messages: messages.map((m) => ({ ...m, ...(m.role === "human" ? { agent: "support team" } : {}) })),
         typing,
       };

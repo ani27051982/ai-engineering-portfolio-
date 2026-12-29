@@ -6,7 +6,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 
-import { API_BASE, ApiError, api } from '../api/client';
+import { ApiError, api } from '../api/client';
+import { watchConversation } from '../api/live';
 import { streamMessage } from '../api/sse';
 import type { AgentEvent, Message } from '../api/types';
 import { Badge, Button, ErrorState, PageHeader } from '../components/ui';
@@ -62,6 +63,9 @@ export function ChatPage() {
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  // The id of a message whose turn did not finish. Sent again with the same text, it keeps the id, so
+  // the server continues that turn instead of running a second one.
+  const unfinished = useRef<{ text: string; id: string } | null>(null);
 
   const view = useQuery({
     queryKey: ['conversation', conversationId, 'public'],
@@ -72,15 +76,11 @@ export function ChatPage() {
 
   // A conversation can change without the customer typing (a person approves a refund): listen.
   useEffect(() => {
-    if (!conversationId || typeof EventSource === 'undefined') return;
+    if (!conversationId) return;
     if (status !== 'awaiting_approval' && status !== 'handed_off') return;
-    const source = new EventSource(
-      `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/events`,
-    );
-    source.onmessage = () => {
+    return watchConversation(conversationId, () => {
       void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] });
-    };
-    return () => source.close();
+    });
   }, [conversationId, status, queryClient]);
 
   useEffect(() => {
@@ -97,6 +97,9 @@ export function ChatPage() {
     setNotice(null);
     setDraft('');
     setLive({ customerText: text, agent: 'supervisor', activity: null, text: '' });
+    const clientMessageId =
+      unfinished.current?.text === text ? unfinished.current.id : newClientId();
+    unfinished.current = { text, id: clientMessageId };
     try {
       let id = stale ? null : conversationId;
       if (!id) {
@@ -128,8 +131,9 @@ export function ChatPage() {
             setNotice('This needs a team lead to approve it. You will see the answer here.');
           if (event.type === 'handoff') setNotice('A member of the support team will take over.');
           if (event.type === 'error') setError(new Error(event.message));
+          if (event.type === 'done') unfinished.current = null;
         },
-        { clientMessageId: newClientId() },
+        { clientMessageId },
       );
       await queryClient.invalidateQueries({ queryKey: ['conversation', id] });
     } catch (err) {
@@ -142,6 +146,7 @@ export function ChatPage() {
 
   function restart() {
     sessionStorage.removeItem(CONVERSATION_KEY);
+    unfinished.current = null;
     setConversationId(null);
     setLive(null);
     setError(null);

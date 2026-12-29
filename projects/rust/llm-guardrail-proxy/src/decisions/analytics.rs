@@ -28,8 +28,6 @@ impl DecisionWriter for PgStore {
 /// Exponential backoff for transient database failures.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetryPolicy {
-    /// Attempts in total, including the first.
-    pub max_attempts: u32,
     /// Delay before the second attempt.
     pub base_delay: Duration,
     /// Largest delay.
@@ -38,7 +36,7 @@ pub struct RetryPolicy {
 
 impl Default for RetryPolicy {
     fn default() -> Self {
-        Self { max_attempts: 5, base_delay: Duration::from_millis(200), max_delay: Duration::from_secs(5) }
+        Self { base_delay: Duration::from_millis(200), max_delay: Duration::from_secs(5) }
     }
 }
 
@@ -80,7 +78,7 @@ pub enum Handled {
 /// Why a record was dead-lettered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeadLetter {
-    /// `poison`, `rejected` or `retries_exhausted`.
+    /// `poison` (not a decision) or `rejected` (refused by the database).
     pub reason: &'static str,
     /// Error text.
     pub message: String,
@@ -88,8 +86,10 @@ pub struct DeadLetter {
     pub attempts: u32,
 }
 
-/// Decodes a record and writes it, retrying transient failures. `sleep` is injected so
-/// tests do not wait.
+/// Decodes a record and writes it. A database that is unavailable says nothing about the
+/// record, so transient failures are retried until they end (drop the future to give up);
+/// only a record that is wrong itself becomes a dead letter. `sleep` is injected so tests
+/// do not wait.
 pub async fn handle<W, S, F>(
     writer: &W,
     key: Option<&[u8]>,
@@ -111,16 +111,12 @@ where
         attempt += 1;
         match writer.write(&d).await {
             Ok(inserted) => return Handled::Stored { inserted, attempts: attempt },
-            Err(e) if e.retryable && attempt < policy.max_attempts => {
+            Err(e) if e.retryable => {
                 tracing::warn!(attempt, error = %e, "decision write failed; retrying");
                 sleep(policy.delay(attempt)).await;
             }
             Err(e) => {
-                return Handled::DeadLetter(DeadLetter {
-                    reason: if e.retryable { "retries_exhausted" } else { "rejected" },
-                    message: e.message,
-                    attempts: attempt,
-                });
+                return Handled::DeadLetter(DeadLetter { reason: "rejected", message: e.message, attempts: attempt });
             }
         }
     }
@@ -194,19 +190,16 @@ mod tests {
 
     #[tokio::test]
     async fn transient_failures_are_retried_then_stored() {
-        let w = Flaky { fail_first: 2, retryable: true, calls: AtomicU32::new(0) };
-        let r = handle(&w, Some(b"acme"), Some(&record()), RetryPolicy::default(), no_sleep).await;
-        assert_eq!(r, Handled::Stored { inserted: true, attempts: 3 });
+        for failures in [2, 200] {
+            let w = Flaky { fail_first: failures, retryable: true, calls: AtomicU32::new(0) };
+            let r = handle(&w, Some(b"acme"), Some(&record()), RetryPolicy::default(), no_sleep).await;
+            assert_eq!(r, Handled::Stored { inserted: true, attempts: failures + 1 }, "an outage of any length");
+        }
     }
 
     #[tokio::test]
-    async fn exhausted_and_rejected_and_poison_go_to_the_dlt() {
-        let policy = RetryPolicy { max_attempts: 3, ..Default::default() };
-        let w = Flaky { fail_first: 99, retryable: true, calls: AtomicU32::new(0) };
-        let Handled::DeadLetter(dl) = handle(&w, Some(b"acme"), Some(&record()), policy, no_sleep).await else {
-            panic!("expected a dead letter")
-        };
-        assert_eq!((dl.reason, dl.attempts), ("retries_exhausted", 3));
+    async fn rejected_and_poison_go_to_the_dlt() {
+        let policy = RetryPolicy::default();
         let w = Flaky { fail_first: 99, retryable: false, calls: AtomicU32::new(0) };
         let Handled::DeadLetter(dl) = handle(&w, Some(b"acme"), Some(&record()), policy, no_sleep).await else {
             panic!("expected a dead letter")

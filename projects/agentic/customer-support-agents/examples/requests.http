@@ -24,7 +24,8 @@ Idempotency-Key: m-001
 
 {"text": "I am ethan.davis@example.com, postcode 33101. I sent back the speaker from order KE-1014 and you received it. Where is my refund?"}
 
-### The same message streamed as server-sent events (agent, route, tool.call, tool.result, policy, token, reply, done)
+### Streamed as server-sent events (agent, tool.call, tool.result, token, reply, done; with the console key
+### also route and policy). A conversation stays with one customer: start a new one first and copy its id.
 POST {{base}}/conversations/{{conv}}/messages
 Content-Type: application/json
 Accept: text/event-stream

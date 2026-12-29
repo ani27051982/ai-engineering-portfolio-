@@ -11,10 +11,13 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
+from ..guard import ALLOWED_FUNCTIONS
 from ..llm.base import ChatModel, LLMError
 from ..prompts import Prompt, load_prompt
 from ..retrieval import SchemaContext
 from .models import Generation, SqlDraft, parse_draft
+
+_FUNCTIONS = ", ".join(ALLOWED_FUNCTIONS)
 
 
 class GenerationError(RuntimeError):
@@ -55,12 +58,14 @@ class LLMGenerator:
         raise GenerationError(f"the model did not return a valid SQL draft: {last_error}")
 
     def generate(self, question: str, context: SchemaContext) -> Generation:
-        text = self.prompt.render(context=context.prompt, question=question)
+        text = self.prompt.render(context=context.prompt, question=question, functions=_FUNCTIONS)
         draft, usage = self._ask(self.prompt, text)
         return Generation(draft, self.name, self.prompt.version, context.metrics + context.definitions, usage=usage)
 
     def repair(self, question: str, context: SchemaContext, sql: str, problem: str) -> Generation | None:
-        text = self.repair_prompt.render(context=context.prompt, question=question, sql=sql, problem=problem)
+        text = self.repair_prompt.render(
+            context=context.prompt, question=question, sql=sql, problem=problem, functions=_FUNCTIONS
+        )
         try:
             draft, usage = self._ask(self.repair_prompt, text)
         except GenerationError:

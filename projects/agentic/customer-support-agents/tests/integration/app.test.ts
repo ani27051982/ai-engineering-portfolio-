@@ -84,6 +84,76 @@ describe("full stack on Postgres and Redis", () => {
     expect(actions.filter((a) => a.status === "executed")).toHaveLength(1);
   });
 
+  it("pays every approval that is given while the customer keeps writing", async () => {
+    const { service } = app;
+    for (let i = 0; i < 12; i++) {
+      await seedCommerce(pool, generateDataset({ businessDate: BUSINESS_DATE }));
+      const conv = await service.createConversation();
+      await service.chat(
+        conv.id,
+        "My TV return for order KE-1005 arrived at your warehouse last week. Please refund me.",
+        nullSink,
+      );
+      await service.chat(conv.id, "sofia.rossi@example.org 10003", nullSink);
+      const [approval] = await service.d.store.listApprovals({ conversationId: conv.id });
+      const [turn, decision] = await Promise.all([
+        service.chat(conv.id, "What payment methods do you accept?", nullSink),
+        service.decideApproval(approval!.id, "approve", "lead-1"),
+      ]);
+      expect(turn.reply).toMatch(/PayPal/);
+      expect(decision.action?.status).toBe("executed");
+      expect(await service.d.commerce.listRefunds("KE-1005")).toHaveLength(1);
+      expect((await service.d.store.getConversation(conv.id))?.state.actionsExecuted).toBe(1);
+    }
+  });
+
+  it("pays once when several conversations ask for the same refund at the same time", async () => {
+    await seedCommerce(pool, generateDataset({ businessDate: BUSINESS_DATE }));
+    const { service } = app;
+    const replies = await Promise.all(
+      [1, 2, 3, 4].map(async () => {
+        const conv = await service.createConversation();
+        await service.chat(conv.id, "I was charged twice for order KE-1008.", nullSink);
+        return (await service.chat(conv.id, "lucas.martin@example.net 98101", nullSink)).reply;
+      }),
+    );
+    expect(replies.filter((r) => /I have refunded the duplicate charge/.test(r))).toHaveLength(1);
+    expect(await service.d.commerce.listRefunds("KE-1008")).toHaveLength(1);
+  });
+
+  it("finishes a refund whose record was lost, once, and an approval that was interrupted", async () => {
+    await seedCommerce(pool, generateDataset({ businessDate: BUSINESS_DATE }));
+    const { service } = app;
+    const { store, commerce } = service.d;
+    const conv = await service.createConversation();
+    await service.chat(conv.id, "I sent back the speaker from order KE-1014. Where is my refund?", nullSink);
+    const { message } = await service.receiveMessage(conv.id, "ethan.davis@example.com 33101");
+    store.completeAction = async () => {
+      throw new Error("killed");
+    };
+    await expect(service.handleMessage(conv.id, message.id, nullSink)).rejects.toThrow("killed");
+    expect(await commerce.listRefunds("KE-1014")).toHaveLength(1);
+    delete (store as Partial<typeof store>).completeAction;
+    const resumed = await service.handleMessage(conv.id, message.id, nullSink);
+    expect(resumed.reply).toMatch(/refunded 59.99 USD/);
+    expect(await commerce.listRefunds("KE-1014")).toHaveLength(1);
+
+    const tv = await service.createConversation();
+    await service.chat(tv.id, "My TV return for order KE-1005 arrived at your warehouse. Please refund me.", nullSink);
+    await service.chat(tv.id, "sofia.rossi@example.org 10003", nullSink);
+    const [approval] = await store.listApprovals({ conversationId: tv.id });
+    commerce.issueRefund = async () => {
+      throw new Error("killed");
+    };
+    await expect(service.decideApproval(approval!.id, "approve", "lead-1")).rejects.toThrow("killed");
+    delete (commerce as Partial<typeof commerce>).issueRefund;
+    await service.maintain();
+    expect(await commerce.listRefunds("KE-1005")).toHaveLength(1);
+    expect((await store.getConversation(tv.id))?.status).toBe("resolved");
+    expect(await store.listUnsettledApprovals()).toEqual([]);
+    expect(await store.verifyAudit()).toMatchObject({ ok: true });
+  });
+
   it("streams a turn over SSE and serves the console views from Postgres", async () => {
     const server = buildServer(app);
     const id = (await server.inject({ method: "POST", url: "/conversations", payload: {} })).json<{ id: string }>().id;

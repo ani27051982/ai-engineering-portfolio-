@@ -17,6 +17,9 @@
 * A node may raise ``Interrupt`` to pause the run, for example while it waits for a human approval.
   The state is checkpointed with the interrupted node as the next node, and ``resume`` runs that
   node again once the outside world has changed.
+* Before every node the runner looks at two events of the context: ``cancel`` (the incident lock is
+  lost, another worker owns the run now) ends it with ``LockLost``, ``stop`` (this process shuts
+  down) with ``RunStopped``. Neither writes a checkpoint: the next owner continues from the last.
 """
 
 from __future__ import annotations
@@ -46,6 +49,27 @@ class Interrupt(Exception):
         super().__init__(reason)
         self.reason = reason
         self.state = state
+
+
+class RunInterrupted(RuntimeError):
+    """This process stops driving the run; the last checkpoint is where another one continues."""
+
+
+class LockLost(RunInterrupted):
+    """The incident lock was lost, so another worker may already own the run."""
+
+
+class RunStopped(RunInterrupted):
+    """The process is shutting down."""
+
+
+def check_interrupted(ctx: Any) -> None:
+    """Raise if this process should no longer work on the run (see ``RunContext``)."""
+    cancel, stop = getattr(ctx, "cancel", None), getattr(ctx, "stop", None)
+    if cancel is not None and cancel.is_set():
+        raise LockLost("the incident lock was lost")
+    if stop is not None and stop.is_set():
+        raise RunStopped("the process is shutting down")
 
 
 class SimulatedCrash(BaseException):
@@ -146,10 +170,15 @@ class Budget:
     max_wall_clock_s: float = 300.0
 
     def exceeded(self, usage: Any) -> str | None:
+        """Checked before every node."""
         if usage.steps >= self.max_steps:
             return f"step budget ({self.max_steps}) exhausted"
         if usage.tool_calls > self.max_tool_calls:
             return f"tool call budget ({self.max_tool_calls}) exhausted"
+        return self.exceeded_within_node(usage)
+
+    def exceeded_within_node(self, usage: Any) -> str | None:
+        """Checked before every model call, since one node can make many of them."""
         if usage.tokens_in + usage.tokens_out > self.max_tokens:
             return f"token budget ({self.max_tokens}) exhausted"
         if usage.wall_clock_s > self.max_wall_clock_s:
@@ -196,6 +225,7 @@ class Runner(Generic[S]):
         started = time.monotonic()
         wall_before = state.budget.wall_clock_s  # type: ignore[attr-defined]
         while state.next_node and state.next_node != END:  # type: ignore[attr-defined]
+            check_interrupted(ctx)
             node_name: str = state.next_node  # type: ignore[attr-defined]
             reason = self.budget.exceeded(state.budget)  # type: ignore[attr-defined]
             if reason and self.on_budget_exhausted and node_name not in self.protected_nodes:

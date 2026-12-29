@@ -27,6 +27,8 @@ function mcpRoute(onCall: (call: RecordedCall) => unknown) {
   };
 }
 
+const FROM_OPS = { 'x-mcp-client': 'ops-assistant' };
+
 describe('PlaygroundPage', () => {
   it('asks for a client key first', () => {
     mockApi({});
@@ -38,8 +40,9 @@ describe('PlaygroundPage', () => {
     saveClientKey('ops-assistant', OPS_KEY);
     setAdminKey(ADMIN_KEY);
     const { calls } = mockApi({
-      'POST /api/mcp': mcpRoute(() => statusResult),
-      'GET /api/admin/audit?limit=1': { ...audit, entries: [auditEntries[2]] },
+      'POST /api/mcp': mcpRoute(() => ({ status: 200, body: statusResult, headers: FROM_OPS })),
+      'GET /api/admin/audit?limit=1': { ...audit, chain_length: 0, entries: [] },
+      'GET /api/admin/audit?limit=500': { ...audit, entries: [auditEntries[2]] },
       'GET /api/admin/rate-limits': rateLimits,
     });
     const user = userEvent.setup();
@@ -67,6 +70,59 @@ describe('PlaygroundPage', () => {
       'billing-worker',
     );
     expect(screen.getAllByRole('meter')).toHaveLength(2);
+  });
+
+  it("shows only this run's entries and this client's buckets while other clients are active", async () => {
+    saveClientKey('my label', OPS_KEY);
+    setAdminKey(ADMIN_KEY);
+    const mine = { ...auditEntries[2]!, seq: 8, args: { service: 'mine' } };
+    const other = {
+      ...auditEntries[1]!,
+      seq: 9,
+      tool: 'get_service_status',
+      args: { service: 'theirs' },
+    };
+    const older = { ...auditEntries[2]!, seq: 7, args: { service: 'older' } };
+    mockApi({
+      'POST /api/mcp': mcpRoute(() => ({ status: 200, body: statusResult, headers: FROM_OPS })),
+      'GET /api/admin/audit?limit=1': { ...audit, chain_length: 7, entries: [older] },
+      'GET /api/admin/audit': { ...audit, chain_length: 9, entries: [other, mine, older] },
+      'GET /api/admin/rate-limits': rateLimits,
+    });
+    const user = userEvent.setup();
+    renderPage(<PlaygroundPage />, { path: '/playground', route: '/playground' });
+    await screen.findByLabelText('Tool');
+    await user.click(screen.getByRole('button', { name: 'Call tool' }));
+    const table = await screen.findByRole('table', { name: 'Audit entries of this run' });
+    expect(table).toHaveTextContent('mine');
+    expect(table).not.toHaveTextContent('theirs');
+    expect(table).not.toHaveTextContent('older');
+    expect(screen.getByText('Buckets of ops-assistant')).toBeInTheDocument();
+  });
+
+  it('keeps the answers of a run that loses the connection, and the ones the admin API cannot explain', async () => {
+    saveClientKey('ops-assistant', OPS_KEY);
+    setAdminKey(ADMIN_KEY);
+    let n = 0;
+    mockApi({
+      'POST /api/mcp': mcpRoute(() => {
+        n += 1;
+        if (n > 1) throw new TypeError('Failed to fetch');
+        return { status: 200, body: statusResult, headers: FROM_OPS };
+      }),
+      'GET /api/admin/audit': { status: 503, body: { message: 'store is down' } },
+    });
+    const user = userEvent.setup();
+    renderPage(<PlaygroundPage />, { path: '/playground', route: '/playground' });
+    await screen.findByLabelText('Tool');
+    fireEvent.change(screen.getByLabelText('Send it this many times'), { target: { value: '3' } });
+    await user.click(screen.getByRole('button', { name: 'Call 3 times' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Call 2 got no answer: The API is not reachable.*1 of 3 calls were answered/,
+    );
+    expect(n).toBe(2);
+    expect(screen.getByLabelText('Tool result')).toHaveTextContent('"status": "degraded"');
+    expect(screen.getByText(/could not be read: store is down/)).toBeInTheDocument();
   });
 
   it('sends a burst and shows the calls the bucket refused with their retry time', async () => {

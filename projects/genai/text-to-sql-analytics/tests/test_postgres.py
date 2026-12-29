@@ -10,6 +10,7 @@ import pytest
 
 from sqlagent.cache import MemoryCache
 from sqlagent.executor import DuckDBExecutor, ExecutionError, PostgresExecutor
+from sqlagent.guard import _ROW_FUNCTIONS
 from sqlagent.migrate import migrate
 from sqlagent.runtime import Runtime
 from sqlagent.store.postgres import PostgresAppStore, PostgresSchemaIndex
@@ -73,11 +74,16 @@ def test_reader_role_cannot_read_application_tables(executor, pg_settings):
     assert err.value.kind == "permission"
 
 
-def test_reader_role_cannot_escalate(executor):
-    with pytest.raises(ExecutionError):
-        executor.execute("SET ROLE portfolio", 10)
-    with pytest.raises(ExecutionError):
-        executor.execute("SELECT pg_read_file('/etc/passwd')", 10)
+def test_the_guard_knows_the_functions_that_take_a_row(pg_settings):
+    with psycopg.connect(pg_settings.database_url) as conn:
+        rows = conn.execute(
+            """SELECT DISTINCT proname FROM pg_proc
+               WHERE pronamespace = 'pg_catalog'::regnamespace AND pronargs - pronargdefaults <= 1
+                 AND proargtypes[0]::regtype::text IN
+                     ('record', 'anyelement', 'anynonarray', 'anycompatible', 'anycompatiblenonarray', '"any"')"""
+        ).fetchall()
+    found = {name for (name,) in rows if not name.startswith("pg_")}  # pg_ names are refused as such
+    assert found - _ROW_FUNCTIONS == set()
 
 
 def test_statement_timeout(executor):

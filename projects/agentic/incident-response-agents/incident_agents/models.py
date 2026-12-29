@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from .sim.scenarios import FAULT_TYPES
 
@@ -45,12 +45,22 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def storable_text(value: str) -> str:
+    """PostgreSQL text and jsonb cannot hold a NUL character."""
+    if "\x00" in value:
+        raise ValueError("must not contain a NUL character")
+    return value
+
+
+StorableText = Annotated[str, AfterValidator(storable_text)]
+
+
 class Alert(_Model):
-    alert_id: str = Field(default_factory=lambda: new_id("alt"))
+    alert_id: StorableText = Field(default_factory=lambda: new_id("alt"))
     service: str = Field(min_length=1, max_length=64)
     signal: str = Field(min_length=1, max_length=64)
-    summary: str = Field(min_length=1, max_length=500)
-    value: float | None = None
+    summary: StorableText = Field(min_length=1, max_length=500)
+    value: float | None = Field(default=None, allow_inf_nan=False)
     scenario: str = Field(
         min_length=1, max_length=80, description="the simulated estate this alert comes from"
     )

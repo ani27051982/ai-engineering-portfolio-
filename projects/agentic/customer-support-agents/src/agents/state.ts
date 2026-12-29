@@ -77,12 +77,14 @@ export const TurnStateSchema = z.object({
   steps: z.number().int().min(0),
   toolCalls: z.number().int().min(0),
   tokens: z.number().int().min(0),
+  /** Invalid final answers of the specialist; the supervisor and the handoff agent count their own. */
   invalidOutputs: z.number().int().min(0),
   output: SpecialistOutputSchema.optional(),
   reply: z.string().optional(),
   replyAgent: z.string().optional(),
   handoffReason: z.string().optional(),
   approvalRequested: z.boolean().default(false),
+  approvalId: z.string().optional(),
 });
 export type TurnState = z.infer<typeof TurnStateSchema>;
 

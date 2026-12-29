@@ -28,6 +28,14 @@ def test_result_frame_and_chart(bodies):
     assert views.number_value(bar) is None
 
 
+def test_number_formats():
+    def number(value, fmt):
+        return views.number_value({"chart": {"kind": "number", "format": fmt}, "rows": [[value]]})
+
+    assert number(0.125, "percent") == "12.50%" and number(12.5, "percent_points") == "12.5%"
+    assert number(1234.5, "currency") == "1,234.50" and number(1234, "number") == "1,234"
+
+
 def test_status_labels_and_timings(bodies):
     assert views.status_label("blocked") == ("Blocked by the SQL guard", "red")
     assert views.status_label("weird") == ("weird", "gray")

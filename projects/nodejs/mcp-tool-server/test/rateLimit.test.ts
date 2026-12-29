@@ -60,4 +60,21 @@ describe('token bucket rate limiter', () => {
     expect(limiter.check(reader, 'search_runbooks').allowed).toBe(false);
     expect(limiter.check(ops, 'search_runbooks').allowed).toBe(true);
   });
+
+  it('uses a changed limit at once and carries the tokens left over', () => {
+    const { limiter, reader } = setup();
+    limiter.check(reader, 'x'); // 2 of 3 tokens left
+    const smaller = { ...reader, rateLimit: { capacity: 1, refillPerSecond: 0.001 } };
+    expect(limiter.levels(smaller)[0]).toMatchObject({ capacity: 1, tokens: 1 });
+    expect(limiter.check(smaller, 'x').allowed).toBe(true);
+    expect(limiter.check(smaller, 'x')).toMatchObject({ allowed: false, limit: { capacity: 1 } });
+    const larger = { ...reader, rateLimit: { capacity: 100, refillPerSecond: 1 } };
+    expect(limiter.check(larger, 'x').allowed).toBe(false); // a new limit is not a free refill
+  });
+
+  it('a tool named like an object method has no bucket of its own', () => {
+    const { limiter, reader } = setup();
+    for (let i = 0; i < 3; i++) expect(limiter.check(reader, 'constructor').allowed).toBe(true);
+    expect(limiter.check(reader, 'constructor')).toMatchObject({ allowed: false, scope: 'client' });
+  });
 });

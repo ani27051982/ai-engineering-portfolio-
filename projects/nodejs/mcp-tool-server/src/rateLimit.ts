@@ -13,8 +13,9 @@ export class TokenBucket {
     readonly capacity: number,
     readonly refillPerSecond: number,
     private readonly clock: Clock,
+    tokens = capacity,
   ) {
-    this.tokens = capacity;
+    this.tokens = tokens;
     this.updatedAt = clock();
   }
 
@@ -68,9 +69,15 @@ export interface BucketLevel {
 /** In-memory buckets (default, one process) or Redis buckets shared by every replica. */
 export interface RateLimit {
   readonly backend: 'memory' | 'redis';
-  check(principal: Principal, tool: string): RateDecision | Promise<RateDecision>;
+  /** Without a tool (an unknown or hidden one) only the client bucket is checked. */
+  check(principal: Principal, tool?: string): RateDecision | Promise<RateDecision>;
   /** Current level of the principal's client bucket and of each of its tool buckets. Takes no token. */
   levels(principal: Principal): BucketLevel[] | Promise<BucketLevel[]>;
+}
+
+/** The principal's own limit for a tool. An own property: a tool called "constructor" has none. */
+export function toolLimit(principal: Principal, tool: string | undefined): RateLimitConfig | undefined {
+  return tool !== undefined && Object.hasOwn(principal.toolRateLimits, tool) ? principal.toolRateLimits[tool] : undefined;
 }
 
 /** The buckets a principal has: its client bucket, then one per tool with its own limit. */
@@ -92,12 +99,12 @@ export class RateLimiter implements RateLimit {
   ) {}
 
   private bucket(key: string, cfg: RateLimitConfig): TokenBucket {
-    let b = this.buckets.get(key);
-    if (!b) {
-      b = new TokenBucket(cfg.capacity, cfg.refillPerSecond, this.clock);
-      this.buckets.set(key, b);
-    }
-    return b;
+    const b = this.buckets.get(key);
+    if (b && b.capacity === cfg.capacity && b.refillPerSecond === cfg.refillPerSecond) return b;
+    // New, or its limits were changed in the clients table: the tokens left carry over.
+    const next = new TokenBucket(cfg.capacity, cfg.refillPerSecond, this.clock, Math.min(b?.level() ?? cfg.capacity, cfg.capacity));
+    this.buckets.set(key, next);
+    return next;
   }
 
   levels(principal: Principal): BucketLevel[] {
@@ -109,7 +116,7 @@ export class RateLimiter implements RateLimit {
         ...(tool ? { tool } : {}),
         capacity: cfg.capacity,
         refillPerSecond: cfg.refillPerSecond,
-        tokens: bucket ? bucket.level() : cfg.capacity,
+        tokens: Math.min(bucket?.level() ?? cfg.capacity, cfg.capacity),
       };
     });
   }
@@ -118,12 +125,12 @@ export class RateLimiter implements RateLimit {
    * Checks the client bucket and, if configured, the tool bucket. A token is taken from both
    * only when both have one, so a call refused by the tool bucket does not drain the client bucket.
    */
-  check(principal: Principal, tool: string): RateDecision {
+  check(principal: Principal, tool?: string): RateDecision {
     const clientCfg = principal.rateLimit ?? this.defaults;
     const checks: { scope: 'client' | 'tool'; bucket: TokenBucket; cfg: RateLimitConfig }[] = [
       { scope: 'client', bucket: this.bucket(`c:${principal.clientId}`, clientCfg), cfg: clientCfg },
     ];
-    const toolCfg = principal.toolRateLimits[tool];
+    const toolCfg = toolLimit(principal, tool);
     if (toolCfg) {
       checks.push({ scope: 'tool', bucket: this.bucket(`t:${principal.clientId}:${tool}`, toolCfg), cfg: toolCfg });
     }

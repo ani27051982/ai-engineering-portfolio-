@@ -20,9 +20,12 @@ describe('ClientsPage', () => {
 
   it('shows each client with scopes, limits, tools and revoked state', async () => {
     setAdminKey(ADMIN_KEY);
-    mockApi({ 'GET /api/admin/clients': clients });
+    const [reader, ...others] = clients.clients;
+    const limited = { ...reader!, allowed_tools: ['get_service_status'] };
+    mockApi({ 'GET /api/admin/clients': { ...clients, clients: [limited, ...others] } });
     renderPage(<ClientsPage />);
     expect(await screen.findByText('ops-assistant')).toBeInTheDocument();
+    expect(screen.getAllByText(/can still read every runbook resource/)).toHaveLength(1);
     expect(screen.getByText('Source: config/clients.json')).toBeInTheDocument();
     expect(screen.getAllByText('incidents:write')).toHaveLength(1);
     expect(screen.getByText(/3 burst, 0.05 per second/)).toBeInTheDocument();

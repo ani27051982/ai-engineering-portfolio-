@@ -28,8 +28,8 @@ export function AuditView({ incidentId }: { incidentId: string }) {
         <strong className="font-semibold">
           {chain_ok ? 'Hash chain verified.' : 'Hash chain broken.'}
         </strong>{' '}
-        {chain_message}. The server recomputes every entry's SHA-256 over the previous hash across
-        the whole log, not only this incident.
+        {chain_message}. This covers the whole log, not only this incident: the server recomputes
+        each entry's SHA-256 over the previous hash once, and the entries below every time.
       </div>
       {entries.length === 0 ? (
         <EmptyState title="No audit entries for this incident yet" />

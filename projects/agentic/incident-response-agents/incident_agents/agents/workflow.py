@@ -13,9 +13,10 @@ any node -> escalate (budget, invalid model output, no allowed action) -> commun
 from __future__ import annotations
 
 from ..config import Settings
-from ..engine.graph import END, Budget, EventSink, Graph, Runner
+from ..engine.graph import END, EventSink, Graph, Runner
 from ..models import IncidentState
 from . import nodes
+from .runtime import run_budget
 
 
 def _route(allowed: set[str]):
@@ -65,16 +66,10 @@ def make_runner(
     checkpointer,
     events: EventSink | None = None,
 ) -> Runner[IncidentState]:
-    budget = Budget(
-        max_steps=settings.max_steps,
-        max_tool_calls=settings.max_tool_calls,
-        max_tokens=settings.max_tokens,
-        max_wall_clock_s=settings.max_wall_clock_s,
-    )
     return Runner(
         build_graph(),
         checkpointer,
-        budget,
+        run_budget(settings),
         IncidentState,
         on_budget_exhausted="escalate",
         protected_nodes=frozenset({"escalate", "communicate", "await_approval"}),

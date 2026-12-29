@@ -31,6 +31,7 @@ def _setup(schema: str):
     def setup(conn: psycopg.Connection) -> None:
         set_search_path(conn, schema)
         register_vector(conn)
+        conn.execute("SET statement_timeout = '30s'")
 
     return setup
 

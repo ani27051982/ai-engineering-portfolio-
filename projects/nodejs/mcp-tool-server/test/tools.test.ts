@@ -74,6 +74,36 @@ describe('tool listing and scopes', () => {
   });
 });
 
+describe('calls to tools the client cannot use', () => {
+  it('are rate limited by the client bucket, without a hint that a hidden tool exists', async () => {
+    const services = makeServices({
+      clients: testClients({
+        reader: { rateLimit: { capacity: 3, refillPerSecond: 0.001 }, toolRateLimits: { create_incident_ticket: { capacity: 1, refillPerSecond: 0.001 } } },
+      }),
+    });
+    const codes: string[] = [];
+    for (const tool of ['create_incident_ticket', 'create_incident_ticket', 'constructor', 'create_incident_ticket', 'nope']) {
+      const { json } = await call('reader', tool, {}, services);
+      codes.push(json.error);
+      if (json.limit) expect(json.limit.scope).toBe('client');
+    }
+    expect(codes).toEqual(['tool_not_available', 'tool_not_available', 'tool_not_available', 'rate_limited', 'rate_limited']);
+  });
+
+  it('are audited without the arguments any tool marks sensitive', async () => {
+    const services = makeServices();
+    await call('ops', 'create_incident_tickets', { reporter_email: 'jane.doe@corp.example', title: 'x' }, services);
+    expect(auditEntries(services)[0].args).toEqual({ reporter_email: '[REDACTED]', title: 'x' });
+  });
+
+  it('are audited under a name that every store can hold', async () => {
+    const services = makeServices();
+    await call('reader', `${'a'.repeat(99)}\u{1F600}`, {}, services);
+    await call('reader', 'x\u0000y', {}, services);
+    expect(auditEntries(services).map((e) => e.tool)).toEqual([`${'a'.repeat(99)}\uFFFD`, 'x\uFFFDy']);
+  });
+});
+
 describe('read tools', () => {
   it('search_runbooks ranks by title, tag and body matches', async () => {
     const { json, result } = await call('reader', 'search_runbooks', { query: 'latency rollback' });
@@ -106,6 +136,17 @@ describe('read tools', () => {
     expect(mean).toBeLessThanOrEqual(p95);
     expect(p95).toBeLessThanOrEqual(max);
     expect(max).toBeGreaterThan(1000); // the INC-2041 latency spike is inside the last hour
+  });
+
+  it('query_metrics returns at most 120 points and the same value for the same minute in every window', async () => {
+    const services = makeServices();
+    const query = async (window_minutes: number, step_minutes: number) =>
+      (await call('reader', 'query_metrics', { service: 'billing-worker', metric: 'cpu_pct', window_minutes, step_minutes }, services)).json;
+    expect((await query(120, 1)).error).toBe('invalid_arguments'); // both ends count: 121 points
+    expect((await query(119, 1)).points).toHaveLength(120);
+    const values = (points: { t: string; v: number }[]) => new Map(points.map((p) => [p.t, p.v]));
+    const hour = values((await query(60, 5)).points);
+    for (const [t, v] of values((await query(30, 5)).points)) expect(hour.get(t), t).toBe(v);
   });
 });
 

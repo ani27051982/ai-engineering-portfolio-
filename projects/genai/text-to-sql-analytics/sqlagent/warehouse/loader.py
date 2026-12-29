@@ -7,11 +7,12 @@ load metadata in schema ``meta``; queries later open it read only with external 
 access disabled.
 
 PostgreSQL: the tables go into ``WAREHOUSE_SCHEMA`` (default ``warehouse``) of the
-project database in one transaction (drop, create, COPY, keys, indexes, ANALYZE). A
-NOLOGIN role (``WAREHOUSE_READER_ROLE``, default ``texttosql_reader``) gets USAGE on that
-schema and SELECT on its tables and nothing else; queries run under ``SET LOCAL ROLE``
-to it inside a read-only transaction. The load is recorded in ``warehouse_loads`` (in the
-application schema) with its data version, which keys the Redis result cache.
+project database in one transaction (create, COPY, keys, indexes, ANALYZE). They are built
+in a schema of their own that takes the old one's place at the end, so questions are answered
+from the old data during a reload. The reader login (reader.py, default ``texttosql_reader``)
+gets USAGE on that schema and SELECT on its tables and nothing else; generated SQL runs in
+its connections. The load is recorded in ``warehouse_loads`` (in the application schema) with
+its data version, which keys the Redis result cache.
 """
 
 from __future__ import annotations
@@ -67,12 +68,19 @@ def load_postgres(
     schema: str = "warehouse",
     reader_role: str = "texttosql_reader",
     app_schema: str = "public",
+    reader_url: str | None = None,
 ) -> dict[str, int]:
     import psycopg
     from psycopg import sql
 
+    from ..pgpool import with_timeouts
+    from .reader import ensure_reader_login, grant_reader, reader_conninfo, reader_name
+
     ident = sql.Identifier
-    with psycopg.connect(conninfo) as conn, conn.transaction():
+    reader = reader_conninfo(conninfo, reader_role, reader_url)
+    ensure_reader_login(conninfo, reader)
+    target, schema = schema, f"{schema[:50]}__loading"  # replaces the target schema at the end
+    with psycopg.connect(with_timeouts(conninfo)) as conn, conn.transaction():
         conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(ident(schema)))
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(ident(schema)))
         for table in TABLES:
@@ -87,39 +95,14 @@ def load_postgres(
                 conn.execute(stmt.encode())
         for table in TABLES:
             conn.execute(sql.SQL("ANALYZE {}.{}").format(ident(schema), ident(table.name)))
-        _grant_reader(conn, schema, reader_role)
+        grant_reader(conn, schema, reader_name(reader))
+        conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(ident(target)))
+        conn.execute(sql.SQL("ALTER SCHEMA {} RENAME TO {}").format(ident(schema), ident(target)))
         conn.execute(
             sql.SQL(
                 "INSERT INTO {}.warehouse_loads (data_version, warehouse_schema, seed, scale, row_counts) "
                 "VALUES (%s, %s, %s, %s, %s)"
             ).format(ident(app_schema)),
-            (wh.data_version, schema, wh.seed, wh.scale, json.dumps(wh.counts())),
+            (wh.data_version, target, wh.seed, wh.scale, json.dumps(wh.counts())),
         )
     return wh.counts()
-
-
-def _grant_reader(conn, schema: str, role: str) -> None:
-    """Create the read-only role if it is missing and let it read this schema only."""
-    from psycopg import sql
-
-    exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
-    if not exists:
-        import psycopg
-
-        try:
-            with conn.transaction():
-                conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
-        except psycopg.errors.InsufficientPrivilege as exc:
-            # managed databases: the application login usually lacks CREATEROLE
-            raise PermissionError(
-                f"role {role} does not exist and this login may not create it; as an admin run "
-                f"CREATE ROLE {role} NOLOGIN; GRANT {role} TO <application login>;"
-            ) from exc
-    conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(role)))
-    conn.execute(
-        sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(sql.Identifier(schema), sql.Identifier(role))
-    )
-    # the application user switches to the role with SET LOCAL ROLE, so it must be a member
-    member = conn.execute("SELECT pg_has_role(current_user, %s, 'MEMBER')", (role,)).fetchone()[0]
-    if not member:
-        conn.execute(sql.SQL("GRANT {} TO CURRENT_USER").format(sql.Identifier(role)))

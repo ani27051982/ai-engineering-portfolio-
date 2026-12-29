@@ -1,10 +1,16 @@
 # AKS application routing add-on (managed NGINX). Everything goes to the web UI, whose nginx
-# proxies /api/ to support-api.
+# proxies /api/ to support-api. The customer chat has no login: anyone who reaches it can start
+# conversations and try to verify as a customer (email and postcode). So NGINX only admits the CIDRs in
+# whitelist-source-range (your office or VPN ranges); put your own access control in front before
+# widening it.
+# Nothing here creates the TLS secret support-tls: create it from your certificate,
+#   kubectl -n customer-support-agents create secret tls support-tls --cert=<file> --key=<file>
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: support
   annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
 spec:

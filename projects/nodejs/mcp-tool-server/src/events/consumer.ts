@@ -17,8 +17,13 @@ export interface ConsumerLoop {
   topics: string[];
   fromBeginning: boolean;
   metrics: Metrics;
-  /** Throwing means "not processed": the offset is not committed and the message comes back. */
-  handle(message: IncomingMessage): Promise<void>;
+  /**
+   * Throwing means "not processed": the offset is not committed and the message comes back. A returned
+   * offset is committed instead of the next one, when an earlier message is still being held.
+   */
+  handle(message: IncomingMessage): Promise<string | void>;
+  /** Called when the consumer stopped for good after an error the client does not retry. */
+  onStopped?: (err: Error) => void;
 }
 
 /**
@@ -32,16 +37,18 @@ export async function startConsumer(loop: ConsumerLoop): Promise<void> {
   consumer.onLag?.((topic, partition, lag) =>
     metrics.set('mcp_kafka_consumer_lag', 'Messages not yet consumed, per partition (from the last fetched batch)', { group, topic, partition: String(partition) }, lag),
   );
+  if (loop.onStopped) consumer.onStopped?.(loop.onStopped);
   await consumer.connect();
   await consumer.subscribe(loop.topics, loop.fromBeginning);
   await consumer.run(async (message) => {
+    let commitTo: string | void;
     try {
-      await loop.handle(message);
+      commitTo = await loop.handle(message);
     } catch (err) {
       metrics.inc('mcp_kafka_consumer_failures_total', 'Messages whose processing failed and will be redelivered', { group, topic: message.topic });
       throw err;
     }
-    await consumer.commit(message.topic, message.partition, nextOffset(message.offset));
+    await consumer.commit(message.topic, message.partition, commitTo ?? nextOffset(message.offset));
     metrics.inc('mcp_kafka_consumer_messages_total', 'Messages processed and committed', { group, topic: message.topic });
   });
 }
@@ -51,6 +58,8 @@ export interface RetryOptions {
   baseMs: number;
   maxMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Errors that are thrown at once instead of using up an attempt. */
+  giveUp?: (err: unknown) => boolean;
 }
 
 export type RetryResult<T> = { ok: true; value: T; attempts: number } | { ok: false; error: Error; attempts: number };
@@ -63,6 +72,7 @@ export async function withRetries<T>(fn: (attempt: number) => Promise<T> | T, op
     try {
       return { ok: true, value: await fn(attempt), attempts: attempt };
     } catch (err) {
+      if (opts.giveUp?.(err)) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
       if (attempt < opts.attempts) await wait(Math.min(opts.baseMs * 2 ** (attempt - 1), opts.maxMs ?? 30_000));
     }

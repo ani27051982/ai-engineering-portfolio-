@@ -3,8 +3,10 @@ kind: Kustomization
 # Everything on a kind cluster: the application plus single replica Postgres (pgvector),
 # Redis and Kafka (KRaft) and a Job that creates the topics. The base's sql-warehouse-load
 # Job migrates, loads the synthetic warehouse and indexes the schema; the local Postgres
-# login owns the database, so it can create the read-only role itself.
+# login may create roles, so it creates the reader login itself (its password is derived from
+# DATABASE_URL's).
 #
+#   kind create cluster
 #   docker build -t text-to-sql-analytics:local .
 #   docker build -t text-to-sql-analytics-ui:local frontend
 #   kind load docker-image text-to-sql-analytics:local text-to-sql-analytics-ui:local

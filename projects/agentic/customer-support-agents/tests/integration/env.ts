@@ -14,7 +14,7 @@ import { seedCommerce } from "../../src/commerce/postgres.js";
 import { generateDataset } from "../../src/commerce/dataset.js";
 import { indexHelpCenter } from "../../src/helpcenter/postgres.js";
 import { HashingEmbedder } from "../../src/helpcenter/text.js";
-import { BUSINESS_DATE } from "../helpers.js";
+import { BUSINESS_DATE, type OutsideWorld } from "../helpers.js";
 
 export const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://portfolio:portfolio@localhost:5432/supportagents";
 export const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379/15";
@@ -43,9 +43,20 @@ export function integrationSettings(env: Record<string, string> = {}): Settings 
 export async function prepareDatabase(): Promise<pg.Pool> {
   await migrate(DATABASE_URL);
   const pool = createPool(DATABASE_URL, { max: 8 });
+  await pool.query("TRUNCATE outbox"); // events that an earlier test file left for a broker
   await seedCommerce(pool, generateDataset({ businessDate: BUSINESS_DATE }));
   await indexHelpCenter(pool, embedder);
   return pool;
+}
+
+/** The warehouse and the price list, on the same tables as the store. */
+export function postgresWorld(pool: pg.Pool): OutsideWorld {
+  return {
+    setReturn: async (id, status) =>
+      void (await pool.query("UPDATE commerce.returns SET status = $2 WHERE id = $1", [id, status])),
+    setPrice: async (sku, cents) =>
+      void (await pool.query("UPDATE commerce.products SET price_cents = $2 WHERE sku = $1", [sku, cents])),
+  };
 }
 
 /** Deletes this run's Redis keys (only under its own prefix, in DB 15). */

@@ -85,12 +85,17 @@ class RedisConnection:
 
 
 def parse_redis_url(url: str) -> RedisConnection:
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises for a port that is no number
+    except ValueError as exc:
+        raise ConfigError(f"REDIS_URL cannot be read: {exc}") from exc
     if parsed.scheme not in {"redis", "rediss"}:
         raise ConfigError(f"REDIS_URL must start with redis:// or rediss://, got {parsed.scheme!r}")
-    path = parsed.path.lstrip("/")
-    db = int(path) if path.isdigit() else int(parse_qs(parsed.query).get("db", ["0"])[0])
-    return RedisConnection(url=url, tls=parsed.scheme == "rediss", db=db)
+    db = parse_qs(parsed.query).get("db", [parsed.path.strip("/") or "0"])[0]  # as the client reads it
+    if not (db.isascii() and db.isdigit()):
+        raise ConfigError(f"REDIS_URL must end in a database number (redis://host:6379/14), got {db!r}")
+    return RedisConnection(url=url, tls=parsed.scheme == "rediss", db=int(db))
 
 
 def postgres_sslmode(url: str) -> str:
@@ -100,17 +105,20 @@ def postgres_sslmode(url: str) -> str:
 
 
 def parse_api_keys(raw: str) -> dict[str, str | None]:
-    """``key=Region`` pairs, comma separated; ``key=*`` (or a bare key) sees every region."""
+    """``key=Region`` pairs, comma separated; ``key=*`` (or a bare key) sees every region. A key
+    may contain ``=`` itself. ``key=`` without a region is an error: it must not open them all."""
     keys: dict[str, str | None] = {}
     for item in raw.split(","):
         item = item.strip()
         if not item:
             continue
-        key, _, tenant = item.partition("=")
+        key, _, tenant = item.rpartition("=") if "=" in item else (item, "", "*")
         key, tenant = key.strip(), tenant.strip()
         if not key:
             raise ConfigError("SQLAGENT_API_KEYS has an empty key")
-        keys[key] = None if tenant in {"", "*"} else tenant
+        if not tenant:
+            raise ConfigError("SQLAGENT_API_KEYS has a key without a region; write key=* for every region")
+        keys[key] = None if tenant == "*" else tenant
     return keys
 
 
@@ -172,6 +180,7 @@ class Settings:
 
     # API
     api_keys: dict[str, str | None] = field(default_factory=dict)
+    require_api_keys: bool = False
     result_cache_ttl_s: int = 600
     llm_cache_ttl_s: int = 7 * 24 * 3600
     rate_limit_per_minute: int = 60
@@ -295,6 +304,7 @@ class Settings:
             max_plan_cost=_float(env, "MAX_PLAN_COST", 2_000_000.0),
             max_plan_rows=_float(env, "MAX_PLAN_ROWS", 50_000_000.0),
             api_keys=parse_api_keys(_get(env, "SQLAGENT_API_KEYS", "")),
+            require_api_keys=_bool(env, "REQUIRE_API_KEYS", False),
             result_cache_ttl_s=_int(env, "RESULT_CACHE_TTL_S", 600),
             llm_cache_ttl_s=_int(env, "LLM_CACHE_TTL_S", 7 * 24 * 3600),
             rate_limit_per_minute=_int(env, "RATE_LIMIT_PER_MINUTE", 60),

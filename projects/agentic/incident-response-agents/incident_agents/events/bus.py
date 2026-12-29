@@ -7,7 +7,7 @@ Topics (with ``KAFKA_TOPIC_PREFIX``, default ``ops.``):
     alert.fired          key = service       consumed by the worker group ops-agents
     alert.fired.dlt      key = original key  records that could not be processed, with error headers
     incident.updated     key = incident id   produced at every status change
-    action.requested     key = incident id   an action passed policy (needs approval, or will run)
+    action.requested     key = incident id   an action passed policy and waits for a human
     action.executed      key = incident id   the outcome of an action
 
 Every value is JSON validated against ``schemas/<event type>.v1.json`` when produced (a bad event is
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -109,7 +110,7 @@ def encode(
 def header(headers: list[tuple[str, bytes]] | None, name: str) -> str | None:
     for k, v in headers or []:
         if k == name:
-            return v.decode() if isinstance(v, bytes) else v
+            return v.decode(errors="replace") if isinstance(v, bytes) else v
     return None
 
 
@@ -126,7 +127,7 @@ def decode(
         raise PoisonRecord(f"unsupported schema-version {version}")
     try:
         data = json.loads(value)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # not UTF-8, not JSON, too deep or too long
         raise PoisonRecord(f"value is not JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise PoisonRecord("value is not a JSON object")
@@ -331,10 +332,13 @@ class KafkaPublisher:
             self.counters["published"] += 1
         self.producer.poll(0)
         if wait:
-            remaining = self.producer.flush(10.0)
-            if remaining or result.get("err") is not None:
+            # until this record is settled (not the whole queue): message.timeout.ms ends the wait
+            deadline = time.monotonic() + 12.0
+            while "err" not in result and time.monotonic() < deadline:
+                self.producer.poll(0.05)
+            if result.get("err", "timeout") is not None:
                 raise RuntimeError(
-                    f"Kafka did not acknowledge {record.topic}: {result.get('err') or 'timeout'}"
+                    f"Kafka did not acknowledge {record.topic}: {result.get('err', 'timeout')}"
                 )
 
     def flush(self, timeout: float = 5.0) -> int:
@@ -365,7 +369,9 @@ def consumer_config(
         "group.id": group or settings.kafka_group,
         "enable.auto.commit": False,
         "auto.offset.reset": "earliest",
-        "max.poll.interval.ms": 300000,
+        # between two polls the worker may run one new alert and one unfinished run, each up to
+        # MAX_WALL_CLOCK_S (5 minutes) plus the model call that is under way when that is over
+        "max.poll.interval.ms": 900000,
         "session.timeout.ms": 10000,
     }
 

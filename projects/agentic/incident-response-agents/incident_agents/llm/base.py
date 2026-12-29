@@ -26,6 +26,9 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     name: str | None = None
+    # the assistant turn exactly as the provider sent it, to be sent back unchanged (Anthropic
+    # thinking blocks must be); adapters of other providers ignore it
+    provider_content: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class ModelReply:
     usage: Usage
     model: str
     stop_reason: str | None = None
+    provider_content: list[dict[str, Any]] | None = None
 
 
 class ChatModel(Protocol):

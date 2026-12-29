@@ -4,16 +4,18 @@
 
 Both enforce, independently of the SQL guard:
 
-* **read only**: PostgreSQL runs every query in ``BEGIN READ ONLY`` under ``SET LOCAL ROLE``
-  to a NOLOGIN role that can only SELECT from the warehouse schema (or, with
-  ``WAREHOUSE_DATABASE_URL``, as a separate read-only login); DuckDB opens the file with
-  ``read_only=True``, external file access disabled and the configuration locked;
+* **read only**: PostgreSQL runs every query in a ``READ ONLY`` transaction on a connection
+  opened by the reader login, which can only SELECT from the warehouse schema
+  (warehouse/reader.py), as a single statement of the extended protocol; DuckDB opens the
+  file with ``read_only=True``, external file access disabled and the configuration locked;
 * **statement timeout**: ``SET LOCAL statement_timeout`` in PostgreSQL, an interrupt
   timer in DuckDB;
 * **cost check**: ``explain()`` returns the planner's estimate before execution (total
   cost in PostgreSQL, the sum of estimated operator cardinalities in DuckDB), and the
   agent refuses plans above ``MAX_PLAN_COST`` / ``MAX_PLAN_ROWS``;
-* **row cap**: at most ``max_rows`` rows are returned, with a truncated flag.
+* **result cap**: at most ``max_rows`` rows are returned, with a truncated flag. Rows are read
+  one by one, and a result above ``MAX_RESULT_BYTES`` ends the query instead of filling the
+  memory of the API: one numeric can be 131,000 digits long.
 """
 
 from __future__ import annotations
@@ -21,8 +23,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
+import sys
 import threading
 import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -30,6 +36,7 @@ from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
 
+MAX_RESULT_BYTES = 16 * 1024 * 1024
 LOW_CARDINALITY_COLUMNS = (
     ("products", "category"),
     ("products", "subcategory"),
@@ -51,8 +58,9 @@ LOW_CARDINALITY_COLUMNS = (
 
 
 class ExecutionError(RuntimeError):
-    """The warehouse rejected or aborted the query. ``kind`` is error, timeout,
-    permission or read_only; the message is fed back to the generator for a repair."""
+    """The warehouse rejected or aborted the query. ``kind`` is error, timeout, permission,
+    read_only or unavailable (the database could not be reached: nothing a repair can fix);
+    the message of an error or timeout is fed back to the generator."""
 
     def __init__(self, message: str, kind: str = "error") -> None:
         super().__init__(message)
@@ -60,8 +68,8 @@ class ExecutionError(RuntimeError):
 
 
 def json_value(value: Any) -> Any:
-    if isinstance(value, Decimal):
-        return float(value)
+    if isinstance(value, Decimal | float):  # JSON has no NaN and no infinity
+        return float(value) if math.isfinite(value) and abs(value) <= sys.float_info.max else None
     if isinstance(value, dt.datetime):
         return value.date().isoformat() if value.time() == dt.time() else value.isoformat()
     if isinstance(value, dt.date):
@@ -129,9 +137,18 @@ class Executor(Protocol):
     def close(self) -> None: ...
 
 
-def _rows(fetched: list[tuple], max_rows: int) -> tuple[list[list[Any]], bool]:
-    truncated = len(fetched) > max_rows
-    return [[json_value(v) for v in row] for row in fetched[:max_rows]], truncated
+def _rows(fetched: Iterable[tuple], max_rows: int) -> tuple[list[list[Any]], bool]:
+    rows, size = [], 0
+    for row in fetched:
+        if len(rows) == max_rows:
+            return rows, True
+        size += sum(len(v) if isinstance(v, str | bytes) else sys.getsizeof(v) for v in row)
+        if size > MAX_RESULT_BYTES:
+            raise ExecutionError(
+                f"the result is larger than {MAX_RESULT_BYTES // 2**20} MB; select fewer or shorter columns"
+            )
+        rows.append([json_value(v) for v in row])
+    return rows, False
 
 
 # ----------------------------------------------------------------------------- DuckDB
@@ -183,7 +200,7 @@ class DuckDBExecutor:
         try:
             cur.execute(sql)
             columns = [d[0] for d in cur.description or []]
-            fetched = cur.fetchmany(max_rows + 1)
+            rows, truncated = _rows(_in_batches(cur), max_rows)
         except self._duckdb.InterruptException as exc:
             raise ExecutionError(
                 f"canceling statement due to statement timeout ({self.timeout_ms} ms)", "timeout"
@@ -194,7 +211,6 @@ class DuckDBExecutor:
         finally:
             timer.cancel()
             cur.close()
-        rows, truncated = _rows(fetched, max_rows)
         return QueryResult(columns, rows, truncated, (time.perf_counter() - started) * 1000, self.backend)
 
     def info(self) -> WarehouseInfo:
@@ -236,6 +252,11 @@ class DuckDBExecutor:
         self._conn.close()
 
 
+def _in_batches(cur, size: int = 50) -> Iterator[tuple]:
+    while batch := cur.fetchmany(size):
+        yield from batch
+
+
 def _duckdb_cardinality(node: Any) -> float:
     if isinstance(node, list):
         return sum(_duckdb_cardinality(n) for n in node)
@@ -255,10 +276,9 @@ def _duckdb_cardinality(node: Any) -> float:
 
 
 class PostgresExecutor:
-    """``conninfo`` is the application's DATABASE_URL; queries switch to ``reader_role``
-    with SET LOCAL ROLE. With ``reader_conninfo`` (WAREHOUSE_DATABASE_URL, a login that
-    can only read the warehouse) queries use that connection instead and no role switch
-    is needed. Metadata (data version, distinct values) is read with ``conninfo``."""
+    """``conninfo`` is the application's DATABASE_URL and reads only metadata (data version,
+    distinct values). Queries run in connections of the reader login: ``reader_conninfo``
+    (WAREHOUSE_DATABASE_URL), or ``reader_role`` with the password derived from DATABASE_URL."""
 
     backend = "postgres"
     cost_unit = "planner cost"
@@ -269,55 +289,89 @@ class PostgresExecutor:
         *,
         schema: str = "warehouse",
         app_schema: str = "public",
-        reader_role: str | None = "texttosql_reader",
+        reader_role: str = "texttosql_reader",
         reader_conninfo: str | None = None,
         timeout_ms: int = 5000,
         pool_size: int = 4,
     ) -> None:
         from .pgpool import Pool
+        from .warehouse.reader import check_reader
+        from .warehouse.reader import reader_conninfo as reader_url
 
         if not conninfo and not reader_conninfo:
             raise ValueError("PostgresExecutor needs DATABASE_URL or WAREHOUSE_DATABASE_URL")
         self.schema = schema
         self.app_schema = app_schema
-        self.reader_role = None if reader_conninfo else reader_role
         self.timeout_ms = timeout_ms
-        self._query_pool = Pool(reader_conninfo or conninfo or "", pool_size)
-        self._meta_pool = Pool(conninfo, 2) if conninfo else None
+        self._query_pool = Pool(
+            reader_url(conninfo, reader_role, reader_conninfo),
+            pool_size,
+            lambda conn: check_reader(conn, schema, app_schema),
+        )
+        self._meta_pool = Pool(conninfo, 2, _limit_statements) if conninfo else None
+
+    def check_login(self) -> None:
+        """Raise ReaderError unless the reader login works and can do nothing but read the warehouse."""
+        import psycopg
+
+        from .warehouse.reader import ReaderError, admin_statement
+
+        try:
+            with self._query_pool.connection():
+                pass
+        except psycopg.OperationalError as exc:
+            raise ReaderError(
+                f"the reader login cannot connect: {_first_line(exc)}. Run `python -m sqlagent migrate`, or as an "
+                f"administrator: {admin_statement(self._query_pool.conninfo)}"
+            ) from exc
 
     def _begin(self, conn) -> None:
         from psycopg import sql
 
         conn.execute("SET TRANSACTION READ ONLY")
-        if self.reader_role:
-            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(self.reader_role)))
         conn.execute(sql.SQL("SET LOCAL statement_timeout = {}").format(sql.Literal(f"{int(self.timeout_ms)}ms")))
         conn.execute("SET LOCAL lock_timeout = '1s'")
         conn.execute("SET LOCAL idle_in_transaction_session_timeout = '30s'")
         conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(self.schema)))
 
-    def _run(self, sql_text: str, max_rows: int | None):
+    def _run(self, sql_text: str, read: Callable[[Iterator[tuple]], Any]) -> tuple[list[str], Any]:
+        """The columns, and what ``read`` makes of the rows while they arrive."""
         import psycopg
 
-        with self._query_pool.connection() as conn:
-            try:
-                with conn.transaction(force_rollback=True):
-                    self._begin(conn)
-                    cur = conn.execute(sql_text.encode())
-                    columns = [d.name for d in cur.description or []]
-                    fetched = cur.fetchmany(max_rows + 1) if max_rows is not None else cur.fetchall()
-                    return columns, fetched
-            except psycopg.errors.QueryCanceled as exc:
-                raise ExecutionError(_first_line(exc), "timeout") from exc
-            except psycopg.errors.InsufficientPrivilege as exc:
-                raise ExecutionError(_first_line(exc), "permission") from exc
-            except psycopg.errors.ReadOnlySqlTransaction as exc:
-                raise ExecutionError(_first_line(exc), "read_only") from exc
-            except psycopg.Error as exc:
+        from .pgpool import PoolTimeout, is_outage
+
+        try:
+            with self._query_pool.connection() as conn, conn.transaction(force_rollback=True):
+                self._begin(conn)
+                # stream() uses the extended protocol, which takes one statement, so nothing can
+                # end this transaction and carry on outside it ("COMMIT; ..."). Closing it early
+                # cancels the query.
+                cur = conn.cursor()
+                with closing(cur.stream(sql_text.encode())) as rows:
+                    result = read(rows)
+                if cur.description is None:  # no row came, and a stream names its columns with the first
+                    conn.pgconn.prepare(b"", sql_text.encode())
+                    about = conn.pgconn.describe_prepared(b"")
+                    return [(about.fname(i) or b"").decode() for i in range(about.nfields)], result
+                return [d.name for d in cur.description], result
+        except psycopg.errors.QueryCanceled as exc:
+            raise ExecutionError(_first_line(exc), "timeout") from exc
+        except psycopg.errors.InsufficientPrivilege as exc:
+            raise ExecutionError(_first_line(exc), "permission") from exc
+        except psycopg.errors.ReadOnlySqlTransaction as exc:
+            raise ExecutionError(_first_line(exc), "read_only") from exc
+        except (psycopg.OperationalError, psycopg.InterfaceError, PoolTimeout) as exc:
+            # out of memory or over a configured limit: this query did it, the database is there
+            its_own_fault = getattr(exc, "sqlstate", None) in ("53200", "53400")
+            if its_own_fault or not is_outage(exc):
                 raise ExecutionError(_first_line(exc)) from exc
+            logger.warning("the warehouse is not available: %s", _first_line(exc))
+            raise ExecutionError("the warehouse is not available", "unavailable") from exc
+        except psycopg.Error as exc:
+            raise ExecutionError(_first_line(exc)) from exc
 
     def explain(self, sql: str) -> float:
-        _, rows = self._run(f"EXPLAIN (FORMAT JSON) {sql}", None)
+        _, rows = self._run(f"EXPLAIN (FORMAT JSON) {sql}", list)
         plan = rows[0][0]
         if isinstance(plan, str):
             plan = json.loads(plan)
@@ -325,8 +379,7 @@ class PostgresExecutor:
 
     def execute(self, sql: str, max_rows: int) -> QueryResult:
         started = time.perf_counter()
-        columns, fetched = self._run(sql, max_rows)
-        rows, truncated = _rows(fetched, max_rows)
+        columns, (rows, truncated) = self._run(sql, lambda fetched: _rows(fetched, max_rows))
         return QueryResult(columns, rows, truncated, (time.perf_counter() - started) * 1000, self.backend)
 
     def info(self) -> WarehouseInfo:
@@ -377,6 +430,10 @@ class PostgresExecutor:
         self._query_pool.close()
         if self._meta_pool is not None:
             self._meta_pool.close()
+
+
+def _limit_statements(conn) -> None:
+    conn.execute("SET statement_timeout = '30s'")
 
 
 def _first_line(exc: BaseException) -> str:

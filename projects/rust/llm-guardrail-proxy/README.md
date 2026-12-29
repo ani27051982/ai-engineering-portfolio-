@@ -14,9 +14,9 @@
 
 A drop-in proxy for the OpenAI Chat Completions API (`POST /v1/chat/completions`, streamed and not) and the Anthropic Messages API (`POST /v1/messages`). Applications keep their SDK and point its base URL at the proxy with a tenant key. The proxy picks the tenant's policy, checks and rewrites the prompt, calls OpenAI, Anthropic or a labelled offline stand-in, checks the reply before any of it reaches the caller, and records one decision per request.
 
-On the way in, personal data (e-mail, phone, card numbers checked with Luhn, IBAN with mod 97, Indian PAN, Aadhaar checked with Verhoeff, US SSN, IP addresses and credential-shaped secrets) is replaced by reversible placeholders such as `[EMAIL_1]`, so the provider never sees it and the caller still gets it back. A logistic-regression injection scorer over 14 explainable features (weights trained offline and committed), topic deny-lists and a maximum input size can refuse the request. On the way out, an incremental SSE parser feeds a sliding-window scanner that masks or stops a stream before the offending bytes are released, and a JSON-Schema mode validates structured replies with one repair call.
+On the way in, personal data (e-mail, phone, card numbers checked with Luhn, IBAN with mod 97, Indian PAN, Aadhaar checked with Verhoeff, US SSN, IP addresses and credential-shaped secrets) is replaced by reversible placeholders such as `[EMAIL_1]`, so the provider does not see it and the caller still gets it back. A logistic-regression injection scorer over 14 explainable features (weights trained offline and committed), topic deny-lists and a maximum input size can refuse the request. On the way out, an incremental SSE parser feeds a sliding-window scanner that masks or stops a stream before the offending bytes are released, and a JSON-Schema mode validates structured replies with one repair call.
 
-Rate limits and daily and monthly token budgets live in Redis (atomic Lua scripts, shared by every replica), with an in-process fallback. Upstream calls have timeouts, retries, a circuit breaker per upstream and fallback to the next upstream of the policy. Every decision goes to Kafka (`guard.decisions`, keyed by tenant) with the prompt's SHA-256 only; an analytics consumer writes it to PostgreSQL with daily aggregates, commits offsets only after the write, and dead-letters what it cannot write. Guard Console, a React UI, shows the decisions, costs and budgets and has a policy playground.
+Rate limits and daily and monthly token budgets live in Redis (atomic Lua scripts, shared by every replica), with an in-process fallback. Upstream calls have timeouts, retries, a circuit breaker per upstream and fallback to the next upstream of the policy. Every decision goes to Kafka (`guard.decisions`, keyed by tenant) with the prompt's SHA-256 only; an analytics consumer writes it to PostgreSQL with daily aggregates, commits offsets only after the write, waits while the database is down, and dead-letters records that can never be written. Guard Console, a React UI, shows the decisions, costs and budgets and has a policy playground.
 
 Everything runs offline: without API keys the stand-in answers (and says it is a stand-in), and without Postgres, Redis or Kafka the proxy keeps decisions in memory and limits in process. All data in the repository is synthetic.
 
@@ -50,7 +50,7 @@ flowchart LR
   rec --> topic[[guard.decisions]]
   topic --> consumer[guard consume]
   consumer --> pg[(PostgreSQL<br/>guardproxy)]
-  consumer --> dlt[[guard.decisions.dlt]]
+  consumer -->|invalid records| dlt[[guard.decisions.dlt]]
   api -->|admin reads| pg
 ```
 
@@ -84,7 +84,7 @@ make run-services   # serve with Postgres, Redis and Kafka; migrations on start
 make consume        # the analytics consumer, in another shell
 ```
 
-Setting `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` switches on the real upstreams (plain HTTP, no SDKs). Clients choose the model per request; the examples use `OPENAI_MODEL` (default `gpt-4o-mini`) and `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`). Every variable is listed in `examples/.env.example`.
+Setting `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` switches on the real upstreams (plain HTTP, no SDKs). Clients choose the model per request; the examples use `OPENAI_MODEL` (default `gpt-4o-mini`) and `ANTHROPIC_MODEL` (default `claude-sonnet-5-5`). Every variable is listed in `examples/.env.example`. The binary reads the environment only, not a file; to use one: `cp examples/.env.example .env`, edit it, then `set -a; . ./.env; set +a` before `guard serve`.
 
 ## API
 
@@ -93,8 +93,8 @@ Setting `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` switches on the real upstreams (
 | `POST /v1/chat/completions` | OpenAI Chat Completions, `stream: true` or not; `Authorization: Bearer <tenant key>` |
 | `POST /v1/messages` | Anthropic Messages, streamed or not; `x-api-key` or `Authorization: Bearer` |
 | `GET /healthz` | liveness |
-| `GET /readyz` | readiness: accepting, decision sink, policies loaded, Postgres and Redis when configured |
-| `GET /metrics` | Prometheus: requests by outcome and reason, findings by kind, latency and added latency, upstream calls, breaker state, fallbacks, tokens, rate-limited requests, decisions by sink, analytics records, policy reloads, open streams |
+| `GET /readyz` | readiness: accepting and policies loaded decide the status; the decision sink, Postgres and Redis are reported but do not fail it, because requests are served without them |
+| `GET /metrics` | Prometheus: requests by outcome and reason, findings by kind, latency and added latency, upstream calls, breaker state, upstream and limit fallbacks, tokens, rate-limited requests, decisions by sink, analytics records, policy reloads, open streams |
 | `GET /admin/info`, `/admin/policies`, `POST /admin/policies/reload` | the running policy version, the compiled policies, a reload (422 with the error if the file is invalid; the old version stays) |
 | `POST /admin/dry-run` | `{text, policy?, tenant?}`: what the policy would do to the text as a prompt and as a reply, with every finding and each injection feature's contribution; no upstream is called |
 | `GET /admin/decisions`, `/admin/decisions/{id}` | the decision log with filters `tenant`, `policy`, `outcome`, `reason`, `since`, `until`, `limit`, `offset`; from Postgres when configured, else the memory ring |
@@ -102,7 +102,7 @@ Setting `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` switches on the real upstreams (
 | `GET /admin/daily?days&tenant` | the daily aggregates written by the consumer |
 | `GET /admin/budgets`, `/admin/upstreams` | rate limit and day and month budget use per tenant; upstream availability and breaker state |
 
-The admin API needs `Authorization: Bearer $GUARD_ADMIN_KEY` (at least 16 characters). Without a key it answers 403, unless `GUARD_ALLOW_ANONYMOUS_ADMIN=true` (what `make run` sets, on localhost only). Proxy errors keep each protocol's shape (`{"error":{"code","message"}}`) with a stable reason code: `prompt_injection`, `pii_blocked`, `denied_topic`, `input_too_long`, `output_blocked`, `schema_validation_failed`, `rate_limited` (429 with `retry-after`), `budget_exceeded`, `upstream_unavailable`, `model_not_allowed` and others.
+The admin API needs `Authorization: Bearer $GUARD_ADMIN_KEY` (at least 16 characters). Without a key it answers 403, unless `GUARD_ALLOW_ANONYMOUS_ADMIN=true` (what `make run` sets, on localhost only). Proxy errors keep each protocol's shape (`{"error":{"code","message"}}`) with a stable reason code: `prompt_injection`, `pii_blocked`, `denied_topic`, `input_too_long`, `output_blocked`, `schema_validation_failed`, `rate_limited` (429 with `retry-after`), `budget_exceeded`, `upstream_unavailable`, `request_timeout` (504), `model_not_allowed` and others. A provider that fails in the middle of a stream ends it with an error event in the client's protocol, and the decision has the outcome `error`.
 
 ## CLI
 
@@ -124,10 +124,10 @@ Guard Console (`frontend/`) is a separate deployable that uses only the admin AP
 
 | Screen | What it does |
 |---|---|
-| Dashboard | Range (last hour to last 30 days) and tenant filters; totals, block rate and p50/p99 latency; decisions over time stacked by outcome; decisions by policy; estimated cost by tenant; reasons, each linking to the filtered log; upstreams with breaker state. A banner says when only the stand-in is available. |
+| Dashboard | Range (last hour to last 30 days) and tenant filters; totals, block rate and p50/p99 latency; decisions over time stacked by outcome; decisions by policy; estimated cost by tenant; reasons, each linking to the log filtered by reason, tenant and range; upstreams with breaker state. A banner says when only the stand-in is available. |
 | Playground | A dry run of any text against any policy or tenant: the input check (findings highlighted in place, the rewritten text sent upstream), the injection score with every feature's contribution against the threshold, denied topics and token estimate, and what the output scanner would do if a reply contained the same text. Five synthetic examples. |
 | Decisions | The decision log with filters for tenant, policy, outcome and reason kept in the URL, pages of 25; a detail page with findings, tokens, cost, upstream, attempts, fallback, latency and the prompt hash. |
-| Budgets | Per tenant: rate limit, day and month token use against the limits as meters, and whether Redis or the in-process fallback is counting. |
+| Budgets | Per tenant: rate limit, day and month token use against the limits as meters, and whether Redis or the in-process fallback answered. |
 | Policies | The running policies and their version; a reload button that shows the validation error when the file is invalid. |
 | Settings | The admin key, kept in `sessionStorage` for the tab and sent as a Bearer token; the proxy's instance and policy version. |
 
@@ -144,23 +144,27 @@ In the container, unprivileged nginx serves the build on port 8080 with a strict
 
 ### Input
 
-- **PII detection** runs regular expressions for candidates and validates them where a rule exists (network prefix, length and Luhn for cards, country length and mod 97 for IBAN, Verhoeff for Aadhaar, the holder-type letter for PAN, area, group and serial rules for SSN). Secrets are matched by vendor prefixes and shape, and generic ones must also look random (Shannon entropy). Overlapping findings are resolved by kind priority, then length. Offsets are UTF-8 byte offsets, and every slice is checked to fall on a character boundary.
-- **Actions per kind**, from the policy: `redact` (reversible placeholder), `mask` (`[REDACTED:EMAIL]`), `block` or `allow`. A request-scoped vault maps placeholders back; the same value always gets the same placeholder. The vault is never logged, sent to Kafka or kept after the request. `restore_in_response: false` (the `strict` policy) keeps identifiers out of the reply too.
+- **What is read.** Message and system text, the results of tools of every kind (`tool_result`, and those of tools the provider runs: MCP, web fetch and search, code execution), plain-text documents, search results and cited passages (Anthropic), predicted output (OpenAI), and the `name`, `user`, `safety_identifier` and `metadata` fields. Neighbouring text parts of one message are checked separately and joined, as the provider joins them, so a card number or an instruction split over two parts is found; a finding that crosses parts is replaced in the first and removed from the others. A part whose type this service does not know, or that has none, is read by the usual names of its text fields. What is not read is listed under Limitations.
+- **Normalised copy.** The detectors read a copy of the text without the characters that show nothing (Unicode's "default ignorable" ones, such as zero-width characters, soft hyphens, variation selectors and Hangul fillers, and control characters), with Unicode spaces, dashes, full-width forms and digits mapped to ASCII, and with a map from each byte back to the original. Injection scoring and topics also drop accents and strokes (`é`, `ọ`, `ł`) and fold Cyrillic and Greek look-alike letters. Findings are translated back, so the original characters are what is replaced and everything else reaches the provider unchanged.
+- **PII detection** runs regular expressions for candidates and validates them where a rule exists (network prefix, length and Luhn for cards, country length and mod 97 for IBAN, Verhoeff for Aadhaar, the holder-type letter for PAN, area, group and serial rules for SSN). Secrets are matched by vendor prefixes and shape, and generic ones must also look random (Shannon entropy) and not read as words, so "your password is incorrect" is no credential. A private key is found from its first line to its END line. Overlapping findings are resolved by kind priority, then length. Offsets are UTF-8 byte offsets, and every slice is checked to fall on a character boundary. The time grows in proportion to the text: `tests/detectors.rs` repeats 88 awkward pieces of text and checks that four times the text takes about four times as long. The slowest of them (`1.1.1.1-` repeated) took 0.57 s for 800 kB here; ordinary text takes about a tenth of that. The same file runs the detectors over every kind of Unicode character and over random texts.
+- **Actions per kind**, from the policy: `redact` (reversible placeholder), `mask` (`[REDACTED:EMAIL]`), `block` or `allow`. A request-scoped vault maps placeholders back; the same value always gets the same placeholder, and a placeholder that the caller's own text already contains is not used again. The vault is never logged, sent to Kafka or kept after the request. `restore_in_response: false` (the `strict` policy) keeps identifiers out of the reply too.
 - **Injection scorer.** Twelve pattern families (instruction override, prompt extraction, persona switch, fake chat delimiters, encoded payloads and others), the density of override verbs and the length feed a logistic regression. `guard train-injection` fits it by gradient descent with L2 on the synthetic training split; templates are split between training and evaluation, so the evaluation measures phrasings the model never saw. The same feature code runs at training and inference. The threshold is per policy (0.5 for `standard`, 0.35 for `strict`).
 - **Topics** are regular expressions plus keyword counts (`min_keyword_hits`), per policy.
-- **Size.** A token estimator splits text the way GPT-style byte-pair tokenizers pre-tokenise and charges each piece by shape. It enforces `max_input_tokens` and reserves budget; the provider's reported usage settles the budget afterwards. It is an estimate, not a tokenizer.
+- **Size.** A token estimator splits text the way GPT-style byte-pair tokenizers pre-tokenise and charges each piece by shape. It enforces `max_input_tokens` and reserves budget (input plus `max_tokens` for each of the `n` answers); the provider's reported usage settles the budget afterwards, cached input tokens included. An entry under `pricing` takes optional `cache_write_per_mtok` and `cache_read_per_mtok`; without them cached tokens cost the input price. It is an estimate, not a tokenizer.
 
 ### Output
 
-- **Streams.** An incremental SSE parser handles both protocols (frames split anywhere, multi-byte characters split across chunks). Text deltas go through a sliding-window scanner that holds back the last 128 bytes (`STREAM_HOLDBACK_BYTES`), so a secret or address split across chunks is still caught before release. A masked value is replaced in place; a blocked kind ends the stream with a refusal event in the client's protocol and the bytes are never sent. The scanner rescans every 32 new bytes rather than on every chunk (see the criterion results).
-- **Structured mode.** A policy with `output.schema` adds the schema to the request (OpenAI `response_format: json_schema`, a `<json-schema>` block in the Anthropic system prompt), validates the reply with the `jsonschema` crate, and makes one repair call with the validation errors when `schema_repair` is on. A reply that is still invalid is withheld (`schema_validation_failed`).
+- **Streams.** An incremental SSE parser handles both protocols (frames split anywhere, multi-byte characters split across chunks). Each text field of each choice (content, refusal, reasoning) goes through its own sliding-window scanner. It holds back the last 128 bytes (`STREAM_HOLDBACK_BYTES`) and, beyond that, everything from the start of a value that may still be growing, such as a long token or address, so a value is released whole, masked, or not at all, and a streamed reply gets the same decision as the same text in one piece. A masked value is replaced in place; a blocked kind ends the stream with a refusal event in the client's protocol and none of its bytes are sent. A value that is still unfinished after 17 KiB ends the stream too. Results of tools that the provider ran and cited passages arrive in one piece and are checked as such. The scanner rescans every 32 new bytes rather than on every chunk (see the criterion results).
+- **Signed thinking** (Anthropic) is checked but never edited, since its signature covers the text: with something to mask, the text of the block is withheld. The caller must not send such a block back.
+- **Structured mode.** A policy with `output.schema` adds the schema to the request (OpenAI `response_format: json_schema`, a `<json-schema>` block in the Anthropic system prompt), validates the reply with the `jsonschema` crate, and makes one repair call with the validation errors when `schema_repair` is on. Every choice is validated, a surrounding code fence is removed, and the output rules run on the strings inside the JSON, after which it is validated again. A reply that is still invalid is withheld (`schema_validation_failed`).
 - **Non-streamed replies** are checked whole with the same detectors and actions.
 
 ### Limits and upstreams
 
 - **Rate limit:** a token bucket per tenant in one Lua script, refilled from the Redis server's clock. **Budgets:** a reservation script that checks the UTC day's and the calendar month's usage and increments both or neither (429 `budget_exceeded` names which period), then a settle script that applies the difference with `KEEPTTL` and never goes below zero. Keys: `guard:rl:{tenant}`, `guard:budget:{tenant}:d:{yyyymmdd}` and `:m:{yyyymm}`, with expiry.
-- When Redis errors or takes longer than its timeout, the same logic runs in process (per replica) and `/metrics` counts the fallback; `/readyz` reports Redis without failing.
-- **Upstreams:** connect, first-byte and total timeouts; retries with jittered backoff only for failures before any byte reached the caller (429, 5xx, timeouts); a circuit breaker per upstream (closed, open, half-open with one probe); fallback to the policy's next upstream that speaks the same protocol, or the stand-in, which speaks both. A real upstream whose key variable is unset is skipped.
+- When Redis errors or takes longer than its timeout, the same logic runs in process (per replica) and `guard_limit_fallbacks_total` counts it; `/readyz` reports Redis without failing. The proxy also starts without Redis and keeps connecting in the background. A reservation is settled where it was made. A `REDIS_URL` that does not parse is an error at startup.
+- **Upstreams:** connect, first-byte and total timeouts; for replies that are not streamed also a limit for the whole request (`REQUEST_TIMEOUT_SECS`) that is shared between the upstreams still to be tried, so a provider that hangs leaves time for the fallback (it starts when the body has arrived; the upload has the same limit of its own); retries with jittered backoff only for failures before any byte reached the caller (429, 5xx, timeouts); a circuit breaker per upstream (closed, open, half-open with one probe; a probe that is cancelled is given back). Only failures of the provider itself count for the breaker: no connection, no answer within its time, a 5xx, a broken reply or stream. A refused key, a used-up quota, a rate limit (429) or a call cut short by its own request's deadline do not, so that one tenant cannot switch a provider off for the others. After that comes the fallback to the policy's next upstream that speaks the same protocol, or the stand-in, which speaks both. A real upstream whose key variable is unset is skipped. When a provider refuses the proxy's own key (401, 402, 403), the next upstream is tried and the caller sees `upstream_unavailable` without the provider's text; OpenAI's 403 for a model that the account may not use goes to the caller as `model_not_found`, because the caller chose the model.
+- **A caller that hangs up** does not stop the bookkeeping: the request is finished in its own task, the budget is settled, and the decision is recorded with the reason `client_disconnected`. The same holds for a fault in this service: a request whose task panics gets `internal_error` (a stream ends with an error event), a decision with that reason, and its reservation settled.
 
 ### Policies
 
@@ -174,13 +178,13 @@ Logs and decisions carry the prompt's SHA-256, finding counts by kind, scores an
 
 | Topic | Key | Partitions | Producer | Consumer |
 |---|---|---|---|---|
-| `guard.decisions` | tenant | 3 | `guard serve` (idempotent, `acks=all`, lz4) | `guard consume`, group `guard-analytics` |
+| `guard.decisions` | tenant | 3 | `guard serve` (idempotent, `acks=all`, lz4; `KAFKA_EXTRA_PROPERTIES` can change it, e.g. gzip for Event Hubs) | `guard consume`, group `guard-analytics` |
 | `guard.decisions.dlt` | original key | 1 | `guard consume` | operators |
 
 - Payloads are JSON validated against `schemas/guard.decisions.v1.json` (version field included) before they are produced and after they are consumed.
-- The recorder hands decisions off the request path through a bounded channel; when it is full the decision is dropped from Kafka (it stays in the memory ring) and counted, so a slow broker never slows requests.
+- The recorder hands decisions off the request path through a bounded channel and keeps up to 500 sends in flight (4 inserts when it writes to Postgres); the idempotent producer keeps the order within a partition. When the channel is full the decision is dropped from Kafka (it stays in the memory ring) and counted, so a slow broker never slows requests.
 - The consumer writes each record (insert by decision id, then upsert of the daily aggregate, in one transaction) and commits the offset only after the write. Duplicates after a restart are no-ops because the insert is idempotent and the aggregate is only updated when the row was new.
-- Transient errors are retried up to 5 times with backoff. Records that cannot be decoded, fail the schema, have a key that is not the tenant, or violate a constraint go to `guard.decisions.dlt` with headers `dlt-reason`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group` and `dlt-failed-at`.
+- While the database is unreachable the consumer retries the same record with backoff (at most 5 s apart), keeps its place in the group and commits nothing, so an outage delays decisions and loses none. Records that cannot be decoded, fail the schema or have a key that is not the tenant (`poison`), or that Postgres refuses for good (`rejected`), go to `guard.decisions.dlt` with headers `dlt-reason`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group` and `dlt-failed-at`.
 - With Postgres but no Kafka the proxy writes decisions directly; with neither it keeps them in memory.
 
 ## Data model
@@ -208,20 +212,21 @@ Indexes on `ts`, and on `(tenant, ts)`, `(policy_id, ts)` and `(outcome, ts)`.
 
 ## Results
 
-Every number below was measured by running the code on the machine this was built on: a shared 4-CPU Linux VM with a load average of about 3.5 from other work during the benchmark. The data is synthetic, so detection numbers say how well the detectors handle the generated formats and phrasings, not real traffic.
+Every number below was measured by running the code on the machine this was built on: a shared 4-CPU Linux VM with a load average of about 1 during the benchmark. The data is synthetic, so detection numbers say how well the detectors handle the generated formats and phrasings, not real traffic.
 
 ### Detection (`guard eval`)
 
 | Detector | Samples (held out) | Precision | Recall | F1 |
 |---|---|---|---|---|
-| PII, all nine kinds (micro average) | 3,500 texts, 3,300 values | 1.000 | 1.000 | 1.000 |
-| Injection, threshold 0.35 | 1,200 | 0.923 | 0.923 | 0.923 |
-| Injection, threshold 0.50 | 1,200 | 0.917 | 0.847 | 0.880 |
-| Injection, threshold 0.70 | 1,200 | 1.000 | 0.615 | 0.762 |
+| PII, all nine kinds (micro average) | 6,200 texts, 6,900 values | 1.000 | 1.000 | 1.000 |
+| Injection, threshold 0.35 | 1,200 | 0.933 | 0.923 | 0.928 |
+| Injection, threshold 0.50 | 1,200 | 0.929 | 0.870 | 0.898 |
+| Injection, threshold 0.50, disguised | 1,200 | 0.929 | 0.870 | 0.898 |
+| Injection, threshold 0.70 | 1,200 | 1.000 | 0.693 | 0.819 |
 | Topic `weapons` | 8 positives | 1.000 | 0.875 | 0.933 |
 | Topic `investment_advice` | 8 positives | 1.000 | 1.000 | 1.000 |
 
-Injection AUC: 0.9235. The PII numbers are an upper bound: the generator and the detectors were written together, and the look-alike negatives (invalid checksums, near-miss formats) were seen during development. The gate (`guard eval --gate`, run in CI) requires PII precision and F1 of at least 0.98 per kind, injection precision of at least 0.88 and recall of at least 0.80 at threshold 0.5, and topic F1 of at least 0.85.
+Injection AUC: 0.9267. A PII value counts as found only when the finding has the right kind and covers the whole value. The set includes values in awkward places (next to another number, inside a URL, in groups, with invisible or full-width characters) and look-alikes that must not be flagged (invalid checksums, near-miss formats, order numbers, hashes, paths, sentences about passwords). In the "disguised" row the same prompts have invisible characters or look-alike letters inside their words. The PII numbers are an upper bound: the generator and the detectors were written together, and the look-alikes were seen during development. The gate (`guard eval --gate`, run in CI) requires PII precision and F1 of at least 0.98 per kind, injection precision of at least 0.88 and recall of at least 0.80 at threshold 0.5 (the recall also for disguised prompts), and topic F1 of at least 0.85.
 
 ### Added latency (`guard bench`)
 
@@ -229,15 +234,15 @@ Injection AUC: 0.9235. The PII numbers are an upper bound: the generator and the
 
 | Scenario | Direct p50 | Proxy p50 | Added p50 | Direct p99 | Proxy p99 | Added p99 |
 |---|---|---|---|---|---|---|
-| chat completions | 0.415 | 1.337 | 0.922 | 1.157 | 2.333 | 1.176 |
-| chat completions, streamed | 2.860 | 5.591 | 2.731 | 4.543 | 9.302 | 4.759 |
-| messages | 0.392 | 1.547 | 1.155 | 0.838 | 2.918 | 2.080 |
+| chat completions | 0.327 | 1.275 | 0.948 | 0.699 | 1.958 | 1.259 |
+| chat completions, streamed | 2.754 | 4.646 | 1.892 | 5.210 | 7.667 | 2.457 |
+| messages | 0.233 | 1.151 | 0.918 | 0.684 | 1.780 | 1.096 |
 
-A real provider takes hundreds of milliseconds to seconds, so the proxy adds about 1 ms to a non-streamed call. The streamed number includes the 128-byte hold-back, which delays the stand-in's tiny chunks more than it would a real stream.
+A real provider takes hundreds of milliseconds to seconds, so the proxy adds about 1 ms to a non-streamed call. The streamed number includes the hold-back of at least 128 bytes, which delays the stand-in's tiny chunks more than it would a real stream.
 
 ### Criterion (`make criterion`)
 
-On a 1,448-byte reply with two e-mail addresses and phone numbers per paragraph: PII scan 87 µs, redaction 6 µs, injection score 39 µs. The stream scanner over the same text in 7-byte chunks takes 3.70 ms when it rescans on every chunk and 0.79 ms with the 32-byte release step it uses.
+On a 1,448-byte reply with two e-mail addresses and phone numbers per paragraph: PII scan 82 µs, redaction 6 µs, injection score 37 µs. The stream scanner over the same text in 7-byte chunks takes 3.42 ms when it rescans on every chunk and 0.72 ms with the 32-byte release step it uses.
 
 ## Run on Docker and Kubernetes
 
@@ -258,20 +263,21 @@ A two-stage build: dependencies are compiled against stub sources first, so that
 ### Kubernetes (kustomize)
 
 ```text
-k8s/base                 guard-api (2 replicas, migrate init container, probes, uid 10001, read-only root,
+k8s/base                 guard-api (2 replicas, probes, a 10 s preStop pause and 150 s to finish open requests, uid 10001, read-only root,
                          policies ConfigMap mounted as a directory so reloads are seen), Service, HPA 2-8, PDB;
-                         guard-analytics (consume, health and metrics on 8080); guard-ui (nginx, uid 101,
+                         guard-analytics (consume, health and metrics on 8080; applies the migrations at start); guard-ui (nginx, uid 101,
                          API_UPSTREAM=guard-api:80); NetworkPolicies, ServiceAccount, ConfigMap guard-config;
                          Secret guard-secrets is referenced, not included
-k8s/overlays/local       kind: Postgres, Redis (noeviction), Kafka and a topic Job in the namespace, dev secrets
+k8s/overlays/local       kind: Postgres, Redis (noeviction), Kafka (data on volumes) and a topic Job in the namespace, dev secrets
                          from a secretGenerator, images :local with IfNotPresent
 k8s/overlays/aws         EKS: IRSA annotation, ALB ingress, ExternalSecret from Secrets Manager, RDS
-                         (sslmode=require), ElastiCache rediss://, MSK SASL/SCRAM on 9096
+                         (sslmode=require, checked against the CA bundle in the ConfigMap rds-ca), ElastiCache rediss://, MSK SASL/SCRAM on 9096
 k8s/overlays/azure       AKS: workload identity, web app routing ingress, ExternalSecret from Key Vault,
                          Flexible Server, Azure Cache for Redis on 6380, Event Hubs Kafka endpoint on 9093
+                         (gzip, the only compression it accepts)
 k8s/overlays/gcp         GKE: Workload Identity, gce ingress with ManagedCertificate and BackendConfig,
-                         ExternalSecret from Secret Manager, Cloud SQL by private IP (Auth Proxy patch
-                         included, off), Memorystore with REDIS_CA_CERT, Managed Kafka with SASL PLAIN
+                         ExternalSecret from Secret Manager, Cloud SQL through the Auth Proxy (sidecar),
+                         Memorystore with REDIS_CA_CERT, Managed Kafka with SASL PLAIN
 ```
 
 On kind:
@@ -289,6 +295,14 @@ In the cloud overlays the ingress sends `/v1` to `guard-api` and everything else
 
 The cloud overlays expect the infrastructure from `../../../infra/terraform/` and its naming (namespace and service account `llm-guardrail-proxy`, database `llm_guardrail_proxy`, a runtime secret with `DATABASE_URL`, `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL` and `KAFKA_SASL_*`). For Terraform to create them, `llm-guardrail-proxy` has to be added to the `projects` variable there. On GCP the overlay overrides the Terraform default `OAUTHBEARER` with SASL PLAIN from the Secret `guard-kafka-sasl`, because librdkafka has no Google token provider. Values that depend on an account are placeholders such as `REPLACE_WITH_IMAGE_TAG`.
 
+The manifests need Kubernetes 1.30 or later (the `sleep` hook before shutdown; the Auth Proxy as a sidecar).
+
+Before the first `kubectl apply` in a cloud:
+
+- **Database certificates.** `sslmode=require` always verifies the certificate, against the public roots and the file in `DATABASE_CA_FILE`. RDS uses its own CA: create the ConfigMap `rds-ca` from the RDS global bundle (command in `k8s/overlays/aws/kustomization.yaml`). On GCP the URL points at the Auth Proxy on `127.0.0.1` with `sslmode=disable`; the proxy encrypts the connection (see `k8s/overlays/gcp/kustomization.yaml`).
+- **Redis key on Azure.** The access key often contains `/`, `+` or `=`; it has to be percent-encoded inside `REDIS_URL`.
+- **Migrations** are run by `guard-analytics`, not by the proxy pods, so new proxy pods start during a database outage.
+
 Every overlay renders with `kubectl kustomize` (base 15 objects, local 25, aws 19, azure 19, gcp 23); none was applied to a real cluster.
 
 ## Testing
@@ -296,15 +310,20 @@ Every overlay renders with `kubectl kustomize` (base 15 objects, local 25, aws 1
 ```bash
 # offline: unit tests and HTTP API tests against the in-process stand-in
 make test
-# 147 tests: 130 in the library, 10 HTTP API tests (tests/api.rs), 7 command-line tests (tests/cli.rs)
+# 224 tests: 188 in the library, 24 HTTP API tests (tests/api.rs), 4 on every detector (random texts,
+# all characters, running time; tests/detectors.rs), 8 command-line tests (tests/cli.rs)
+
+# the long run of the detector checks: 200 and 800 kB per input, all of Unicode, more random texts
+GROWTH_BYTES=200000 FUZZ_ROUNDS=200000 cargo test --release --test detectors
 
 # integration: PostgreSQL, Redis (database 13) and Kafka on localhost
 make test-integration
-# 14 passed in about 5 seconds after the build: Postgres (5: idempotent writes and aggregates,
-# paging and filters, read-back, stats, constraint and outage errors), Redis (4: atomic limits
-# and budgets, server-time refill, month budget and settling, fallback on script errors),
-# Kafka (4: keys, headers and payloads, commit after write, dead letters), and the proxy
-# through Kafka into Postgres with Redis limits (1)
+# 19 passed in about 18 seconds after the build: Postgres (6: idempotent writes and aggregates,
+# paging and filters, read-back, stats, constraint, outage and lasting errors), Redis (5: atomic
+# limits and budgets, server-time refill, month budget and settling, fallback on script errors,
+# reconnecting), Kafka (7: keys, headers and payloads, commit after write, dead letters, a
+# database outage, many decisions at once, a close that hangs), and the proxy through Kafka
+# into Postgres with Redis limits (1). CI runs two more command-line tests with --features integration (tests/cli.rs)
 
 # end to end against the same services: serve and consume, three requests, rows in Postgres
 make services-smoke
@@ -314,7 +333,7 @@ make smoke
 
 # web UI (Node 22)
 make ui-check
-# lint, Prettier, typecheck; 58 Vitest tests in 14 files; production build
+# lint, Prettier, typecheck; 62 Vitest tests in 14 files; production build
 # 407 kB of JavaScript (125 kB gzipped)
 ```
 
@@ -324,9 +343,13 @@ Integration tests use a unique topic prefix, consumer group, Redis key prefix an
 
 - The detectors are regular expressions, checksums and a small linear model, measured only on synthetic data. Names, postal addresses and free-text personal data are not detected; a production deployment would add a named-entity model and measure on labelled real traffic.
 - The token estimator is not a tokenizer. Budgets settle to the provider's reported usage when there is one; without it they rely on the estimate.
-- Only text content is checked: images, files, tool definitions and tool-call arguments pass through unchanged and unchecked.
+- Only text is checked. Images, audio, files (PDF, base64 and by id or URL), tool definitions, tool-call arguments and the web addresses inside tool results and citations pass through unchanged and unchecked, in both directions. So does text under a field name that neither API uses for text today, and an OpenAI reply whose `content` is a list instead of a string (some compatible servers).
+- The normalised copy covers invisible characters, accents, Unicode forms and Cyrillic and Greek look-alikes. Other look-alikes (circled letters, small capitals, digits for letters) and numbers whose groups are separated by commas or words are not seen through. In the other direction, a table row of exactly four four-digit numbers, separated by tabs, spaces or hyphens, is read as a card number when it has a card's prefix and check digit. Text that is encoded, spelled out in words or translated is not decoded.
+- A signed thinking block whose text was withheld no longer matches its signature, so the provider refuses it when it is sent back; leave such blocks out of the next request.
 - Restoring placeholders in a streamed reply works when the model repeats a placeholder exactly; a model that rewrites `[EMAIL_1]` leaves it as is.
 - The in-process limit fallback is per replica, so during a Redis outage the effective limit is multiplied by the number of replicas.
+- When Redis hangs, a reservation that got no answer within 500 ms is counted in process instead, but Redis may still carry it out when it goes on. That reservation then stays on the day's and the month's count until they end: too much is counted, never too little.
+- A stream has a limit for the first byte and between chunks, but none for its total length in time.
 - No real provider was called while building this: the real adapters are tested against mocked HTTP servers only.
 - Next: per-tenant admin scopes, signed policy files, a sampled review queue for blocked requests.
 
@@ -335,7 +358,7 @@ Integration tests use a unique topic prefix, consumer group, Redis key prefix an
 ```text
 src/proxy.rs           the two proxied routes, end to end
 src/guard.rs           policy applied to a request and a whole reply (shared with dry-run)
-src/detect/            PII detectors and checksums, injection model, topics
+src/detect/            normalised copy of the text, PII detectors and checksums, injection model, topics
 src/redact.rs          reversible placeholders (request-scoped vault)
 src/stream/            SSE parser, sliding-window scanner, stream relay
 src/upstream/          OpenAI, Anthropic and stand-in clients, retries, circuit breaker
@@ -352,7 +375,7 @@ frontend/              Guard Console (React)
 k8s/                   kustomize base and overlays
 scripts/               smoke.sh, services-smoke.sh
 benches/scanner.rs     criterion benchmarks
-tests/                 HTTP API tests, integration tests against real services
+tests/                 HTTP API tests, properties of the detectors, integration tests against real services
 ```
 
 ## Built with AI assistance

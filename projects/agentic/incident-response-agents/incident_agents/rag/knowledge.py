@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,12 @@ class MemoryKnowledge:
         return cls(
             load_runbooks(runbooks_dir), load_history(history_file), embedder or HashingEmbedder()
         )
+
+    def copy(self) -> MemoryKnowledge:
+        """The same documents; what one copy remembers the other does not see."""
+        other = copy.copy(self)
+        other.memory = self.memory.copy()
+        return other
 
     def search_runbooks(self, query: str, k: int = 3) -> list[dict[str, Any]]:
         return [runbook_hit(h.doc, h.score, h.ranks) for h in self.runbooks.search(query, k)]

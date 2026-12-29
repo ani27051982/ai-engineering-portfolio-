@@ -43,6 +43,7 @@ spec:
             - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
             - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
             - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            - {name: KAFKA_LOG_DIRS, value: "/var/lib/kafka/data"}   # the volume; the image's default is under /tmp
           ports:
             - containerPort: 9092
           readinessProbe:

@@ -104,6 +104,8 @@ export interface ReturnRecord {
   status: ReturnStatus;
   createdAt: string;
   labelUrl?: string;
+  /** The part of the order's price adjustments that these units had when they went into the return. */
+  adjustedCents?: number;
 }
 
 export type RefundReason = "return" | "lost_package" | "duplicate_charge" | "price_adjustment" | "goodwill";
@@ -116,6 +118,8 @@ export interface Refund {
   idempotencyKey: string;
   createdAt: string;
   approvedBy?: string;
+  /** Price adjustments: how much was paid back per SKU, so a later return is not refunded at the full price. */
+  items?: Record<string, number>;
 }
 
 export type CreditReason = "delay" | "goodwill" | "service_failure";
@@ -123,6 +127,8 @@ export type CreditReason = "delay" | "goodwill" | "service_failure";
 export interface StoreCredit {
   id: string;
   customerId: string;
+  /** The order the credit is for. Credits written before this field existed have none. */
+  orderId?: string;
   amountCents: number;
   reason: CreditReason;
   idempotencyKey: string;
@@ -147,6 +153,39 @@ export interface Idempotent<T> {
   replayed: boolean;
 }
 
+/** What a decision about a customer's money or returns is based on: the order's whole history and the credits. */
+export interface CommerceFacts {
+  customer?: Customer;
+  order?: Order;
+  payment?: Payment;
+  shipment?: Shipment;
+  /** Returns and refunds of the order. */
+  returns: ReturnRecord[];
+  refunds: Refund[];
+  /** Products of the order's items, by SKU. */
+  products: Map<string, Product>;
+  /** Every store credit of the customer, and every goodwill refund on any of their orders. */
+  credits: StoreCredit[];
+  goodwillRefunds: Refund[];
+}
+
+/**
+ * Called by an action inside the transaction that records it, with facts read under the customer's
+ * lock. It throws (ActionRefusedError) to stop the action; nothing is written then.
+ */
+export type ActionGuard = (facts: CommerceFacts) => void;
+
+export type ReturnInput = Omit<ReturnRecord, "id" | "status" | "createdAt" | "labelUrl" | "adjustedCents">;
+export type RefundInput = Omit<Refund, "id" | "createdAt" | "items"> & {
+  /** Reason return: the return this pays for. Needed only when the amount does not say which. */
+  returnId?: string;
+};
+export type CreditInput = Omit<StoreCredit, "id" | "createdAt">;
+
+/**
+ * Every action takes the customer's lock, answers a repeated key with the first result, and otherwise
+ * decides against the whole history (commerce/ledger.ts, then the caller's guard) before it writes.
+ */
 export interface CommerceStore {
   readonly kind: "memory" | "postgres";
   findCustomerByEmail(email: string): Promise<Customer | undefined>;
@@ -158,12 +197,18 @@ export interface CommerceStore {
   getPayment(orderId: string): Promise<Payment | undefined>;
   listReturns(filter: { customerId?: string; orderId?: string }): Promise<ReturnRecord[]>;
   listRefunds(orderId: string): Promise<Refund[]>;
+  loadFacts(customerId?: string, orderId?: string): Promise<CommerceFacts>;
   createReturn(
-    input: Omit<ReturnRecord, "id" | "status" | "createdAt" | "labelUrl">,
+    input: ReturnInput,
     idempotencyKey: string,
     at: string,
+    guard?: ActionGuard,
   ): Promise<Idempotent<ReturnRecord>>;
-  issueRefund(input: Omit<Refund, "id" | "createdAt">, at: string): Promise<Idempotent<Refund>>;
-  applyStoreCredit(input: Omit<StoreCredit, "id" | "createdAt">, at: string): Promise<Idempotent<StoreCredit>>;
+  issueRefund(input: RefundInput, at: string, guard?: ActionGuard): Promise<Idempotent<Refund>>;
+  applyStoreCredit(input: CreditInput, at: string, guard?: ActionGuard): Promise<Idempotent<StoreCredit>>;
+  /** What an action with this key wrote, if it ran. */
+  findReturnByKey(key: string): Promise<ReturnRecord | undefined>;
+  findRefundByKey(key: string): Promise<Refund | undefined>;
+  findCreditByKey(key: string): Promise<StoreCredit | undefined>;
   close?(): Promise<void>;
 }

@@ -96,7 +96,7 @@ describe("support service", () => {
     const { service } = await makeRig();
     const conv = await service.createConversation();
     await service.chat(conv.id, "I want to talk to a human, please.", nullSink);
-    expect((await service.view(conv.id, false)).conversation.state.handoff).toBeUndefined();
+    expect((await service.view(conv.id, false)).conversation.state).not.toHaveProperty("handoff");
     const full = await service.view(conv.id, true);
     expect(full.conversation.state.handoff).toBeDefined();
     expect(full.trace?.length).toBeGreaterThan(0);

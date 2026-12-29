@@ -1,4 +1,4 @@
-# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. The
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate.
 # /api goes to the API (health check /readyz through its BackendConfig); everything else
 # goes to the web UI (health check /_stcore/health, cookie affinity and a long backend timeout
 # for its WebSocket sessions, through the sql-ui BackendConfig).
@@ -7,9 +7,10 @@ kind: Ingress
 metadata:
   name: sql-api
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: sql-api
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:

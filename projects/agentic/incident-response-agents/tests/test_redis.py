@@ -134,3 +134,29 @@ def test_policy_rate_limit_through_redis(make_platform, redis_coord):
     )
     assert policy.consume() is True
     assert other.consume() is False
+
+
+def test_the_fence_starts_above_what_the_run_has_seen(redis_coord):
+    """Redis lost its memory (restart without persistence): the counter is gone, the run is not."""
+    assert redis_coord.acquire("inc-9", "a", 5000, floor=41) == 42
+    assert redis_coord.release("inc-9", "a")
+    assert redis_coord.acquire("inc-9", "b", 5000) == 43
+
+
+def test_a_closed_holder_is_replaced_in_the_dedup_window_by_one_worker(redis_coord):
+    assert redis_coord.claim_dedup("fp", "inc-closed", 60) is None
+    assert redis_coord.replace_dedup("fp", "inc-closed", "inc-new", 60) is None
+    assert redis_coord.replace_dedup("fp", "inc-closed", "inc-late", 60) == "inc-new"
+    assert redis_coord.claim_dedup("fp", "inc-x", 60) == "inc-new"
+    assert 0 < redis_coord.r.ttl(redis_coord.k("dedup", "fp")) <= 60
+    assert redis_coord.replace_dedup("fp-2", "inc-gone", "inc-new", 60) is None  # it expired
+
+
+def test_a_refiring_alert_joins_its_new_incident(make_platform, redis_coord):
+    service = IncidentService(replace(make_platform(), coord=redis_coord))
+    scenario = service.p.scenarios["s05-memory-leak-recommendations"]
+    outcomes = [service.handle_alert(service.alert_for(scenario))["outcome"]]
+    outcomes += [
+        service.handle_alert(service.alert_for(scenario), run=False)["outcome"] for _ in range(3)
+    ]
+    assert outcomes == ["opened", "opened", "deduplicated", "deduplicated"]

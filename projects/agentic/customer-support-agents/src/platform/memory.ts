@@ -39,6 +39,13 @@ export class MemoryPlatform implements Platform {
     return token;
   }
 
+  async extendLock(name: string, token: string, ttlMs: number): Promise<boolean> {
+    const held = this.locks.get(name);
+    if (held?.token !== token || held.until <= this.now()) return false;
+    held.until = this.now() + ttlMs;
+    return true;
+  }
+
   async releaseLock(name: string, token: string): Promise<void> {
     if (this.locks.get(name)?.token === token) this.locks.delete(name);
   }
@@ -54,6 +61,11 @@ export class MemoryPlatform implements Platform {
       remaining: Math.max(limit - c.n, 0),
       resetSeconds: Math.ceil((c.until - this.now()) / 1000),
     };
+  }
+
+  async releaseRate(key: string, windowSeconds: number): Promise<void> {
+    const c = this.counters.get(`${key}:${Math.floor(this.now() / (windowSeconds * 1000))}`);
+    if (c && c.n > 0) c.n -= 1;
   }
 
   async claimOnce(key: string, ttlSeconds: number): Promise<boolean> {

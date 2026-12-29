@@ -5,6 +5,7 @@ import { loadSettings } from './config.js';
 import { createHttpApp } from './http.js';
 import { createKafkajsClients } from './kafka/kafkajs.js';
 import { createPlatformServices } from './platform.js';
+import { drainHttp } from './shutdown.js';
 
 const settings = loadSettings();
 // kafkajs is only loaded in Kafka mode.
@@ -29,13 +30,12 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     if (stopping) return;
     stopping = true;
-    // Stop taking requests, then flush buffered Kafka events (bounded wait) and disconnect.
-    server.close(() => {
-      void (services.kafka?.close(5000) ?? Promise.resolve())
-        .then(() => services.closeStores())
-        .catch((err: unknown) => console.error('shutdown error:', err))
-        .finally(() => process.exit(0));
-    });
-    server.closeAllConnections();
+    // Stop taking requests and answer the ones in progress (bounded wait), then flush buffered Kafka
+    // events (bounded wait) and disconnect.
+    void drainHttp(server)
+      .then(() => services.kafka?.close(5000))
+      .then(() => services.closeStores())
+      .catch((err: unknown) => console.error('shutdown error:', err))
+      .finally(() => process.exit(0));
   });
 }

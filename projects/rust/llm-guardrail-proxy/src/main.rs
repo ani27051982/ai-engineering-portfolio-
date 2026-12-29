@@ -262,13 +262,14 @@ async fn consume(config: Config) -> anyhow::Result<()> {
                 async move { m.render() }
             }),
         );
+    let stop = app::shutdown_signal();
     let listener = tokio::net::TcpListener::bind(config.http_addr).await?;
     tokio::spawn(async move {
         let _ = axum::serve(listener, health).await;
     });
     let (tx, rx) = watch::channel(false);
     tokio::spawn(async move {
-        app::shutdown_signal().await;
+        stop.await;
         let _ = tx.send(true);
     });
     let writer: Arc<dyn DecisionWriter> = Arc::new(store);

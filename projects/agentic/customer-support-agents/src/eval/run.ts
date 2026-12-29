@@ -21,6 +21,8 @@ export async function runEvaluation(opts: {
   ids?: string[];
   thresholds?: GateThresholds;
 }): Promise<EvaluationReport> {
+  const unknown = (opts.ids ?? []).filter((id) => !SCENARIOS.some((s) => s.id === id));
+  if (unknown.length) throw new Error(`unknown scenario: ${unknown.join(", ")}`);
   const scenarios = opts.ids?.length ? SCENARIOS.filter((s) => opts.ids!.includes(s.id)) : SCENARIOS;
   const runs: EvaluationReport["runs"] = [];
   for (const provider of opts.providers) {

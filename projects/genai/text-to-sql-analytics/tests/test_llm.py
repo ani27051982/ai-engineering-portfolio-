@@ -2,6 +2,8 @@
 
 """HTTP adapters for OpenAI and Anthropic, tested against respx mocks (no network)."""
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -50,6 +52,18 @@ def test_anthropic_chat_headers_and_text_blocks():
     assert out.text == '{"sql": "SELECT 1"}' and out.completion_tokens == 2
     headers = route.calls.last.request.headers
     assert headers["x-api-key"] == "key" and headers["anthropic-version"]
+    sent = json.loads(route.calls.last.request.content)
+    assert not {"temperature", "top_p", "top_k"} & set(sent)  # refused with 400 by current models
+    assert sent["max_tokens"] >= 1024 + 16_000  # thinking counts towards the limit
+
+
+@respx.mock
+@pytest.mark.parametrize("stop_reason,message", [("refusal", "declined"), ("max_tokens", "cut off")])
+def test_an_anthropic_reply_that_is_not_an_answer_is_an_error(stop_reason, message):
+    body = {"content": [{"type": "thinking", "thinking": ""}], "stop_reason": stop_reason, "usage": {}}
+    respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(200, json=body))
+    with pytest.raises(LLMError, match=message):
+        AnthropicChat("k", **NO_SLEEP).complete("x", prompt_version="v")
 
 
 @respx.mock

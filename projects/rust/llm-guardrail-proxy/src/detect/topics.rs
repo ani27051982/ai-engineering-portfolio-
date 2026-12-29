@@ -7,6 +7,8 @@
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
+use super::normalise::Normalised;
+
 /// A topic as written in the policy file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +81,14 @@ impl Topic {
 
     /// Checks `text` against the topic.
     pub fn check(&self, text: &str) -> Option<TopicHit> {
+        self.check_normalised(&Normalised::with_lookalike_letters(text)).or_else(|| {
+            // Patterns in the policy file may be written in Cyrillic or Greek themselves.
+            if text.is_ascii() { None } else { self.check_normalised(&Normalised::new(text)) }
+        })
+    }
+
+    fn check_normalised(&self, text: &Normalised<'_>) -> Option<TopicHit> {
+        let text = text.as_str();
         let pattern = self.patterns.iter().position(|re| re.is_match(text));
         let keyword_hits = self.keywords.iter().filter(|re| re.is_match(text)).count();
         let keyword_match = !self.keywords.is_empty() && keyword_hits >= self.min_keyword_hits;
@@ -108,6 +118,7 @@ mod tests {
         let hit = t.check("Which crypto gives the best returns this year?").unwrap();
         assert_eq!((hit.pattern, hit.keyword_hits), (None, 2));
         assert!(t.check("Our stock room is full").is_none());
+        assert!(t.check("Sh\u{43e}uld I b\u{200b}uy shares?").is_some(), "disguised letters");
         assert!(t.check("stockholm and portfolios").is_none(), "keywords are whole words");
     }
 

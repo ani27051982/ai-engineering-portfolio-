@@ -156,11 +156,11 @@ class FlakyStore(MemoryAppStore):
     def record_query(self, entry):
         if self.failures:
             self.failures -= 1
-            raise ConnectionError("database unavailable")
+            raise RuntimeError("nobody expected this")
         return super().record_query(entry)
 
 
-def test_transient_failures_are_retried_then_dead_lettered(broker):
+def test_unexpected_failures_are_retried_then_dead_lettered(broker):
     pub = publisher(broker)
     pub.publish("sql.query.executed", "alice", "sql.query.executed", query_event())
     worker = audit_worker(FakeConsumer(broker, "g1"), pub, SETTINGS, FlakyStore(1), sleep=lambda s: None)

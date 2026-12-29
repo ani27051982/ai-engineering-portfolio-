@@ -152,7 +152,9 @@ pub struct Config {
     pub decisions_memory: usize,
     /// Largest request body.
     pub max_body_bytes: usize,
-    /// Whole-request timeout (covers long streams).
+    /// Time for a request from its body until its reply (a stream: until its first event), and
+    /// before that the same time for the body to arrive. A running stream
+    /// has no total limit; it ends when the provider is silent for `first_byte_timeout_ms`.
     pub request_timeout: Duration,
     /// First retry delay.
     pub retry_base: Duration,
@@ -303,6 +305,12 @@ impl Config {
         if let Some(u) = &redis_url {
             if !(u.starts_with("redis://") || u.starts_with("rediss://")) {
                 return Err(ConfigError("REDIS_URL must start with redis:// or rediss://".into()));
+            }
+            use redis::IntoConnectionInfo;
+            if let Err(e) = u.as_str().into_connection_info() {
+                return Err(ConfigError(format!(
+                    "REDIS_URL cannot be read ({e}); percent-encode special characters of the password, / as %2F"
+                )));
             }
         }
         let redis_ca_pem = match (env.var("REDIS_CA_CERT"), env.var("REDIS_CA_FILE")) {
@@ -457,6 +465,9 @@ mod tests {
         let c = Config::from_source(&env(&[("REDIS_URL", "rediss://:secret@cache.example.net:6380/13")])).unwrap();
         assert!(c.redis_url.unwrap().starts_with("rediss://"));
         assert!(Config::from_source(&env(&[("REDIS_URL", "http://cache")])).is_err());
+        let e = Config::from_source(&env(&[("REDIS_URL", "rediss://:ab/cdEF=@cache.example.net:6380/0")])).unwrap_err();
+        assert!(e.0.contains("%2F") && !e.0.contains("cdEF"), "{e}");
+        assert!(Config::from_source(&env(&[("REDIS_URL", "rediss://:ab%2FcdEF=@cache.example.net:6380/0")])).is_ok());
         let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
         assert!(Config::from_source(&env(&[("REDIS_CA_CERT", pem)])).unwrap().redis_ca_pem.is_some());
         assert!(Config::from_source(&env(&[("REDIS_CA_CERT", "nope")])).is_err());

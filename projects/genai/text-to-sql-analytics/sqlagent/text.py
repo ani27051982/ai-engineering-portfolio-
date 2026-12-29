@@ -57,3 +57,15 @@ def normalize_question(text: str) -> str:
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def is_storable(text: str) -> bool:
+    """False for text that PostgreSQL and UTF-8 cannot hold: a NUL, or half of a surrogate pair."""
+    return "\x00" not in text and not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def storable(text: str) -> str:
+    """The same text with what cannot be stored replaced by U+FFFD."""
+    if is_storable(text):
+        return text
+    return "".join("\ufffd" if c == "\x00" or "\ud800" <= c <= "\udfff" else c for c in text)

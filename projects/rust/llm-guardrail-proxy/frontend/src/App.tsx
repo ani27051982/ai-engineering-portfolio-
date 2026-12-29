@@ -18,6 +18,7 @@ import { BudgetsPage } from './pages/BudgetsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DecisionDetailPage } from './pages/DecisionDetailPage';
 import { DecisionsPage } from './pages/DecisionsPage';
+import { ErrorPage } from './pages/ErrorPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { PlaygroundPage } from './pages/PlaygroundPage';
 import { PoliciesPage } from './pages/PoliciesPage';
@@ -27,14 +28,20 @@ const routes: RouteObject[] = [
   {
     element: <Layout />,
     children: [
-      { index: true, element: <DashboardPage /> },
-      { path: 'playground', element: <PlaygroundPage /> },
-      { path: 'decisions', element: <DecisionsPage /> },
-      { path: 'decisions/:id', element: <DecisionDetailPage /> },
-      { path: 'budgets', element: <BudgetsPage /> },
-      { path: 'policies', element: <PoliciesPage /> },
-      { path: 'settings', element: <SettingsPage /> },
-      { path: '*', element: <NotFoundPage /> },
+      {
+        // Inside the layout, so the navigation stays when a page fails.
+        errorElement: <ErrorPage />,
+        children: [
+          { index: true, element: <DashboardPage /> },
+          { path: 'playground', element: <PlaygroundPage /> },
+          { path: 'decisions', element: <DecisionsPage /> },
+          { path: 'decisions/:id', element: <DecisionDetailPage /> },
+          { path: 'budgets', element: <BudgetsPage /> },
+          { path: 'policies', element: <PoliciesPage /> },
+          { path: 'settings', element: <SettingsPage /> },
+          { path: '*', element: <NotFoundPage /> },
+        ],
+      },
     ],
   },
 ];

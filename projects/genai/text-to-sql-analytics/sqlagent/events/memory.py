@@ -133,6 +133,9 @@ class FakeConsumer:
         self.broker.committed[key] = max(self.broker.committed.get(key, 0), message.offset() + 1)
         self.commits.append((message.topic(), message.partition(), message.offset()))
 
+    def seek(self, position: Any) -> None:
+        self.position[(position.topic, position.partition)] = position.offset
+
     def close(self) -> None:
         self.closed = True
 

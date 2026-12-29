@@ -82,7 +82,7 @@ export async function createPlatformServices(
     ...(pool || redis
       ? {
           storeHealth: async () => ({
-            ...(pool ? { postgres: await pool.query('SELECT 1').then(() => 'ok', (err: Error) => `error: ${err.message}`) } : {}),
+            ...(pool ? { postgres: await pool.query('SELECT 1').then(() => 'ok', (err: Error) => (console.error('health: postgres:', err), 'error')) } : {}),
             ...(redis ? { redis: redis.status } : {}),
           }),
         }

@@ -17,7 +17,7 @@ spec:
             - |
               set -e
               for spec in sql.query.executed:3:604800000 sql.query.executed.dlt:1:2419200000 \
-                          sql.feedback.submitted:3:604800000 sql.feedback.submitted.dlt:1:2419200000; do
+                          sql.feedback.submitted:3:2419200000 sql.feedback.submitted.dlt:1:2419200000; do
                 name=${spec%%:*}; rest=${spec#*:}; partitions=${rest%%:*}; retention=${rest#*:}
                 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
                   --topic "$name" --partitions "$partitions" --replication-factor 1 \

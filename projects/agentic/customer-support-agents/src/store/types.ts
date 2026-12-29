@@ -1,6 +1,7 @@
 // Author: Animesh Kumar Dubey
 
 /** The support system of record: conversations, transcript, checkpoints, trace, actions, approvals, audit. */
+import type { TopicName } from "../events/schemas.js";
 import type { ConversationState, ConversationStatus, TurnState } from "../agents/state.js";
 
 export interface Conversation {
@@ -63,7 +64,8 @@ export interface TraceEvent {
   at: string;
 }
 
-export type ActionStatus = "executed" | "pending_approval" | "denied" | "rejected";
+/** executing: allowed and being carried out; executed: done, with its result recorded. */
+export type ActionStatus = "executing" | "executed" | "pending_approval" | "denied" | "rejected";
 
 export interface ActionRecord {
   id: string;
@@ -99,6 +101,10 @@ export interface Approval {
   decidedAt?: string;
   reviewer?: string;
   note?: string;
+  /** Set when the decision has been carried out completely; a decision without it is finished later. */
+  settledAt?: string;
+  /** Why an approved action was not carried out after all. */
+  failure?: string;
 }
 
 export interface AuditInput {
@@ -114,6 +120,17 @@ export interface AuditEntry extends AuditInput {
   prevHash: string;
   hash: string;
 }
+
+/** An event waiting to be published. `id` is its event_id, derived from what it reports, so a repeat is recognisable. */
+export interface OutboxEvent {
+  id: string;
+  topic: TopicName;
+  key: string;
+  payload: Record<string, unknown>;
+}
+
+/** Another writer moved the conversation on: this turn must stop. */
+export class SupersededError extends Error {}
 
 export interface EvalRunRecord {
   id: string;
@@ -137,13 +154,21 @@ export interface SupportStore {
   saveConversation(c: Conversation): Promise<void>;
   listConversations(filter: { status?: string; limit?: number }): Promise<Conversation[]>;
 
-  /** Adds a customer message; a repeated clientMessageId returns the first message instead. */
+  /**
+   * Adds a customer message and gives it the conversation's next turn number, under a lock on the
+   * conversation. A repeated clientMessageId returns the first message instead.
+   */
+  addCustomerMessage(m: Omit<Message, "turn" | "role">): Promise<{ message: Message; duplicate: boolean }>;
+  /** Adds any other message; a repeated id or clientMessageId returns the first message instead. */
   addMessage(m: Message): Promise<{ message: Message; duplicate: boolean }>;
   getMessage(id: string): Promise<Message | undefined>;
   listMessages(conversationId: string): Promise<Message[]>;
 
-  saveCheckpoint(cp: Omit<Checkpoint, "seq">): Promise<Checkpoint>;
+  /** With `after`, fails with SupersededError unless that is still the latest checkpoint. */
+  saveCheckpoint(cp: Omit<Checkpoint, "seq">, after?: number): Promise<Checkpoint>;
   latestCheckpoint(conversationId: string): Promise<Checkpoint | undefined>;
+  /** The latest checkpoint of every conversation whose last turn did not finish. */
+  listInterrupted(): Promise<Checkpoint[]>;
   countCheckpoints(conversationId: string): Promise<number>;
 
   addTrace(e: Omit<TraceEvent, "seq">): Promise<TraceEvent>;
@@ -154,6 +179,18 @@ export interface SupportStore {
   /** The action recorded under an idempotency key, if any. */
   findActionByKey(key: string): Promise<ActionRecord | undefined>;
   updateAction(id: string, patch: Partial<Pick<ActionRecord, "status" | "result" | "executedAt">>): Promise<void>;
+  /**
+   * Marks an action executed and, in the same transaction, writes its audit entry and its event.
+   * False (and nothing written) when that already happened.
+   */
+  completeAction(
+    id: string,
+    done: { result: Record<string, unknown>; executedAt: string },
+    audit: AuditInput,
+    event?: OutboxEvent,
+  ): Promise<boolean>;
+  /** Actions of the agents that were started and have no recorded result: at most 100, oldest first, after `after`. */
+  listUnfinishedActions(after?: Pick<ActionRecord, "id" | "createdAt">): Promise<ActionRecord[]>;
   getAction(id: string): Promise<ActionRecord | undefined>;
   listActions(filter: { conversationId?: string; limit?: number }): Promise<ActionRecord[]>;
 
@@ -161,14 +198,21 @@ export interface SupportStore {
   createApproval(a: Approval): Promise<Approval | undefined>;
   getApproval(id: string): Promise<Approval | undefined>;
   listApprovals(filter: { status?: ApprovalStatus; conversationId?: string; limit?: number }): Promise<Approval[]>;
-  /** Moves a pending approval to approved or rejected; undefined when it was not pending. */
+  /** Moves a pending approval to approved or rejected, with its audit entry; undefined when it was not pending. */
   decideApproval(
     id: string,
     status: "approved" | "rejected",
     reviewer: string,
     note: string | undefined,
     at: string,
+    audit?: AuditInput,
   ): Promise<Approval | undefined>;
+  settleApproval(id: string, at: string, failure?: string): Promise<void>;
+  listUnsettledApprovals(): Promise<Approval[]>;
+
+  enqueueEvent(e: OutboxEvent): Promise<void>;
+  /** Hands the waiting events to `publish`, oldest first, and removes each one it accepted. One caller at a time. */
+  drainEvents(publish: (e: OutboxEvent) => Promise<void>): Promise<number>;
 
   appendAudit(e: AuditInput, at: string): Promise<AuditEntry>;
   listAudit(filter: { conversationId?: string; limit?: number }): Promise<AuditEntry[]>;

@@ -6,7 +6,17 @@
  * records. Nothing here trusts the model: every fact comes from the commerce backend.
  */
 import type { PolicySettings } from "../config.js";
-import type { CommerceStore, Product } from "../commerce/types.js";
+import type {
+  ActionGuard,
+  CommerceFacts,
+  CommerceStore,
+  Product,
+  Refund,
+  ReturnRecord,
+  StoreCredit,
+} from "../commerce/types.js";
+import { ActionRefusedError, receivedReturns, refundableCents } from "../commerce/ledger.js";
+import { actionExecuted, type EventPublisher } from "../events/publisher.js";
 import type { HelpCenter } from "../helpcenter/search.js";
 import type { SupportStore, ActionRecord } from "../store/types.js";
 import type { ConversationState } from "../agents/state.js";
@@ -15,17 +25,19 @@ import type { ToolCall } from "../llm/types.js";
 import type { Clock } from "../util/clock.js";
 import type { IdGenerator } from "../util/ids.js";
 import { canonicalJson, sha256 } from "../util/hash.js";
+import { isStoreOutage } from "../util/outage.js";
 import {
+  ACTION_TOOLS,
   checkCreateReturn,
   checkRefund,
   checkStoreCredit,
-  refundableCents,
   returnEligibility,
   type ActionTool,
   type PolicyDecision,
   type PolicyFacts,
 } from "../policy/checker.js";
 import { isSuspicious } from "../policy/injection.js";
+import type { Platform } from "../platform/types.js";
 import { ACCOUNT_TOOLS, ALLOWLISTS, TOOL_SCHEMAS, type ToolName } from "./specs.js";
 
 export type ToolOutcome =
@@ -48,10 +60,14 @@ export interface ToolExecution {
   latencyMs: number;
 }
 
+type ToolResult = Omit<ToolExecution, "callId" | "tool" | "agent" | "args" | "latencyMs">;
+
 export interface ToolDeps {
   commerce: CommerceStore;
   help: HelpCenter;
   store: SupportStore;
+  platform: Platform;
+  events: EventPublisher;
   policy: PolicySettings;
   clock: Clock;
   ids: IdGenerator;
@@ -64,8 +80,16 @@ export interface ToolContext {
   state: ConversationState;
 }
 
-/** Same action, same arguments, same conversation: same key, so a retry or a resumed turn never repeats it. */
-export function idempotencyKey(conversationId: string, tool: string, args: unknown): string {
+/**
+ * Same action, same arguments, same conversation: same key, so a retry or a resumed turn never repeats
+ * it. The free-text note is left out: other words for the reason are not another refund.
+ */
+export function idempotencyKey(conversationId: string, tool: string, args: Record<string, unknown>): string {
+  return keyWithNote(conversationId, tool, { ...args, note: undefined });
+}
+
+/** The key the version before this one gave an action: with the note. Its rows are still found by it. */
+function keyWithNote(conversationId: string, tool: string, args: Record<string, unknown>): string {
   return `${conversationId}:${tool}:${sha256(canonicalJson(args)).slice(0, 16)}`;
 }
 
@@ -78,30 +102,19 @@ async function productMap(commerce: CommerceStore, skus: string[]): Promise<Map<
   return out;
 }
 
-export async function loadFacts(deps: ToolDeps, state: ConversationState, orderId?: string): Promise<PolicyFacts> {
-  const customer = state.customer.customerId ? await deps.commerce.getCustomer(state.customer.customerId) : undefined;
-  const order = orderId ? await deps.commerce.getOrder(orderId) : undefined;
-  const [payment, shipment, returns, refunds] = order
-    ? await Promise.all([
-        deps.commerce.getPayment(order.id),
-        deps.commerce.getShipment(order.id),
-        deps.commerce.listReturns({ orderId: order.id }),
-        deps.commerce.listRefunds(order.id),
-      ])
-    : [undefined, undefined, [], []];
+function policyFacts(facts: CommerceFacts, state: ConversationState, now: string): PolicyFacts {
   return {
-    now: deps.clock.now().toISOString(),
+    ...facts,
+    now,
     verified: state.customer.verified,
-    ...(customer ? { customer } : {}),
-    ...(order ? { order } : {}),
-    ...(payment ? { payment } : {}),
-    ...(shipment ? { shipment } : {}),
-    returns,
-    refunds,
-    products: await productMap(deps.commerce, order?.items.map((i) => i.sku) ?? []),
     actionsExecuted: state.actionsExecuted,
     goodwillCentsGiven: state.goodwillCentsGiven,
   };
+}
+
+export async function loadFacts(deps: ToolDeps, state: ConversationState, orderId?: string): Promise<PolicyFacts> {
+  const facts = await deps.commerce.loadFacts(state.customer.customerId, orderId);
+  return policyFacts(facts, state, deps.clock.now().toISOString());
 }
 
 export function evaluateAction(
@@ -120,88 +133,168 @@ export function evaluateAction(
   }
 }
 
-/** Runs an allowed action against the commerce backend with its idempotency key. Used by agents and by approvals. */
+const returnResult = (r: ReturnRecord) => ({
+  return_id: r.id,
+  status: r.status,
+  label_url: r.labelUrl,
+  order_id: r.orderId,
+  sku: r.sku,
+});
+const refundResult = (r: Refund) => ({
+  refund_id: r.id,
+  order_id: r.orderId,
+  amount_cents: r.amountCents,
+  reason: r.reason,
+  idempotency_key: r.idempotencyKey,
+});
+const creditResult = (c: StoreCredit) => ({
+  credit_id: c.id,
+  amount_cents: c.amountCents,
+  reason: c.reason,
+  idempotency_key: c.idempotencyKey,
+});
+
+/**
+ * Carries an action out against the commerce backend with its idempotency key. Used by agents and by
+ * approvals. The policy is evaluated once more inside the transaction that writes, on facts read under
+ * the customer's lock; ActionRefusedError means that it no longer allows the action.
+ */
 export async function performAction(
   deps: ToolDeps,
   tool: ActionTool,
   args: Record<string, unknown>,
   key: string,
-  customerId: string,
-  approvedBy?: string,
-): Promise<{ result: Record<string, unknown>; replayed: boolean }> {
+  state: ConversationState,
+  approval?: { reviewer: string; requestedAt: string },
+): Promise<Record<string, unknown>> {
   const at = deps.clock.now().toISOString();
+  const customerId = state.customer.customerId!;
+  const approved = approval ? { approvedBy: approval.reviewer } : {};
+  const guard: ActionGuard = (facts) => {
+    const known = {
+      ...policyFacts(facts, state, at),
+      ...(approval ? { approvedRequestAt: approval.requestedAt } : {}),
+    };
+    const d = evaluateAction(tool, args, known, deps.policy);
+    // The cap is what the approval was for; without one, the action must be allowed outright.
+    if (d.outcome === "deny" || (d.outcome === "require_approval" && !approval))
+      throw new ActionRefusedError(
+        d.reasons.map((reason) => ({ rule: "policy", reason })),
+        d.rules,
+      );
+  };
   switch (tool) {
     case "create_return": {
-      const r = await deps.commerce.createReturn(
-        {
-          orderId: String(args.order_id),
-          customerId,
-          sku: String(args.sku),
-          qty: Number(args.qty ?? 1),
-          reason: args.reason as never,
-        },
-        key,
-        at,
-      );
-      return {
-        result: {
-          return_id: r.value.id,
-          status: r.value.status,
-          label_url: r.value.labelUrl,
-          order_id: r.value.orderId,
-          sku: r.value.sku,
-        },
-        replayed: r.replayed,
+      const input = {
+        orderId: String(args.order_id),
+        customerId,
+        sku: String(args.sku),
+        qty: Number(args.qty ?? 1),
+        reason: args.reason as ReturnRecord["reason"],
       };
+      return returnResult((await deps.commerce.createReturn(input, key, at, guard)).value);
     }
     case "issue_refund": {
-      const r = await deps.commerce.issueRefund(
-        {
-          orderId: String(args.order_id),
-          amountCents: Number(args.amount_cents),
-          reason: args.reason as never,
-          idempotencyKey: key,
-          ...(approvedBy ? { approvedBy } : {}),
-        },
-        at,
-      );
-      return {
-        result: {
-          refund_id: r.value.id,
-          order_id: r.value.orderId,
-          amount_cents: r.value.amountCents,
-          reason: r.value.reason,
-          idempotency_key: key,
-        },
-        replayed: r.replayed,
+      const input = {
+        orderId: String(args.order_id),
+        amountCents: Number(args.amount_cents),
+        reason: args.reason as Refund["reason"],
+        idempotencyKey: key,
+        ...(typeof args.return_id === "string" ? { returnId: args.return_id } : {}),
+        ...approved,
       };
+      return refundResult((await deps.commerce.issueRefund(input, at, guard)).value);
     }
     case "apply_store_credit": {
-      const r = await deps.commerce.applyStoreCredit(
-        {
-          customerId,
-          amountCents: Number(args.amount_cents),
-          reason: args.reason as never,
-          idempotencyKey: key,
-          ...(approvedBy ? { approvedBy } : {}),
-        },
-        at,
-      );
-      return {
-        result: {
-          credit_id: r.value.id,
-          amount_cents: r.value.amountCents,
-          reason: r.value.reason,
-          idempotency_key: key,
-        },
-        replayed: r.replayed,
+      const input = {
+        customerId,
+        amountCents: Number(args.amount_cents),
+        reason: args.reason as StoreCredit["reason"],
+        idempotencyKey: key,
+        ...(typeof args.order_id === "string" ? { orderId: args.order_id } : {}),
+        ...approved,
       };
+      return creditResult((await deps.commerce.applyStoreCredit(input, at, guard)).value);
     }
   }
 }
 
+/** What an action wrote, if it ran: how an interrupted action is told apart from one that never happened. */
+export async function findPerformed(
+  commerce: CommerceStore,
+  tool: ActionTool,
+  key: string,
+): Promise<Record<string, unknown> | undefined> {
+  switch (tool) {
+    case "create_return": {
+      const r = await commerce.findReturnByKey(key);
+      return r && returnResult(r);
+    }
+    case "issue_refund": {
+      const r = await commerce.findRefundByKey(key);
+      return r && refundResult(r);
+    }
+    case "apply_store_credit": {
+      const c = await commerce.findCreditByKey(key);
+      return c && creditResult(c);
+    }
+  }
+}
+
+/** Records that an action was carried out: result, audit entry and event, together and once. */
+export async function completeAction(
+  deps: ToolDeps,
+  action: ActionRecord,
+  result: Record<string, unknown>,
+  actor: string,
+  approvedBy?: string,
+): Promise<void> {
+  const at = deps.clock.now().toISOString();
+  const event = actionExecuted(action, at, approvedBy);
+  const first = await deps.store.completeAction(
+    action.id,
+    { result, executedAt: at },
+    {
+      conversationId: action.conversationId,
+      actor,
+      event: "action.executed",
+      data: { tool: action.tool, action_id: action.id, idempotency_key: action.idempotencyKey, ...result },
+    },
+    deps.events.stored(event),
+  );
+  if (first) await deps.events.actionDone(event);
+}
+
+/** Sets the conversation's counters from the recorded actions, so a repeated step never counts twice. */
+export async function countActions(
+  store: SupportStore,
+  conversationId: string,
+  state: ConversationState,
+): Promise<void> {
+  const executed = (await store.listActions({ conversationId })).filter((a) => a.status === "executed");
+  state.actionsExecuted = executed.length;
+  state.goodwillCentsGiven = executed
+    .filter((a) => a.args.reason === "goodwill" || a.args.reason === "service_failure")
+    .reduce((s, a) => s + (a.amountCents ?? 0), 0);
+}
+
+const VERIFICATION_WINDOW_SECONDS = 86_400;
+
 function amountOf(args: Record<string, unknown>): number | undefined {
   return typeof args.amount_cents === "number" ? args.amount_cents : undefined;
+}
+
+const isRefused = (a: ActionRecord): boolean => a.status === "denied" || a.status === "rejected";
+
+/** The decision to report for an action that was already decided. */
+function priorDecision(outcome: PolicyDecision["outcome"], a: ActionRecord): PolicyDecision {
+  const later = a.result?.reasons;
+  const reasons = Array.isArray(later) ? later.map(String) : a.reasons;
+  return {
+    outcome,
+    rules: a.rules,
+    reasons: outcome === "deny" && a.status === "rejected" && !later ? ["a team lead did not approve this"] : reasons,
+  };
 }
 
 export class ToolRuntime {
@@ -257,6 +350,9 @@ export class ToolRuntime {
     try {
       return finish(await this.run(name, args, ctx));
     } catch (err) {
+      // An action that failed half way, or an unreachable store, is not an answer for the model: the turn
+      // stops here and continues from its checkpoint, where the idempotency key settles what happened.
+      if ((ACTION_TOOLS as readonly string[]).includes(name) || isStoreOutage(err)) throw err;
       return finish({
         outcome: "error",
         result: { ok: false, error: "tool_error", message: (err as Error).message.slice(0, 200) },
@@ -264,11 +360,7 @@ export class ToolRuntime {
     }
   }
 
-  private async run(
-    name: ToolName,
-    args: Record<string, unknown>,
-    ctx: ToolContext,
-  ): Promise<Omit<ToolExecution, "callId" | "tool" | "agent" | "args" | "latencyMs">> {
+  private async run(name: ToolName, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const { commerce } = this.deps;
     const state = ctx.state;
     const now = this.deps.clock.now().toISOString();
@@ -301,10 +393,33 @@ export class ToolRuntime {
             },
           };
         }
+        // Wrong guesses for one email address also count across conversations. Every try takes a place
+        // first, so parallel guesses cannot pass the limit; a right answer gives its place back.
+        const guesses = `verify:${sha256(String(args.email).trim().toLowerCase())}`;
+        const day = await this.deps.platform.rateLimit(
+          guesses,
+          this.deps.policy.maxVerificationFailuresPerDay,
+          VERIFICATION_WINDOW_SECONDS,
+        );
+        if (!day.allowed) {
+          await this.audit(ctx, "identity.locked", {
+            failures_per_day: this.deps.policy.maxVerificationFailuresPerDay,
+          });
+          return {
+            outcome: "denied",
+            flagged: false,
+            result: {
+              ok: false,
+              error: "verification_locked",
+              message: "too many failed attempts for this account; hand the conversation to a human",
+            },
+          };
+        }
         const c = await commerce.findCustomerByEmail(String(args.email));
         const norm = (s: string) => s.replace(/\s+/g, "").toUpperCase();
         if (c && norm(c.postcode) === norm(String(args.postcode))) {
           state.customer = { verified: true, customerId: c.id, name: c.name, email: c.email, tier: c.tier };
+          await this.deps.platform.releaseRate(guesses, VERIFICATION_WINDOW_SECONDS);
           await this.audit(ctx, "identity.verified", { customer_id: c.id });
           return {
             outcome: "ok",
@@ -447,7 +562,16 @@ export class ToolRuntime {
           ...(orderId ? { orderId } : {}),
         });
         const orderIds = orderId ? [orderId] : [...new Set(returns.map((r) => r.orderId))];
-        const refunds = (await Promise.all(orderIds.map((id) => commerce.listRefunds(id)))).flat();
+        const refunds: Refund[] = [];
+        const due = new Map<string, number>();
+        for (const id of orderIds) {
+          const facts = await commerce.loadFacts(state.customer.customerId, id);
+          refunds.push(...facts.refunds);
+          if (!facts.order) continue;
+          const left = refundableCents(facts.payment);
+          for (const r of receivedReturns({ ...facts, order: facts.order }))
+            due.set(r.record.id, Math.min(r.valueCents, left));
+        }
         return {
           outcome: "ok",
           flagged: false,
@@ -461,6 +585,7 @@ export class ToolRuntime {
               status: r.status,
               reason: r.reason,
               created_at: r.createdAt,
+              ...(due.has(r.id) ? { refund_due_cents: due.get(r.id) } : {}),
             })),
             refunds: refunds.map((r) => ({
               order_id: r.orderId,
@@ -511,22 +636,26 @@ export class ToolRuntime {
     }
   }
 
-  private async action(
-    tool: ActionTool,
-    args: Record<string, unknown>,
-    ctx: ToolContext,
-  ): Promise<Omit<ToolExecution, "callId" | "tool" | "agent" | "args" | "latencyMs">> {
+  private async action(tool: ActionTool, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const { store, clock, ids } = this.deps;
     const state = ctx.state;
-    const key = idempotencyKey(ctx.conversationId, tool, args);
-    // The same call again (a resumed turn, a model repeating itself): report what already happened
-    // instead of evaluating it against facts that the first execution changed.
-    const prior = await store.findActionByKey(key);
+    // The same call again (a resumed turn, a model repeating itself) finds the first one by its key. A
+    // refused action stays refused for the rest of the turn; asked for again later, it is a new one.
+    const base = idempotencyKey(ctx.conversationId, tool, args);
+    let key = base;
+    let prior = await store.findActionByKey(key);
+    for (let n = 2; prior && isRefused(prior) && prior.turn !== ctx.turn; n++) {
+      key = `${base}:${n}`;
+      prior = await store.findActionByKey(key);
+    }
+    if (!prior && (prior = await this.recordedWithNote(tool, base, ctx))) key = prior.idempotencyKey;
+    if (prior && isRefused(prior)) return this.refused(prior.id, priorDecision("deny", prior));
     if (prior?.status === "executed" && prior.result && prior.executedAt) {
+      await countActions(store, ctx.conversationId, state);
       return {
         outcome: "ok",
         flagged: false,
-        policy: { outcome: "allow", rules: prior.rules, reasons: prior.reasons },
+        policy: priorDecision("allow", prior),
         actionId: prior.id,
         idempotencyKey: key,
         result: { ok: true, replayed: true, ...prior.result },
@@ -537,7 +666,7 @@ export class ToolRuntime {
       return {
         outcome: "pending_approval",
         flagged: false,
-        policy: { outcome: "require_approval", rules: prior.rules, reasons: prior.reasons },
+        policy: priorDecision("require_approval", prior),
         actionId: prior.id,
         approvalId: prior.approvalId,
         idempotencyKey: key,
@@ -550,6 +679,9 @@ export class ToolRuntime {
         },
       };
     }
+    // Allowed and started, but interrupted before its result was recorded: carry on with the same key.
+    if (prior && prior.status !== "pending_approval") return this.carryOut(prior, priorDecision("allow", prior), ctx);
+
     const orderId = typeof args.order_id === "string" ? args.order_id : undefined;
     const facts = await loadFacts(this.deps, state, orderId);
     const decision = evaluateAction(tool, args, facts, this.deps.policy);
@@ -580,24 +712,13 @@ export class ToolRuntime {
 
     if (decision.outcome === "deny") {
       const { action } = await store.recordAction(record("denied", `${key}:denied:${ctx.turn}:${ids.next("d")}`));
-      return {
-        outcome: "denied",
-        flagged: false,
-        policy: decision,
-        actionId: action.id,
-        result: {
-          ok: false,
-          error: "policy_denied",
-          reasons: decision.reasons,
-          message: "the policy checker refused this action; explain the reason to the customer",
-        },
-      };
+      return this.refused(action.id, decision);
     }
 
     if (decision.outcome === "require_approval") {
-      const { action, replayed } = await store.recordAction(record("pending_approval", key));
+      const { action } = await store.recordAction(record("pending_approval", key));
       let approvalId = action.approvalId;
-      if (!replayed || !approvalId) {
+      if (!approvalId) {
         const approval = await store.createApproval({
           id: ids.next("apr"),
           conversationId: ctx.conversationId,
@@ -612,21 +733,12 @@ export class ToolRuntime {
         });
         if (!approval) {
           await store.updateAction(action.id, { status: "denied" });
-          return {
-            outcome: "denied",
-            flagged: false,
-            policy: {
-              outcome: "deny",
-              rules: [...decision.rules, "one_pending_approval"],
-              reasons: ["another action in this conversation is already waiting for approval"],
-            },
-            actionId: action.id,
-            result: {
-              ok: false,
-              error: "policy_denied",
-              reasons: ["another action in this conversation is already waiting for approval"],
-            },
-          };
+          const reasons = ["another action in this conversation is already waiting for approval"];
+          return this.refused(action.id, {
+            outcome: "deny",
+            rules: [...decision.rules, "one_pending_approval"],
+            reasons,
+          });
         }
         approvalId = approval.id;
         await store.updateAction(action.id, { result: { approval_id: approval.id } });
@@ -638,7 +750,7 @@ export class ToolRuntime {
         flagged: false,
         policy: decision,
         actionId: action.id,
-        ...(approvalId ? { approvalId } : {}),
+        approvalId,
         idempotencyKey: key,
         result: {
           ok: true,
@@ -650,42 +762,61 @@ export class ToolRuntime {
       };
     }
 
-    const { action, replayed } = await store.recordAction(record("executed", key));
-    if (replayed && action.status === "executed" && action.result && action.executedAt) {
-      return {
-        outcome: "ok",
-        flagged: false,
-        policy: decision,
-        actionId: action.id,
-        idempotencyKey: key,
-        result: { ok: true, replayed: true, ...action.result },
-      };
+    const { action } = await store.recordAction(record("executing", key));
+    return this.carryOut(action, decision, ctx);
+  }
+
+  /** The same action as the version before this one recorded it, unless it was refused in an earlier turn. */
+  private async recordedWithNote(tool: ActionTool, key: string, ctx: ToolContext): Promise<ActionRecord | undefined> {
+    const { conversationId } = ctx;
+    return (await this.deps.store.listActions({ conversationId })).find(
+      (a) =>
+        a.args.note !== undefined &&
+        a.idempotencyKey === keyWithNote(conversationId, a.tool, a.args) &&
+        idempotencyKey(conversationId, tool, a.args) === key &&
+        a.tool === tool &&
+        !(isRefused(a) && a.turn !== ctx.turn),
+    );
+  }
+
+  /** Pays (or creates the return), then records it. Any failure in between is repaired by calling it again. */
+  private async carryOut(action: ActionRecord, decision: PolicyDecision, ctx: ToolContext): Promise<ToolResult> {
+    const { store } = this.deps;
+    let result: Record<string, unknown>;
+    try {
+      result = await performAction(this.deps, action.tool as ActionTool, action.args, action.idempotencyKey, ctx.state);
+    } catch (err) {
+      if (!(err instanceof ActionRefusedError)) throw err;
+      // Another conversation was faster: what allowed this action a moment ago is gone.
+      const denied: PolicyDecision = { outcome: "deny", rules: err.rules, reasons: err.reasons };
+      await store.updateAction(action.id, { status: "denied", result: { reasons: err.reasons } });
+      await this.audit(ctx, "policy.decision", { tool: action.tool, args: action.args, ...denied });
+      return this.refused(action.id, denied);
     }
-    if (replayed && action.status !== "executed") {
-      return {
-        outcome: action.status === "pending_approval" ? "pending_approval" : "denied",
-        flagged: false,
-        policy: decision,
-        actionId: action.id,
-        result: {
-          ok: false,
-          error: `already_${action.status}`,
-          message: `this exact action is already ${action.status.replace("_", " ")}`,
-        },
-      };
-    }
-    const { result } = await performAction(this.deps, tool, args, key, state.customer.customerId!);
-    await store.updateAction(action.id, { result, executedAt: clock.now().toISOString() });
-    state.actionsExecuted += 1;
-    if (args.reason === "goodwill") state.goodwillCentsGiven += amount ?? 0;
-    await this.audit(ctx, "action.executed", { tool, action_id: action.id, idempotency_key: key, ...result });
+    await completeAction(this.deps, action, result, `agent:${ctx.agent}`);
+    await countActions(store, ctx.conversationId, ctx.state);
     return {
       outcome: "ok",
       flagged: false,
       policy: decision,
       actionId: action.id,
-      idempotencyKey: key,
+      idempotencyKey: action.idempotencyKey,
       result: { ok: true, ...result },
+    };
+  }
+
+  private refused(actionId: string, policy: PolicyDecision): ToolResult {
+    return {
+      outcome: "denied",
+      flagged: false,
+      policy,
+      actionId,
+      result: {
+        ok: false,
+        error: "policy_denied",
+        reasons: policy.reasons,
+        message: "the policy checker refused this action; explain the reason to the customer",
+      },
     };
   }
 

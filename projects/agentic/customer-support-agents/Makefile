@@ -41,8 +41,9 @@ topics:
 worker:
 	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) KAFKA_BOOTSTRAP_SERVERS=$(KAFKA) npm run worker
 
+# with Redis, so that it shares the conversation locks of a running API or worker
 resume:
-	DATABASE_URL=$(PG) npm run cli -- resume
+	DATABASE_URL=$(PG) REDIS_URL=$(REDIS) npm run cli -- resume
 
 verify-audit:
 	DATABASE_URL=$(PG) npm run cli -- verify-audit

@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 def open_executor(settings: Settings) -> Executor:
     if settings.warehouse_backend == "postgres":
-        return PostgresExecutor(
+        executor = PostgresExecutor(
             settings.database_url,
             schema=settings.warehouse_schema,
             app_schema=settings.db_schema,
@@ -45,6 +45,12 @@ def open_executor(settings: Settings) -> Executor:
             timeout_ms=settings.statement_timeout_ms,
             pool_size=settings.db_pool_size,
         )
+        try:
+            executor.check_login()  # fail at start, with the reason, not at the first question
+        except BaseException:
+            executor.close()
+            raise
+        return executor
     return DuckDBExecutor(
         settings.warehouse_path, schema=settings.warehouse_schema, timeout_ms=settings.statement_timeout_ms
     )
@@ -220,7 +226,7 @@ class Runtime:
         }
 
     def close(self) -> None:
-        for obj in (self.executor, self.index, self.store):
+        for obj in (self.events, self.executor, self.index, self.store):
             close = getattr(obj, "close", None)
             if close is not None:
                 try:

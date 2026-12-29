@@ -37,6 +37,10 @@ export const TOOL_SCHEMAS = {
       order_id: orderId,
       amount_cents: z.number().int().positive().max(10_000_000),
       reason: z.enum(["return", "lost_package", "duplicate_charge", "price_adjustment", "goodwill"]),
+      return_id: z
+        .string()
+        .regex(/^ret_[\w-]{1,60}$/, "a return id looks like ret_1014_1")
+        .optional(),
       note: z.string().max(300).optional(),
     })
     .strict(),
@@ -71,11 +75,12 @@ const DESCRIPTIONS: Record<ToolName, string> = {
   get_order:
     "Order details: items with return eligibility, payment summary and shipment status. Requires verification.",
   track_shipment: "Carrier, tracking number, status, estimated delivery and the latest scans of an order's shipment.",
-  list_returns: "Returns and refunds of the verified customer, optionally for one order.",
+  list_returns:
+    "Returns and refunds of the verified customer, optionally for one order. A received return has refund_due_cents: the amount to refund for it.",
   create_return:
     "Start a return for one item of a delivered order; emails a prepaid label. Checked by the policy checker.",
   issue_refund:
-    "Refund money to the original payment method. Checked by the policy checker: refund caps per tier, refundable amount, return received, fraud flags. Over-cap refunds wait for a human approval.",
+    "Refund money to the original payment method. Checked by the policy checker: refund caps per tier, refundable amount, return received, fraud flags. Over-cap refunds wait for a human approval. A return is refunded in full: for reason return, give the return_id and exactly its refund_due_cents from list_returns.",
   apply_store_credit: "Add store credit to the verified customer's account. Checked by the policy checker.",
   search_help_center: "Hybrid keyword and vector search over help centre articles and product manuals.",
   escalate_to_human: "Hand the conversation to a human agent, with a reason.",

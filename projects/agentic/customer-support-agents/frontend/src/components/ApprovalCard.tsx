@@ -34,6 +34,7 @@ export function ApprovalCard({
     },
   });
   const pending = approval.status === 'pending';
+  const failure = approval.failure ?? decide.data?.approval.failure;
   return (
     <article
       className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
@@ -106,12 +107,17 @@ export function ApprovalCard({
           {approval.note && <> with the note: {approval.note}</>}
         </p>
       )}
+      {failure && (
+        <p role="alert" className="mt-2 text-sm text-amber-800">
+          Approved, but not carried out: {failure}
+        </p>
+      )}
       {decide.isError && (
         <p role="alert" className="mt-2 text-sm text-rose-700">
           {decide.error.message}
         </p>
       )}
-      {decide.isSuccess && (
+      {decide.isSuccess && !failure && (
         <p role="status" className="mt-2 text-sm text-emerald-700">
           Decision recorded; the customer has been told.
         </p>

@@ -35,6 +35,7 @@ import {
   isStandIn,
   outcomeLabel,
   reasonLabel,
+  toLocalInput,
   totalOf,
 } from '../lib/format';
 
@@ -127,7 +128,7 @@ export function DashboardPage() {
           }}
         />
       )}
-      {stats.data && <StatsView stats={stats.data} dim={stats.isPlaceholderData} />}
+      {stats.data && <StatsView stats={stats.data} tenant={tenant} dim={stats.isPlaceholderData} />}
 
       <div className="mt-6">
         <Card title="Upstreams">
@@ -157,10 +158,17 @@ export function DashboardPage() {
   );
 }
 
-function StatsView({ stats, dim }: { stats: Stats; dim: boolean }) {
+function StatsView({ stats, tenant, dim }: { stats: Stats; tenant: string; dim: boolean }) {
   const total = totalOf(stats.totals);
   const cost = stats.cost_by_tenant.reduce((s, t) => s + t.cost_usd, 0);
   const reasons = Object.entries(stats.reasons).sort((a, b) => b[1] - a[1]);
+  // The log with the same tenant and time range as the counts here.
+  const logQuery = (reason: string) =>
+    new URLSearchParams({
+      reason,
+      since: toLocalInput(stats.since),
+      ...(tenant && { tenant }),
+    }).toString();
 
   if (total === 0) {
     return (
@@ -299,7 +307,7 @@ function StatsView({ stats, dim }: { stats: Stats; dim: boolean }) {
             {reasons.map(([code, n]) => (
               <li key={code} className="flex items-center justify-between gap-4 py-2">
                 <Link
-                  to={`/decisions?reason=${encodeURIComponent(code)}`}
+                  to={`/decisions?${logQuery(code)}`}
                   className="text-slate-700 hover:text-brand-700 hover:underline"
                 >
                   {reasonLabel(code)}{' '}

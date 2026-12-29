@@ -205,6 +205,13 @@ describe("policy checker: refunds and credits", () => {
         .rules,
     ).toContain("shipment_delayed");
   });
+  it("gives no credit for an order of another customer, whatever the reason", async () => {
+    const credit = { order_id: "KE-1011", amount_cents: 1_000 };
+    for (const reason of ["goodwill", "service_failure", "delay"]) {
+      const d = await decide("cus_0012", "apply_store_credit", { ...credit, reason });
+      expect(d).toMatchObject({ outcome: "deny", rules: expect.arrayContaining(["order_owned"]) as string[] });
+    }
+  });
   it("stops after the per-conversation action budget", async () => {
     const d = await decide(
       "cus_0012",

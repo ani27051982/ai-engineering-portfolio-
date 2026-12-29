@@ -113,8 +113,9 @@ describe("tool runtime", () => {
     expect(approval).toMatchObject({ tool: "issue_refund", amountCents: 129_900, requestedBy: "returns" });
     const second = await run("returns", "issue_refund", {
       order_id: "KE-1005",
-      amount_cents: 129_000,
+      amount_cents: 129_900,
       reason: "return",
+      return_id: "ret_1005_1",
     });
     expect(second.result.reasons).toEqual(["another action in this conversation is already waiting for approval"]);
     expect(await rig.commerce.listRefunds("KE-1005")).toHaveLength(0);

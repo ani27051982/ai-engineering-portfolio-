@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { canonicalJson, safeEqual, sha256 } from "../../src/util/hash.js";
 import { maskDeep, maskPii } from "../../src/util/pii.js";
+import { cut, storable, storableJson } from "../../src/util/text.js";
 import { createLogger } from "../../src/util/logger.js";
 import { SequentialIds } from "../../src/util/ids.js";
 import { Prng } from "../../src/util/prng.js";
@@ -37,6 +38,17 @@ describe("PII masking", () => {
   });
   it("leaves order numbers and amounts alone", () => {
     expect(maskPii("order KE-1001 refund 149.00 USD")).toBe("order KE-1001 refund 149.00 USD");
+  });
+  it("leaves dates alone, also before a time, and still masks phone numbers", () => {
+    expect(maskPii("ETA 2026-12-05")).toBe("ETA 2026-12-05");
+    expect(maskPii("due 2026-12-05 14:00")).toBe("due 2026-12-05 14:00");
+    expect(maskPii("call 2026-555-0134")).toBe("call ***34");
+  });
+  it("cuts text without leaving half a character, and drops what Postgres cannot store", () => {
+    expect(cut("ab😀cd", 3)).toBe("ab");
+    expect(cut("ab😀cd", 4)).toBe("ab😀");
+    expect(storable("a\u0000b\ud83d")).toBe("ab\ufffd");
+    expect(storableJson({ a: ["x\u0000", "\udc00"], n: 1 })).toBe('{"a":["x","\ufffd"],"n":1}');
   });
   it("masks nested values and sensitive keys", () => {
     expect(maskDeep({ args: { email: "a@b.co", postcode: "94107", order_id: "KE-1001" }, list: ["x@y.io"] })).toEqual({

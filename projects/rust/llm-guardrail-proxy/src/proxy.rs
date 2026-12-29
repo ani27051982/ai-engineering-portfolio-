@@ -8,45 +8,88 @@
 //! token budget, call the policy's upstreams (retries, breakers, fallback), check the
 //! reply (streamed through the sliding-window scanner, or whole with the optional JSON
 //! Schema check and one repair call), settle the budget to the tokens used, and record
-//! the decision. Prompts are never logged unless `GUARD_LOG_PROMPTS` is set; logs and
-//! decisions carry the prompt's SHA-256 only.
+//! the decision. All of this runs in a task of its own, so a caller that hangs up does not
+//! leave a request without a decision or a reservation without a correction, and neither does
+//! a panic. From the moment its body has arrived it has `REQUEST_TIMEOUT_SECS` to answer.
+//! Prompts are never logged unless `GUARD_LOG_PROMPTS` is set; logs and decisions carry the
+//! prompt's SHA-256 only.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
-use axum::extract::State;
+use axum::extract::{FromRequest, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DurationRound, Utc};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::{Instrument, error, info, warn};
 use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::decisions::Decision;
 use crate::guard::{self, FindingRecord, InputReport, Outcome, count_by_kind};
 use crate::policy::{self, CompiledPolicy, PolicySet, Resolved};
-use crate::protocol::{self, Protocol};
+use crate::protocol::{self, Protocol, Usage};
 use crate::redact::{Action, Vault};
 use crate::stream::relay::StreamRelay;
-use crate::stream::sse::{SseParser, encode};
+use crate::stream::sse::SseParser;
 use crate::tokens;
 use crate::upstream::standin::REPAIR_MARKER;
-use crate::upstream::{CallInfo, UpstreamReply};
+use crate::upstream::{CallInfo, RouteError, TimeLimit, UpstreamReply};
 
 /// `POST /v1/chat/completions`.
-pub async fn chat_completions(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    handle(state, Protocol::ChatCompletions, headers, body).await
+pub async fn chat_completions(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    enter(state, Protocol::ChatCompletions, request).await
 }
 
 /// `POST /v1/messages`.
-pub async fn messages(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
-    handle(state, Protocol::Messages, headers, body).await
+pub async fn messages(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    enter(state, Protocol::Messages, request).await
+}
+
+/// Tells the request's task that nobody waits for the answer any more: set when the
+/// connection's future is dropped before the task has finished.
+struct Hangup {
+    gone: Arc<AtomicBool>,
+    answered: bool,
+}
+
+impl Drop for Hangup {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.gone.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Reads the body and runs the request in its own task.
+async fn enter(state: Arc<AppState>, protocol: Protocol, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let body = match tokio::time::timeout(state.config.request_timeout, Bytes::from_request(request, &())).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(rejection)) => return rejection.into_response(),
+        Err(_) => {
+            let body =
+                protocol::error_body(protocol, 408, "request_timeout", "the request body did not arrive in time");
+            return json_response(408, &body, &[]);
+        }
+    };
+    let gone = Arc::new(AtomicBool::new(false));
+    let mut hangup = Hangup { gone: gone.clone(), answered: false };
+    let task = tokio::spawn(handle(state, protocol, headers, body, gone).in_current_span());
+    let answer = task.await;
+    hangup.answered = true;
+    answer.unwrap_or_else(|e| {
+        error!(error = %e, "request task failed");
+        json_response(500, &protocol::error_body(protocol, 500, "internal_error", "internal error"), &[])
+    })
 }
 
 /// The caller's key: `Authorization: Bearer <key>` or `x-api-key: <key>`.
@@ -116,17 +159,10 @@ pub fn repair_request(protocol: Protocol, body: &Value, bad_reply: &str, errors:
     b
 }
 
-/// Validates reply text against a schema; the error lists the first problems.
-pub fn validate_reply(schema: &jsonschema::Validator, text: &str) -> Result<Value, String> {
-    let trimmed = text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-    let v: Value = serde_json::from_str(trimmed).map_err(|e| format!("not JSON: {e}"))?;
-    let errs: Vec<String> = schema.iter_errors(&v).take(3).map(|e| format!("{} {e}", e.instance_path)).collect();
-    if errs.is_empty() { Ok(v) } else { Err(errs.join("; ")) }
-}
-
 /// What is known about a request while it is handled, turned into a [`Decision`] at
 /// the end.
 struct Trace {
+    state: Arc<AppState>,
     id: Uuid,
     started: Instant,
     ts: chrono::DateTime<Utc>,
@@ -141,9 +177,38 @@ struct Trace {
     prompt_sha256: String,
     stream: bool,
     call: Option<CallInfo>,
+    held: Option<Held>,
+    /// Input and output tokens, whether they are estimated, and their cost, as far as known.
+    spent: (u64, u64, bool, f64),
+}
+
+impl Drop for Trace {
+    /// A panic in the request's task must not leave it without a decision and the
+    /// tenant with a reservation that nobody corrects.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let (input, output, estimated, cost) = self.spent;
+        let state = self.state.clone();
+        finish(
+            &state,
+            self.decision(&state, Outcome::Error, Some("internal_error"), 500, (input, output, estimated), cost),
+        );
+        if let (Some(held), Ok(runtime)) = (self.held.take(), tokio::runtime::Handle::try_current()) {
+            runtime.spawn(async move { held.settle(&state, input.saturating_add(output)).await });
+        }
+    }
 }
 
 impl Trace {
+    /// Corrects the budget reservation to the tokens used.
+    async fn settle(&mut self, used: u64) {
+        if let Some(held) = self.held.take() {
+            held.settle(&self.state, used).await;
+        }
+    }
+
     fn decision(
         &self,
         state: &AppState,
@@ -275,8 +340,15 @@ fn unauthenticated(state: &AppState, protocol: Protocol, status: u16, code: &str
     json_response(status, &protocol::error_body(protocol, status, code, message), &[])
 }
 
-async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, raw: Bytes) -> Response {
+async fn handle(
+    state: Arc<AppState>,
+    protocol: Protocol,
+    headers: HeaderMap,
+    raw: Bytes,
+    gone: Arc<AtomicBool>,
+) -> Response {
     let started = Instant::now();
+    let limit = TimeLimit::new(state.config.request_timeout);
     // Microseconds: what Postgres stores, so a stored decision equals the produced one.
     let ts = Utc::now().duration_trunc(chrono::TimeDelta::microseconds(1)).unwrap_or_else(|_| Utc::now());
     let Some(key) = api_key(&headers) else {
@@ -295,6 +367,7 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
     };
     let key_id = policy::key_digest(key)[..12].to_string();
     let mut trace = Trace {
+        state: state.clone(),
         id: Uuid::new_v4(),
         started,
         ts,
@@ -309,6 +382,8 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
         prompt_sha256: String::new(),
         stream: false,
         call: None,
+        held: None,
+        spent: (0, 0, false, 0.0),
     };
     let none = (0, 0, false);
 
@@ -378,7 +453,7 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
     }
 
     let max_out = protocol::max_tokens(&body).unwrap_or(u64::from(policy.spec.default_max_tokens));
-    let reserved = input_tokens + max_out;
+    let reserved = max_out.saturating_mul(protocol::choices(protocol, &body)).saturating_add(input_tokens);
     let budget = state.limits.reserve(&tenant.id, &tenant.budget, reserved, ts).await;
     if !budget.reserved {
         state.metrics.limited.with_label_values(&[&tenant.id, "budget"]).inc();
@@ -395,6 +470,8 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
         );
     }
 
+    trace.held = Some(Held { tenant: tenant.id.clone(), at: ts, tokens: reserved, backend: budget.backend });
+
     if let Some(schema) = &policy.spec.output.schema {
         add_schema(protocol, &mut body, &policy.spec.id, schema);
     }
@@ -404,7 +481,7 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
     }
 
     let vault = Arc::new(vault);
-    let call = state.registry.call(&policy.spec.upstreams, protocol, &body, trace.stream).await;
+    let call = state.registry.call(&policy.spec.upstreams, protocol, &body, trace.stream, Some(limit)).await;
     let (reply, info) = match call {
         Ok(ok) => ok,
         Err(e) => {
@@ -414,19 +491,15 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
             if !e.info.upstream.is_empty() {
                 state.metrics.upstream_calls.with_label_values(&[&e.info.upstream, "error"]).inc();
             }
-            trace.call = Some(e.info);
-            state.limits.settle(&tenant.id, ts, -(reserved as i64)).await;
-            let status = if e.last.status.is_some_and(|s| s == 429) { 429 } else { 502 };
-            return refuse(
-                &state,
-                &trace,
-                Outcome::Error,
-                status,
-                "upstream_unavailable",
-                &e.last.to_string(),
-                none,
-                vec![],
-            );
+            let RouteError { info, last, out_of_time } = *e;
+            trace.call = Some(info);
+            trace.settle(0).await;
+            let (status, code) = match last.status {
+                Some(429) => (429, "upstream_unavailable"),
+                _ if out_of_time => (504, "request_timeout"),
+                _ => (502, "upstream_unavailable"),
+            };
+            return refuse(&state, &trace, Outcome::Error, status, code, &last.to_string(), none, vec![]);
         }
     };
     state.metrics.upstream_calls.with_label_values(&[&info.upstream, "ok"]).inc();
@@ -435,33 +508,27 @@ async fn handle(state: Arc<AppState>, protocol: Protocol, headers: HeaderMap, ra
 
     match reply {
         UpstreamReply::Json { status, body: reply_body } => {
-            non_stream(
-                state,
-                trace,
-                set,
-                policy,
-                tenant.id.clone(),
-                body,
-                reply_body,
-                status,
-                vault,
-                input_outcome,
-                reserved,
-            )
-            .await
+            non_stream(state, trace, set, policy, body, reply_body, status, vault, input_outcome, limit, gone).await
         }
-        UpstreamReply::Stream(bytes) => stream_reply(
-            state,
-            trace,
-            set,
-            policy,
-            tenant.id.clone(),
-            bytes,
-            vault,
-            input_outcome,
-            reserved,
-            caller_wants_usage,
-        ),
+        UpstreamReply::Stream(bytes) => {
+            stream_reply(state, trace, set, policy, bytes, vault, input_outcome, caller_wants_usage)
+        }
+    }
+}
+
+/// The budget reservation of a request.
+struct Held {
+    tenant: String,
+    at: chrono::DateTime<Utc>,
+    tokens: u64,
+    backend: &'static str,
+}
+
+impl Held {
+    /// Corrects the reservation to the tokens used.
+    async fn settle(self, state: &AppState, used: u64) {
+        let delta = i64::try_from(used).unwrap_or(i64::MAX).saturating_sub_unsigned(self.tokens);
+        state.limits.settle(&self.tenant, self.at, delta, self.backend).await;
     }
 }
 
@@ -475,19 +542,19 @@ async fn non_stream(
     mut trace: Trace,
     set: Arc<PolicySet>,
     policy: Arc<CompiledPolicy>,
-    tenant: String,
     request: Value,
     mut reply: Value,
     status: u16,
     vault: Arc<Vault>,
     input_outcome: Outcome,
-    reserved: u64,
+    limit: TimeLimit,
+    gone: Arc<AtomicBool>,
 ) -> Response {
     let protocol = trace.protocol;
     let input_est = trace.input.as_ref().map_or(0, |i| i.input_tokens as u64);
     if !(200..300).contains(&status) {
         // A client error from the provider (bad parameter, unknown model): passed through.
-        state.limits.settle(&tenant, trace.ts, -(reserved as i64)).await;
+        trace.settle(0).await;
         let headers = guard_headers(&trace, Outcome::Error);
         finish(
             &state,
@@ -496,26 +563,30 @@ async fn non_stream(
         return json_response(status, &reply, &headers);
     }
     let mut usage = protocol::usage(protocol, &reply);
+    let cost_of =
+        |model: Option<&str>, asked: Option<&str>, used: Usage| policy::cost_usd(price_for(&set, model, asked), used);
+    // The provider has to be paid whatever happens to the reply from here on.
+    let first = usage.unwrap_or(Usage { input: input_est, ..Usage::default() });
+    let model = reply.get("model").and_then(Value::as_str);
+    trace.spent = (first.input, first.output, usage.is_none(), cost_of(model, trace.model.as_deref(), first));
     let mut reason: Option<&str> = None;
     let mut outcome_override = None;
 
     if let Some(schema) = &policy.schema {
-        let text = protocol::response_text(protocol, &reply);
-        if let Err(errors) = validate_reply(schema, &text) {
+        if let Err(errors) = guard::validate_response_body(schema, protocol, &reply) {
             let mut fixed = false;
-            if policy.spec.output.schema_repair {
-                let repair = repair_request(protocol, &request, &text, &errors);
-                match state.registry.call(&policy.spec.upstreams, protocol, &repair, false).await {
+            if policy.spec.output.schema_repair && !gone.load(Ordering::Acquire) {
+                let repair = repair_request(protocol, &request, &protocol::response_text(protocol, &reply), &errors);
+                match state.registry.call(&policy.spec.upstreams, protocol, &repair, false, Some(limit)).await {
                     Ok((UpstreamReply::Json { status: 200..=299, body: second }, info2)) => {
-                        if let (Some((a, b)), Some((c, d))) = (usage, protocol::usage(protocol, &second)) {
-                            usage = Some((a + c, b + d));
+                        if let (Some(first), Some(second)) = (usage, protocol::usage(protocol, &second)) {
+                            usage = Some(first.plus(second));
                         }
                         if let Some(c) = trace.call.as_mut() {
                             c.attempts += info2.attempts;
                             c.upstream_ms += info2.upstream_ms;
                         }
-                        let text2 = protocol::response_text(protocol, &second);
-                        if validate_reply(schema, &text2).is_ok() {
+                        if guard::validate_response_body(schema, protocol, &second).is_ok() {
                             reply = second;
                             fixed = true;
                             state.metrics.findings.with_label_values(&["output", "schema", "repaired"]).inc();
@@ -525,20 +596,31 @@ async fn non_stream(
                 }
             }
             if !fixed {
-                protocol::withhold_response(protocol, &mut reply, "The reply did not match the required JSON Schema.");
                 reason = Some("schema_validation_failed");
-                outcome_override = Some(Outcome::Blocked);
-                state.metrics.findings.with_label_values(&["output", "schema", "block"]).inc();
             }
         }
     }
 
     let reply_text_before = protocol::response_text(protocol, &reply);
-    let (findings, blocked) = if outcome_override.is_none() {
-        guard::check_response_body(&policy, protocol, &mut reply, &vault)
-    } else {
-        (Vec::new(), false)
-    };
+    let (mut findings, mut blocked) = (Vec::new(), false);
+    if reason.is_none() {
+        let checked = match &policy.schema {
+            None => Ok(guard::check_response_body(&policy, protocol, &mut reply, &vault)),
+            Some(schema) => guard::check_structured_body(&policy, schema, protocol, &mut reply, &vault),
+        };
+        match checked {
+            Ok(r) => (findings, blocked) = r,
+            Err(e) => {
+                warn!(decision = %trace.id, error = %e, "the masked reply does not match the schema");
+                reason = Some("schema_validation_failed");
+            }
+        }
+    }
+    if reason.is_some() {
+        protocol::withhold_response(protocol, &mut reply, "The reply did not match the required JSON Schema.");
+        outcome_override = Some(Outcome::Blocked);
+        state.metrics.findings.with_label_values(&["output", "schema", "block"]).inc();
+    }
     count_findings(&state, "output", &findings);
     let masked = findings.iter().any(|f| f.action == Action::Mask);
     trace.output_findings = findings;
@@ -553,33 +635,38 @@ async fn non_stream(
         Outcome::Allowed
     };
 
-    let (tin, tout, estimated) = match usage {
-        Some((i, o)) => (i, o, false),
-        None => (input_est, tokens::estimate(&reply_text_before) as u64, true),
-    };
+    let estimated = usage.is_none();
+    let used = usage.unwrap_or_else(|| Usage {
+        input: input_est,
+        output: tokens::estimate(&reply_text_before) as u64,
+        ..Usage::default()
+    });
     let reply_model = reply.get("model").and_then(Value::as_str).map(str::to_string);
-    let cost = policy::cost_usd(price_for(&set, reply_model.as_deref(), trace.model.as_deref()), tin, tout);
-    state.limits.settle(&tenant, trace.ts, (tin + tout) as i64 - reserved as i64).await;
+    let cost = cost_of(reply_model.as_deref(), trace.model.as_deref(), used);
+    trace.settle(used.total()).await;
     if let Some(c) = &trace.call {
         let overhead = trace.started.elapsed().as_secs_f64() * 1000.0 - c.upstream_ms;
         state.metrics.overhead.with_label_values(&[protocol.as_str()]).observe(overhead.max(0.0));
     }
     let headers = guard_headers(&trace, outcome);
-    finish(&state, trace.decision(&state, outcome, reason, 200, (tin, tout, estimated), cost));
+    // The caller hung up while the provider was working: it was asked and has to be paid.
+    let status = if gone.load(Ordering::Acquire) { 499 } else { 200 };
+    if status == 499 {
+        reason = reason.or(Some("client_disconnected"));
+    }
+    finish(&state, trace.decision(&state, outcome, reason, status, (used.input, used.output, estimated), cost));
     json_response(200, &reply, &headers)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn stream_reply(
     state: Arc<AppState>,
-    trace: Trace,
+    mut trace: Trace,
     set: Arc<PolicySet>,
     policy: Arc<CompiledPolicy>,
-    tenant: String,
     mut upstream: crate::upstream::ByteStream,
     vault: Arc<Vault>,
     input_outcome: Outcome,
-    reserved: u64,
     caller_wants_usage: bool,
 ) -> Response {
     let protocol = trace.protocol;
@@ -590,6 +677,7 @@ fn stream_reply(
         state.metrics.overhead.with_label_values(&[protocol.as_str()]).observe(overhead.max(0.0));
     }
     let holdback = state.config.stream_holdback;
+    trace.spent = (trace.input.as_ref().map_or(0, |i| i.input_tokens as u64), 0, true, 0.0);
     state.metrics.streams_open.inc();
     tokio::spawn(async move {
         let mut relay = StreamRelay::new(protocol, policy.clone(), vault, holdback, caller_wants_usage);
@@ -607,62 +695,76 @@ fn stream_reply(
                 true
             }
         };
-        'read: while let Some(chunk) = upstream.next().await {
-            match chunk {
-                Ok(bytes) => match parser.push(&bytes) {
-                    Ok(events) => {
-                        for ev in events {
-                            let frames = relay.on_event(&ev);
-                            if !send(frames, &tx).await {
-                                client_gone = true;
-                                break 'read;
-                            }
-                            if relay.blocked.is_some() || relay.done {
-                                break 'read;
+        let pump = async {
+            'read: while let Some(chunk) = upstream.next().await {
+                match chunk {
+                    Ok(bytes) => match parser.push(&bytes) {
+                        Ok(events) => {
+                            for ev in events {
+                                let frames = relay.on_event(&ev);
+                                if !send(frames, &tx).await {
+                                    client_gone = true;
+                                    break 'read;
+                                }
+                                if relay.blocked.is_some() || relay.done {
+                                    break 'read;
+                                }
                             }
                         }
-                    }
+                        Err(e) => {
+                            upstream_error = Some(format!("unreadable event stream: {e:?}"));
+                            break 'read;
+                        }
+                    },
                     Err(e) => {
-                        upstream_error = Some(format!("unreadable event stream: {e:?}"));
+                        upstream_error = Some(e.to_string());
                         break 'read;
                     }
-                },
-                Err(e) => {
-                    upstream_error = Some(e.to_string());
-                    break 'read;
                 }
             }
-        }
-        if !client_gone && relay.blocked.is_none() && !relay.done {
-            if let Ok(Some(ev)) = parser.finish() {
-                let frames = relay.on_event(&ev);
-                client_gone = !send(frames, &tx).await;
+            if !client_gone && relay.blocked.is_none() && !relay.done {
+                if let Ok(Some(ev)) = parser.finish() {
+                    let frames = relay.on_event(&ev);
+                    client_gone = !send(frames, &tx).await;
+                }
+                if !client_gone {
+                    // A provider that broke off ends with an error event; text that is still
+                    // held back is not released.
+                    let frames = match &upstream_error {
+                        Some(e) => relay.fail(e, None),
+                        None => relay.on_end(),
+                    };
+                    client_gone = !send(frames, &tx).await;
+                }
             }
-            if upstream_error.is_some() && !client_gone {
-                // The provider broke off: release nothing more than was scanned and end
-                // with an error event in the protocol's format.
-                let err = protocol::error_body(protocol, 502, "upstream_stream_error", "the upstream stream broke off");
-                let frame = match protocol {
-                    Protocol::ChatCompletions => encode(None, &err.to_string()),
-                    Protocol::Messages => encode(Some("error"), &err.to_string()),
-                };
-                let _ = tx.send(Ok(Bytes::from(frame))).await;
-            } else if !client_gone {
-                let frames = relay.on_end();
-                client_gone = !send(frames, &tx).await;
+        };
+        // A panic must not end the reply without a word, a decision and the settlement.
+        if AssertUnwindSafe(pump).catch_unwind().await.is_err() {
+            client_gone = !send(relay.crash(), &tx).await;
+        }
+        if let Some(e) = &relay.error {
+            warn!(decision = %trace.id, error = %e, "stream failed");
+        }
+        state.metrics.dropped_events.inc_by(relay.dropped_events);
+        if let Some(entry) = trace.call.as_ref().and_then(|c| state.registry.get(&c.upstream)) {
+            if relay.provider_failed {
+                entry.breaker.on_failure();
+            } else if relay.done && relay.error.is_none() && relay.blocked.is_none() {
+                entry.breaker.on_success();
             }
         }
         drop(tx);
         state.metrics.streams_open.dec();
 
-        let mut trace = trace;
         let findings = relay.findings();
         count_findings(&state, "output", &findings);
         let masked = findings.iter().any(|f| f.action == Action::Mask);
         trace.output_findings = findings;
         let (outcome, reason, status) = if relay.blocked.is_some() {
             (Outcome::Blocked, Some("output_blocked"), 200)
-        } else if upstream_error.is_some() {
+        } else if relay.crashed {
+            (Outcome::Error, Some("internal_error"), 200)
+        } else if relay.error.is_some() {
             (Outcome::Error, Some("upstream_stream_error"), 200)
         } else if client_gone {
             (
@@ -676,13 +778,14 @@ fn stream_reply(
             (Outcome::Allowed, None, 200)
         };
         let input_est = trace.input.as_ref().map_or(0, |i| i.input_tokens as u64);
-        let (tin, tout, estimated) = match relay.usage {
-            (Some(i), Some(o)) => (i, o, false),
-            (i, o) => (i.unwrap_or(input_est), o.unwrap_or((relay.released_chars as u64).div_ceil(4)), true),
+        let estimated = relay.input_usage.is_none() || relay.output_tokens.is_none();
+        let used = Usage {
+            output: relay.output_tokens.unwrap_or((relay.released_chars as u64).div_ceil(4)),
+            ..relay.input_usage.unwrap_or(Usage { input: input_est, ..Usage::default() })
         };
-        let cost = policy::cost_usd(price_for(&set, relay.model.as_deref(), trace.model.as_deref()), tin, tout);
-        state.limits.settle(&tenant, trace.ts, (tin + tout) as i64 - reserved as i64).await;
-        finish(&state, trace.decision(&state, outcome, reason, status, (tin, tout, estimated), cost));
+        let cost = policy::cost_usd(price_for(&set, relay.model.as_deref(), trace.model.as_deref()), used);
+        trace.settle(used.total()).await;
+        finish(&state, trace.decision(&state, outcome, reason, status, (used.input, used.output, estimated), cost));
     });
 
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
@@ -709,6 +812,7 @@ pub fn finding_counts(findings: &[FindingRecord]) -> BTreeMap<String, u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guard::validate_reply;
 
     #[test]
     fn keys_come_from_either_header() {

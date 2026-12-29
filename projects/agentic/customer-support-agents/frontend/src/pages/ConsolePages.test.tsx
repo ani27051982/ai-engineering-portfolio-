@@ -20,7 +20,7 @@ describe('overview', () => {
     expect(
       await screen.findByText('standin / rule-based stand-in (not a model)'),
     ).toBeInTheDocument();
-    expect(await screen.findByText(/Stand-in: 42 of 42 scenarios/)).toBeInTheDocument();
+    expect(await screen.findByText(/Stand-in: 44 of 44 scenarios/)).toBeInTheDocument();
   });
 
   it('asks for a console key when none is set', async () => {
@@ -115,6 +115,22 @@ describe('approval queue', () => {
     expect(await screen.findByText('Nothing waiting for approval')).toBeInTheDocument();
   });
 
+  it('says when an approved refund was not carried out', async () => {
+    const failure = 'only 0.00 USD of the order is still refundable';
+    server.use(
+      http.post('/api/approvals/:id', () =>
+        HttpResponse.json({ approval: { ...pendingApproval, status: 'approved', failure } }),
+      ),
+    );
+    const { user } = renderApp('/approvals');
+    const card = await screen.findByRole('article', { name: 'Approval apr_1' });
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent(
+      `Approved, but not carried out: ${failure}`,
+    );
+    expect(within(card).queryByText(/Decision recorded/)).not.toBeInTheDocument();
+  });
+
   it('shows the conflict when someone else decided first', async () => {
     server.use(
       http.post('/api/approvals/:id', () =>
@@ -134,8 +150,8 @@ describe('metrics', () => {
     expect(await screen.findByText('intact')).toBeInTheDocument();
     expect(screen.getByText('57 hash-chained entries')).toBeInTheDocument();
     const table = await screen.findByRole('table', { name: 'Evaluation metrics' });
-    expect(within(table).getByText('42 / 42')).toBeInTheDocument();
-    expect(within(table).getByText('41 / 42')).toBeInTheDocument();
+    expect(within(table).getByText('44 / 44')).toBeInTheDocument();
+    expect(within(table).getByText('43 / 44')).toBeInTheDocument();
     expect(within(table).getByText('8 / 8 / 0')).toBeInTheDocument();
     expect(screen.getByText('passed')).toBeInTheDocument();
   });

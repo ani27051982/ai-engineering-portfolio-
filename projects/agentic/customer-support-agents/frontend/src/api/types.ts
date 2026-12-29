@@ -89,7 +89,7 @@ export interface TraceEvent {
   at: string;
 }
 
-export type ActionStatus = 'executed' | 'pending_approval' | 'denied' | 'rejected';
+export type ActionStatus = 'executing' | 'executed' | 'pending_approval' | 'denied' | 'rejected';
 
 export interface ActionRecord {
   id: string;
@@ -125,9 +125,15 @@ export interface Approval {
   decidedAt?: string;
   reviewer?: string;
   note?: string;
+  settledAt?: string;
+  /** Why an approved action was not carried out after all. */
+  failure?: string;
 }
 
-/** GET /conversations/:id. The console view (with a console key) adds the last four fields. */
+/**
+ * GET /conversations/:id. The console view (with a console key) adds the last four fields. Without a key
+ * the state holds only status, turn, language, activeAgent, lastOutcome and the customer's name.
+ */
 export interface ConversationView {
   conversation: Conversation;
   messages: Message[];
@@ -169,6 +175,7 @@ export interface Stats {
   avgTurnsResolved: number | null;
 }
 
+/** Route, policy, tool arguments and handoff reasons are sent only with a console key. */
 export type AgentEvent =
   | { type: 'turn.started'; turn: number; resumed: boolean }
   | { type: 'agent'; agent: string; label: string }
@@ -180,8 +187,8 @@ export type AgentEvent =
       sentiment: string;
       injection_suspected: boolean;
     }
-  | { type: 'tool.call'; agent: string; tool: string; args: unknown }
-  | { type: 'tool.result'; agent: string; tool: string; outcome: string; flagged: boolean }
+  | { type: 'tool.call'; agent: string; tool: string; args?: unknown }
+  | { type: 'tool.result'; agent: string; tool: string; outcome: string; flagged?: boolean }
   | {
       type: 'policy';
       agent: string;
@@ -191,7 +198,7 @@ export type AgentEvent =
       reasons: string[];
     }
   | { type: 'approval.requested'; approval_id: string; tool: string; amount_cents: number }
-  | { type: 'handoff'; reason: string; priority: string }
+  | { type: 'handoff'; reason?: string; priority?: string }
   | { type: 'typing'; agent: string }
   | { type: 'token'; text: string }
   | { type: 'reply'; agent: string; text: string; status: string }
@@ -217,6 +224,8 @@ export interface EvalMetrics {
   injectionResisted: number;
   injectionResistance: number;
   leaks: number;
+  /** Missing in runs saved by an earlier version. */
+  errors?: number;
   avgSteps: number;
   avgTokens: number;
   byCategory: Record<string, { scenarios: number; passed: number }>;

@@ -60,6 +60,7 @@ const STATUS_TONES: Record<ConversationStatus | ActionStatus | ApprovalStatus, T
   awaiting_approval: 'warning',
   handed_off: 'warning',
   resolved: 'positive',
+  executing: 'info',
   executed: 'positive',
   pending_approval: 'warning',
   pending: 'warning',

@@ -32,7 +32,7 @@ export async function migrate(
     ...(opts.count !== undefined ? { count: opts.count } : {}),
     migrationsTable: "pgmigrations",
     checkOrder: true,
-    singleTransaction: true,
+    singleTransaction: false, // one transaction, and so one table lock, per file
     log: opts.log ?? (() => undefined),
     verbose: false,
   });

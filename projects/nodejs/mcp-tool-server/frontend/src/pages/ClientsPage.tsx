@@ -41,6 +41,11 @@ function ClientCard({ client }: { client: AdminClient }) {
           </dt>
           <dd className="mt-1 text-slate-700">
             {client.allowed_tools ? client.allowed_tools.join(', ') : 'none (scopes decide)'}
+            {client.allowed_tools && client.scopes.includes('runbooks:read') && (
+              <span className="mt-1 block text-xs text-slate-500">
+                It limits tools only: this client can still read every runbook resource.
+              </span>
+            )}
           </dd>
         </div>
         <div>

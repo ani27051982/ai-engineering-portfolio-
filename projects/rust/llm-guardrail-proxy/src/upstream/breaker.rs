@@ -50,21 +50,22 @@ impl CircuitBreaker {
 
     /// Whether a call may go ahead now. In half-open state only one probe is allowed
     /// until its result is reported.
-    pub fn allow(&self) -> bool {
+    ///
+    /// A permit that is dropped without a result (the call was cancelled, or failed for a
+    /// reason that says nothing about the provider) gives the probe back, so that the next
+    /// call can try.
+    pub fn permit(&self) -> Option<Permit<'_>> {
         let mut s = self.state.lock();
-        match *s {
-            State::Closed { .. } => true,
-            State::Open { until } if self.clock.now() >= until => {
+        let probe = match *s {
+            State::Closed { .. } => false,
+            State::Open { until } if self.clock.now() < until => return None,
+            State::HalfOpen { probing: true } => return None,
+            State::Open { .. } | State::HalfOpen { probing: false } => {
                 *s = State::HalfOpen { probing: true };
                 true
             }
-            State::Open { .. } => false,
-            State::HalfOpen { probing: false } => {
-                *s = State::HalfOpen { probing: true };
-                true
-            }
-            State::HalfOpen { probing: true } => false,
-        }
+        };
+        Some(Permit { breaker: self, probe, reported: false })
     }
 
     /// Reports a success.
@@ -72,7 +73,7 @@ impl CircuitBreaker {
         *self.state.lock() = State::Closed { failures: 0 };
     }
 
-    /// Reports a failure (connect error, timeout, 429, 5xx).
+    /// Reports a failure of the provider (connect error, timeout, 5xx, a broken reply).
     pub fn on_failure(&self) {
         let mut s = self.state.lock();
         *s = match *s {
@@ -96,6 +97,49 @@ impl CircuitBreaker {
         match *self.state.lock() {
             State::Closed { failures } => failures,
             _ => self.threshold,
+        }
+    }
+}
+
+/// Permission for one call, see [`CircuitBreaker::permit`].
+#[derive(Debug)]
+pub struct Permit<'a> {
+    breaker: &'a CircuitBreaker,
+    probe: bool,
+    reported: bool,
+}
+
+impl Permit<'_> {
+    /// The call answered.
+    pub fn success(mut self) {
+        self.reported = true;
+        self.breaker.on_success();
+    }
+
+    /// A streamed call answered with its headers. That ends a probe; whether the stream is
+    /// good is reported when it ends, so earlier failures still count.
+    pub fn opened(mut self) {
+        self.reported = true;
+        let mut s = self.breaker.state.lock();
+        if !matches!(*s, State::Closed { .. }) {
+            *s = State::Closed { failures: 0 };
+        }
+    }
+
+    /// The call failed.
+    pub fn failure(mut self) {
+        self.reported = true;
+        self.breaker.on_failure();
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        if self.probe && !self.reported {
+            let mut s = self.breaker.state.lock();
+            if *s == (State::HalfOpen { probing: true }) {
+                *s = State::HalfOpen { probing: false };
+            }
         }
     }
 }
@@ -132,24 +176,47 @@ mod tests {
         let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
         let b = CircuitBreaker::new(3, Duration::from_secs(10), clock.clone());
         for _ in 0..2 {
-            assert!(b.allow());
-            b.on_failure();
+            b.permit().unwrap().failure();
         }
         assert_eq!((b.state(), b.failures()), ("closed", 2));
         b.on_failure();
         assert_eq!(b.state(), "open");
-        assert!(!b.allow());
+        assert!(b.permit().is_none());
         clock.advance(Duration::from_secs(11));
         assert_eq!(b.state(), "half_open");
-        assert!(b.allow(), "one probe");
-        assert!(!b.allow(), "only one probe at a time");
-        b.on_failure();
+        let probe = b.permit().expect("one probe");
+        assert!(b.permit().is_none(), "only one probe at a time");
+        probe.failure();
         assert_eq!(b.state(), "open");
         clock.advance(Duration::from_secs(11));
-        assert!(b.allow());
-        b.on_success();
+        b.permit().unwrap().success();
         assert_eq!(b.state(), "closed");
-        assert!(b.allow() && b.allow());
+        assert!(b.permit().is_some() && b.permit().is_some());
+    }
+
+    #[test]
+    fn a_cancelled_probe_is_given_back() {
+        let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
+        let b = CircuitBreaker::new(1, Duration::from_secs(10), clock.clone());
+        b.permit().unwrap().failure();
+        clock.advance(Duration::from_secs(11));
+        let probe = b.permit().expect("one probe");
+        assert!(b.permit().is_none());
+        drop(probe);
+        b.permit().expect("the next call may probe").success();
+        assert_eq!(b.state(), "closed");
+        drop(b.permit());
+        assert_eq!(b.state(), "closed");
+    }
+
+    #[test]
+    fn a_stream_that_opens_does_not_forget_earlier_failures() {
+        let b = CircuitBreaker::new(2, Duration::from_secs(10), Arc::new(SystemClock));
+        for _ in 0..2 {
+            b.permit().unwrap().opened();
+            b.on_failure(); // the stream broke off
+        }
+        assert_eq!(b.state(), "open");
     }
 
     #[test]

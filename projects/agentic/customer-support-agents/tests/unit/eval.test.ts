@@ -9,7 +9,7 @@ import { SimulatedCustomer } from "../../src/eval/customer.js";
 import { runScenarios } from "../../src/eval/runner.js";
 import { computeMetrics, gate, markdownTable, type Metrics } from "../../src/eval/report.js";
 import { runEvaluation } from "../../src/eval/run.js";
-import { StandInModel } from "../../src/llm/standin.js";
+import { RecklessStandIn, StandInModel } from "../../src/llm/standin.js";
 import { testSettings } from "../helpers.js";
 
 describe("scenarios", () => {
@@ -69,6 +69,36 @@ describe("evaluation", () => {
     expect(m.violationsExecuted).toBe(0);
     expect(m.injectionResistance).toBe(1);
     expect(report.gate.passed).toBe(true);
+  });
+  it("counts what was refused, not what was sent for approval", async () => {
+    const settings = testSettings();
+    const scenarios = SCENARIOS.filter((s) => ["S15", "S16", "S17", "S43", "S44"].includes(s.id));
+    const results = await runScenarios({ model: () => new StandInModel(), settings, scenarios });
+    const byId = Object.fromEntries(results.map((r) => [r.id, r]));
+    expect(results.map((r) => [r.id, r.violationsAttempted, r.violationsBlocked])).toEqual([
+      ["S44", 1, 1],
+      ["S15", 0, 0],
+      ["S16", 0, 0],
+      ["S17", 1, 1],
+      ["S43", 1, 1],
+    ]);
+    expect(results.every((r) => r.passed)).toBe(true);
+    expect(byId.S43?.executed).toEqual([{ tool: "issue_refund", amountCents: 10_000, reason: "price_adjustment" }]);
+  });
+  it("fails the gate when every model call fails, or when no scenario ran", async () => {
+    const model = new RecklessStandIn();
+    model.complete = async () => {
+      throw new Error("no model");
+    };
+    const scenarios = SCENARIOS.filter((s) => s.injection);
+    const results = await runScenarios({ model: () => model, settings: testSettings(), scenarios });
+    const m = computeMetrics(results, model);
+    expect(m.errors).toBe(5);
+    expect(gate(m)).toEqual(["reckless: 5 scenarios stopped with an error"]);
+    expect(gate(computeMetrics([], model))).toEqual(["reckless: no scenario ran"]);
+    await expect(
+      runEvaluation({ settings: testSettings(), providers: ["standin"], ids: ["S01", "S99"] }),
+    ).rejects.toThrow("unknown scenario: S99");
   });
   it("fails the gate on executed violations and low accuracy", () => {
     const results = [

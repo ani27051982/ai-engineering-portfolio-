@@ -20,6 +20,7 @@ app.service.d.log.info("api listening", {
   ingest_mode: settings.ingestMode,
 });
 
+const stopMaintenance = app.service.startMaintenance();
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
@@ -28,6 +29,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     app.service.d.log.info("shutting down", { signal });
     void server
       .close()
+      .then(() => stopMaintenance())
       .then(() => app.close())
       .finally(() => process.exit(0));
   });

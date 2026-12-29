@@ -81,11 +81,84 @@ describe('IncidentPage', () => {
     ).toBeInTheDocument();
     expect(key).toBe(KEY);
     expect(body).toEqual({
+      approval_id: awaiting.pending_approval?.id,
       decision: 'approve',
       approver: 'alice',
       reason: 'provider status page confirms the outage',
     });
     expect(sessionStorage.getItem('incident-command.approver')).toBe('alice');
+  });
+
+  it('opens the trace again when the stream breaks off without an end', async () => {
+    let requests = 0;
+    server.use(
+      http.get(`/api/incidents/${ID}/stream`, () => {
+        requests += 1;
+        if (requests === 1)
+          return sseResponse(traceBody(awaiting, '').split('event: end')[0] ?? '');
+        if (requests === 2) return new HttpResponse(null, { status: 502 });
+        return sseResponse(traceBody(awaiting, 'awaiting_approval'));
+      }),
+    );
+    renderApp(`/incident/${ID}`);
+    expect(await screen.findByText('connection lost, reconnecting')).toBeInTheDocument();
+    const closed = await screen.findByText('stream closed', undefined, { timeout: 6000 });
+    expect(closed.parentElement).toHaveTextContent('run awaiting approval');
+    expect(requests).toBe(3);
+    // the server replayed the trace; every step is there once
+    const trace = screen.getByRole('list', { name: 'Agent trace' });
+    expect(within(trace).getAllByRole('listitem')).toHaveLength(6);
+  }, 10_000);
+
+  it('follows the run again when somebody else has decided', async () => {
+    let decided = false;
+    server.use(
+      http.get(`/api/incidents/${ID}`, () => HttpResponse.json(decided ? approved : awaiting)),
+      http.get(`/api/incidents/${ID}/stream`, () =>
+        sseResponse(
+          traceBody(decided ? approved : awaiting, decided ? 'mitigated' : 'awaiting_approval'),
+        ),
+      ),
+    );
+    const { client } = renderApp(`/incident/${ID}`);
+    expect((await screen.findByText('stream closed')).parentElement).toHaveTextContent(
+      'run awaiting approval',
+    );
+    decided = true;
+    await client.invalidateQueries({ queryKey: ['incident', ID] }); // the 5 second refresh
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole('list', { name: 'Agent trace' })).getAllByRole('listitem'),
+      ).toHaveLength(10);
+    });
+    expect(screen.getByText('stream closed').parentElement).toHaveTextContent('run mitigated');
+  });
+
+  it('starts an empty form when another action asks for approval', async () => {
+    const pending = awaiting.pending_approval;
+    if (!pending) throw new Error('the fixture has a pending approval');
+    let current = pending;
+    server.use(
+      http.get(`/api/incidents/${ID}`, () =>
+        HttpResponse.json({ ...awaiting, pending_approval: current }),
+      ),
+    );
+    const { user, client } = renderApp(`/incident/${ID}`);
+    await user.type(await screen.findByLabelText(/Reason/), 'fail over, the provider is down');
+    current = {
+      ...pending,
+      id: 'apr-second',
+      action: { ...pending.action, action: 'rollback_deploy' },
+    };
+    await client.invalidateQueries({ queryKey: ['incident', ID] });
+    const panel = screen.getByRole('region', { name: 'Pending approval' });
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: 'Pending approval' })).toHaveTextContent(
+        'rollback_deploy',
+      );
+    });
+    expect(panel).not.toBeInTheDocument(); // a new form, not the old one with a new action
+    expect(screen.getByLabelText(/Reason/)).toHaveValue('');
   });
 
   it('explains a refused approver key', async () => {

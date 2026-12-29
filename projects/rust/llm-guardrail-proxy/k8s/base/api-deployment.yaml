@@ -1,6 +1,7 @@
 # The proxy is stateless: policies come from the mounted file, limits and budgets from
 # Redis (shared by all replicas), and every decision goes to Kafka, so any replica can
-# serve any request.
+# serve any request. The migrations run in guard-analytics: a Postgres outage must not
+# keep new replicas of the proxy from starting.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,26 +34,10 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      # SIGTERM: stop accepting, finish open streams, flush pending decisions to Kafka.
-      terminationGracePeriodSeconds: 40
-      initContainers:
-        # Numbered SQL migrations; an advisory lock makes concurrent runs safe.
-        - name: migrate
-          image: llm-guardrail-proxy
-          args: ["migrate"]
-          envFrom:
-            - configMapRef:
-                name: guard-config
-            - secretRef:
-                name: guard-secrets
-          resources:
-            requests: {cpu: 50m, memory: 32Mi}
-            limits: {cpu: 500m, memory: 128Mi}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
+      # On SIGTERM the proxy closes its listener, finishes open requests and flushes pending
+      # decisions. Longer than preStop plus REQUEST_TIMEOUT_SECS, so that no request
+      # that has arrived is cut.
+      terminationGracePeriodSeconds: 150
       containers:
         - name: api
           image: llm-guardrail-proxy
@@ -74,13 +59,17 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
             failureThreshold: 30
-          # ready when the policy set is loaded and Postgres (if configured) answers; a
-          # Redis outage is reported but does not gate it (limits fall back in-process)
+          # ready when the policy set is loaded; Postgres and Redis are reported but do not
+          # gate it (decisions wait in Kafka, limits fall back in-process)
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 10    # until the endpoints and the load balancer stop sending here
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 15

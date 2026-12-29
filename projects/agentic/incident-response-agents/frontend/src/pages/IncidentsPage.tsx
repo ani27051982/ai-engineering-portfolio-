@@ -3,12 +3,12 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 
 import { describeError } from '../api/client';
-import { getReadiness, listIncidents } from '../api/agents';
-import { RUN_STATUSES } from '../api/types';
+import { getReadiness, listIncidents, PAGE_SIZE } from '../api/agents';
+import { RUN_STATUSES, type RunStatus } from '../api/types';
 import { SeverityBadge, StatusBadge } from '../components/badges';
 import { StandInNotice } from '../components/StandInNotice';
 import {
@@ -30,16 +30,16 @@ export function IncidentsPage() {
     queryFn: ({ signal }) => getReadiness(signal),
     refetchInterval: 15_000,
   });
+  // The API filters and counts: this page may hold only the newest of many incidents.
   const all = useQuery({
-    queryKey: ['incidents', ''],
-    queryFn: ({ signal }) => listIncidents(undefined, signal),
+    queryKey: ['incidents', status],
+    queryFn: ({ signal }) => listIncidents(status, signal),
     refetchInterval: 5_000,
+    placeholderData: keepPreviousData, // the counts stay while another filter loads
   });
-  const incidents = (all.data ?? []).filter((i) => !status || i.status === status);
-  const count = (s: string) => (all.data ?? []).filter((i) => i.status === s).length;
-  const open = (all.data ?? []).filter(
-    (i) => i.status === 'running' || i.status === 'awaiting_approval',
-  ).length;
+  const incidents = all.data?.incidents ?? [];
+  const count = (s: RunStatus) => all.data?.counts?.[s] ?? 0;
+  const open = count('running') + count('awaiting_approval');
 
   return (
     <>
@@ -109,10 +109,13 @@ export function IncidentsPage() {
               ))}
             </select>
           </div>
-          <p className="text-xs text-slate-500">Refreshes every 5 seconds.</p>
+          <p className="text-xs text-slate-500">
+            {incidents.length === PAGE_SIZE && `The newest ${PAGE_SIZE} are shown. `}
+            Refreshes every 5 seconds.
+          </p>
         </div>
 
-        {all.isPending ? (
+        {all.isPending || all.isPlaceholderData ? (
           <Spinner />
         ) : all.isError ? (
           <ErrorState message={describeError(all.error)} onRetry={() => void all.refetch()} />

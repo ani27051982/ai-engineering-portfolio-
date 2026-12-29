@@ -77,6 +77,17 @@ describe("config", () => {
     expect(() => parseKafkaSecurity({ KAFKA_SECURITY_PROTOCOL: "SASL_SSL" })).toThrow(/USERNAME/);
   });
 
+  it("does not repeat the password when DATABASE_URL cannot be parsed", () => {
+    let error: (Error & { input?: string }) | undefined;
+    try {
+      postgresConfig("postgres://u:pa/ss@h/db");
+    } catch (err) {
+      error = err as Error;
+    }
+    expect(error?.message).toMatch(/DATABASE_URL is not a valid URL/);
+    expect(error?.input).toBeUndefined();
+    expect(`${error?.stack}${JSON.stringify(error)}`).not.toContain("pa/ss");
+  });
   it("maps sslmode the way libpq does", () => {
     expect(postgresConfig("postgres://u:p@h/db")).toEqual({ connectionString: "postgres://u:p@h/db" });
     expect(postgresConfig("postgres://u:p@h/db?sslmode=disable").ssl).toBe(false);

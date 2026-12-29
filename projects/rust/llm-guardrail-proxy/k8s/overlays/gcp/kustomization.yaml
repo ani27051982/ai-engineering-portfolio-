@@ -7,9 +7,12 @@ kind: Kustomization
 # (gsa_email, secret_id), project_id, region and the Artifact Registry repository, after
 # adding the project to the Terraform `projects` variable.
 #
-# Cloud SQL: DATABASE_URL points at the private IP with sslmode=require; to use the Cloud
-# SQL Auth Proxy instead, enable the cloud-sql-proxy.yaml patch and point DATABASE_URL at
-# 127.0.0.1:5432 with sslmode=disable. Memorystore: REDIS_URL is rediss://...:6378 and
+# Cloud SQL: its certificate is not signed by a public CA and does not name the private IP,
+# so the connection goes through the Cloud SQL Auth Proxy (cloud-sql-proxy.yaml). Terraform's
+# DATABASE_URL points at the private IP; put this one into the operator-managed secret, whose
+# keys win over Terraform's (see externalsecret.yaml):
+#   DATABASE_URL=postgresql://llm_guardrail_proxy_app:<password>@127.0.0.1:5432/llm_guardrail_proxy?sslmode=disable
+# Memorystore: REDIS_URL is rediss://...:6378 and
 # REDIS_CA_CERT in the same secret holds the instance's server CA.
 namespace: llm-guardrail-proxy
 resources:
@@ -65,7 +68,7 @@ patches:
         value:
           cloud.google.com/neg: '{"ingress": true}'
           cloud.google.com/backend-config: '{"default": "guard-ui"}'
-  # - path: cloud-sql-proxy.yaml
-  #   target:
-  #     kind: Deployment
-  #     name: guard-(api|analytics)
+  - path: cloud-sql-proxy.yaml
+    target:
+      kind: Deployment
+      name: guard-(api|analytics)

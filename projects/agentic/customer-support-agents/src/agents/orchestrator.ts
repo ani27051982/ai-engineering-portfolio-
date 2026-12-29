@@ -15,15 +15,16 @@ import type { Settings } from "../config.js";
 import type { ChatMessage, ChatModel, ModelRequest, ModelResponse } from "../llm/types.js";
 import type { SupportStore, Conversation, Message, TraceType } from "../store/types.js";
 import type { Platform } from "../platform/types.js";
-import type { EventBus } from "../events/bus.js";
+import { conversationResolved, type EventPublisher } from "../events/publisher.js";
 import type { Clock } from "../util/clock.js";
 import { sleep } from "../util/clock.js";
 import type { IdGenerator } from "../util/ids.js";
 import type { Logger } from "../util/logger.js";
+import { cut } from "../util/text.js";
 import type { CustomerMemory } from "./memory.js";
 import { ToolRuntime, type ToolDeps } from "../tools/runtime.js";
 import { toolsFor } from "../tools/specs.js";
-import { contextMessage, systemPrompt, wrapToolOutput } from "./prompts.js";
+import { contextMessage, systemPrompt, wrapCustomerText, wrapToolOutput } from "./prompts.js";
 import {
   extractJson,
   HandoffSummarySchema,
@@ -44,7 +45,7 @@ export interface OrchestratorDeps {
   toolDeps: ToolDeps;
   memory: CustomerMemory;
   platform: Platform;
-  bus: EventBus;
+  events: EventPublisher;
   clock: Clock;
   ids: IdGenerator;
   log: Logger;
@@ -80,6 +81,9 @@ function statusFor(outcome: NonNullable<ConversationState["lastOutcome"]>): Conv
   }[outcome] as ConversationStatus;
 }
 
+/** What the agents (or the system) said, as opposed to the customer or a person of the support team. */
+const isAnswer = (m: Pick<Message, "role">): boolean => m.role === "agent" || m.role === "system";
+
 export class Orchestrator {
   private readonly runtime: ToolRuntime;
   constructor(private readonly d: OrchestratorDeps) {
@@ -87,14 +91,15 @@ export class Orchestrator {
   }
 
   /**
-   * Runs (or resumes) the turn that answers `messageId`. `crashAfterCheckpoints` throws after that many
-   * checkpoints, for the crash-and-resume tests and the CLI demo.
+   * Runs (or resumes) the turn that answers `messageId`; for a message that was answered before, returns
+   * that answer. `stillMine` is asked before every step and throws when the conversation's lock is lost.
+   * `crashAfterCheckpoints` throws after that many checkpoints, for the crash-and-resume tests.
    */
   async runTurn(
     conversationId: string,
     messageId: string,
     sink: EventSink,
-    opts: { crashAfterCheckpoints?: number } = {},
+    opts: { crashAfterCheckpoints?: number; stillMine?: () => void } = {},
   ): Promise<TurnResult> {
     const { store } = this.d;
     const conv = await store.getConversation(conversationId);
@@ -103,46 +108,54 @@ export class Orchestrator {
     if (!message || message.conversationId !== conversationId) throw new Error(`message ${messageId} not found`);
 
     const cp = await store.latestCheckpoint(conversationId);
+    if (cp?.turnState.messageId === messageId && cp.node === "done")
+      return this.finished(conv, cp.turnState, cp.state, false);
     let state: ConversationState = cp?.state ?? conv.state;
     let ts: TurnState;
     let resumed = false;
-    if (cp && cp.turnState.messageId === messageId) {
-      if (cp.node === "done") return this.finished(conv, cp.turnState, state, false);
-      ts = cp.turnState;
-      resumed = true;
-      await this.trace(conversationId, ts.turn, "turn.resumed", undefined, { node: ts.node });
-      this.d.log.info("turn resumed from checkpoint", { conversation: conversationId, turn: ts.turn, node: ts.node });
-    } else {
-      if (cp && cp.turnState.turn >= message.turn) return this.finished(conv, cp.turnState, state, false);
-      state = { ...state, turn: message.turn };
-      ts = newTurn(message.turn, messageId);
-      await this.trace(conversationId, ts.turn, "turn.started", undefined, { message_id: messageId });
-    }
+    let seq = cp?.seq ?? 0;
     const emit = async (e: AgentEvent) => {
       await sink.emit(e);
       await this.d.platform.publish(conversationId, e).catch(() => undefined);
     };
-    await emit({ type: "turn.started", turn: ts.turn, resumed });
-
     let checkpoints = 0;
     const checkpoint = async () => {
-      await store.saveCheckpoint({
-        conversationId,
-        turn: ts.turn,
-        node: ts.node,
-        turnState: ts,
-        state,
-        createdAt: this.now(),
-      });
+      const saved = await store.saveCheckpoint(
+        { conversationId, turn: ts.turn, node: ts.node, turnState: ts, state, createdAt: this.now() },
+        seq,
+      );
+      seq = saved.seq;
       checkpoints += 1;
       if (opts.crashAfterCheckpoints !== undefined && checkpoints >= opts.crashAfterCheckpoints)
         throw new CrashForTest(`crash after ${checkpoints} checkpoints`);
     };
 
+    if (cp?.turnState.messageId === messageId) {
+      ts = cp.turnState;
+      resumed = true;
+      await this.trace(conversationId, ts.turn, "turn.resumed", undefined, { node: ts.node });
+      this.d.log.info("turn resumed from checkpoint", { conversation: conversationId, turn: ts.turn, node: ts.node });
+    } else {
+      const answered = await this.answered(conv, state, message);
+      if (answered) return answered;
+      state = { ...state, turn: Math.max(state.turn, message.turn) };
+      ts = newTurn(message.turn, messageId);
+      await this.trace(conversationId, ts.turn, "turn.started", undefined, { message_id: messageId });
+      // Before the first model call, so a turn that stops there can be found and resumed as well.
+      await store
+        .saveCheckpoint(
+          { conversationId, turn: ts.turn, node: ts.node, turnState: ts, state, createdAt: this.now() },
+          seq,
+        )
+        .then((saved) => (seq = saved.seq));
+    }
+    await emit({ type: "turn.started", turn: ts.turn, resumed });
+
     const transcript = await store.listMessages(conversationId);
     const history = transcript.filter((m) => m.turn < ts.turn);
 
     while (ts.node !== "done") {
+      opts.stillMine?.();
       switch (ts.node) {
         case "route":
           await this.route(conv, state, ts, message, history, emit);
@@ -165,6 +178,26 @@ export class Orchestrator {
     await this.d.platform.setTyping(conversationId, null).catch(() => undefined);
     const fresh = (await store.getConversation(conversationId))!;
     return this.finished(fresh, ts, state, resumed);
+  }
+
+  /** The stored answer of a message whose turn finished some turns ago (a late retry). */
+  async answered(conv: Conversation, state: ConversationState, message: Message): Promise<TurnResult | undefined> {
+    const reply = (await this.d.store.listMessages(conv.id)).find((m) => m.turn === message.turn && isAnswer(m));
+    if (!reply) return undefined;
+    const trace = (await this.d.store.listTrace(conv.id)).filter((t) => t.turn === message.turn);
+    const outcome = trace.find((t) => t.type === "reply")?.data.status as TurnResult["outcome"] | undefined;
+    const end = trace.find((t) => t.type === "turn.finished")?.data;
+    return {
+      conversationId: conv.id,
+      turn: message.turn,
+      reply: reply.text,
+      agent: reply.agent ?? "supervisor",
+      status: state.status,
+      outcome: outcome ?? state.lastOutcome ?? "needs_customer",
+      resumed: false,
+      steps: Number(end?.steps ?? 0),
+      tokens: Number(end?.tokens ?? 0),
+    };
   }
 
   private finished(conv: Conversation, ts: TurnState, state: ConversationState, resumed: boolean): TurnResult {
@@ -208,8 +241,7 @@ export class Orchestrator {
       try {
         return { value: schema.parse(extractJson(response.text ?? "")), response };
       } catch (err) {
-        ts.invalidOutputs += 1;
-        const issue = (err as Error).message.slice(0, 300);
+        const issue = cut((err as Error).message, 300);
         await this.trace(conversationId, ts.turn, "model.invalid", req.agent, { attempt: attempt + 1, issue });
         messages.push(
           { role: "assistant", content: response.text ?? "" },
@@ -255,7 +287,7 @@ export class Orchestrator {
     await this.d.platform.setTyping(conv.id, "supervisor").catch(() => undefined);
     const payload = {
       customer_message: message.text,
-      recent: history.slice(-6).map((m) => ({ role: m.role, text: m.text.slice(0, 500) })),
+      recent: history.slice(-6).map((m) => ({ role: m.role, text: cut(m.text, 500) })),
       state: {
         verified: state.customer.verified,
         active_agent: state.activeAgent ?? null,
@@ -350,7 +382,6 @@ export class Orchestrator {
     const b = this.d.settings.budgets;
     if (ts.steps >= b.maxStepsPerTurn) return `step budget of ${b.maxStepsPerTurn} per turn exhausted`;
     if (ts.tokens >= b.maxTokensPerTurn) return `token budget of ${b.maxTokensPerTurn} per turn exhausted`;
-    if (ts.toolCalls >= b.maxToolCallsPerTurn) return `tool call budget of ${b.maxToolCallsPerTurn} per turn exhausted`;
     return undefined;
   }
 
@@ -380,9 +411,11 @@ export class Orchestrator {
       ...history
         .slice(-HISTORY)
         .map((m): ChatMessage =>
-          m.role === "customer" ? { role: "user", content: m.text } : { role: "assistant", content: m.text },
+          m.role === "customer"
+            ? { role: "user", content: wrapCustomerText(m.text) }
+            : { role: "assistant", content: m.text },
         ),
-      { role: "user", content: message.text },
+      { role: "user", content: wrapCustomerText(message.text) },
       ...ts.scratch,
     ];
     const res = await this.callModel(
@@ -401,7 +434,7 @@ export class Orchestrator {
     try {
       output = SpecialistOutputSchema.parse(extractJson(res.text ?? ""));
     } catch (err) {
-      issue = (err as Error).message.slice(0, 300);
+      issue = cut((err as Error).message, 300);
     }
     if (!output) {
       ts.invalidOutputs += 1;
@@ -440,7 +473,13 @@ export class Orchestrator {
       ts.node = "specialist";
       return;
     }
-    const budget = this.overBudget(ts);
+    // Checked here only: an answer that needs no further tool call is still welcome after the last one.
+    const { maxToolCallsPerTurn } = this.d.settings.budgets;
+    const budget =
+      this.overBudget(ts) ??
+      (ts.toolCalls >= maxToolCallsPerTurn
+        ? `tool call budget of ${maxToolCallsPerTurn} per turn exhausted`
+        : undefined);
     if (budget) {
       for (const c of ts.pendingCalls) {
         ts.scratch.push({
@@ -488,6 +527,7 @@ export class Orchestrator {
     }
     if (exec.outcome === "pending_approval" && exec.approvalId) {
       ts.approvalRequested = true;
+      ts.approvalId = exec.approvalId;
       await this.trace(conv.id, ts.turn, "approval.requested", agent, {
         approval_id: exec.approvalId,
         tool: call.name,
@@ -499,16 +539,6 @@ export class Orchestrator {
         amount_cents: Number((call.arguments as { amount_cents?: number }).amount_cents ?? 0),
       });
     }
-    if (exec.outcome === "ok" && exec.actionId && exec.policy && !(exec.result as { replayed?: boolean }).replayed) {
-      await this.publishAction(
-        conv.id,
-        exec.actionId,
-        call.name,
-        agent,
-        call.arguments as Record<string, unknown>,
-        exec.idempotencyKey!,
-      );
-    }
     if (exec.handoffRequested) ts.handoffReason = exec.handoffRequested.reason;
     ts.scratch.push({
       role: "tool",
@@ -518,42 +548,6 @@ export class Orchestrator {
     });
     ts.pendingCalls = ts.pendingCalls.slice(1);
     if (ts.pendingCalls.length === 0) ts.node = "specialist";
-  }
-
-  async publishAction(
-    conversationId: string,
-    actionId: string,
-    tool: string,
-    agent: string,
-    args: Record<string, unknown>,
-    key: string,
-    approvedBy?: string,
-  ): Promise<void> {
-    try {
-      await this.d.bus.publish(
-        "action.executed",
-        conversationId,
-        {
-          event_type: "support.action.executed",
-          schema_version: 1,
-          event_id: this.d.ids.next("evt"),
-          conversation_id: conversationId,
-          action_id: actionId,
-          tool,
-          agent,
-          ...(typeof args.amount_cents === "number" ? { amount_cents: args.amount_cents } : {}),
-          idempotency_key: key,
-          ...(approvedBy ? { approved_by: approvedBy } : {}),
-          executed_at: this.now(),
-        },
-        conversationId,
-      );
-    } catch (err) {
-      this.d.log.warn("could not publish action.executed", {
-        error: (err as Error).message,
-        conversation: conversationId,
-      });
-    }
   }
 
   private async handoff(
@@ -577,14 +571,14 @@ export class Orchestrator {
       intent: state.intent,
       sentiment: state.sentiment,
       injection_suspected: state.injectionSuspected,
-      transcript: transcript.slice(-16).map((m) => ({ role: m.role, text: m.text.slice(0, 600) })),
+      transcript: transcript.slice(-16).map((m) => ({ role: m.role, text: cut(m.text, 600) })),
       tool_evidence: trace
         .filter((t) => t.type === "tool.result")
         .slice(-10)
         .map((t) => ({
           tool: String(t.data.tool),
           outcome: String(t.data.outcome),
-          summary: JSON.stringify(t.data.result).slice(0, 300),
+          summary: cut(JSON.stringify(t.data.result), 300),
         })),
       actions: actions.map((a) => ({
         tool: a.tool,
@@ -636,6 +630,19 @@ export class Orchestrator {
     ts.node = "respond";
   }
 
+  private async outcome(agent: string, ts: TurnState): Promise<NonNullable<ConversationState["lastOutcome"]>> {
+    // A handoff wins over an approval: the customer was told that a person takes over.
+    if (agent === "system" || ts.output?.status === "handoff") return "handoff";
+    if (ts.approvalRequested) {
+      // Usually still pending. After a crash the decision can be older than this reply.
+      const approval = ts.approvalId ? await this.d.store.getApproval(ts.approvalId) : undefined;
+      if (approval?.status === "approved") return "resolved";
+      if (approval?.status === "rejected") return "needs_customer";
+      return "awaiting_approval";
+    }
+    return ts.output?.status ?? "needs_customer";
+  }
+
   private async respond(
     conv: Conversation,
     state: ConversationState,
@@ -645,7 +652,7 @@ export class Orchestrator {
     const { store } = this.d;
     const reply = ts.reply ?? DEFAULT_HANDOFF_REPLY;
     const agent = ts.replyAgent ?? "supervisor";
-    const already = (await store.listMessages(conv.id)).some((m) => m.turn === ts.turn && m.role !== "customer");
+    const already = (await store.listMessages(conv.id)).some((m) => m.turn === ts.turn && isAnswer(m));
     if (!already) {
       // The reply is shown only after it passed validation; then it is streamed word by word.
       for (const piece of reply.match(/\S+\s*/g) ?? [reply]) {
@@ -662,15 +669,13 @@ export class Orchestrator {
         createdAt: this.now(),
       });
     }
-    const outcome: NonNullable<ConversationState["lastOutcome"]> =
-      agent === "system"
-        ? "handoff"
-        : ts.approvalRequested
-          ? "awaiting_approval"
-          : (ts.output?.status ?? "needs_customer");
+    const outcome = await this.outcome(agent, ts);
     const before = state.status;
     const next: ConversationState = { ...state, lastOutcome: outcome, status: statusFor(outcome) };
-    if (outcome === "resolved") next.pendingApprovalId = undefined;
+    // A refund that still waits for a person keeps the conversation waiting, whatever this turn was about.
+    const waiting = next.pendingApprovalId && (await store.getApproval(next.pendingApprovalId))?.status === "pending";
+    if (!waiting) next.pendingApprovalId = undefined;
+    else if (next.status !== "handed_off") next.status = "awaiting_approval";
     const fresh = (await store.getConversation(conv.id))!;
     await store.saveConversation({
       ...fresh,
@@ -693,9 +698,7 @@ export class Orchestrator {
     });
     await emit({ type: "reply", agent, text: reply, status: outcome });
     await emit({ type: "done", status: next.status, turn: ts.turn });
-    const recent = (await store.listMessages(conv.id))
-      .slice(-6)
-      .map((m) => ({ role: m.role, text: m.text.slice(0, 300) }));
+    const recent = (await store.listMessages(conv.id)).slice(-6).map((m) => ({ role: m.role, text: cut(m.text, 300) }));
     await this.d.platform
       .saveSession(
         conv.id,
@@ -716,31 +719,12 @@ export class Orchestrator {
           .remember({
             customerId: next.customer.customerId,
             kind: "prior_issue",
-            text: `${next.intent ?? "request"}: ${reply.slice(0, 240)}`,
+            text: `${next.intent ?? "request"}: ${cut(reply, 240)}`,
             createdAt: this.now(),
           })
           .catch(() => undefined);
       }
-      try {
-        await this.d.bus.publish(
-          "conversation.resolved",
-          conv.id,
-          {
-            event_type: "support.conversation.resolved",
-            schema_version: 1,
-            event_id: this.d.ids.next("evt"),
-            conversation_id: conv.id,
-            status: next.status,
-            ...(next.intent ? { intent: next.intent } : {}),
-            turns: next.turn,
-            actions_executed: next.actionsExecuted,
-            resolved_at: this.now(),
-          },
-          conv.id,
-        );
-      } catch (err) {
-        this.d.log.warn("could not publish conversation.resolved", { error: (err as Error).message });
-      }
+      await this.d.events.publish(conversationResolved(conv, next, `turn${ts.turn}`, this.now()));
     }
     ts.node = "done";
     return next;

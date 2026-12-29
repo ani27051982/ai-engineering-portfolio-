@@ -6,7 +6,8 @@
 //! de-tokenised for the caller with [`Vault::restore`]. Values never leave the process:
 //! the vault is dropped with the request and is never logged or sent to Kafka.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -56,6 +57,7 @@ pub struct Vault {
     by_placeholder: HashMap<String, String>,
     by_value: HashMap<(EntityKind, String), String>,
     counters: HashMap<EntityKind, usize>,
+    literal: HashSet<String>,
 }
 
 impl Vault {
@@ -64,14 +66,27 @@ impl Vault {
         Self::default()
     }
 
+    /// Keeps the placeholders already written in `text` out of use, so that a literal
+    /// `[EMAIL_1]` in the prompt is not mistaken for a replaced value in the reply.
+    pub fn keep_literals(&mut self, text: &str) {
+        if text.contains('[') {
+            self.literal.extend(PLACEHOLDER.find_iter(text).map(|m| m.as_str().to_string()));
+        }
+    }
+
     /// The placeholder for `value`, creating one if needed.
     pub fn placeholder(&mut self, kind: EntityKind, value: &str) -> String {
         if let Some(p) = self.by_value.get(&(kind, value.to_string())) {
             return p.clone();
         }
         let n = self.counters.entry(kind).or_insert(0);
-        *n += 1;
-        let p = format!("[{}_{}]", kind.label(), n);
+        let p = loop {
+            *n += 1;
+            let p = format!("[{}_{}]", kind.label(), n);
+            if !self.literal.contains(&p) {
+                break p;
+            }
+        };
         self.by_placeholder.insert(p.clone(), value.to_string());
         self.by_value.insert((kind, value.to_string()), p.clone());
         p
@@ -128,24 +143,67 @@ pub fn apply(
     vault: &mut Vault,
     action_for: impl Fn(EntityKind) -> Action,
 ) -> (String, Vec<Applied>) {
-    let mut out = String::with_capacity(text.len());
+    let (mut texts, applied) = apply_parts(&[text], findings, vault, action_for);
+    (texts.pop().unwrap_or_default(), applied.into_iter().map(|(_, a)| a).collect())
+}
+
+/// [`apply`] for a text that comes in parts. The findings are positions in the parts put
+/// together without anything in between; a value that spans parts is replaced in the first
+/// of them and removed from the others. Returns the new parts, and for each finding the
+/// part it starts in with its range there.
+pub fn apply_parts(
+    parts: &[&str],
+    findings: &[Finding],
+    vault: &mut Vault,
+    action_for: impl Fn(EntityKind) -> Action,
+) -> (Vec<String>, Vec<(usize, Applied)>) {
+    let whole: Cow<'_, str> = match parts {
+        [one] => Cow::Borrowed(*one),
+        _ => Cow::Owned(parts.concat()),
+    };
+    let mut ends = Vec::with_capacity(parts.len());
+    let mut total = 0;
+    for p in parts {
+        total += p.len();
+        ends.push(total);
+    }
+    let mut out = vec![String::with_capacity(whole.len() / parts.len().max(1) + 16)];
     let mut applied = Vec::with_capacity(findings.len());
+    // Copies the original up to `to`, or steps over it; a new part starts where one ends.
     let mut pos = 0;
+    let mut advance = |out: &mut Vec<String>, to: usize, copy: bool| {
+        loop {
+            while out.len() < ends.len() && pos == ends[out.len() - 1] {
+                out.push(String::new());
+            }
+            if pos >= to {
+                break;
+            }
+            let upto = to.min(ends[out.len() - 1]);
+            if copy {
+                out.last_mut().expect("one part").push_str(&whole[pos..upto]);
+            }
+            pos = upto;
+        }
+    };
     for f in findings {
         let action = action_for(f.kind);
+        let part = ends.iter().position(|&e| f.start < e).unwrap_or(0);
+        let from = if part == 0 { 0 } else { ends[part - 1] };
         let replacement = match action {
-            Action::Redact => Some(vault.placeholder(f.kind, &text[f.start..f.end])),
+            Action::Redact => Some(vault.placeholder(f.kind, &whole[f.start..f.end])),
             Action::Mask => Some(mask(f.kind)),
             Action::Allow | Action::Block => None,
         };
         if let Some(r) = &replacement {
-            out.push_str(&text[pos..f.start]);
-            out.push_str(r);
-            pos = f.end;
+            advance(&mut out, f.start, true);
+            out[part].push_str(r);
+            advance(&mut out, f.end, false);
         }
-        applied.push(Applied { kind: f.kind, rule: f.rule, action, start: f.start, end: f.end, replacement });
+        let end = f.end.min(ends[part]) - from;
+        applied.push((part, Applied { kind: f.kind, rule: f.rule, action, start: f.start - from, end, replacement }));
     }
-    out.push_str(&text[pos..]);
+    advance(&mut out, whole.len(), true);
     (out, applied)
 }
 
@@ -164,6 +222,28 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v.restore(&red), text);
         assert_eq!(v.restore("unknown [EMAIL_9] stays"), "unknown [EMAIL_9] stays");
+    }
+
+    #[test]
+    fn a_value_over_several_parts_is_replaced_once() {
+        let parts = ["", "Card 4111 11", "11 1111", " 1111 for ana@example.org", "", ", bye"];
+        let found = pii::scan(&parts.concat());
+        let (texts, applied) = apply_parts(&parts, &found, &mut Vault::new(), |_| Action::Redact);
+        assert_eq!(texts, ["", "Card [CARD_1]", "", " for [EMAIL_1]", "", ", bye"]);
+        assert_eq!(applied.iter().map(|(p, a)| (*p, a.start, a.end)).collect::<Vec<_>>(), [(1, 5, 12), (3, 10, 25)]);
+        let (texts, _) = apply_parts(&parts, &found, &mut Vault::new(), |_| Action::Block);
+        assert_eq!(texts, parts, "blocked text stays as it is");
+        assert_eq!(apply_parts(&["a", ""], &[], &mut Vault::new(), |_| Action::Mask).0, ["a", ""]);
+    }
+
+    #[test]
+    fn literal_placeholders_in_the_prompt_are_not_reused() {
+        let text = "the token [EMAIL_1] stays. My mail is ana@example.org";
+        let mut v = Vault::new();
+        v.keep_literals(text);
+        let (red, _) = apply(text, &pii::scan(text), &mut v, |_| Action::Redact);
+        assert_eq!(red, "the token [EMAIL_1] stays. My mail is [EMAIL_2]");
+        assert_eq!(v.restore(&red), text);
     }
 
     #[test]

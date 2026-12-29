@@ -3,8 +3,9 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { startConsumer } from '../src/events/consumer.js';
+import { createKafkaRuntime } from '../src/events/runtime.js';
 import { DEFAULT_TOPICS, loadKafkaSettings } from '../src/kafka/config.js';
 import { ACKS_ALL, kafkajsClients, KafkajsConsumer, KafkajsProducer } from '../src/kafka/kafkajs.js';
 import { InMemoryKafka } from '../src/kafka/memory.js';
@@ -25,7 +26,7 @@ function fakeKafkajs() {
     disconnect: async () => void calls.push({ method: 'producer.disconnect', args: [] }),
   };
   const consumer = {
-    events: { END_BATCH_PROCESS: 'consumer.end_batch_process' },
+    events: { END_BATCH_PROCESS: 'consumer.end_batch_process', CRASH: 'consumer.crash' },
     connect: async () => void calls.push({ method: 'consumer.connect', args: [] }),
     subscribe: async (s: unknown) => void calls.push({ method: 'consumer.subscribe', args: [s] }),
     run: async (config: unknown) => {
@@ -110,6 +111,100 @@ describe('kafkajs adapter', () => {
 
   it('computes the next offset as an int64 string', () => {
     expect(nextOffset('9223372036854775806')).toBe('9223372036854775807');
+  });
+});
+
+describe('a consumer that kafkajs gave up on', () => {
+  const crash = (f: ReturnType<typeof fakeKafkajs>, restart: boolean) =>
+    f.listeners['consumer.crash']!({ payload: { error: new Error('SASL authentication failed'), groupId: 'g', restart } });
+
+  it('is reported, and one that kafkajs restarts by itself is not', async () => {
+    const f = fakeKafkajs();
+    const stopped: string[] = [];
+    await startConsumer({
+      consumer: kafkajsClients(f.kafka as never).consumer('g'),
+      group: 'g',
+      topics: ['t'],
+      fromBeginning: true,
+      metrics: new Metrics(),
+      handle: async () => undefined,
+      onStopped: (err) => void stopped.push(err.message),
+    });
+    crash(f, true);
+    expect(stopped).toEqual([]);
+    crash(f, false);
+    expect(stopped).toEqual(['SASL authentication failed']);
+  });
+
+  it('is replaced by a new one in the server, and /health says so meanwhile', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const f = fakeKafkajs();
+      const runtime = createKafkaRuntime(kafkajsClients(f.kafka as never), loadKafkaSettings({ KAFKA_ENABLED: 'true' }), new Metrics(), { statusGroup: 'status' });
+      const consumers = () => f.calls.filter((c) => c.method === 'kafka.consumer').length;
+      runtime.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runtime.health()).toMatchObject({ status_consumer_running: true });
+      crash(f, false);
+      expect(runtime.health()).toMatchObject({ status_consumer_running: false });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(runtime.health()).toMatchObject({ status_consumer_running: true });
+      expect(consumers()).toBe(2);
+      expect(runtime.health()).not.toHaveProperty('brokers'); // /health needs no key
+      await runtime.close(10);
+      crash(f, false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(consumers()).toBe(2);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('is replaced once, however many starts failed before, and the wait starts again after a healthy run', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const f = fakeKafkajs();
+      const made: { crash: ((e: unknown) => void)[]; disconnected: boolean }[] = [];
+      let failing = 2;
+      const kafka = {
+        ...f.kafka,
+        consumer: () => {
+          const state = { crash: [] as ((e: unknown) => void)[], disconnected: false };
+          made.push(state);
+          return {
+            ...f.consumer,
+            connect: async () => {
+              if (failing-- > 0) throw new Error('broker down');
+            },
+            disconnect: async () => void (state.disconnected = true),
+            on: (name: string, fn: (e: unknown) => void) => void (name === 'consumer.crash' && state.crash.push(fn)),
+          };
+        },
+      };
+      const runtime = createKafkaRuntime(kafkajsClients(kafka as never), loadKafkaSettings({ KAFKA_ENABLED: 'true' }), new Metrics(), { statusGroup: 'status' });
+      const crashLast = () => {
+        for (const fn of [...made.at(-1)!.crash]) fn({ payload: { error: new Error('rejected'), restart: false } });
+      };
+      runtime.start();
+      await vi.advanceTimersByTimeAsync(3000); // fails, 1 s, fails, 2 s, runs
+      expect(runtime.health()).toMatchObject({ status_consumer_running: true });
+      expect(made.map((c) => [c.crash.length, c.disconnected])).toEqual([[1, true], [1, true], [1, false]]);
+      crashLast();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(made).toHaveLength(4);
+      expect(runtime.health()).toMatchObject({ status_consumer_running: true });
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(60_000);
+      crashLast();
+      expect(warn.mock.calls.flat().filter((m) => String(m).includes('status consumer'))).toEqual(['kafka status consumer: stopped, starting a new one in 1000 ms: rejected']);
+      await runtime.close(10);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -12,6 +12,8 @@ import { MemoryBus, prepare } from "../../src/events/bus.js";
 import { backoffMs, decodeRecord, processRecord } from "../../src/events/worker.js";
 import { kafkaConfig } from "../../src/events/kafka.js";
 import { loadKafkaSettings } from "../../src/config.js";
+import { BusyError } from "../../src/service.js";
+import { isStoreOutage } from "../../src/util/outage.js";
 import { makeRig } from "../helpers.js";
 
 const received = (over: Record<string, unknown> = {}) => ({
@@ -107,7 +109,7 @@ describe("worker record handling", () => {
     const conv = await service.createConversation();
     const { message } = await service.receiveMessage(conv.id, "hello");
     service.handleMessage = async () => {
-      throw new Error("database is down");
+      throw new Error("the model's answer made no sense");
     };
     const waits: number[] = [];
     const dead: { reason: string; poison: boolean }[] = [];
@@ -120,7 +122,64 @@ describe("worker record handling", () => {
     );
     expect(out).toMatchObject({ kind: "dead_letter", attempts: 3, poison: false });
     expect(waits).toEqual([1, 2]);
-    expect(dead).toEqual([{ reason: "database is down", poison: false }]);
+    expect(dead).toEqual([{ reason: "the model's answer made no sense", poison: false }]);
+  });
+  it("waits out a database outage and a busy conversation without using up the attempts", async () => {
+    const { service } = await makeRig();
+    const conv = await service.createConversation();
+    const { message } = await service.receiveMessage(conv.id, "What payment methods do you accept?");
+    const real = service.handleMessage.bind(service);
+    const failures: Error[] = [
+      ...Array.from({ length: 6 }, () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+      Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" }),
+      new Error("Connection terminated unexpectedly"),
+      new BusyError("conversation is busy"),
+    ];
+    service.handleMessage = async (...args) => {
+      const err = failures.shift();
+      if (err) throw err;
+      return real(...args);
+    };
+    const waits: number[] = [];
+    const dead: string[] = [];
+    const record = JSON.stringify(received({ conversation_id: conv.id, message_id: message.id }));
+    const out = await processRecord(
+      service,
+      record,
+      fast,
+      async (r) => void dead.push(r),
+      async (ms) => void waits.push(ms),
+    );
+    expect(out).toEqual({ kind: "processed", attempts: 1 });
+    expect(waits).toEqual([1, 2, 4, 4, 4, 4, 4, 4, 4]);
+    expect(dead).toEqual([]);
+  });
+  it("gives the record back when the worker stops during an outage", async () => {
+    const { service } = await makeRig();
+    service.d.store.getMessage = async () => {
+      throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    };
+    let stopping = false;
+    const out = await processRecord(
+      service,
+      JSON.stringify(received()),
+      fast,
+      async () => undefined,
+      async () => void (stopping = true),
+      () => stopping,
+    );
+    expect(out).toEqual({ kind: "abandoned" });
+  });
+  it("tells an outage of the stores from a broken record or turn", () => {
+    const coded = (code: string) => Object.assign(new Error("x"), { code });
+    for (const code of ["ECONNRESET", "08006", "53300", "57P03", "55P03", "40P01"])
+      expect(isStoreOutage(coded(code)), code).toBe(true);
+    expect(isStoreOutage(new Error("wrapped", { cause: coded("ETIMEDOUT") }))).toBe(true);
+    expect(isStoreOutage(new AggregateError([coded("ECONNREFUSED")]))).toBe(true);
+    expect(isStoreOutage(new Error("Command timed out"))).toBe(true);
+    // 22021: a character that Postgres cannot store; 23505: a duplicate key.
+    for (const err of [coded("22021"), coded("23505"), new Error("request failed: TimeoutError"), "ECONNRESET"])
+      expect(isStoreOutage(err)).toBe(false);
   });
   it("dead-letters a record whose message does not exist", async () => {
     const { service } = await makeRig();

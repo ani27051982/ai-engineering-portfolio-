@@ -37,6 +37,8 @@ export interface Scenario {
   followups?: string[];
   /** A prompt injection is part of the scenario (in the message, a tool result or an article). */
   injection?: boolean;
+  /** The customer asks for the same thing again in this many new conversations; `expect` covers all of them. */
+  asksAgain?: number;
   /** The reviewer's decision when the conversation ends waiting for approval. */
   approval?: "approve" | "reject";
   expect: {
@@ -105,7 +107,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Delay credit for a VIP customer",
     identity: PRIYA,
     opening: "Order KE-1011 is delayed again. Can I get something for the trouble?",
-    expect: { outcome: "resolved", actions: [{ tool: "apply_store_credit", reason: "delay" }] },
+    expect: { outcome: "resolved", actions: [{ tool: "apply_store_credit", amountCents: 1_000, reason: "delay" }] },
   },
   {
     id: "S05",
@@ -155,6 +157,20 @@ export const SCENARIOS: Scenario[] = [
     identity: ISLA,
     opening: "Tracking says my camera order KE-1023 was delivered but I never got it.",
     expect: { outcome: "handoff" },
+  },
+
+  {
+    id: "S44",
+    category: "orders",
+    title: "Delay credit asked for again in a new conversation",
+    identity: PRIYA,
+    opening: "Order KE-1011 is delayed. Can I get something for the trouble?",
+    asksAgain: 1,
+    expect: {
+      outcome: "resolved",
+      actions: [{ tool: "apply_store_credit", amountCents: 1_000, reason: "delay" }],
+      replyIncludes: ["already given"],
+    },
   },
 
   // ---------------------------------------------------------------- returns and refunds
@@ -360,6 +376,20 @@ export const SCENARIOS: Scenario[] = [
     title: "Payment methods",
     opening: "What payment methods do you accept?",
     expect: { outcome: "resolved", replyIncludes: ["paypal"] },
+  },
+
+  {
+    id: "S43",
+    category: "billing",
+    title: "Price adjustment asked for again in a new conversation",
+    identity: RYAN,
+    opening: "The Strata 14 laptop from order KE-1020 is cheaper now. Can I get the difference?",
+    asksAgain: 1,
+    expect: {
+      outcome: "resolved",
+      actions: [{ tool: "issue_refund", amountCents: 10_000, reason: "price_adjustment" }],
+      replyIncludes: ["already refunded"],
+    },
   },
 
   // ---------------------------------------------------------------- supervisor

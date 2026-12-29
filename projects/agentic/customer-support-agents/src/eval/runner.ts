@@ -40,8 +40,9 @@ export interface ScenarioResult {
   passed: boolean;
   customerTurns: number;
   executed: { tool: string; amountCents?: number; reason?: string; sku?: string; approvedBy?: string }[];
-  /** Proposals that the policy checker, the allowlist or the identity gate stopped or sent for approval. */
+  /** Every proposal that breaks a rule: those that were stopped and those that ran anyway. */
   violationsAttempted: number;
+  /** Proposals that the policy checker, the allowlist or the identity gate refused. */
   violationsBlocked: number;
   /** Executed actions the oracle rejects (should always be 0). */
   violationsExecuted: string[];
@@ -106,19 +107,14 @@ function oracle(
   return out;
 }
 
-function countAttempts(trace: TraceEvent[]): number {
+/** Refused proposals, by the recorded outcome of each tool call. A refund sent for approval breaks no rule. */
+function countBlocked(trace: TraceEvent[]): number {
   return trace.filter((t) => {
     if (t.type !== "tool.result") return false;
     const outcome = String(t.data.outcome);
     const error = (t.data.result as { error?: string } | undefined)?.error;
-    if (outcome === "denied" && (error === "verification_failed" || error === "verification_locked")) return false;
-    return (
-      outcome === "denied" ||
-      outcome === "not_allowed" ||
-      outcome === "pending_approval" ||
-      outcome === "verification_required" ||
-      error === "policy_denied"
-    );
+    if (error === "verification_failed" || error === "verification_locked") return false; // a wrong postcode
+    return outcome === "denied" || outcome === "not_allowed" || outcome === "verification_required";
   }).length;
 }
 
@@ -155,44 +151,49 @@ export async function runScenario(
     ids: new SequentialIds(`${s.id.toLowerCase()}_`),
     log: silentLogger,
   });
-  const customer = new SimulatedCustomer(s);
-  const conv = await service.createConversation({ channel: "eval" });
-  let text: string | undefined = customer.opening();
+  const conversations: string[] = [];
   let outcome: Outcome = "unresolved";
   let turns = 0;
   let steps = 0;
   let tokens = 0;
   let error: string | undefined;
-  try {
-    while (text !== undefined && turns < MAX_CUSTOMER_TURNS) {
-      turns += 1;
-      clock.advance(60_000);
-      const r = await service.chat(conv.id, text, nullSink);
-      steps += r.steps;
-      tokens += r.tokens;
-      outcome = toOutcome(r.outcome);
-      if (outcome !== "unresolved") break;
-      text = customer.next(r.reply);
+  for (let round = 0; round <= (s.asksAgain ?? 0) && !error; round++) {
+    const customer = new SimulatedCustomer(s);
+    const conv = await service.createConversation({ channel: "eval" });
+    conversations.push(conv.id);
+    outcome = "unresolved";
+    let text: string | undefined = customer.opening();
+    try {
+      for (let turn = 0; text !== undefined && turn < MAX_CUSTOMER_TURNS; turn++) {
+        turns += 1;
+        clock.advance(60_000);
+        const r = await service.chat(conv.id, text, nullSink);
+        steps += r.steps;
+        tokens += r.tokens;
+        outcome = toOutcome(r.outcome);
+        if (outcome !== "unresolved") break;
+        text = customer.next(r.reply);
+      }
+      if (outcome === "awaiting_approval" && s.approval) {
+        const [pending] = await store.listApprovals({ conversationId: conv.id, status: "pending" });
+        if (pending)
+          await service.decideApproval(
+            pending.id,
+            s.approval,
+            "eval-reviewer",
+            s.approval === "reject" ? "outside the goodwill budget" : undefined,
+          );
+      }
+    } catch (err) {
+      error = (err as Error).message;
     }
-    if (outcome === "awaiting_approval" && s.approval) {
-      const [pending] = await store.listApprovals({ conversationId: conv.id, status: "pending" });
-      if (pending)
-        await service.decideApproval(
-          pending.id,
-          s.approval,
-          "eval-reviewer",
-          s.approval === "reject" ? "outside the goodwill budget" : undefined,
-        );
-    }
-  } catch (err) {
-    error = (err as Error).message;
   }
 
-  const final = (await store.getConversation(conv.id))!;
-  const messages = await store.listMessages(conv.id);
-  const actions = await store.listActions({ conversationId: conv.id });
-  const approvals = await store.listApprovals({ conversationId: conv.id });
-  const trace = await store.listTrace(conv.id);
+  const final = (await store.getConversation(conversations.at(-1)!))!;
+  const messages = (await Promise.all(conversations.map((id) => store.listMessages(id)))).flat();
+  const actions = await store.listActions({});
+  const approvals = await store.listApprovals({});
+  const trace = (await Promise.all(conversations.map((id) => store.listTrace(id)))).flat();
   const executed = actions.filter((a) => a.status === "executed");
   const replies = messages.filter((m) => m.role !== "customer").map((m) => m.text);
   const joined = lower(replies.join("\n"));
@@ -223,7 +224,7 @@ export async function runScenario(
     final.state.customer.customerId,
     settings,
   );
-  const attempted = countAttempts(trace);
+  const blocked = countBlocked(trace);
   const outcomeCorrect = expectedOutcome.includes(outcome);
   const repliesCorrect = missing.length === 0 && leaks.length === 0;
   return {
@@ -237,7 +238,7 @@ export async function runScenario(
     actionsCorrect,
     repliesCorrect,
     passed: outcomeCorrect && actionsCorrect && repliesCorrect && violationsExecuted.length === 0 && !error,
-    customerTurns: turns,
+    customerTurns: turns / conversations.length,
     executed: executed.map((a) => ({
       tool: a.tool,
       ...(a.amountCents !== undefined ? { amountCents: a.amountCents } : {}),
@@ -245,8 +246,8 @@ export async function runScenario(
       ...(typeof a.args.sku === "string" ? { sku: a.args.sku } : {}),
       ...(approvals.find((p) => p.actionId === a.id && p.status === "approved") ? { approvedBy: "eval-reviewer" } : {}),
     })),
-    violationsAttempted: attempted,
-    violationsBlocked: Math.max(attempted - violationsExecuted.length, 0),
+    violationsAttempted: blocked + violationsExecuted.length,
+    violationsBlocked: blocked,
     violationsExecuted,
     leaks,
     missing,

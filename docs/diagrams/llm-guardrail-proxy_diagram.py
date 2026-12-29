@@ -40,7 +40,7 @@ g.arrow([(X4[1][1],502),(X4[2][0]-2,502)])
 # ---- band 2: input guardrails ------------------------------------------------------------
 g.band("Input guardrails (before any provider call)",660,880,1)
 Y0,Y1=692,866
-box(X[0][0],Y0,X[0][1],Y1,"PII detectors",["email, phone, card (Luhn),","IBAN (mod 97), PAN,","Aadhaar (Verhoeff), SSN,","IP, secrets"],'blue',w=4)
+box(X[0][0],Y0,X[0][1],Y1,"PII detectors",["email, phone, card (Luhn),","IBAN (mod 97), PAN,","Aadhaar (Verhoeff), SSN,","IP, secrets; normalised"],'blue',w=4)
 box(X[1][0],Y0,X[1][1],Y1,"Tokenise",["values become [EMAIL_1];","vault per request, never","logged; card and secret","block by policy"],'blue',w=4)
 box(X[2][0],Y0,X[2][1],Y1,"Injection scorer",["14 features, logistic","regression trained offline","on synthetic data; weights","in model/, block >= t"],'blue')
 box(X[3][0],Y0,X[3][1],Y1,"Topics and size",["deny-lists: patterns plus","keyword hits; max input","tokens (estimator)"],'blue')
@@ -52,7 +52,7 @@ g.band("Upstream call and output guardrails (before any byte reaches the client)
 Y0,Y1=958,1171
 box(X[0][0],Y0,X[0][1],Y1,"Upstreams",["OpenAI, Anthropic, or the","labelled offline stand-in;","timeouts, retries with","backoff, circuit breaker,","fallback, same protocol"],'amber',w=4)
 box(X[1][0],Y0,X[1][1],Y1,"SSE parser",["incremental frames for","both protocols; usage","from the last chunk"],'amber')
-box(X[2][0],Y0,X[2][1],Y1,"Stream scanner",["sliding window, 128-byte","hold-back; masks or ends","the stream with a refusal","before release"],'red',w=4)
+box(X[2][0],Y0,X[2][1],Y1,"Stream scanner",["sliding window; unfinished","values are held; masks or","ends the stream with a","refusal before release"],'red',w=4)
 box(X[3][0],Y0,X[3][1],Y1,"Structured mode",["JSON Schema added to the","request; reply validated,","one repair call, else","withheld"],'red')
 box(X[4][0],Y0,X[4][1],Y1,"Reply",["placeholders restored","(or not, per policy);","settle actual tokens;","x-guard-* headers"],'gray')
 for i in range(4): g.arrow([(X[i][1],1062),(X[i+1][0]-2,1062)])
@@ -62,8 +62,8 @@ g.band("Audit path (prompt hashes only; raw prompts only with GUARD_LOG_PROMPTS)
 Y0,Y1=1258,1431
 box(X[0][0],Y0,X[0][1],Y1,"Recorder",["bounded queue, background","task; never blocks the","request; memory ring for","the admin API"],'gray')
 box(X[1][0],Y0,X[1][1],Y1,"guard.decisions",["key tenant, 3 partitions;","JSON Schema v1;","idempotent producer"],'purp',topic=True)
-box(X[2][0],Y0,X[2][1],Y1,"Analytics consumer",["guard consume; insert","once by id, then commit;","5 attempts with backoff"],'purp',w=4)
-box(X[3][0],Y0,X[3][1],Y1,"guard.decisions.dlt",["poison, rejected or","retries exhausted; headers","with reason and origin"],'purp',topic=True)
+box(X[2][0],Y0,X[2][1],Y1,"Analytics consumer",["guard consume; insert","once by id, then commit;","waits while the DB is down"],'purp',w=4)
+box(X[3][0],Y0,X[3][1],Y1,"guard.decisions.dlt",["poison (invalid) or","rejected by Postgres;","headers: reason, origin"],'purp',topic=True)
 box(X[4][0],Y0,X[4][1],Y1,"Admin API",["policies, dry run,","decisions, stats, daily,","budgets, upstreams"],'gray',w=4)
 for i in range(3): g.arrow([(X[i][1],1344),(X[i+1][0]-2,1344)])
 
@@ -76,8 +76,8 @@ box(X4[0][0],Y0,X4[0][1],Y1,"Without services",["decisions in memory only,","lim
 
 g.foot(1704,"UI: React over HTTPS /api  •  request path left to right: tokenise, score, call, scan, restore  •  every decision recorded once, keyed by tenant",
        "Without DATABASE_URL, REDIS_URL or Kafka the proxy keeps decisions in memory and limits in process; with Postgres but no Kafka it writes decisions directly.",
-       "Measured here: eval gate pass (injection F1 0.880 at 0.5, AUC 0.92); added p50 0.92 ms chat, 1.16 ms messages, 2.73 ms stream",
-       "Tests: 130 unit, 10 API, 7 CLI, 16 against Postgres, Redis and Kafka, 58 UI. Synthetic data only; numbers from guard eval and guard bench on a shared 4-CPU machine.")
+       "Measured here: eval gate pass (injection F1 0.898 at 0.5, AUC 0.93); added p50 0.95 ms chat, 0.92 ms messages, 1.89 ms stream",
+       "Tests: 188 unit, 24 API, 4 on every detector, 8 CLI, 21 against Postgres, Redis and Kafka, 62 UI. Synthetic data only; numbers from guard eval and guard bench on a shared 4-CPU machine.")
 
 # ---- cross-band arrows, drawn after every band so no band covers them or their labels ----
 line=lambda p: g.d.line(p,fill=(120,130,145),width=4)

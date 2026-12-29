@@ -10,16 +10,21 @@
 //! settles the difference to the tokens actually used (the provider's usage, or the
 //! estimate). Budget periods are UTC days and calendar months. Without Redis, or while
 //! Redis is unreachable, the same logic runs in process (per replica) and the fallback
-//! is counted in the metrics.
+//! is counted in the metrics. A lost connection is dropped at once, so requests do not
+//! wait for it, and a background task connects again; it also does so when Redis was not
+//! there yet at startup.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Utc};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
+use prometheus::IntCounter;
 use redis::aio::ConnectionManager;
 use serde::Serialize;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::policy::{BudgetSpec, RateSpec};
 
@@ -102,6 +107,8 @@ pub struct BudgetDecision {
     pub day_used: u64,
     /// Tokens used this month.
     pub month_used: u64,
+    /// Where it was reserved, `redis` or `memory`; [`Limits::settle`] needs it.
+    pub backend: &'static str,
 }
 
 /// A tenant's usage, for the admin API.
@@ -121,7 +128,7 @@ pub struct Usage {
     pub month_used: u64,
     /// Monthly limit.
     pub month_limit: u64,
-    /// `redis` or `memory`.
+    /// Which of the two counted: `redis`, or `memory` (this replica only).
     pub backend: &'static str,
 }
 
@@ -136,16 +143,97 @@ struct Local {
     usage: HashMap<String, u64>,
 }
 
+/// Longest wait for one Redis command before the in-process logic answers.
+const COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Seconds the day's and the month's budget keys live.
+const DAY_TTL: i64 = 2 * 86_400;
+const MONTH_TTL: i64 = 35 * 86_400;
+
+/// The shared connection, replaced when it is lost.
+struct Shared {
+    /// To connect again; without it a connection given by the caller is kept.
+    client: Option<redis::Client>,
+    conn: RwLock<Option<ConnectionManager>>,
+    connecting: AtomicBool,
+    settle: redis::Script,
+    /// Corrections of reservations in Redis, by day and month key, that wait for a connection.
+    unsettled: Mutex<HashMap<(String, String), i64>>,
+}
+
+impl Shared {
+    /// Applies a correction; `None` without a connection.
+    async fn settle(&self, dk: &str, mk: &str, delta: i64) -> Option<redis::RedisResult<i64>> {
+        let mut conn = self.conn.read().clone()?;
+        let mut inv = self.settle.key(dk);
+        inv.key(mk).arg(delta).arg(DAY_TTL).arg(MONTH_TTL);
+        Some(timed(inv.invoke_async::<i64>(&mut conn)).await)
+    }
+
+    /// Keeps a correction for the next connection.
+    fn keep(&self, dk: String, mk: String, delta: i64) {
+        *self.unsettled.lock().entry((dk, mk)).or_insert(0) += delta;
+    }
+
+    /// Applies the corrections that waited; those the connection does not last for wait on.
+    async fn settle_waiting(&self) {
+        let waiting = std::mem::take(&mut *self.unsettled.lock());
+        for ((dk, mk), delta) in waiting {
+            if self.settle(&dk, &mk, delta).await.is_none() {
+                self.keep(dk, mk, delta);
+            }
+        }
+    }
+
+    /// Connects in the background until it works or the limits are gone.
+    fn reconnect(self: &Arc<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        if self.connecting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let shared: Weak<Self> = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut delay = Duration::from_millis(100);
+            loop {
+                tokio::time::sleep(delay).await;
+                let result = open(client.clone()).await;
+                let Some(shared) = shared.upgrade() else { return };
+                match result {
+                    Ok(conn) => {
+                        info!("connected to redis; limits are shared again");
+                        // In this order: a command that loses the connection at once must be
+                        // able to start the next attempt.
+                        shared.connecting.store(false, Ordering::Release);
+                        *shared.conn.write() = Some(conn);
+                        shared.settle_waiting().await;
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "redis is still unreachable");
+                        delay = (delay * 2).min(Duration::from_secs(2));
+                    }
+                }
+            }
+        });
+    }
+}
+
+async fn timed<T>(call: impl Future<Output = redis::RedisResult<T>>) -> redis::RedisResult<T> {
+    tokio::time::timeout(COMMAND_TIMEOUT, call).await.unwrap_or_else(|_| Err(timeout_error("no answer from Redis")))
+}
+
+fn timeout_error(what: &'static str) -> redis::RedisError {
+    redis::RedisError::from(std::io::Error::new(std::io::ErrorKind::TimedOut, what))
+}
+
 /// Rate limits and budgets, in Redis or in process.
 pub struct Limits {
-    redis: Option<ConnectionManager>,
+    redis: Option<Arc<Shared>>,
     prefix: String,
     local: Mutex<Local>,
-    timeout: Duration,
     rate: redis::Script,
     reserve: redis::Script,
-    settle: redis::Script,
-    fallbacks: std::sync::atomic::AtomicU64,
+    fallbacks: IntCounter,
 }
 
 impl std::fmt::Debug for Limits {
@@ -154,23 +242,42 @@ impl std::fmt::Debug for Limits {
     }
 }
 
-/// Connects to Redis (`redis://` or `rediss://`; the database index is the URL path),
-/// trusting `ca_pem` instead of the public roots when given (Memorystore's private CA).
-pub async fn connect_redis(url: &str, ca_pem: Option<&[u8]>) -> Result<ConnectionManager, redis::RedisError> {
-    let client = match ca_pem {
+/// A client for `redis://` or `rediss://` (the database index is the URL path), trusting
+/// `ca_pem` instead of the public roots when given (Memorystore's private CA). Does not
+/// connect; fails when the URL or the certificate cannot be read.
+pub fn redis_client(url: &str, ca_pem: Option<&[u8]>) -> Result<redis::Client, redis::RedisError> {
+    match ca_pem {
         Some(pem) => redis::Client::build_with_tls(
             url,
             redis::TlsCertificates { client_tls: None, root_cert: Some(pem.to_vec()) },
-        )?,
-        None => redis::Client::open(url)?,
-    };
+        ),
+        None => redis::Client::open(url),
+    }
+}
+
+/// Connects and checks that Redis answers.
+async fn open(client: redis::Client) -> Result<ConnectionManager, redis::RedisError> {
+    // The manager's own reconnecting stays short: a connection that does not come back
+    // within a command's time limit is replaced by `Shared::reconnect`. The delay's
+    // `factor` is a multiplier here, so only the maximum (in milliseconds) bounds it.
     let cfg = redis::aio::ConnectionManagerConfig::new()
-        .set_connection_timeout(Duration::from_secs(5))
+        .set_connection_timeout(Duration::from_secs(2))
         .set_response_timeout(Duration::from_secs(2))
-        .set_number_of_retries(2);
-    tokio::time::timeout(Duration::from_secs(10), ConnectionManager::new_with_config(client, cfg))
+        .set_number_of_retries(1)
+        .set_max_delay(100);
+    let connect = async {
+        let mut conn = ConnectionManager::new_with_config(client, cfg).await?;
+        redis::cmd("PING").query_async::<String>(&mut conn).await?;
+        Ok(conn)
+    };
+    tokio::time::timeout(Duration::from_secs(5), connect)
         .await
-        .map_err(|_| redis::RedisError::from((redis::ErrorKind::IoError, "timed out connecting to Redis")))?
+        .unwrap_or_else(|_| Err(timeout_error("timed out connecting to Redis")))
+}
+
+/// Connects to Redis, see [`redis_client`].
+pub async fn connect_redis(url: &str, ca_pem: Option<&[u8]>) -> Result<ConnectionManager, redis::RedisError> {
+    open(redis_client(url, ca_pem)?).await
 }
 
 impl Limits {
@@ -179,33 +286,108 @@ impl Limits {
         Self::with_redis(None, "guard:")
     }
 
-    /// Limits in Redis under `prefix`, falling back to process memory on errors.
+    /// Limits in Redis under `prefix` over a given connection, falling back to process
+    /// memory on errors.
     pub fn with_redis(redis: Option<ConnectionManager>, prefix: &str) -> Self {
+        Self::build(redis.map(|c| (None, Some(c))), prefix)
+    }
+
+    /// Limits in Redis under `prefix`. When Redis does not answer now, the limits start in
+    /// process and move to Redis as soon as it does; the same after an outage.
+    pub async fn connect(client: redis::Client, prefix: &str) -> Self {
+        let conn = match open(client.clone()).await {
+            Ok(conn) => Some(conn),
+            Err(e) => {
+                warn!(error = %e, "redis is unreachable; limits are per replica until it answers");
+                None
+            }
+        };
+        let missing = conn.is_none();
+        let limits = Self::build(Some((Some(client), conn)), prefix);
+        if let (true, Some(shared)) = (missing, &limits.redis) {
+            shared.reconnect();
+        }
+        limits
+    }
+
+    fn build(redis: Option<(Option<redis::Client>, Option<ConnectionManager>)>, prefix: &str) -> Self {
+        let shared = redis.map(|(client, conn)| {
+            Arc::new(Shared {
+                client,
+                conn: RwLock::new(conn),
+                connecting: AtomicBool::new(false),
+                settle: redis::Script::new(SETTLE_LUA),
+                unsettled: Mutex::new(HashMap::new()),
+            })
+        });
         Self {
-            redis,
+            redis: shared,
             prefix: prefix.to_string(),
             local: Mutex::new(Local::default()),
-            timeout: Duration::from_millis(500),
             rate: redis::Script::new(RATE_LUA),
             reserve: redis::Script::new(RESERVE_LUA),
-            settle: redis::Script::new(SETTLE_LUA),
-            fallbacks: std::sync::atomic::AtomicU64::new(0),
+            fallbacks: IntCounter::new("limit_fallbacks_total", "In-process answers instead of Redis").expect("metric"),
         }
     }
 
-    /// `redis` or `memory`.
+    /// Counts the fallbacks in `counter` (of the metrics registry).
+    pub fn counting_in(mut self, counter: IntCounter) -> Self {
+        self.fallbacks = counter;
+        self
+    }
+
+    /// `redis`, or `memory` without Redis or while it is unreachable.
     pub fn backend(&self) -> &'static str {
-        if self.redis.is_some() { "redis" } else { "memory" }
+        if self.connection().is_some() { "redis" } else { "memory" }
     }
 
     /// Times Redis failed and the in-process fallback answered.
     pub fn fallbacks(&self) -> u64 {
-        self.fallbacks.load(std::sync::atomic::Ordering::Relaxed)
+        self.fallbacks.get()
     }
 
-    fn fell_back(&self, what: &str, e: &dyn std::fmt::Display) {
-        self.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        warn!(error = %e, what, "redis unavailable; using the in-process limit");
+    fn connection(&self) -> Option<ConnectionManager> {
+        self.redis.as_ref().and_then(|r| r.conn.read().clone())
+    }
+
+    /// Runs a command in Redis. `None` means that the in-process logic has to answer.
+    async fn in_redis<T, F, Fut>(&self, what: &str, command: F) -> Option<T>
+    where
+        F: FnOnce(ConnectionManager) -> Fut,
+        Fut: Future<Output = redis::RedisResult<T>>,
+    {
+        let shared = self.redis.as_ref()?;
+        let Some(conn) = self.connection() else {
+            self.fallbacks.inc();
+            return None;
+        };
+        match timed(command(conn)).await {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.failed(shared, what, &e);
+                None
+            }
+        }
+    }
+
+    /// Counts a failure and, unless Redis itself refused the command, gives the connection up.
+    fn failed(&self, shared: &Arc<Shared>, what: &str, e: &redis::RedisError) {
+        self.fallbacks.inc();
+        use redis::ErrorKind;
+        let lost = e.is_io_error()
+            || e.is_timeout()
+            || e.is_connection_dropped()
+            || matches!(e.kind(), ErrorKind::ReadOnly | ErrorKind::MasterDown | ErrorKind::BusyLoadingError);
+        if !lost {
+            warn!(error = %e, what, "redis refused the command; using the in-process limit");
+        } else if shared.client.is_some() {
+            if shared.conn.write().take().is_some() {
+                warn!(error = %e, what, "redis connection lost; using in-process limits until it is back");
+            }
+            shared.reconnect();
+        } else {
+            warn!(error = %e, what, "redis unavailable; using the in-process limit");
+        }
     }
 
     fn keys(&self, tenant: &str, now: DateTime<Utc>) -> (String, String) {
@@ -215,23 +397,16 @@ impl Limits {
 
     /// Takes one request from the tenant's bucket.
     pub async fn check_rate(&self, tenant: &str, spec: &RateSpec) -> RateDecision {
-        if let Some(conn) = &self.redis {
-            let mut conn = conn.clone();
-            let key = format!("{}rl:{tenant}", self.prefix);
-            let mut inv = self.rate.key(&key);
-            inv.arg(spec.rps).arg(spec.burst);
-            let call = inv.invoke_async::<(i64, i64, i64)>(&mut conn);
-            match tokio::time::timeout(self.timeout, call).await {
-                Ok(Ok((a, left, retry))) => {
-                    return RateDecision {
-                        allowed: a == 1,
-                        remaining: left.max(0) as u64,
-                        retry_after_ms: retry.max(0) as u64,
-                    };
-                }
-                Ok(Err(e)) => self.fell_back("rate", &e),
-                Err(_) => self.fell_back("rate", &"timeout"),
-            }
+        let key = format!("{}rl:{tenant}", self.prefix);
+        let mut inv = self.rate.key(&key);
+        inv.arg(spec.rps).arg(spec.burst);
+        let run = |mut conn: ConnectionManager| async move { inv.invoke_async::<(i64, i64, i64)>(&mut conn).await };
+        if let Some((a, left, retry)) = self.in_redis("rate", run).await {
+            return RateDecision {
+                allowed: a == 1,
+                remaining: left.max(0) as u64,
+                retry_after_ms: retry.max(0) as u64,
+            };
         }
         self.local_rate(tenant, spec, Instant::now())
     }
@@ -257,85 +432,91 @@ impl Limits {
     /// Reserves `amount` tokens of the tenant's day and month, or refuses.
     pub async fn reserve(&self, tenant: &str, spec: &BudgetSpec, amount: u64, now: DateTime<Utc>) -> BudgetDecision {
         let (dk, mk) = self.keys(tenant, now);
-        if let Some(conn) = &self.redis {
-            let mut conn = conn.clone();
-            let mut inv = self.reserve.key(&dk);
-            inv.key(&mk).arg(amount).arg(spec.daily_tokens).arg(spec.monthly_tokens).arg(2 * 86_400).arg(35 * 86_400);
-            let call = inv.invoke_async::<(i64, i64, i64, i64)>(&mut conn);
-            match tokio::time::timeout(self.timeout, call).await {
-                Ok(Ok((ok, which, d, m))) => {
-                    return BudgetDecision {
-                        reserved: ok == 1,
-                        exceeded: match which {
-                            1 => Some("day"),
-                            2 => Some("month"),
-                            _ => None,
-                        },
-                        day_used: d.max(0) as u64,
-                        month_used: m.max(0) as u64,
-                    };
-                }
-                Ok(Err(e)) => self.fell_back("reserve", &e),
-                Err(_) => self.fell_back("reserve", &"timeout"),
-            }
+        let mut inv = self.reserve.key(&dk);
+        inv.key(&mk).arg(amount).arg(spec.daily_tokens).arg(spec.monthly_tokens).arg(DAY_TTL).arg(MONTH_TTL);
+        let run =
+            |mut conn: ConnectionManager| async move { inv.invoke_async::<(i64, i64, i64, i64)>(&mut conn).await };
+        if let Some((ok, which, d, m)) = self.in_redis("reserve", run).await {
+            return BudgetDecision {
+                reserved: ok == 1,
+                exceeded: match which {
+                    1 => Some("day"),
+                    2 => Some("month"),
+                    _ => None,
+                },
+                day_used: d.max(0) as u64,
+                month_used: m.max(0) as u64,
+                backend: "redis",
+            };
         }
         let mut g = self.local.lock();
         let d = g.usage.get(&dk).copied().unwrap_or(0);
         let m = g.usage.get(&mk).copied().unwrap_or(0);
-        if d + amount > spec.daily_tokens {
-            return BudgetDecision { reserved: false, exceeded: Some("day"), day_used: d, month_used: m };
+        let (day_after, month_after) = (d.saturating_add(amount), m.saturating_add(amount));
+        let exceeded = match (day_after > spec.daily_tokens, month_after > spec.monthly_tokens) {
+            (true, _) => Some("day"),
+            (_, true) => Some("month"),
+            _ => None,
+        };
+        if exceeded.is_some() {
+            return BudgetDecision { reserved: false, exceeded, day_used: d, month_used: m, backend: "memory" };
         }
-        if m + amount > spec.monthly_tokens {
-            return BudgetDecision { reserved: false, exceeded: Some("month"), day_used: d, month_used: m };
+        g.usage.insert(dk, day_after);
+        g.usage.insert(mk, month_after);
+        BudgetDecision {
+            reserved: true,
+            exceeded: None,
+            day_used: day_after,
+            month_used: month_after,
+            backend: "memory",
         }
-        g.usage.insert(dk, d + amount);
-        g.usage.insert(mk, m + amount);
-        BudgetDecision { reserved: true, exceeded: None, day_used: d + amount, month_used: m + amount }
     }
 
-    /// Corrects a reservation made at `reserved_at` by `delta` tokens.
-    pub async fn settle(&self, tenant: &str, reserved_at: DateTime<Utc>, delta: i64) {
+    /// Corrects a reservation made at `reserved_at` by `delta` tokens, in the `backend` that
+    /// holds it. (One made in process must not be taken off the shared count when Redis came
+    /// back in between.) Without a connection the correction waits for the next one.
+    pub async fn settle(&self, tenant: &str, reserved_at: DateTime<Utc>, delta: i64, backend: &str) {
         if delta == 0 {
             return;
         }
         let (dk, mk) = self.keys(tenant, reserved_at);
-        if let Some(conn) = &self.redis {
-            let mut conn = conn.clone();
-            let mut inv = self.settle.key(&dk);
-            inv.key(&mk).arg(delta).arg(2 * 86_400).arg(35 * 86_400);
-            let call = inv.invoke_async::<i64>(&mut conn);
-            match tokio::time::timeout(self.timeout, call).await {
-                Ok(Ok(_)) => return,
-                Ok(Err(e)) => self.fell_back("settle", &e),
-                Err(_) => self.fell_back("settle", &"timeout"),
+        if let (Some(shared), "redis") = (&self.redis, backend) {
+            match shared.settle(&dk, &mk, delta).await {
+                Some(Ok(_)) => {}
+                // It may have been applied: repeating it could count too little.
+                Some(Err(e)) => self.failed(shared, "settle", &e),
+                None => {
+                    self.fallbacks.inc();
+                    shared.keep(dk, mk, delta);
+                    // Redis may have come back just before the correction was in the list.
+                    if self.connection().is_some() {
+                        shared.settle_waiting().await;
+                    }
+                }
             }
+            return;
         }
         let mut g = self.local.lock();
         for k in [dk, mk] {
             let v = g.usage.entry(k).or_insert(0);
-            *v = (*v as i64 + delta).max(0) as u64;
+            *v = v.saturating_add_signed(delta);
         }
     }
 
     /// A tenant's usage today and this month.
     pub async fn usage(&self, tenant: &str, spec: &BudgetSpec, now: DateTime<Utc>) -> Usage {
         let (dk, mk) = self.keys(tenant, now);
-        let mut values = None;
-        if let Some(conn) = &self.redis {
-            let mut conn = conn.clone();
-            let mut cmd = redis::cmd("MGET");
-            cmd.arg(&dk).arg(&mk);
-            let call = cmd.query_async::<(Option<u64>, Option<u64>)>(&mut conn);
-            match tokio::time::timeout(self.timeout, call).await {
-                Ok(Ok((d, m))) => values = Some((d.unwrap_or(0), m.unwrap_or(0))),
-                Ok(Err(e)) => self.fell_back("usage", &e),
-                Err(_) => self.fell_back("usage", &"timeout"),
+        let mut cmd = redis::cmd("MGET");
+        cmd.arg(&dk).arg(&mk);
+        let run =
+            |mut conn: ConnectionManager| async move { cmd.query_async::<(Option<u64>, Option<u64>)>(&mut conn).await };
+        let (day_used, month_used, backend) = match self.in_redis("usage", run).await {
+            Some((d, m)) => (d.unwrap_or(0), m.unwrap_or(0), "redis"),
+            None => {
+                let g = self.local.lock();
+                (g.usage.get(&dk).copied().unwrap_or(0), g.usage.get(&mk).copied().unwrap_or(0), "memory")
             }
-        }
-        let (day_used, month_used) = values.unwrap_or_else(|| {
-            let g = self.local.lock();
-            (g.usage.get(&dk).copied().unwrap_or(0), g.usage.get(&mk).copied().unwrap_or(0))
-        });
+        };
         Usage {
             tenant: tenant.to_string(),
             day: now.format("%Y-%m-%d").to_string(),
@@ -344,17 +525,19 @@ impl Limits {
             day_limit: spec.daily_tokens,
             month_used,
             month_limit: spec.monthly_tokens,
-            backend: self.backend(),
+            backend,
         }
     }
 
     /// Whether Redis answers (for `/readyz`); `None` without Redis.
     pub async fn redis_ok(&self) -> Option<bool> {
-        let conn = self.redis.as_ref()?;
-        let mut conn = conn.clone();
-        let cmd = redis::cmd("PING");
-        let ping = cmd.query_async::<String>(&mut conn);
-        Some(matches!(tokio::time::timeout(self.timeout, ping).await, Ok(Ok(_))))
+        let shared = self.redis.as_ref()?;
+        let Some(mut conn) = self.connection() else { return Some(false) };
+        let ping = timed(redis::cmd("PING").query_async::<String>(&mut conn)).await;
+        if let Err(e) = &ping {
+            self.failed(shared, "ping", e);
+        }
+        Some(ping.is_ok())
     }
 }
 
@@ -385,7 +568,7 @@ mod tests {
         assert!(l.reserve("t", &spec, 80, day1).await.reserved);
         let over = l.reserve("t", &spec, 30, day1).await;
         assert_eq!((over.reserved, over.exceeded), (false, Some("day")));
-        l.settle("t", day1, -50).await; // used 30 of the 80 reserved
+        l.settle("t", day1, -50, "memory").await; // used 30 of the 80 reserved
         assert!(l.reserve("t", &spec, 30, day1).await.reserved);
         let u = l.usage("t", &spec, day1).await;
         assert_eq!((u.day_used, u.month_used), (60, 60));
@@ -393,8 +576,37 @@ mod tests {
         let over = l.reserve("t", &spec, 10, day2).await;
         assert_eq!(over.exceeded, Some("month"));
         assert_eq!(l.usage("t", &spec, day2).await.month_used, 150);
-        l.settle("t", day2, -1000).await;
+        l.settle("t", day2, -1000, "memory").await;
         assert_eq!(l.usage("t", &spec, day2).await.day_used, 0, "never below zero");
+    }
+
+    #[tokio::test]
+    async fn a_huge_reservation_is_refused_not_wrapped() {
+        let l = Limits::local();
+        let spec = BudgetSpec { daily_tokens: 100, monthly_tokens: 150 };
+        assert!(l.reserve("t", &spec, 10, Utc::now()).await.reserved);
+        assert!(!l.reserve("t", &spec, u64::MAX, Utc::now()).await.reserved);
+    }
+
+    #[tokio::test]
+    async fn without_redis_yet_the_limits_start_in_process_and_say_so() {
+        let l = Limits::connect(redis_client("redis://127.0.0.1:9/0", None).unwrap(), "guard:").await;
+        assert_eq!((l.backend(), l.redis_ok().await), ("memory", Some(false)));
+        let spec = BudgetSpec { daily_tokens: 100, monthly_tokens: 150 };
+        let r = l.reserve("t", &spec, 10, Utc::now()).await;
+        assert_eq!((r.reserved, r.backend), (true, "memory"));
+        assert_eq!(l.usage("t", &spec, Utc::now()).await.backend, "memory");
+        assert!(l.fallbacks() >= 2);
+    }
+
+    #[tokio::test]
+    async fn a_correction_waits_for_redis_and_is_not_lost_without_it() {
+        let l = Limits::connect(redis_client("redis://127.0.0.1:9/0", None).unwrap(), "guard:").await;
+        let shared = l.redis.clone().unwrap();
+        l.settle("t", Utc::now(), -30, "redis").await;
+        l.settle("t", Utc::now(), -12, "redis").await;
+        shared.settle_waiting().await; // the connection was gone again
+        assert_eq!(shared.unsettled.lock().values().copied().collect::<Vec<_>>(), [-42]);
     }
 
     #[test]

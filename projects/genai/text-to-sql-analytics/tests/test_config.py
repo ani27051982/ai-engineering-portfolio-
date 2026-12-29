@@ -74,8 +74,10 @@ def test_redis_and_postgres_url_parsing():
     assert parse_redis_url("redis://localhost:6379/14").db == 14
     tls = parse_redis_url("rediss://:pw@cache.example:6380/0")
     assert tls.tls and tls.db == 0
-    with pytest.raises(ConfigError):
-        parse_redis_url("http://x")
+    assert parse_redis_url("redis://h/3?db=5").db == 5
+    for bad in ("http://x", "redis://h/abc", "redis://h/1?db=x", "redis://h:port/0", "redis://[h/0"):
+        with pytest.raises(ConfigError):
+            parse_redis_url(bad)
     assert postgres_sslmode("postgresql://u:p@h/db?sslmode=require") == "require"
     assert postgres_sslmode("postgresql://u:p@h/db") == "prefer"
 
@@ -83,5 +85,8 @@ def test_redis_and_postgres_url_parsing():
 def test_api_keys_map_to_tenants():
     assert parse_api_keys("a=West, b=*, c") == {"a": "West", "b": None, "c": None}
     assert parse_api_keys("") == {}
-    with pytest.raises(ConfigError):
-        parse_api_keys("=West")
+    assert parse_api_keys("c2VjcmV0==West") == {"c2VjcmV0=": "West"}  # a base64 key
+    for bad in ("=West", "west-key=", "c2VjcmV0=="):  # a forgotten region must not open them all
+        with pytest.raises(ConfigError):
+            parse_api_keys(bad)
+    assert Settings.from_env({"REQUIRE_API_KEYS": "true"}).require_api_keys

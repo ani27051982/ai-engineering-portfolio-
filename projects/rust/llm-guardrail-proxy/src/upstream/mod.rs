@@ -86,6 +86,13 @@ impl UpstreamError {
     pub fn protocol(message: impl Into<String>) -> Self {
         Self { kind: "protocol", message: message.into(), status: None, retryable: false, retry_after: None }
     }
+
+    /// Whether the provider itself failed: no connection, no answer in time, an answer that
+    /// makes no sense, or a 5xx. A 4xx is about one request, this proxy's key or its quota:
+    /// one tenant's model or burst must not open the breaker for all the others.
+    pub fn is_provider_failure(&self) -> bool {
+        self.status.is_none_or(|s| s >= 500)
+    }
 }
 
 /// One provider.
@@ -135,6 +142,22 @@ pub struct RouteError {
     pub info: CallInfo,
     /// The last error.
     pub last: UpstreamError,
+    /// Whether the request's time ran out.
+    pub out_of_time: bool,
+}
+
+/// The time a request has for its calls.
+#[derive(Debug, Clone, Copy)]
+pub struct TimeLimit {
+    total: Duration,
+    until: Instant,
+}
+
+impl TimeLimit {
+    /// `total` from now on.
+    pub fn new(total: Duration) -> Self {
+        Self { total, until: Instant::now() + total }
+    }
 }
 
 /// Settings of the retry loop.
@@ -258,31 +281,48 @@ impl Registry {
         v
     }
 
-    /// Calls the policy's upstreams in order until one answers.
+    /// Calls the policy's upstreams in order until one answers, or until the time `limit` is
+    /// over. Each upstream gets an equal share of the time that is left, so one that hangs
+    /// still leaves time for the next.
+    ///
+    /// Only failures of the provider itself count for its breaker, see
+    /// [`UpstreamError::is_provider_failure`]. A call that this request cut off counts only
+    /// if the provider had about as long as it ever gets: its own time limit, or its share
+    /// of a whole request.
     pub async fn call(
         &self,
         order: &[String],
         protocol: Protocol,
         body: &Value,
         stream: bool,
+        limit: Option<TimeLimit>,
     ) -> Result<(UpstreamReply, CallInfo), Box<RouteError>> {
         let started = Instant::now();
         let mut info = CallInfo::default();
         let mut last = UpstreamError::connect("no upstream of this policy speaks this protocol or is configured");
         let mut first_usable = true;
         let seed = started.elapsed().as_nanos() as u64 ^ (body.to_string().len() as u64).rotate_left(17);
-        for id in order {
-            let Some(entry) = self.get(id) else { continue };
+        let entries: Vec<Arc<Entry>> = order
+            .iter()
+            .filter_map(|id| self.get(id))
+            .filter(|e| e.upstream.supports(protocol) && e.upstream.available())
+            .collect();
+        for (i, entry) in entries.iter().enumerate() {
             let up = &entry.upstream;
-            if !up.supports(protocol) || !up.available() {
-                continue;
-            }
-            if !entry.breaker.allow() {
+            let id = &up.spec().id;
+            let Some(mut permit) = entry.breaker.permit() else {
                 info.skipped_open.push(id.clone());
                 last = UpstreamError::connect(format!("circuit breaker of {id} is open"));
                 first_usable = false;
                 continue;
-            }
+            };
+            let until = limit.map(|l| {
+                let now = Instant::now();
+                now + l.until.saturating_duration_since(now) / (entries.len() - i) as u32
+            });
+            let own_limit = if stream { up.spec().first_byte_timeout_ms } else { up.spec().timeout_ms };
+            let share = limit.map_or(Duration::MAX, |l| l.total / entries.len() as u32);
+            let long_enough = Duration::from_millis(own_limit).min(share).mul_f64(0.9);
             info.upstream = id.clone();
             info.kind = up.spec().kind.as_str();
             info.fallback = !first_usable;
@@ -290,31 +330,53 @@ impl Registry {
             let max_attempts = up.spec().max_retries + 1;
             for attempt in 1..=max_attempts {
                 info.attempts += 1;
-                match up.send(protocol, body, stream).await {
+                let send = up.send(protocol, body, stream);
+                let asked = Instant::now();
+                let mut cut_short = false;
+                let result = match until {
+                    Some(t) => tokio::time::timeout_at(t.into(), send).await.unwrap_or_else(|_| {
+                        cut_short = asked.elapsed() < long_enough;
+                        Err(UpstreamError::timeout("no answer within this request's time limit"))
+                    }),
+                    None => send.await,
+                };
+                let e = match result {
                     Ok(reply) => {
-                        entry.breaker.on_success();
+                        match reply {
+                            UpstreamReply::Json { .. } => permit.success(),
+                            UpstreamReply::Stream(_) => permit.opened(),
+                        }
                         info.upstream_ms = started.elapsed().as_secs_f64() * 1000.0;
                         return Ok((reply, info));
                     }
-                    Err(e) => {
-                        entry.breaker.on_failure();
-                        warn!(upstream = %id, attempt, error = %e, "upstream call failed");
-                        let retry = e.retryable && attempt < max_attempts && entry.breaker.allow();
-                        let wait = e
-                            .retry_after
-                            .unwrap_or_else(|| backoff(attempt, self.retry.base, self.retry.cap, seed))
-                            .min(self.retry.cap);
-                        last = e;
-                        if !retry {
-                            break;
-                        }
-                        tokio::time::sleep(wait).await;
-                    }
+                    Err(e) => e,
+                };
+                if e.is_provider_failure() && !cut_short {
+                    permit.failure();
+                } else {
+                    drop(permit);
+                }
+                warn!(upstream = %id, attempt, error = %e, "upstream call failed");
+                let wait = e
+                    .retry_after
+                    .unwrap_or_else(|| backoff(attempt, self.retry.base, self.retry.cap, seed))
+                    .min(self.retry.cap);
+                let retry = e.retryable && attempt < max_attempts && until.is_none_or(|t| Instant::now() + wait < t);
+                last = e;
+                if !retry {
+                    break;
+                }
+                // Not held while waiting: other requests may probe meanwhile.
+                tokio::time::sleep(wait).await;
+                match entry.breaker.permit() {
+                    Some(p) => permit = p,
+                    None => break,
                 }
             }
         }
         info.upstream_ms = started.elapsed().as_secs_f64() * 1000.0;
-        Err(Box::new(RouteError { info, last }))
+        let out_of_time = limit.is_some_and(|l| Instant::now() >= l.until);
+        Err(Box::new(RouteError { info, last, out_of_time }))
     }
 }
 
@@ -329,6 +391,7 @@ mod tests {
         fail_first: u32,
         status: u16,
         calls: AtomicU32,
+        hangs: bool,
     }
 
     #[async_trait]
@@ -344,6 +407,9 @@ mod tests {
         }
         async fn send(&self, _: Protocol, _: &Value, _: bool) -> Result<UpstreamReply, UpstreamError> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.hangs {
+                std::future::pending::<()>().await;
+            }
             if n < self.fail_first {
                 Err(UpstreamError::status(self.status, "boom", None))
             } else {
@@ -374,7 +440,7 @@ mod tests {
     }
 
     fn flaky(id: &str, fail_first: u32, status: u16, retries: u32, threshold: u32) -> Flaky {
-        Flaky { spec: spec(id, retries, threshold), fail_first, status, calls: AtomicU32::new(0) }
+        Flaky { spec: spec(id, retries, threshold), fail_first, status, calls: AtomicU32::new(0), hangs: false }
     }
 
     fn from(reply: &UpstreamReply) -> String {
@@ -387,7 +453,7 @@ mod tests {
     #[tokio::test]
     async fn retries_transient_errors_then_succeeds() {
         let (r, h) = registry(vec![flaky("a", 2, 503, 2, 10)]);
-        let (reply, info) = r.call(&["a".into()], Protocol::ChatCompletions, &Value::Null, false).await.unwrap();
+        let (reply, info) = r.call(&["a".into()], Protocol::ChatCompletions, &Value::Null, false, None).await.unwrap();
         assert_eq!(from(&reply), "a");
         assert_eq!((info.attempts, info.fallback), (3, false));
         assert_eq!(h[0].calls.load(Ordering::SeqCst), 3);
@@ -397,7 +463,7 @@ mod tests {
     async fn falls_back_after_retries_are_exhausted() {
         let (r, _) = registry(vec![flaky("a", 99, 502, 1, 10), flaky("b", 0, 200, 0, 10)]);
         let (reply, info) =
-            r.call(&["a".into(), "b".into()], Protocol::ChatCompletions, &Value::Null, false).await.unwrap();
+            r.call(&["a".into(), "b".into()], Protocol::ChatCompletions, &Value::Null, false, None).await.unwrap();
         assert_eq!(from(&reply), "b");
         assert_eq!((info.attempts, info.fallback, info.upstream.as_str()), (3, true, "b"));
     }
@@ -405,7 +471,7 @@ mod tests {
     #[tokio::test]
     async fn non_retryable_errors_are_not_retried() {
         let (r, h) = registry(vec![flaky("a", 99, 401, 3, 10)]);
-        let err = r.call(&["a".into()], Protocol::ChatCompletions, &Value::Null, false).await.unwrap_err();
+        let err = r.call(&["a".into()], Protocol::ChatCompletions, &Value::Null, false, None).await.unwrap_err();
         assert_eq!(err.last.status, Some(401));
         assert_eq!(h[0].calls.load(Ordering::SeqCst), 1);
     }
@@ -415,19 +481,75 @@ mod tests {
         let (r, h) = registry(vec![flaky("a", 99, 500, 0, 2), flaky("b", 0, 200, 0, 10)]);
         let order = ["a".to_string(), "b".to_string()];
         for _ in 0..2 {
-            r.call(&order, Protocol::ChatCompletions, &Value::Null, false).await.unwrap();
+            r.call(&order, Protocol::ChatCompletions, &Value::Null, false, None).await.unwrap();
         }
         assert_eq!(r.get("a").unwrap().breaker.state(), "open");
-        let (_, info) = r.call(&order, Protocol::ChatCompletions, &Value::Null, false).await.unwrap();
+        let (_, info) = r.call(&order, Protocol::ChatCompletions, &Value::Null, false, None).await.unwrap();
         assert_eq!(info.skipped_open, vec!["a".to_string()]);
         assert_eq!(h[0].calls.load(Ordering::SeqCst), 2, "no call while open");
         assert!(r.status().iter().any(|s| s.id == "a" && s.breaker == "open"));
     }
 
     #[tokio::test]
+    async fn a_cancelled_probe_does_not_keep_the_breaker_open() {
+        let mut u = flaky("a", 1, 500, 0, 1);
+        u.spec.breaker.open_ms = 20;
+        let (r, _) = registry(vec![u]);
+        let order = ["a".to_string()];
+        r.call(&order, Protocol::ChatCompletions, &Value::Null, false, None).await.unwrap_err();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // The probe is cancelled while it waits, as when the client goes away.
+        let entry = r.get("a").unwrap();
+        drop(entry.breaker.permit().expect("the probe"));
+        r.call(&order, Protocol::ChatCompletions, &Value::Null, false, None).await.expect("the next call goes through");
+    }
+
+    #[tokio::test]
+    async fn an_upstream_that_hangs_leaves_time_for_the_next() {
+        let mut a = flaky("a", 0, 200, 2, 10);
+        a.hangs = true;
+        let (r, _) = registry(vec![a, flaky("b", 0, 200, 0, 10)]);
+        let order = ["a".to_string(), "b".to_string()];
+        let limit = Some(TimeLimit::new(Duration::from_millis(400)));
+        let (reply, info) = r.call(&order, Protocol::ChatCompletions, &Value::Null, false, limit).await.unwrap();
+        assert_eq!((from(&reply).as_str(), info.attempts), ("b", 2));
+        assert!((150.0..390.0).contains(&info.upstream_ms), "{}", info.upstream_ms);
+        let limit = Some(TimeLimit::new(Duration::from_millis(100)));
+        let e = r.call(&order[..1], Protocol::ChatCompletions, &Value::Null, false, limit).await.unwrap_err();
+        assert!(e.out_of_time && e.last.kind == "timeout");
+    }
+
+    #[tokio::test]
+    async fn only_failures_of_the_provider_open_its_breaker() {
+        for (status, state) in [(401, "closed"), (403, "closed"), (409, "closed"), (429, "closed"), (529, "open")] {
+            let (r, _) = registry(vec![flaky("a", 99, status, 0, 2)]);
+            for _ in 0..4 {
+                let call = r.call(&["a".into()], Protocol::ChatCompletions, &Value::Null, false, None).await;
+                assert!(call.is_err());
+            }
+            assert_eq!(r.get("a").unwrap().breaker.state(), state, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_cut_off_by_its_own_request_counts_only_after_a_full_share_of_time() {
+        // `spent` of the 400 ms are over when the call starts, as before a repair call.
+        for (upstreams, spent, failures) in [(1, 0, 1), (2, 0, 1), (1, 250, 0)] {
+            let mut a = flaky("a", 0, 200, 0, 10);
+            a.hangs = true;
+            let (r, _) = registry(vec![a, flaky("b", 0, 200, 0, 10)]);
+            let limit = TimeLimit::new(Duration::from_millis(400));
+            tokio::time::sleep(Duration::from_millis(spent)).await;
+            let order = &["a".to_string(), "b".to_string()][..upstreams];
+            let _ = r.call(order, Protocol::ChatCompletions, &Value::Null, false, Some(limit)).await;
+            assert_eq!(r.get("a").unwrap().breaker.failures(), failures, "{upstreams} upstreams, {spent} ms spent");
+        }
+    }
+
+    #[tokio::test]
     async fn unsupported_protocols_and_unknown_ids_are_skipped() {
         let (r, _) = registry(vec![flaky("a", 0, 200, 0, 10)]);
-        let err = r.call(&["x".into(), "a".into()], Protocol::Messages, &Value::Null, false).await.unwrap_err();
+        let err = r.call(&["x".into(), "a".into()], Protocol::Messages, &Value::Null, false, None).await.unwrap_err();
         assert_eq!(err.info.attempts, 0);
     }
 

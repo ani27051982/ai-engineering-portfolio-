@@ -88,6 +88,8 @@ def number_value(body: dict[str, Any]) -> str | None:
         return f"{value:,.2f}"
     if chart.get("format") == "percent" and isinstance(value, int | float):
         return f"{value * 100:.2f}%"
+    if chart.get("format") == "percent_points" and isinstance(value, int | float):
+        return f"{value:.2f}".rstrip("0").rstrip(".") + "%"
     if isinstance(value, float):
         return f"{value:,.2f}"
     return f"{value:,}" if isinstance(value, int) else str(value)

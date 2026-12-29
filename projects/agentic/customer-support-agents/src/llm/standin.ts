@@ -12,7 +12,7 @@
  */
 import type { ChatMessage, ChatModel, ModelRequest, ModelResponse, ToolCall } from "./types.js";
 import { estimateTokens } from "./types.js";
-import { parseContext, unwrapToolOutput, type SpecialistContext } from "../agents/prompts.js";
+import { parseContext, unwrapCustomerText, unwrapToolOutput, type SpecialistContext } from "../agents/prompts.js";
 import { tokenize } from "../helpcenter/text.js";
 import { isSuspicious } from "../policy/injection.js";
 
@@ -175,7 +175,7 @@ export class View {
     });
     this.customerTexts = rest
       .filter((m): m is { role: "user"; content: string } => m.role === "user")
-      .map((m) => m.content);
+      .map((m) => unwrapCustomerText(m.content) ?? m.content);
     this.current = this.customerTexts[this.customerTexts.length - 1] ?? "";
     const turn = rest.slice(lastUser + 1);
     const calls = new Map<string, ToolCall>();
@@ -516,9 +516,20 @@ export class StandInModel implements ChatModel {
       if (!v.called("get_order")) return call("get_order", { order_id: rid });
       const order = v.result("get_order")!;
       const item = ((order.items as Json[]) ?? []).find((i) => i.sku === ret.sku);
-      const amount = Number(item?.unit_price_cents ?? 0) * Number(ret.qty ?? 1);
+      const amount = Number(ret.refund_due_cents ?? Number(item?.unit_price_cents ?? 0) * Number(ret.qty ?? 1));
+      if (amount <= 0)
+        return final(
+          `Your return for order ${rid} has arrived. Everything that can be refunded on this order was already refunded.`,
+          "resolved",
+          ["hc-refund-timing"],
+        );
       if (!v.called("issue_refund"))
-        return call("issue_refund", { order_id: rid, amount_cents: amount, reason: "return" });
+        return call("issue_refund", {
+          order_id: rid,
+          amount_cents: amount,
+          reason: "return",
+          return_id: ret.return_id,
+        });
       const r = v.result("issue_refund")!;
       if (r.ok !== true && /fraud/i.test(((r.reasons as string[]) ?? []).join(" ")) && !v.called("escalate_to_human")) {
         return call("escalate_to_human", {

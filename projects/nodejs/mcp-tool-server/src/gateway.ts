@@ -3,16 +3,17 @@
 /**
  * The policy pipeline every tool call goes through, whatever the transport:
  *
- *   authorize (scope + allowlist) -> rate limit -> validate input -> run -> validate output
+ *   rate limit -> authorize (scope + allowlist) -> validate input -> run -> validate output
  *   -> cap output size -> audit
  *
- * Every path ends in exactly one audit entry and one metrics increment.
+ * Every path ends in exactly one audit entry and one metrics increment. A tool that changes something
+ * runs only while the audit log can be written.
  */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { CallToolResult, Tool as McpToolDefinition } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { redactArgs, type AuditStore, type Outcome } from './audit.js';
+import { auditToolName, redactArgs, type AuditStore, type Outcome } from './audit.js';
 import type { Principal } from './clients.js';
 import type { IncidentRequests } from './events/incidents.js';
 import type { ToolCallSink } from './events/toolCalls.js';
@@ -41,6 +42,8 @@ function jsonSchema(schema: z.ZodType, io: 'input' | 'output'): Record<string, u
   return rest;
 }
 
+const NOT_RUN = 'The audit log could not be written, so the tool was not run and nothing was changed; retry later';
+
 export function errorResult(code: string, message: string, extra: Record<string, unknown> = {}): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: code, message, ...extra }) }] };
 }
@@ -52,9 +55,14 @@ export function canUse(principal: Principal, tool: Tool): boolean {
 export class ToolGateway {
   private readonly byName: Map<string, Tool>;
   private readonly definitions: Map<string, McpToolDefinition>;
+  /** Argument names any tool marks sensitive: what is hidden when the tool name is unknown. */
+  private readonly allSensitiveFields: ReadonlySet<string>;
+  /** Set by a failed audit write, cleared by the next one that succeeds. */
+  private auditFailing = false;
 
   constructor(private readonly deps: GatewayDeps) {
     this.byName = new Map(deps.tools.map((t) => [t.name, t]));
+    this.allSensitiveFields = new Set(deps.tools.flatMap((t) => [...t.sensitiveFields]));
     // JSON Schemas are derived from the zod schemas once, so what clients see and what is enforced cannot drift.
     this.definitions = new Map(
       deps.tools.map((t) => [
@@ -81,32 +89,66 @@ export class ToolGateway {
     return this.deps.tools.filter((t) => canUse(principal, t)).map((t) => this.definitions.get(t.name)!);
   }
 
+  /**
+   * Whether a tool that changes something may run now. A write that failed proves more than a store
+   * that answers, so after one the next call is refused, and recording that refusal is the proof that
+   * writing works again. In an outage no caller can repeat a change by retrying.
+   */
+  private async auditWritable(): Promise<boolean> {
+    if (this.auditFailing) return false;
+    try {
+      await this.deps.audit.status();
+      return true;
+    } catch (err) {
+      console.error(`audit store not reachable (${this.deps.audit.backend}):`, err);
+      return false;
+    }
+  }
+
+  /** The answer when the audit entry could not be written: the result is withheld, but not that a change may exist. */
+  private unaudited(tool: Tool | undefined, ran: boolean, details: Record<string, unknown>): CallToolResult {
+    if (tool && tool.annotations.readOnlyHint !== true) {
+      if (!ran) return errorResult('audit_unavailable', NOT_RUN);
+      if (details.dry_run !== true) {
+        const ids = Object.fromEntries(['request_id', 'ticket_id'].filter((k) => details[k] != null).map((k) => [k, details[k]]));
+        return errorResult('audit_unavailable', 'The tool ran, but the call could not be audited, so its result is withheld. Check whether it took effect before calling it again', {
+          may_have_taken_effect: true,
+          ...ids,
+        });
+      }
+    }
+    return errorResult('audit_unavailable', 'The call could not be audited, so its result is withheld; retry later');
+  }
+
   async call(principal: Principal, transport: string, name: string, rawArgs: unknown): Promise<CallToolResult> {
     const started = performance.now();
     const requestId = randomUUID();
     const tool = this.byName.get(name);
-    const finish = async (outcome: Outcome, result: CallToolResult, reason?: string): Promise<CallToolResult> => {
+    const toolName = auditToolName(name);
+    let ran = false;
+    const finish = async (outcome: Outcome, result: CallToolResult, reason?: string, details?: Record<string, unknown>): Promise<CallToolResult> => {
       const latency = Math.round((performance.now() - started) * 1000) / 1000;
       let appended;
       try {
         appended = await this.deps.audit.appendLinked({
           client_id: principal.clientId,
           transport,
-          tool: name.slice(0, 100),
-          args: redactArgs(rawArgs ?? {}, tool?.sensitiveFields),
+          tool: toolName,
+          args: redactArgs(rawArgs ?? {}, tool?.sensitiveFields ?? this.allSensitiveFields),
           outcome,
           ...(reason ? { reason } : {}),
           latency_ms: latency,
         });
       } catch (err) {
-        // No result leaves the server unaudited. The tool may have run; the write tool is a dry run
-        // by default and the queued ticket path is idempotent by request id.
+        // No result leaves the server unaudited.
+        this.auditFailing = true;
         console.error(`audit write failed (${this.deps.audit.backend}):`, err);
         this.deps.metrics.inc('mcp_audit_write_failures_total', 'Tool calls answered with audit_unavailable because the audit entry could not be written', {
           backend: this.deps.audit.backend,
         });
-        return errorResult('audit_unavailable', 'The call could not be audited, so its result is withheld; retry later');
+        return this.unaudited(tool, ran, details ?? result.structuredContent ?? {});
       }
+      this.auditFailing = false;
       const { entry, link } = appended;
       // The file above is the source of truth; the Kafka event is best effort and never fails the call.
       try {
@@ -125,12 +167,10 @@ export class ToolGateway {
       return result;
     };
 
-    // Unknown and not-permitted tools get the same answer, so a client cannot probe for hidden tools.
-    if (!tool || !canUse(principal, tool)) {
-      return finish('denied', errorResult('tool_not_available', `Tool not available: ${name.slice(0, 100)}`), tool ? 'missing_scope' : 'unknown_tool');
-    }
-
-    const rate = await this.deps.limiter.check(principal, tool.name);
+    // Before the permission check, so that calls to unknown and hidden tools are limited too. Those only
+    // use the client bucket: a refusal by a tool bucket would tell the client that the tool exists.
+    const permitted = tool !== undefined && canUse(principal, tool);
+    const rate = await this.deps.limiter.check(principal, permitted ? tool.name : undefined);
     if (!rate.allowed && rate.unavailable) {
       return finish(
         'rate_limited',
@@ -141,7 +181,7 @@ export class ToolGateway {
       );
     }
     if (!rate.allowed) {
-      const message = `Rate limit exceeded for ${rate.scope === 'tool' ? `tool ${tool.name}` : `client ${principal.clientId}`}; retry in ${rate.retryAfterMs} ms`;
+      const message = `Rate limit exceeded for ${rate.scope === 'tool' ? `tool ${toolName}` : `client ${principal.clientId}`}; retry in ${rate.retryAfterMs} ms`;
       return finish(
         'rate_limited',
         errorResult('rate_limited', message, {
@@ -152,13 +192,23 @@ export class ToolGateway {
       );
     }
 
+    // Unknown and not-permitted tools get the same answer, so a client cannot probe for hidden tools.
+    if (!permitted) {
+      return finish('denied', errorResult('tool_not_available', `Tool not available: ${toolName}`), tool ? 'missing_scope' : 'unknown_tool');
+    }
+
     const parsed = tool.input.safeParse(rawArgs ?? {});
     if (!parsed.success) {
       const issues = parsed.error.issues.slice(0, 10).map((i) => ({ path: i.path.join('.'), message: i.message }));
       return finish('invalid', errorResult('invalid_arguments', 'Arguments failed validation', { issues }), issues[0]?.path || 'root');
     }
 
+    if (tool.annotations.readOnlyHint !== true && !(await this.auditWritable())) {
+      return finish('error', errorResult('audit_unavailable', NOT_RUN), 'audit_unavailable');
+    }
+
     let output: unknown;
+    ran = true;
     try {
       output = await tool.run(parsed.data, {
         principal,
@@ -167,7 +217,7 @@ export class ToolGateway {
         ...(this.deps.incidents ? { incidents: this.deps.incidents } : {}),
       });
     } catch (err) {
-      if (err instanceof ToolError) return finish('error', errorResult(err.reason, err.message), err.reason);
+      if (err instanceof ToolError) return finish('error', errorResult(err.reason, err.message, err.details), err.reason, err.details);
       console.error(`tool ${tool.name} failed:`, err);
       return finish('error', errorResult('internal_error', 'The tool failed; see server logs'), 'internal_error');
     }

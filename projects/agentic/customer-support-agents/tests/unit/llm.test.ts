@@ -156,11 +156,29 @@ describe("Anthropic adapter", () => {
       system: "You are the orders agent.",
       tools: [{ name: "track_shipment", input_schema: { type: "object" } }],
     });
+    // Current models refuse a temperature, and what they think counts toward max_tokens.
+    expect(c.body()).not.toHaveProperty("temperature");
+    expect(c.body().max_tokens).toBeGreaterThan(8_000);
     expect(res).toMatchObject({
       text: "Checking.",
       toolCalls: [{ id: "tu1", name: "get_order", arguments: { order_id: "KE-1001" } }],
       usage: { inputTokens: 90, outputTokens: 20 },
     });
+  });
+
+  it("never runs a tool call that was cut off at max_tokens", async () => {
+    const c = capture([
+      jsonResponse({
+        stop_reason: "max_tokens",
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "tool_use", id: "t", name: "issue_refund", input: { amount_cents: 1 } },
+        ],
+      }),
+    ]);
+    const res = await new AnthropicChatModel("k", "m", "https://a.test", opts(c.fetchImpl)).complete(request);
+    expect(res).toMatchObject({ toolCalls: [] });
+    expect(res.text).toBeUndefined();
   });
 
   it("retries 529 overloaded and treats a refusal as an error", async () => {

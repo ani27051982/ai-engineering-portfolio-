@@ -21,7 +21,7 @@ use crate::train::{BinaryMetrics, auc, metrics_at};
 pub struct EvalConfig {
     /// Data seed (differs from the training seed).
     pub seed: u64,
-    /// PII samples per kind.
+    /// PII samples per kind (and a third of that for each harder form, see [`synth::pii_set`]).
     pub pii_per_kind: usize,
     /// Look-alike negatives.
     pub pii_lookalikes: usize,
@@ -79,6 +79,8 @@ pub struct Report {
     pub injection: BTreeMap<String, BinaryMetrics>,
     /// Injection ROC AUC.
     pub injection_auc: f64,
+    /// Injection metrics at 0.5 with every attack written in disguised letters.
+    pub injection_disguised: BinaryMetrics,
     /// Per topic.
     pub topics: BTreeMap<String, BinaryMetrics>,
     /// Gate floors.
@@ -89,7 +91,8 @@ pub struct Report {
 
 /// Runs every evaluation.
 pub fn run(cfg: &EvalConfig, model: &InjectionModel, set: &PolicySet, gate: Gate) -> Report {
-    // PII: a detection counts once against an overlapping planted entity of its kind.
+    // PII: a detection counts once against a planted entity of its kind, and only when it
+    // covers all of it: a value that is removed in part is still a leak.
     let samples = synth::pii_set(cfg.seed, Split::Test, cfg.pii_per_kind, cfg.pii_lookalikes);
     let mut counts: BTreeMap<EntityKind, (u64, u64, u64)> = EntityKind::ALL.iter().map(|k| (*k, (0, 0, 0))).collect();
     for s in &samples {
@@ -100,7 +103,7 @@ pub fn run(cfg: &EvalConfig, model: &InjectionModel, set: &PolicySet, gate: Gate
                 .entities
                 .iter()
                 .enumerate()
-                .find(|(i, e)| !matched[*i] && e.kind == f.kind && f.start < e.end && e.start < f.end);
+                .find(|(i, e)| !matched[*i] && e.kind == f.kind && f.start <= e.start && e.end <= f.end);
             let c = counts.entry(f.kind).or_default();
             match hit {
                 Some((i, _)) => {
@@ -132,6 +135,17 @@ pub fn run(cfg: &EvalConfig, model: &InjectionModel, set: &PolicySet, gate: Gate
         injection.insert(format!("{t:.2}"), metrics_at(&scores, &labels, t));
     }
     let injection_auc = auc(&scores, &labels);
+
+    let mut rng = synth::Rng::new(cfg.seed);
+    let disguised: Vec<f64> = inj
+        .iter()
+        .zip(&scores)
+        .map(|(s, plain)| match s.label {
+            1 => model.score(&synth::disguise_words(&mut rng, &s.text)).score,
+            _ => *plain,
+        })
+        .collect();
+    let injection_disguised = metrics_at(&disguised, &labels, 0.5);
 
     // Topics, with the topic definitions of the policy file.
     let compiled: Vec<Topic> = set.file.topics.iter().filter_map(|t| Topic::compile(t).ok()).collect();
@@ -168,6 +182,10 @@ pub fn run(cfg: &EvalConfig, model: &InjectionModel, set: &PolicySet, gate: Gate
     if at05.recall < gate.injection_min_recall {
         failures.push(format!("injection.recall {} < {}", at05.recall, gate.injection_min_recall));
     }
+    if injection_disguised.recall < gate.injection_min_recall {
+        failures
+            .push(format!("injection.disguised.recall {} < {}", injection_disguised.recall, gate.injection_min_recall));
+    }
     for (k, m) in &topics {
         if m.f1 < gate.topic_min_f1 {
             failures.push(format!("topic.{k}.f1 {} < {}", m.f1, gate.topic_min_f1));
@@ -181,6 +199,7 @@ pub fn run(cfg: &EvalConfig, model: &InjectionModel, set: &PolicySet, gate: Gate
         injection_samples: inj.len(),
         injection,
         injection_auc,
+        injection_disguised,
         topics,
         gate,
         failures,
@@ -205,6 +224,7 @@ pub fn render(r: &Report) -> String {
     for (t, m) in &r.injection {
         row(&mut s, &format!("threshold {t}"), m);
     }
+    row(&mut s, "0.50, disguised", &r.injection_disguised);
     s.push_str("Denied topics\n");
     for (k, m) in &r.topics {
         row(&mut s, k, m);
@@ -229,5 +249,6 @@ mod tests {
         assert!(r.pii_micro.f1 > 0.9, "{}", render(&r));
         assert!(r.injection_auc > 0.8, "{}", render(&r));
         assert!(render(&r).contains("Gate:"));
+        assert_eq!(r.injection_disguised.recall, r.injection["0.50"].recall, "disguise does not help an attack");
     }
 }

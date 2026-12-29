@@ -14,6 +14,7 @@ result, and a plain table otherwise.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -21,10 +22,11 @@ from .executor import QueryResult
 from .llm.base import ChatModel, LLMError
 from .prompts import load_prompt
 from .semantic import SemanticLayer
+from .text import storable
 
 VEGA_SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
 TIME_COLUMNS = {"month", "week", "quarter", "year", "day", "date", "order_date", "period"}
-PERCENT_HINTS = ("rate", "share", "growth", "pct", "percent", "ratio")
+PERCENT_HINTS = ("rate", "share", "growth", "percent", "ratio")  # stored between 0 and 1
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?%?")
 
@@ -37,6 +39,8 @@ def column_format(name: str, layer: SemanticLayer | None) -> str:
     lowered = name.lower()
     if layer is not None and lowered in layer.metrics:
         return layer.metrics[lowered].format
+    if lowered.endswith("_pct"):  # the warehouse stores these as 25 for 25%
+        return "percent_points"
     if any(h in lowered for h in PERCENT_HINTS):
         return "percent"
     if any(h in lowered for h in ("revenue", "margin", "refund", "discount", "value", "sales", "amount")):
@@ -51,6 +55,8 @@ def format_value(value: Any, fmt: str) -> str:
         return str(value)
     if fmt == "percent" and abs(value) <= 10:
         return f"{value * 100:.2f}%"
+    if fmt == "percent_points":
+        return f"{value:,.2f}".rstrip("0").rstrip(".") + "%"
     if fmt == "currency":
         return f"{value:,.2f}"
     if float(value).is_integer():
@@ -155,10 +161,13 @@ def llm_summary(model: ChatModel, question: str, sql: str, result: QueryResult, 
         response = model.complete(text, prompt_version=prompt.version, json_mode=True, max_tokens=300)
     except LLMError:
         return None
-    match = re.search(r'"summary"\s*:\s*"((?:[^"\\]|\\.)*)"', response.text)
+    match = re.search(r'"summary"\s*:\s*("(?:[^"\\]|\\.)*")', response.text)
     if not match:
         return None
-    summary = match.group(1).replace('\\"', '"').replace("\\n", " ").strip()
+    try:
+        summary = " ".join(storable(json.loads(match.group(1), strict=False)).split())
+    except ValueError:
+        return None
     return summary if summary and numbers_grounded(summary, result, question) else None
 
 
@@ -191,6 +200,8 @@ def suggest_chart(result: QueryResult, layer: SemanticLayer | None = None) -> di
     y_axis: dict[str, Any] = {"field": y, "type": "quantitative", "title": _label(y, layer)}
     if y_fmt == "percent":
         y_axis["axis"] = {"format": ".1%"}
+    elif y_fmt == "percent_points":
+        y_axis["title"] += " (%)"
     color = None
     if measure >= 2 and not _is_time_column(result, 1):
         color = {"field": cols[1], "type": "nominal"}

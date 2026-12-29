@@ -24,6 +24,8 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
+from .pgpool import with_timeouts
+
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _FILE = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
 _SCHEMA = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
@@ -75,7 +77,7 @@ def migrate(conninfo: str, schema: str = "public", dim: int = 384, directory: Pa
     migrations = discover(directory)
     lock_key = zlib.crc32(f"texttosql-migrations:{check_schema_name(schema)}".encode())
     applied_now: list[Migration] = []
-    with psycopg.connect(conninfo, autocommit=True) as conn:
+    with psycopg.connect(with_timeouts(conninfo), autocommit=True) as conn:
         conn.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
         try:
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector")

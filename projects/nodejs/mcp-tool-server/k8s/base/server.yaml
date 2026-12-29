@@ -21,8 +21,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        # node-pg-migrate holds an advisory lock while it runs, so replicas starting together
-        # apply each migration once.
+        # node-pg-migrate holds an advisory lock while it runs and the others wait for it, so replicas
+        # starting together apply each migration once.
         - name: db-migrate
           image: mcp-tool-server
           command: ["node", "dist/src/db/cli.js", "migrate"]

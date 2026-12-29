@@ -4,8 +4,7 @@ kind: Kustomization
 # Azure Cache for Redis (TLS on 6380, rediss://) and Event Hubs through its Kafka endpoint (9093).
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
 #   terraform -chdir=../../../infra/terraform/azure output -json workloads
-# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server, once
-# customer-support-agents is in that stack's projects list.
+# (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
 namespace: customer-support-agents
 resources:
   - namespace.yaml

@@ -7,7 +7,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link, useParams } from 'react-router';
 
-import { API_BASE, api } from '../api/client';
+import { api } from '../api/client';
+import { watchConversation } from '../api/live';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { HandoffSummary } from '../components/HandoffSummary';
 import { Trace } from '../components/Trace';
@@ -33,19 +34,18 @@ export function ConversationPage() {
 
   // Live: every agent event on this conversation (from any API replica or worker) refreshes the view.
   useEffect(() => {
-    if (!id || typeof EventSource === 'undefined') return;
-    const source = new EventSource(`${API_BASE}/conversations/${encodeURIComponent(id)}/events`);
+    if (!id) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    source.onmessage = () => {
+    const close = watchConversation(id, () => {
       clearTimeout(timer);
       timer = setTimeout(
         () => void queryClient.invalidateQueries({ queryKey: ['conversation', id] }),
         300,
       );
-    };
+    });
     return () => {
       clearTimeout(timer);
-      source.close();
+      close();
     };
   }, [id, queryClient]);
 

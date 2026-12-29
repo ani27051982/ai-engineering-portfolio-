@@ -4,9 +4,14 @@ kind: Kustomization
 # REPLACE_WITH_... and <...> placeholder with the values from
 #   terraform -chdir=../../../infra/terraform/aws output -json workloads
 # (role_arn, secret_name, image) before applying. The project has to be added to the
-# Terraform `projects` variable first (see README "Deploy"). The runtime secret that
+# Terraform `projects` variable first (see README "Kubernetes"). The runtime secret that
 # Terraform writes holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the
 # Kafka client settings; External Secrets Operator syncs it into the Secret guard-secrets.
+#
+# RDS certificates come from Amazon's own CA. The overlay mounts the CA bundle from a
+# ConfigMap that it does not contain; create it once (the pods wait for it):
+#   curl -fsSO https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+#   kubectl -n llm-guardrail-proxy create configmap rds-ca --from-file=global-bundle.pem
 #
 # MSK listeners: 9096 SASL/SCRAM-SHA-512 over TLS (the Terraform default), 9094 TLS only
 # (KAFKA_SECURITY_PROTOCOL=SSL). IAM auth (9098) needs a signer this client does not ship.
@@ -31,7 +36,12 @@ configMapGenerator:
       - KAFKA_REPLICATION_FACTOR=3
       - KAFKA_CREATE_TOPICS=true          # MSK has auto-creation off; the service creates its topics
       - "REDIS_KEY_PREFIX=guard:"
+      - DATABASE_CA_FILE=/etc/rds-ca/global-bundle.pem
 patches:
+  - path: rds-ca.yaml
+    target:
+      kind: Deployment
+      name: guard-(api|analytics)
   # The ALB's health check for the Guard Console: nginx answers /healthz itself.
   - target:
       kind: Service

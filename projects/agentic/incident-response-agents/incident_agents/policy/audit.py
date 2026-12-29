@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from datetime import UTC, datetime
 from typing import Any
 
@@ -84,10 +85,11 @@ def build_entry(record: dict[str, Any], seq: int, prev_hash: str, ts: datetime) 
     return entry
 
 
-def verify_chain(entries: list[dict[str, Any]]) -> tuple[bool, str]:
-    """(ok, message); entries in seq order starting at 1."""
-    prev = GENESIS_HASH
-    for expected_seq, entry in enumerate(entries, start=1):
+def verify_chain(
+    entries: list[dict[str, Any]], after_seq: int = 0, prev: str = GENESIS_HASH
+) -> tuple[bool, str]:
+    """(ok, message); entries in seq order, following entry ``after_seq`` with hash ``prev``."""
+    for expected_seq, entry in enumerate(entries, start=after_seq + 1):
         if entry["seq"] != expected_seq:
             return False, f"gap or reorder at seq {entry['seq']} (expected {expected_seq})"
         if entry["prev_hash"] != prev:
@@ -95,4 +97,33 @@ def verify_chain(entries: list[dict[str, Any]]) -> tuple[bool, str]:
         if entry_hash(entry) != entry["hash"]:
             return False, f"entry {entry['seq']} was modified (hash mismatch)"
         prev = entry["hash"]
-    return True, f"{len(entries)} entries verified, head {prev[:12]}"
+    return True, f"{after_seq + len(entries)} entries verified, head {prev[:12]}"
+
+
+class ChainVerifier:
+    """Verifies the log of a store in pages and remembers how far it got, so asking again only
+    reads what was appended since. A new one (``verify-audit``, a restart) starts from entry 1."""
+
+    PAGE = 1000
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._head = GENESIS_HASH
+
+    def verify(self, store: Any) -> tuple[bool, str]:
+        with self._lock:
+            while True:
+                page = store.audit_entries(after_seq=self._seq, limit=self.PAGE)
+                ok, message = verify_chain(page, self._seq, self._head)
+                if not ok:
+                    return False, message
+                if page:
+                    self._seq, self._head = page[-1]["seq"], page[-1]["hash"]
+                if len(page) < self.PAGE:
+                    return True, message
+
+
+def modified_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The first of these entries whose content no longer has the hash it was stored with."""
+    return next((e for e in entries if entry_hash(e) != e["hash"]), None)

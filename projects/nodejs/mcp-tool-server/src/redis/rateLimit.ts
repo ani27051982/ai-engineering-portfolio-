@@ -19,7 +19,7 @@
  */
 import type { Principal, RateLimitConfig } from '../clients.js';
 import type { Metrics } from '../metrics.js';
-import { bucketConfigs, type BucketLevel, type RateDecision, type RateLimit, type RateLimiter } from '../rateLimit.js';
+import { bucketConfigs, toolLimit, type BucketLevel, type RateDecision, type RateLimit, type RateLimiter } from '../rateLimit.js';
 import type { Redis } from './client.js';
 import { LuaScript } from './client.js';
 import type { RateLimitFailureMode } from './config.js';
@@ -97,14 +97,14 @@ export class RedisRateLimiter implements RateLimit {
     for (const fallback of ['local', 'open', 'closed']) metrics?.inc('mcp_rate_limit_redis_failures_total', FAIL_HELP, { fallback }, 0);
   }
 
-  bucketKeys(principal: Principal, tool: string): string[] {
+  bucketKeys(principal: Principal, tool?: string): string[] {
     const base = `${this.keyPrefix}rl:{${principal.clientId}}`;
-    return principal.toolRateLimits[tool] ? [`${base}:client`, `${base}:tool:${tool}`] : [`${base}:client`];
+    return toolLimit(principal, tool) ? [`${base}:client`, `${base}:tool:${tool}`] : [`${base}:client`];
   }
 
-  async check(principal: Principal, tool: string): Promise<RateDecision> {
+  async check(principal: Principal, tool?: string): Promise<RateDecision> {
     const clientCfg = principal.rateLimit ?? this.defaults;
-    const toolCfg = principal.toolRateLimits[tool];
+    const toolCfg = toolLimit(principal, tool);
     const cfgs: { scope: 'client' | 'tool'; cfg: RateLimitConfig }[] = [{ scope: 'client', cfg: clientCfg }];
     if (toolCfg) cfgs.push({ scope: 'tool', cfg: toolCfg });
     let reply: unknown;
@@ -142,7 +142,7 @@ export class RedisRateLimiter implements RateLimit {
     }));
   }
 
-  private fallback(principal: Principal, tool: string, clientCfg: RateLimitConfig, err: unknown): RateDecision {
+  private fallback(principal: Principal, tool: string | undefined, clientCfg: RateLimitConfig, err: unknown): RateDecision {
     this.metrics?.inc('mcp_rate_limit_redis_failures_total', FAIL_HELP, { fallback: this.failure });
     if (this.failure === 'open') return { allowed: true };
     if (this.failure === 'closed') {

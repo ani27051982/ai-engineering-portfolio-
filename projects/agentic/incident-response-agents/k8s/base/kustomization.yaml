@@ -51,6 +51,7 @@ configMapGenerator:
       - DRY_RUN=false
       - MAX_STEPS=40
       - MAX_TOOL_CALLS=30
+      - MAX_RUN_AGE_S=86400                # older unfinished runs are escalated and never act
       - LOCK_TTL_MS=60000
       - DEDUP_WINDOW_S=900
       - WORKER_HEARTBEAT_FILE=/tmp/agent-worker.heartbeat

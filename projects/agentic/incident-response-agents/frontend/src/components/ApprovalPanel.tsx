@@ -17,7 +17,10 @@ import { Button, Field, inputClass } from './ui';
 
 const APPROVER_KEY = 'incident-command.approver';
 
-/** The pending action, why it waits, and approve or reject with a reason. */
+/**
+ * The pending action, why it waits, and approve or reject with a reason. Give it the approval's id
+ * as `key`: a reason typed for one action must not stay in the form for the next.
+ */
 export function ApprovalPanel({
   approval,
   onDecided,
@@ -39,7 +42,12 @@ export function ApprovalPanel({
 
   function submit(decision: ApprovalIn['decision']) {
     sessionStorage.setItem(APPROVER_KEY, approver.trim());
-    decide.mutate({ decision, approver: approver.trim(), reason: reason.trim() });
+    decide.mutate({
+      approval_id: approval.id,
+      decision,
+      approver: approver.trim(),
+      reason: reason.trim(),
+    });
   }
 
   const a = approval.action;

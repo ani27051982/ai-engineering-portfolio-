@@ -13,9 +13,13 @@ GET  /healthz /readyz /metrics
 Authentication: with SQLAGENT_API_KEYS set ("key=West,key2=*"), every data endpoint needs
 X-API-Key, and the key decides the tenant (store region) whose rows the SQL guard lets
 through; "*" sees every region. Without keys (local development only) the optional
-X-Tenant header picks a region. X-User-Id names the user for history, feedback and the
-per-user rate limit. Every route is also served under API_PATH_PREFIX (default /api), so
-an ingress can forward /api/... unchanged.
+X-Tenant header picks a region; with REQUIRE_API_KEYS=true (the Kubernetes manifests) the API
+refuses to start like that. X-User-Id names the user for history, feedback and the per-user
+rate limit; whoever holds a key is trusted to set it. Every route but /metrics is also served
+under API_PATH_PREFIX (default /api), so an ingress can forward /api/... unchanged.
+
+Request bodies over MAX_BODY_BYTES are refused with 413 while they arrive. /healthz touches no
+store and needs no worker thread, so a database that hangs never restarts the pod.
 """
 
 from __future__ import annotations
@@ -25,29 +29,48 @@ import hmac
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .cache import ask_key
+from .config import ConfigError
+from .executor import ExecutionError
+from .pgpool import PoolTimeout, is_outage
 from .runtime import Runtime
+from .text import is_storable
 
 logger = logging.getLogger(__name__)
 _USER_RE = re.compile(r"^[A-Za-z0-9._@:-]{1,100}$")
+MAX_BODY_BYTES = 256 * 1024  # the largest valid body, with every character escaped, is about 130 KB
+
+
+def _check_storable(value: str) -> str:
+    if not is_storable(value):
+        raise ValueError("must not contain NUL characters or unpaired surrogates")
+    return value
+
+
+Text = Annotated[str, AfterValidator(_check_storable)]
 
 
 class AskIn(BaseModel):
-    question: str = Field(min_length=3, max_length=1000)
+    question: Text = Field(min_length=3, max_length=1000)
 
 
 class FeedbackIn(BaseModel):
     query_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     rating: Literal["up", "down"]
-    corrected_sql: str | None = Field(default=None, max_length=8000)
-    comment: str | None = Field(default=None, max_length=2000)
+    corrected_sql: Text | None = Field(default=None, max_length=8000)
+    comment: Text | None = Field(default=None, max_length=2000)
 
 
 class Caller(BaseModel):
@@ -56,18 +79,87 @@ class Caller(BaseModel):
     authenticated: bool
 
 
+class BodyLimitMiddleware:
+    """Refuses a body over the limit by its Content-Length, or as soon as that much has arrived."""
+
+    def __init__(self, app: ASGIApp, limit: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        received = 0
+
+        async def limited() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.limit:
+                raise HTTPException(413, f"the request body is limited to {self.limit} bytes")
+            return message
+
+        if declared.isdigit() and int(declared[:20]) > self.limit:
+            response = JSONResponse({"detail": f"the request body is limited to {self.limit} bytes"}, 413)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, limited, send)
+
+
+def _check_access(rt: Runtime) -> None:
+    if rt.settings.require_api_keys and not rt.settings.api_keys:
+        raise ConfigError("REQUIRE_API_KEYS is set but SQLAGENT_API_KEYS has no key; the API would be open to anyone")
+    unknown = sorted({t for t in rt.settings.api_keys.values() if t is not None and t not in rt.layer.regions})
+    if unknown:
+        raise ConfigError(
+            f"SQLAGENT_API_KEYS names the unknown region {unknown[0]!r}; use * or one of {', '.join(rt.layer.regions)}"
+        )
+
+
 def create_app(runtime: Runtime | None = None) -> FastAPI:
     rt = runtime or Runtime.build()
+    _check_access(rt)
     reg = rt.registry
-    app = FastAPI(title="Text-to-SQL analytics agent", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        if runtime is None:  # built here, so closed here: the last events are flushed
+            rt.close()
+
+    app = FastAPI(title="Text-to-SQL analytics agent", version="0.1.0", lifespan=lifespan)
     app.state.runtime = rt
     prefix = rt.settings.path_prefix
+    app.add_middleware(BodyLimitMiddleware)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # without the input: it may hold text that cannot be sent back
+        return JSONResponse(
+            {"detail": [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]}, 422
+        )
+
+    async def unavailable(request: Request, exc: Exception) -> JSONResponse:
+        if is_outage(exc) or getattr(exc, "kind", "") == "unavailable":
+            logger.warning("%s %s: the database is not available: %s", request.method, request.url.path, exc)
+            return JSONResponse(
+                {"detail": "the database is not available; try again"}, 503, headers={"Retry-After": "5"}
+            )
+        raise exc
+
+    for error in (psycopg.Error, PoolTimeout, ExecutionError):
+        app.add_exception_handler(error, unavailable)
 
     @app.middleware("http")
     async def strip_prefix(request: Request, call_next: Any) -> Any:
         path = request.scope["path"]
         if prefix and (path == prefix or path.startswith(prefix + "/")):
-            request.scope["path"] = path[len(prefix) :] or "/"
+            path = path[len(prefix) :] or "/"
+            if path == "/metrics":  # for the scraper inside the cluster, not for the ingress
+                return JSONResponse({"detail": "Not Found"}, 404)
+            request.scope["path"] = path
         return await call_next(request)
 
     def caller(
@@ -78,7 +170,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         keys = rt.settings.api_keys
         tenant: str | None
         if keys:
-            match = next((k for k in keys if x_api_key and hmac.compare_digest(x_api_key, k)), None)
+            given = (x_api_key or "").encode()
+            match = next((k for k in keys if hmac.compare_digest(given, k.encode())), None)
             if match is None:
                 raise HTTPException(401, "missing or invalid X-API-Key")
             tenant = keys[match]
@@ -104,12 +197,16 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         return who
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str]:
+    async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
     @app.get("/readyz")
     def readyz() -> JSONResponse:
-        counts = rt.index.counts()
+        try:
+            counts = rt.index.counts()
+        except Exception as exc:
+            logger.warning("readiness: the schema index does not answer: %s", exc)
+            counts = {}
         checks = {
             "warehouse": rt.executor.ping(),
             "store": rt.store.ping(),
@@ -117,7 +214,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             "cache": rt.cache.ping(),
         }
         ready = checks["warehouse"] and checks["store"] and checks["index"]  # the cache fails open
-        info = rt.executor.info() if checks["warehouse"] else None
+        info = rt.executor.info() if ready else None
         body = {
             "ready": ready,
             "checks": checks,
@@ -156,6 +253,11 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             "loaded_at": info.loaded_at,
         }
         out["values"] = {f"{t}.{c}": v for (t, c), v in rt.values.items()}
+        if who.tenant is not None:  # the lists were read for every region; these two name single stores
+            for column in ("store_name", "city"):
+                check = rt.agent.guard.check(f"SELECT DISTINCT {column} FROM stores ORDER BY {column}", who.tenant)
+                rows = rt.executor.execute(check.executable_sql, rt.settings.max_rows).rows
+                out["values"][f"stores.{column}"] = [r[0] for r in rows]
         out["index"] = rt.index.counts()
         out["examples"] = [{"id": e.example_id, "question": e.question, "sql": e.sql} for e in rt.examples]
         out["tenant"] = who.tenant

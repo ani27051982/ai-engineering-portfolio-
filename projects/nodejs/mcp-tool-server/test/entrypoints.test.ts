@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Metrics } from '../src/metrics.js';
-import { onShutdown, positiveIntEnv, startOpsServer, startWithRetry } from '../src/workers/opsServer.js';
+import { exitWhenStopped, onShutdown, positiveIntEnv, startOpsServer, startWithRetry } from '../src/workers/opsServer.js';
 import { runModule } from './modules.js';
 
 describe('worker ops server', () => {
@@ -47,6 +47,16 @@ describe('worker ops server', () => {
       process.env.OPS_TEST_INT = bad;
       expect(() => positiveIntEnv('OPS_TEST_INT', 7)).toThrow(`OPS_TEST_INT must be a positive integer, got "${bad}"`);
     }
+  });
+
+  it('exits with 1 when the consumer stopped for good, so that the process is started again', () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    exitWhenStopped('ticket worker')(new Error('SASL authentication failed'));
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(error.mock.calls[0]![0]).toContain('ticket worker: the consumer stopped');
+    exit.mockRestore();
+    error.mockRestore();
   });
 
   it('retries a failing start with a doubling, capped delay', async () => {

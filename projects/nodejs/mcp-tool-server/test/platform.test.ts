@@ -20,7 +20,8 @@ import { RedisClientCache } from '../src/redis/clientCache.js';
 import { RedisRequestDedupe } from '../src/redis/dedupe.js';
 import { RedisRateLimiter } from '../src/redis/rateLimit.js';
 import { makeServices, OPS_KEY, principalFor, READER_KEY, resultJson, testClients } from './helpers.js';
-import type { AuditStore } from '../src/audit.js';
+import { entryHash, GENESIS_HASH, HASH_MISMATCH, type AuditEntry, type AuditStore } from '../src/audit.js';
+import { verifyAuditTable } from '../src/db/audit.js';
 
 const down = () => Promise.reject(new Error('Connection is closed.'));
 const deadRedis = { evalsha: down, eval: down, get: down, set: down, del: down } as never;
@@ -122,6 +123,53 @@ describe('audit store failures', () => {
   });
 });
 
+describe('a tool that changes something while the audit log cannot be written', () => {
+  const TICKET = { service: 'billing-worker', severity: 'sev3', title: 'Invoice queue backlog', reporter_email: 'a@b.example', dry_run: false };
+  const setup = () => {
+    const log = makeServices().auditLog;
+    const fault = { append: false, status: false };
+    const audit: AuditStore = {
+      backend: 'postgres',
+      entries: 0,
+      appendLinked: (r) => (fault.append ? Promise.reject(new Error('disk full')) : log.appendLinked(r)),
+      status: () => (fault.status ? Promise.reject(new Error('connection refused')) : log.status()),
+      recent: () => [],
+      verify: () => log.verify(),
+    };
+    const services = makeServices({ audit });
+    const create = async (args: Record<string, unknown> = TICKET) => resultJson(await services.gateway.call(principalFor(services, 'ops'), 'test', 'create_incident_ticket', args));
+    return { fault, log, services, create };
+  };
+
+  it('is not run in an outage, so retries create nothing', async () => {
+    const { fault, services, create } = setup();
+    fault.append = fault.status = true;
+    for (let i = 0; i < 3; i++) expect(await create()).toEqual({ error: 'audit_unavailable', message: expect.stringContaining('the tool was not run') });
+    expect(services.tickets.size).toBe(0);
+  });
+
+  it('runs at most once when only writing fails, says so with the ticket id, and is allowed again after a write succeeds', async () => {
+    const { fault, log, services, create } = setup();
+    fault.append = true;
+    expect(await create()).toMatchObject({ error: 'audit_unavailable', may_have_taken_effect: true, ticket_id: 'INC-3001' });
+    expect(await create()).toMatchObject({ message: expect.stringContaining('the tool was not run') });
+    expect(services.tickets.size).toBe(1);
+    fault.append = false;
+    expect(await create()).toMatchObject({ error: 'audit_unavailable' }); // recorded: the proof that writing works
+    expect(await create()).toMatchObject({ ticket_id: 'INC-3002' });
+    expect(log.recent(9).map((e) => [e.outcome, e.reason])).toEqual([
+      ['ok', undefined],
+      ['error', 'audit_unavailable'],
+    ]);
+  });
+
+  it('a dry run changed nothing and says only that the result is withheld', async () => {
+    const { fault, create } = setup();
+    fault.append = true;
+    expect(await create({ ...TICKET, dry_run: true })).toEqual({ error: 'audit_unavailable', message: expect.stringContaining('retry later') });
+  });
+});
+
 describe('client cache and dedupe when Redis fails or holds bad data', () => {
   const clients = testClients();
   const store = {
@@ -141,11 +189,83 @@ describe('client cache and dedupe when Redis fails or holds bad data', () => {
     expect(await new RedisClientCache(fake, 'mcp:', 60).get(hashKey(READER_KEY))).toBeUndefined();
   });
 
+  it('a request that read the client just before a revoke does not put the old record back', async () => {
+    const values = new Map<string, string>();
+    const redis = {
+      get: async (k: string) => values.get(k) ?? null,
+      set: async (k: string, v: string, ...opts: unknown[]) => {
+        if (opts.includes('GET')) throw new Error('ERR syntax error'); // Redis 6.0 (Azure) has no such option
+        if (!opts.includes('NX') || !values.has(k)) values.set(k, v);
+        return 'OK';
+      },
+    } as never;
+    const cache = new RedisClientCache(redis, 'mcp:', 60);
+    const reader = clients.find((c) => c.id === 'reader')!;
+    let revoked = false;
+    let interleave: (() => Promise<unknown>) | undefined;
+    const slowStore = {
+      findByDigest: async (): Promise<ClientConfig> => {
+        const row = { ...reader, disabled: revoked };
+        await interleave?.(); // the revoke happens between this read and the cache write
+        interleave = undefined;
+        return row;
+      },
+    } as unknown as PgClientStore;
+    const auth = new DbAuthenticator(slowStore, cache);
+    let dropped: number | undefined;
+    interleave = async () => {
+      revoked = true;
+      dropped = await cache.invalidate([reader.keySha256]);
+    };
+    expect((await auth.authenticate(READER_KEY))?.clientId).toBe('reader'); // it was still valid when read
+    expect(dropped).toBe(0);
+    expect(await auth.authenticate(READER_KEY)).toBeUndefined();
+    expect(await cache.invalidate([reader.keySha256])).toBe(0); // the marker is not counted as a record
+  });
+
+  it('a revoke drops a cached record with commands that Redis 6.0 knows', async () => {
+    const reader = clients.find((c) => c.id === 'reader')!;
+    let value = JSON.stringify(reader);
+    const redis = {
+      get: async () => value,
+      set: async (_key: string, v: string, ...opts: unknown[]) => {
+        if (opts.some((o) => ['GET', 'EXAT', 'PXAT'].includes(o as string))) throw new Error('ERR syntax error');
+        value = v;
+        return 'OK';
+      },
+    } as never;
+    const cache = new RedisClientCache(redis, 'mcp:', 60);
+    expect((await cache.get(reader.keySha256))?.id).toBe('reader');
+    expect(await cache.invalidate([reader.keySha256])).toBe(1);
+    expect(await cache.get(reader.keySha256)).toBeUndefined();
+  });
+
   it('dedupe lookups fail open to the tracker, and remember never throws', async () => {
     const dedupe = new RedisRequestDedupe(deadRedis, 'mcp:', 60);
     expect(await dedupe.lookup('req-1')).toBeUndefined();
     await expect(dedupe.remember({ id: 'INC-3001', request_id: 'req-1' } as never)).resolves.toBeUndefined();
   });
+});
+
+describe('the audit table check', () => {
+  /** One row of audit_log whose name was hashed as `hashedTool` and is now stored as Postgres keeps it. */
+  function table(hashedTool: string, args: unknown, change: Partial<AuditEntry> = {}) {
+    const base = { seq: 1, ts: '2026-12-01T12:00:00.000Z', client_id: 'reader', transport: 'http', tool: hashedTool, args, outcome: 'denied' as const, latency_ms: 1, prev_hash: GENESIS_HASH };
+    const row = { ...base, tool: hashedTool.replace(/\p{Surrogate}/gu, '\uFFFD'), hash: entryHash(base), ts: new Date(base.ts), reason: null, client_seq: 1, client_prev_hash: GENESIS_HASH, ...change };
+    return { release: () => undefined, query: async (sql: string) => ({ rows: sql.includes('audit_chain_head') ? [{ seq: 1, hash: row.hash }] : [row] }) } as never;
+  }
+  const LARGE = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`k${i}`, '"tool":""']));
+
+  it('recognises half a character among a few replaced ones, whatever the arguments hold', async () => {
+    expect(await verifyAuditTable(table('a"\\\uFFFD\udc00 \u{1F600}\uFFFD', LARGE))).toMatchObject({ ok: true, entries: 1 });
+    expect(await verifyAuditTable(table('a\uFFFD\udc00', LARGE, { outcome: 'ok' }))).toMatchObject({ ok: false, error: { line: 1, reason: HASH_MISMATCH } });
+  });
+
+  it('reports a changed row soon, although its caller chose a name and arguments that take long to try', async () => {
+    const started = performance.now();
+    expect(await verifyAuditTable(table('\uFFFD'.repeat(20), LARGE, { outcome: 'ok' }))).toMatchObject({ ok: false, error: { line: 1, reason: HASH_MISMATCH } });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  }, 120_000);
 });
 
 describe('verifier state and migrations', () => {

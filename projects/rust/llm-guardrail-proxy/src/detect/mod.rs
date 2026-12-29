@@ -1,13 +1,17 @@
 // Author: Animesh Kumar Dubey
 
 //! Detectors: personal data and secrets ([`pii`]), prompt injection ([`injection`]) and
-//! denied topics ([`topics`]). Detectors only find things; what happens to a finding
+//! denied topics ([`topics`]), all matching on a normalised copy of the text
+//! ([`normalise`]). Detectors only find things; what happens to a finding
 //! (redact, mask, block, allow) is the policy's decision, see [`crate::guard`].
 
 pub mod checksum;
 pub mod injection;
+pub mod normalise;
 pub mod pii;
 pub mod topics;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -89,8 +93,8 @@ impl EntityKind {
     pub fn rank(self) -> u8 {
         match self {
             EntityKind::Secret => 0,
-            EntityKind::Card => 1,
-            EntityKind::Iban => 2,
+            EntityKind::Iban => 1, // the digits in the middle of an IBAN can look like a card
+            EntityKind::Card => 2,
             EntityKind::Aadhaar => 3,
             EntityKind::Ssn => 4,
             EntityKind::Pan => 5,
@@ -141,14 +145,16 @@ impl Finding {
 /// then leftmost) and returns the rest sorted by position.
 pub fn resolve_overlaps(mut candidates: Vec<Finding>) -> Vec<Finding> {
     candidates.sort_by_key(|f| (f.kind.rank(), std::cmp::Reverse(f.len()), f.start));
-    let mut kept: Vec<Finding> = Vec::with_capacity(candidates.len());
+    // By start; those kept do not overlap, so only the neighbours can overlap a new one.
+    let mut kept: BTreeMap<usize, Finding> = BTreeMap::new();
     for c in candidates {
-        if !kept.iter().any(|k| k.overlaps(&c)) {
-            kept.push(c);
+        let before = kept.range(..=c.start).next_back();
+        let after = kept.range(c.start..).next();
+        if !before.into_iter().chain(after).any(|(_, k)| k.overlaps(&c)) {
+            kept.insert(c.start, c);
         }
     }
-    kept.sort_by_key(|f| f.start);
-    kept
+    kept.into_values().collect()
 }
 
 #[cfg(test)]
@@ -179,5 +185,14 @@ mod tests {
         let out = resolve_overlaps(vec![f(EntityKind::Phone, 5, 10), f(EntityKind::Phone, 0, 12)]);
         assert_eq!(out, vec![f(EntityKind::Phone, 0, 12)]);
         assert!(!f(EntityKind::Ip, 0, 5).overlaps(&f(EntityKind::Ip, 5, 9)));
+    }
+
+    #[test]
+    fn a_text_full_of_findings_does_not_take_quadratic_time() {
+        // What one 4 MiB request can hold; comparing all pairs would take minutes here.
+        let many: Vec<Finding> = (0..200_000).map(|i| f(EntityKind::Ip, 10 * i, 10 * i + 8)).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(resolve_overlaps(many.clone()), many);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
     }
 }

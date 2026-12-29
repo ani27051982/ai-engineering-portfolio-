@@ -1,5 +1,6 @@
-# The API only validates, publishes and reads (the worker runs the agents), so it is
-# stateless and scales on CPU.
+# The API validates, publishes and reads; the workers run the agents. After a decision on an
+# approval the API pod runs the rest of that incident itself. It keeps no state of its own (a
+# worker continues what a stopped pod leaves behind), so it scales on CPU.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

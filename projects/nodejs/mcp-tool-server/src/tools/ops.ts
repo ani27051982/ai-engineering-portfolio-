@@ -107,16 +107,12 @@ export const METRICS = {
 type MetricName = keyof typeof METRICS;
 const MAX_POINTS = 120;
 
-/** mulberry32: small seeded PRNG so a (service, metric) pair always yields the same series. */
-function prng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** One step of mulberry32, a small seeded generator: a number from 0 to 1 that depends only on the seed. */
+function noise(seed: number): number {
+  const a = (seed + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(a ^ (a >>> 15), a | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
 function round(v: number, digits = 2): number {
@@ -124,11 +120,11 @@ function round(v: number, digits = 2): number {
   return Math.round(v * f) / f;
 }
 
-/** Synthetic value at minute offset m before the anchor. route-planner shows the INC-2041 spike. */
-function sample(svc: ServiceName, metric: MetricName, minutesBeforeAnchor: number, rand: () => number): number {
+/** Synthetic value at minute offset m before the anchor, the same in every window. route-planner shows the INC-2041 spike. */
+function sample(svc: ServiceName, metric: MetricName, minutesBeforeAnchor: number, seed: number): number {
   const spec = METRICS[metric];
   const daily = 1 + 0.15 * Math.sin(((24 * 60 - minutesBeforeAnchor) / (24 * 60)) * 2 * Math.PI);
-  let v = spec.base * daily + (rand() - 0.5) * 2 * spec.noise;
+  let v = spec.base * daily + (noise(seed ^ minutesBeforeAnchor) - 0.5) * 2 * spec.noise;
   if (svc === 'route-planner' && minutesBeforeAnchor >= 16 && minutesBeforeAnchor <= 44) {
     if (metric === 'latency_p95_ms') v *= 11;
     if (metric === 'error_rate_pct') v *= 6;
@@ -167,8 +163,9 @@ export const queryMetrics = defineTool({
       step_minutes: z.number().int().min(1).max(60).default(5),
     })
     .strict()
-    .refine((a) => a.window_minutes / a.step_minutes <= MAX_POINTS, {
-      message: `window_minutes / step_minutes must be at most ${MAX_POINTS}`,
+    // The points at both ends of the window count.
+    .refine((a) => Math.floor(a.window_minutes / a.step_minutes) + 1 <= MAX_POINTS, {
+      message: `window_minutes / step_minutes must be below ${MAX_POINTS} (at most ${MAX_POINTS} points)`,
       path: ['step_minutes'],
     }),
   output: z.object({
@@ -189,10 +186,9 @@ export const queryMetrics = defineTool({
   }),
   async run({ service: svc, metric, window_minutes, step_minutes }) {
     const seed = createHash('sha256').update(`${svc}:${metric}`).digest().readUInt32BE(0);
-    const rand = prng(seed);
     const points: { t: string; v: number }[] = [];
     for (let m = window_minutes; m >= 0; m -= step_minutes) {
-      const v = sample(svc, metric, m, rand);
+      const v = sample(svc, metric, m, seed);
       points.push({ t: new Date(DATA_ANCHOR.getTime() - m * 60_000).toISOString(), v: round(v) });
     }
     return {
@@ -209,12 +205,21 @@ export const queryMetrics = defineTool({
 
 // ---------------------------------------------------------------- create_incident_ticket
 
+/** Text the ticket table can hold: no NUL character and no half of a surrogate pair. */
+const storable = (text: string): boolean => !/[\0\p{Surrogate}]/u.test(text);
+
 const ticketInput = z
   .object({
     service,
     severity: z.enum(['sev1', 'sev2', 'sev3', 'sev4']),
-    title: z.string().trim().min(5).max(120),
-    description: z.string().max(2000).default(''),
+    title: z
+      .string()
+      .trim()
+      .min(5)
+      .max(120)
+      .refine((t) => [...t].length >= 5, 'at least 5 characters') // an emoji is one, as in the table's check
+      .refine(storable, 'contains a character that cannot be stored'),
+    description: z.string().max(2000).refine(storable, 'contains a character that cannot be stored').default(''),
     reporter_email: z.email().max(254),
     dry_run: z.boolean().default(true),
   })
@@ -315,7 +320,7 @@ export const getTicketRequest = defineTool({
     updated_at: z.string(),
   }),
   async run({ request_id }, ctx) {
-    const view = ctx.incidents?.get(request_id);
+    const view = await ctx.incidents?.get(request_id);
     // Another client's request reads as unknown, like a hidden tool.
     if (!view || view.requested_by !== ctx.principal.clientId) throw new ToolError('not_found', `no ticket request ${request_id} for this client`);
     const { requested_by: _owner, ...rest } = view;

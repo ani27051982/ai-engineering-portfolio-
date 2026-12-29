@@ -7,8 +7,8 @@ phrasings described below and refuses everything else.
 A question is read in passes; each pass removes the words it understood (``_Text.take``)
 so later passes do not read them again:
 
-1. refusals: unsupported topics from the semantic layer, years outside the data, and
-   requests to change data;
+1. refusals: unsupported topics from the semantic layer, years outside the data, requests
+   to change data, and periods without a rule ("since June 2025", "the last 6 months");
 2. time: fiscal years, quarters, months, relative periods (last month, last 90 days,
    year to date) resolved against the as-of date, plain years, weekend or weekday;
 3. intents with their own query shape: month over month growth, running totals, share of
@@ -128,6 +128,36 @@ GRAIN_WORDS = {
 WRITE_VERBS = re.compile(
     r"\b(drop|delete|truncate|insert|update|alter|grant|revoke|create table|overwrite|modify|remove)\b"
 )
+# Periods this planner has no rule for. Reading only a part of one ("June 2025" out of "since
+# June 2025"), or none of it, would give a confident wrong total, so they are refused.
+# "may" is a month only next to a year or another date word.
+_PLAIN_MONTH_RE = "|".join(sorted((m for m in MONTHS if m != "may"), key=len, reverse=True))
+_POINT = rf"(?:(?:{_PLAIN_MONTH_RE}|may(?=\s+\d))\b|q[1-4]\b|20\d\d\b)"
+_UNREAD_PERIODS = [
+    re.compile(pattern)
+    for pattern in (
+        r"\b(?:last|past|previous|trailing|recent|next|coming|first)\s+(?:\d+|few|couple of|"
+        + "|".join(NUMBER_WORDS)
+        + r")\s+(?:hours?|weeks?|months?|quarters?|years?)\b",
+        # "between 2024 and 2025" is read: both years, side by side
+        r"\b(?:since|before|after|until|till|through|up\s+to|prior\s+to|"
+        r"between(?!\s+20\d\d\s+and\s+20\d\d\b(?![-/])))\s+"
+        rf"(?:the\s+)?(?:\w+\s+(?:of\s+)?)?{_POINT}(?:\s+20\d\d)?",
+        rf"\bfrom\s+(?:{_PLAIN_MONTH_RE}|may|q[1-4])\b.*?\b(?:to|until|till|through)\b\s*(?:\w+)?(?:\s+20\d\d)?",
+        rf"\b(?:{_PLAIN_MONTH_RE}|may)\s*(?:-|to|and|or|,|&)\s*(?:{_PLAIN_MONTH_RE}|may)\b(?:\s+20\d\d)?",
+        r"\bq[1-4]\s*(?:-|to|and|or|,|&|versus|vs\.?)\s*q[1-4]\b(?:\s+20\d\d)?",
+        r"\bfiscal\s+q[1-4]\b|\b(?:q[1-4]|quarter)\s+(?:of\s+)?(?:fiscal|financial|fy)\b",
+        r"\b(?:q[1-4]|(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)\b(?!\s*(?:of\s+)?20\d\d)",
+        r"\bweek\s+\d+\b",
+        r"\b20\d\d-\d\d?(?:-\d\d?)?\b",
+        r"\b\d\d?[/.]\d\d?[/.](?:20)?\d\d\b",
+        rf"\b(?:{_MONTH_RE})\s+\d\d?(?:st|nd|rd|th)?\b(?!\d)(?:,?\s+20\d\d)?",
+        rf"\b\d\d?(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTH_RE})\b(?:\s+20\d\d)?",
+        r"\b(?:first|second|1st|2nd|last|latter|other)\s+half\b(?:\s+(?:of\s+)?(?:20\d\d|\w+\s+year))?|\bh[12]\b(?:\s+20\d\d)?",
+        r"\b(?:today|yesterday|tomorrow|this\s+week|next\s+(?:week|month|quarter|year))\b",
+        rf"\b(?:in|during|for)\s+(?:{_PLAIN_MONTH_RE}|may)\b(?!\s+(?:of\s+)?\d)",
+    )
+]
 _HIGH = r"(?:highest|most|largest|biggest|best|greatest|top|maximum|max)"
 _LOW = r"(?:lowest|least|fewest|smallest|worst|minimum|min)"
 
@@ -349,6 +379,14 @@ class Planner:
 
     def _time(self, text: _Text, plan: Plan) -> None:
         as_of = self.as_of
+        for pattern in _UNREAD_PERIODS:
+            m = pattern.search(text.text)
+            if m:
+                raise Refusal(
+                    f"The period '{' '.join(m.group(0).split())}' is not one this planner can read. It knows a year, "
+                    "fiscal year, quarter or month with its year, the last N days, and this or last week, month, "
+                    "quarter or year."
+                )
         m = text.take_pattern(r"\b(?:fiscal year|financial year|fy)\s*'?(\d{4})\b")
         if m:
             y = int(m.group(1))

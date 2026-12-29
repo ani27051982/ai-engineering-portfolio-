@@ -15,7 +15,7 @@ import { SharedProducer } from '../events/publisher.js';
 import { loadKafkaSettings } from '../kafka/config.js';
 import { createKafkajsClients } from '../kafka/kafkajs.js';
 import { Metrics } from '../metrics.js';
-import { onShutdown, positiveIntEnv, startOpsServer, startWithRetry } from './opsServer.js';
+import { exitWhenStopped, onShutdown, positiveIntEnv, startOpsServer, startWithRetry } from './opsServer.js';
 
 const settings = loadKafkaSettings();
 const clients = await createKafkajsClients(settings);
@@ -36,7 +36,9 @@ const service = new AuditVerifierService({
   topics: settings.topics,
   group: settings.verifierGroup,
   metrics,
+  onStopped: exitWhenStopped('audit verifier'),
   verifier,
+  reorderWaitMs: positiveIntEnv('VERIFIER_REORDER_WAIT_SECONDS', 30) * 1000,
   ...(pool ? { stateStore: new PgVerifierState(pool, settings.verifierGroup) } : stateFile ? { stateFile } : {}),
 });
 
@@ -56,6 +58,7 @@ onShutdown(async () => {
   http.close();
   // disconnect() waits for the message in progress; its offset was committed after processing.
   await consumer.disconnect();
+  await service.stop();
   await producer.disconnect();
   await pool?.end();
 });

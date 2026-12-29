@@ -5,6 +5,8 @@
  * restart), or the incident_tickets table when DATABASE_URL is set (src/db/tickets.ts).
  */
 
+import type { TicketRequestView } from '../events/incidents.js';
+
 export interface Ticket {
   id: string;
   service: string;
@@ -17,6 +19,8 @@ export interface Ticket {
 
 export interface TicketSink {
   readonly backend: 'memory' | 'postgres';
+  /** The recorded outcome of an asynchronous ticket request (Postgres only; Kafka mode reads it). */
+  findRequest?(requestId: string): Promise<TicketRequestView | undefined>;
   create(input: Omit<Ticket, 'id' | 'created_at'>): Ticket | Promise<Ticket>;
 }
 

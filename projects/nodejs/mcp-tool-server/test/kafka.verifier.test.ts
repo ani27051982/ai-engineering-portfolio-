@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { entryHash } from '../src/audit.js';
 import { SharedProducer } from '../src/events/publisher.js';
 import { auditAlertSchema, decodeMessage, type AuditAlertEvent } from '../src/events/schemas.js';
-import { AuditChainVerifier, AuditVerifierService } from '../src/events/verifier.js';
+import { AuditChainVerifier, AuditVerifierService, type StateChange, type VerifierSnapshot, type VerifierStateStore, withChange } from '../src/events/verifier.js';
 import { DEFAULT_TOPICS } from '../src/kafka/config.js';
 import { InMemoryKafka } from '../src/kafka/memory.js';
 import { Metrics } from '../src/metrics.js';
@@ -24,7 +24,7 @@ async function produceCalls(kafka: InMemoryKafka, list: [string, string, Record<
   return services;
 }
 
-async function startVerifier(kafka: InMemoryKafka, opts: { group?: string; threshold?: number; stateFile?: string } = {}) {
+async function startVerifier(kafka: InMemoryKafka, opts: { group?: string; threshold?: number; stateFile?: string; stateStore?: VerifierStateStore; clock?: () => Date } = {}) {
   const metrics = new Metrics();
   const verifier = new AuditChainVerifier({ denialThreshold: opts.threshold ?? 5, denialWindowMs: 60_000 });
   const service = new AuditVerifierService({
@@ -36,6 +36,8 @@ async function startVerifier(kafka: InMemoryKafka, opts: { group?: string; thres
     verifier,
     retry: { attempts: 2, baseMs: 1, sleep: async () => undefined },
     ...(opts.stateFile ? { stateFile: opts.stateFile } : {}),
+    ...(opts.stateStore ? { stateStore: opts.stateStore } : {}),
+    ...(opts.clock ? { clock: opts.clock } : {}),
   });
   await service.start();
   return { metrics, verifier, service };
@@ -111,8 +113,14 @@ describe('audit verifier', () => {
     await services.kafka!.publisher.flush(1000);
     await services.gateway.call(reader, 'test', 'get_service_status', { service: 'billing-worker' });
     await services.kafka!.publisher.flush(1000);
-    await startVerifier(kafka);
+    let now = Date.parse('2026-12-01T12:00:00Z');
+    const { service } = await startVerifier(kafka, { clock: () => new Date(now) });
     await kafka.drainAll();
+    now += 29_000;
+    await service.releaseOverdue();
+    expect(alerts(kafka)).toEqual([]); // it may still come: another replica publishes from its own buffer
+    now += 1_000;
+    await service.releaseOverdue();
     expect(alerts(kafka)).toMatchObject([{ kind: 'chain_gap', severity: 'warning', client_seq: 3, detail: '1 event(s) missing between client_seq 1 and 3' }]);
   });
 
@@ -215,5 +223,136 @@ describe('audit verifier', () => {
     expect(result(metrics, 'anchored')).toBe(1);
     expect(result(metrics, 'verified')).toBe(1);
     expect(alerts(kafka)).toEqual([]);
+  });
+
+  /** Reader events 1 to n as the server would publish them, to be put on the topic in any order. */
+  async function readerEvents(n: number) {
+    const scratch = new InMemoryKafka(3);
+    await produceCalls(scratch, Array.from({ length: n }, () => ['reader', 'get_service_status', { service: 'billing-worker' }]));
+    const events = scratch.messages(T.toolCalls);
+    const kafka = new InMemoryKafka(3);
+    const put = (...positions: number[]) => {
+      for (const i of positions) kafka.append(T.toolCalls, { key: 'reader', value: events[i - 1]!.value, headers: {} });
+    };
+    const partition = kafka.partitionFor('reader');
+    return { kafka, events, put, committed: () => kafka.committedOffset(GROUP, T.toolCalls, partition) };
+  }
+
+  it('waits for events that two replicas published out of order, and commits past them only then', async () => {
+    const { kafka, put, committed } = await readerEvents(5);
+    const { verifier, metrics } = await startVerifier(kafka);
+    put(1, 3, 5, 4);
+    await kafka.drainAll();
+    expect(committed()).toBe('1'); // the offset of event 3, the oldest one held
+    expect(metrics.render()).toContain('mcp_verifier_events_held 3');
+    expect(verifier.usageFor('reader')).toEqual({ ok: 1 });
+    put(2);
+    await kafka.drainAll();
+    expect(alerts(kafka)).toEqual([]);
+    expect(verifier.usageFor('reader')).toEqual({ ok: 5 });
+    expect(result(metrics, 'verified')).toBe(5);
+    expect(committed()).toBe('5');
+  });
+
+  it('reads held events again after a crash, and counts nothing twice', async () => {
+    const { kafka, put } = await readerEvents(4);
+    const stateFile = join(tempDir(), 'verifier-state.json');
+    await startVerifier(kafka, { stateFile });
+    put(1, 3, 4);
+    await kafka.drainAll();
+    await kafka.consumers.at(-1)!.disconnect(); // events 3 and 4 were only in memory
+    const two = await startVerifier(kafka, { stateFile });
+    put(2);
+    await kafka.drainAll();
+    expect(alerts(kafka)).toEqual([]);
+    expect(two.verifier.usageFor('reader')).toEqual({ ok: 4 });
+  });
+
+  it('counts an event that comes after its gap was reported, once, and finds a forged one in its place', async () => {
+    const { kafka, events, put } = await readerEvents(6);
+    let now = 0;
+    const { verifier, metrics, service } = await startVerifier(kafka, { clock: () => new Date(now) });
+    put(1, 5);
+    await kafka.drainAll();
+    now = 30_000;
+    await service.releaseOverdue();
+    expect(alerts(kafka).map((a) => [a.kind, a.detail])).toEqual([['chain_gap', '3 event(s) missing between client_seq 1 and 5']]);
+
+    put(3, 3, 6);
+    await kafka.drainAll();
+    expect(result(metrics, 'late')).toBe(1);
+    expect(result(metrics, 'duplicate')).toBe(1);
+    expect(verifier.usageFor('reader')).toEqual({ ok: 4 });
+
+    // Event 4 is known by the link in event 5, event 2 by the link in event 3.
+    for (const i of [4, 2]) {
+      const forged = JSON.parse(events[i - 1]!.value!);
+      const { hash: _old, ...rest } = { ...forged.entry, outcome: 'denied' };
+      forged.entry = { ...rest, hash: entryHash(rest) };
+      kafka.append(T.toolCalls, { key: 'reader', value: JSON.stringify(forged), headers: {} });
+    }
+    await kafka.drainAll();
+    expect(alerts(kafka).slice(1).map((a) => a.alert_id)).toEqual(['chain_broken:reader:4', 'chain_broken:reader:2']);
+    put(4, 2);
+    await kafka.drainAll();
+    expect(verifier.usageFor('reader')).toEqual({ ok: 6 });
+    expect(alerts(kafka)).toHaveLength(3);
+  });
+
+  it('raises chain_broken for a different entry at a position already seen, and hash_mismatch for an edited old one', async () => {
+    const { kafka, events, put } = await readerEvents(3);
+    await startVerifier(kafka);
+    put(1, 2, 3);
+    const inserted = JSON.parse(events[0]!.value!);
+    const { hash: _old, ...rest } = { ...inserted.entry, tool: 'something_else' };
+    kafka.append(T.toolCalls, { key: 'reader', value: JSON.stringify({ ...inserted, entry: { ...rest, hash: entryHash(rest) } }), headers: {} });
+    kafka.append(T.toolCalls, { key: 'reader', value: JSON.stringify({ ...inserted, entry: { ...rest, hash: 'a'.repeat(64) } }), headers: {} });
+    await kafka.drainAll();
+    expect(alerts(kafka).map((a) => [a.alert_id, a.detail])).toEqual([
+      ['chain_broken:reader:1', 'two different entries claim client_seq 1'],
+      ['hash_mismatch:reader:1', 'entry seq 1: hash does not match the entry contents'],
+    ]);
+  });
+
+  it('takes over a client that another verifier of the group moved on', async () => {
+    const { kafka, put, committed } = await readerEvents(5);
+    // One durable state for the group, as with Postgres.
+    let stored: VerifierSnapshot | undefined;
+    const stateStore: VerifierStateStore = {
+      load: async () => structuredClone(stored),
+      loadClient: async (client) => stored?.clients[client] && { state: stored.clients[client], usage: stored.usage[client] ?? {} },
+      record: async (change: StateChange) => void (stored = withChange(stored ?? { clients: {}, usage: {} }, change)),
+    };
+    const first = await startVerifier(kafka, { stateStore });
+    const firstConsumer = kafka.consumers.at(-1)!;
+    put(1, 2);
+    await firstConsumer.drain();
+    const second = await startVerifier(kafka, { stateStore }); // a rolling deploy: it loads its heads now ...
+    put(3, 4);
+    await firstConsumer.drain();
+    await firstConsumer.disconnect();
+    put(5);
+    await kafka.consumers.at(-1)!.subscribe([T.toolCalls], true); // ... and gets the partition later
+    await kafka.drainAll();
+    expect(first.verifier.usageFor('reader')).toEqual({ ok: 4 });
+    expect(second.verifier.usageFor('reader')).toEqual({ ok: 5 });
+    expect(alerts(kafka)).toEqual([]);
+    expect(committed()).toBe('5');
+  });
+
+  it('dead-letters an event whose values the state table refuses instead of retrying it for ever', async () => {
+    const { kafka, put, committed } = await readerEvents(2);
+    const refuse: VerifierStateStore = {
+      load: async () => undefined,
+      record: async (change) => {
+        if (change.state.client_seq === 1) throw Object.assign(new Error('integer out of range'), { code: '22003' });
+      },
+    };
+    const { metrics } = await startVerifier(kafka, { stateStore: refuse });
+    put(1, 2);
+    await kafka.drainAll();
+    expect(kafka.messages(T.toolCallsDlq)[0]!.headers).toMatchObject({ 'dlq-reason': 'schema_validation' });
+    expect(result(metrics, 'dead_lettered')).toBe(1);
+    expect(committed()).toBe('2');
   });
 });

@@ -74,6 +74,13 @@ class Registry:
 
     def render(self) -> str:
         lines: list[str] = []
+        # Outside the lock: a gauge may ask the database, and every request counts under the lock.
+        gauges: dict[str, dict] = {}
+        for name, read in list(self._gauge_fns.items()):
+            try:
+                gauges[name] = read()
+            except Exception:  # a broken gauge must not break /metrics
+                pass
         with self._lock:
             for name in sorted(self._help):
                 kind, help_text = self._help[name]
@@ -83,20 +90,21 @@ class Registry:
                     buckets = self._buckets[name]
                     for labels, row in sorted(self._hist[name].items()):
                         for i, bound in enumerate(buckets):
-                            lines.append(f"{name}_bucket{_fmt(labels, (('le', repr(bound)),))} {row[i]:g}")
-                        lines.append(f"{name}_bucket{_fmt(labels, (('le', '+Inf'),))} {row[-2]:g}")
-                        lines.append(f"{name}_count{_fmt(labels)} {row[-2]:g}")
+                            lines.append(f"{name}_bucket{_fmt(labels, (('le', repr(bound)),))} {_number(row[i])}")
+                        lines.append(f"{name}_bucket{_fmt(labels, (('le', '+Inf'),))} {_number(row[-2])}")
+                        lines.append(f"{name}_count{_fmt(labels)} {_number(row[-2])}")
                         lines.append(f"{name}_sum{_fmt(labels)} {row[-1]:.6f}")
                     continue
                 values = dict(self._values[name])
-                if name in self._gauge_fns:
-                    try:
-                        values.update(self._gauge_fns[name]())
-                    except Exception:  # a broken gauge must not break /metrics
-                        pass
+                values.update(gauges.get(name, {}))
                 for labels, value in sorted(values.items()):
-                    lines.append(f"{name}{_fmt(labels)} {value:g}")
+                    lines.append(f"{name}{_fmt(labels)} {_number(value)}")
         return "\n".join(lines) + "\n"
+
+
+def _number(value: float) -> str:
+    """Every digit: ``:g`` would turn 1234567 into 1.23457e+06."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
 def default_registry() -> Registry:

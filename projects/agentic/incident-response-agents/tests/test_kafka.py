@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -31,7 +32,7 @@ from incident_agents.events.worker import AlertWorker
 from incident_agents.models import Alert
 from incident_agents.service import IncidentService
 
-from .conftest import KAFKA
+from .conftest import DATABASE_URL, KAFKA
 
 pytestmark = pytest.mark.kafka
 ROOT = Path(__file__).resolve().parent.parent
@@ -219,7 +220,7 @@ def test_poison_records_go_to_the_dlt_with_error_headers(make_platform, kafka_en
     assert types == {"PoisonRecord", "UnknownScenario"}
 
 
-def test_transient_db_failures_are_retried_then_dead_lettered(make_platform, kafka_env):
+def test_errors_that_persist_are_retried_then_dead_lettered(make_platform, kafka_env):
     platform = _kafka_platform(make_platform, kafka_env, kafka_max_attempts=3)
     s = platform.settings
     service = IncidentService(platform)
@@ -227,7 +228,7 @@ def test_transient_db_failures_are_retried_then_dead_lettered(make_platform, kaf
 
     def broken(*a, **kw):
         calls["n"] += 1
-        raise ConnectionError("database is down")
+        raise RuntimeError("this alert cannot be handled")
 
     service.handle_alert = broken  # type: ignore[method-assign]
     scenario = platform.scenarios["s01-bad-deploy-checkout"]
@@ -250,7 +251,7 @@ def test_transient_db_failures_are_retried_then_dead_lettered(make_platform, kaf
     finally:
         reader.close()
     assert header(dead[0].headers(), "dlt-reason") == "retries_exhausted"
-    assert header(dead[0].headers(), "error-type") == "ConnectionError"
+    assert header(dead[0].headers(), "error-type") == "RuntimeError"
     assert header(dead[0].headers(), "attempts") == "3"
     assert header(dead[0].headers(), "event-type") == "alert.fired"  # original headers are kept
 
@@ -365,3 +366,68 @@ def test_cli_create_topics_is_idempotent():
         if names:
             for f in admin.delete_topics(names).values():
                 f.result(30)
+
+
+@pytest.mark.postgres
+def test_sigterm_ends_the_worker_between_nodes_and_the_next_one_finishes_the_run(
+    kafka_env, pg_schema
+):
+    """A rolling update: the pod gets SIGTERM while a run is going on. It must stop taking alerts,
+    leave the run at a checkpoint and exit; a new worker resumes the run within seconds."""
+    from incident_agents.store.postgres import PgStore
+
+    env = {k: v for k, v in os.environ.items() if k not in {"REDIS_URL", "LLM_PROVIDER"}}
+    env.update(
+        KAFKA_TOPIC_PREFIX=kafka_env["prefix"],
+        KAFKA_GROUP=kafka_env["group"],
+        DB_SCHEMA=pg_schema,
+        PYTHONPATH=str(ROOT),
+        PYTHONUNBUFFERED="1",
+    )
+    slow = (
+        "import sys, time; from incident_agents import cli, service; "
+        "real = service.IncidentService.resume; "
+        "service.IncidentService.resume = "
+        "lambda self, run, **kw: real(self, run, step_delay_s=0.4); "
+        "sys.exit(cli.main(['worker']))"
+    )
+    produce = [sys.executable, "-m", "incident_agents", "produce-alert"]
+    subprocess.run([*produce, "s05"], cwd=ROOT, env=env, check=True, timeout=60)
+    worker = subprocess.Popen(
+        [sys.executable, "-c", slow], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True
+    )
+    store = PgStore(DATABASE_URL, pg_schema, pool_max=2)
+    try:
+
+        def wait_for(condition, seconds=40):
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                incidents = store.list_incidents()
+                runs = [r for i in incidents for r in store.runs_for(i["id"])]
+                if runs and condition(runs[0]):
+                    return runs[0]
+                time.sleep(0.05)
+            raise AssertionError(f"not reached: {store.list_incidents()}")
+
+        wait_for(lambda r: r["last_seq"] >= 2)
+        worker.send_signal(signal.SIGTERM)
+        out, _ = worker.communicate(timeout=20)
+        assert worker.returncode == 0, out
+        assert json.loads(out.strip().splitlines()[-1])["processed"] == 1  # it said goodbye
+        stopped = wait_for(lambda r: True)
+        assert stopped["status"] == "running" and 2 <= stopped["last_seq"] < 8
+        subprocess.run([*produce, "s26"], cwd=ROOT, env=env, check=True, timeout=60)
+        out = subprocess.run(
+            [*produce[:-1], "worker", "--stale-after", "0", "--idle-exit", "6"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert out.returncode == 0, out.stderr
+        assert store.get_run(stopped["id"])["status"] == "mitigated"
+        assert sorted(i["status"] for i in store.list_incidents()) == ["mitigated", "resolved"]
+    finally:
+        worker.kill()
+        store.close()

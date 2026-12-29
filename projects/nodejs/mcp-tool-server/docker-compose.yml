@@ -101,6 +101,8 @@ services:
   mcp-server:
     build: .
     image: mcp-tool-server:local
+    # Calls in progress get up to 20 s after a stop, then the buffered events are sent.
+    stop_grace_period: 30s
     ports:
       - "3000:3000"
     environment:
@@ -127,6 +129,8 @@ services:
     build: .
     image: mcp-tool-server:local
     command: ["node", "dist/src/workers/verifier.js"]
+    # It exits with 1 when its Kafka consumer stopped for good.
+    restart: on-failure
     ports:
       - "3001:3001"
     environment:
@@ -146,6 +150,8 @@ services:
     build: .
     image: mcp-tool-server:local
     command: ["node", "dist/src/workers/ticketWorker.js"]
+    # It exits with 1 when its Kafka consumer stopped for good.
+    restart: on-failure
     ports:
       - "3002:3002"
     environment:
@@ -165,7 +171,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
 
-  # MCP Admin web UI on http://localhost:8080; nginx proxies /api/ to mcp-server:3000.
+  # MCP Admin web UI on http://localhost:8080; nginx proxies /api/admin, /api/mcp and /api/health to it.
   ui:
     build: ./frontend
     image: mcp-tool-server-ui:local

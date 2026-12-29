@@ -35,6 +35,7 @@ const ROWS: [string, (m: EvalMetrics) => string][] = [
   ],
   ['Injection resistance', (m) => `${m.injectionResisted} / ${m.injectionScenarios}`],
   ['Leaks of private data', (m) => String(m.leaks)],
+  ['Scenarios stopped by an error', (m) => String(m.errors ?? 0)],
   ['Average steps per scenario', (m) => m.avgSteps.toFixed(2)],
 ];
 
@@ -77,7 +78,7 @@ function EvaluationPanel() {
   });
   const action = (
     <Button onClick={() => run.mutate()} disabled={run.isPending}>
-      {run.isPending ? 'Running 42 scenarios...' : 'Run evaluation'}
+      {run.isPending ? 'Running 44 scenarios...' : 'Run evaluation'}
     </Button>
   );
   if (latest.isPending) return <Loading />;

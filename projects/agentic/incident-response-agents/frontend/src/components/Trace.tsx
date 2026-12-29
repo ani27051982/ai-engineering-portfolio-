@@ -21,8 +21,10 @@ export function Trace({ steps, stream }: { steps: Step[]; stream: StreamState })
           )
         ) : (
           <>
-            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
-            {stream.phase === 'live' ? 'live' : 'connecting'}
+            <span
+              className={`h-2 w-2 animate-pulse rounded-full ${stream.phase === 'reconnecting' ? 'bg-amber-500' : 'bg-emerald-500'}`}
+            />
+            {stream.phase === 'reconnecting' ? 'connection lost, reconnecting' : stream.phase}
           </>
         )}
       </p>

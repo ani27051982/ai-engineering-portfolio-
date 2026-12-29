@@ -19,7 +19,7 @@ export function ApprovalsPage() {
     refetchInterval: 5_000,
   });
   const details = useQueries({
-    queries: (waiting.data ?? []).map((i) => ({
+    queries: (waiting.data?.incidents ?? []).map((i) => ({
       queryKey: ['incident', i.id],
       queryFn: ({ signal }: { signal: AbortSignal }) => getIncident(i.id, signal),
     })),
@@ -35,11 +35,11 @@ export function ApprovalsPage() {
         <Spinner />
       ) : waiting.isError ? (
         <ErrorState message={describeError(waiting.error)} onRetry={() => void waiting.refetch()} />
-      ) : waiting.data.length === 0 ? (
+      ) : waiting.data.incidents.length === 0 ? (
         <EmptyState title="Nothing waits for approval" />
       ) : (
         <ul className="space-y-3">
-          {waiting.data.map((i, n) => {
+          {waiting.data.incidents.map((i, n) => {
             const pending = details[n]?.data?.pending_approval;
             return (
               <li key={i.id} className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs">

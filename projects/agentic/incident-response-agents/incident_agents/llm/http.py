@@ -5,6 +5,10 @@
 Both adapters retry on timeouts, connection errors, HTTP 429 and 5xx (exponential backoff, honouring
 ``Retry-After``), report token usage from the response, and map the provider's tool call format to
 ``ToolCall``. No vendor SDK is used; the tests run them against respx mocks.
+
+Current Claude models refuse sampling parameters (``temperature``) and think before they answer.
+Thinking counts against ``max_tokens``, its blocks go back to the API unchanged with the rest of the
+assistant turn, and a tool call only counts when the model stopped to have it run.
 """
 
 from __future__ import annotations
@@ -181,6 +185,14 @@ class OpenAIChatModel(_HttpModel):
         )
 
 
+# HTTP 200, but the answer is missing or cut off: a tool call in it may be incomplete
+_NO_ANSWER = {
+    "refusal": "the model declined to answer",
+    "max_tokens": "the answer was cut off at max_tokens",
+    "model_context_window_exceeded": "the conversation no longer fits the context window",
+}
+
+
 class AnthropicChatModel(_HttpModel):
     VERSION = "2023-06-01"
 
@@ -192,7 +204,7 @@ class AnthropicChatModel(_HttpModel):
         *,
         timeout: float = 60.0,
         max_retries: int = 2,
-        max_tokens: int = 2048,
+        max_tokens: int = 16_000,
         client: httpx.Client | None = None,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
@@ -228,6 +240,8 @@ class AnthropicChatModel(_HttpModel):
                     out[-1]["content"].append(block)
                 else:
                     out.append({"role": "user", "content": [block]})
+            elif m.role == "assistant" and m.provider_content:
+                out.append({"role": "assistant", "content": m.provider_content})
             elif m.role == "assistant" and m.tool_calls:
                 blocks: list[dict[str, Any]] = []
                 if m.content:
@@ -246,7 +260,6 @@ class AnthropicChatModel(_HttpModel):
         body: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "temperature": 0,
             "messages": wire,
         }
         if system:
@@ -259,6 +272,9 @@ class AnthropicChatModel(_HttpModel):
         data = self._post(body)
         if not isinstance(data.get("content"), list):
             raise LLMError("unexpected Anthropic response shape")
+        stop_reason = data.get("stop_reason")
+        if stop_reason in _NO_ANSWER:
+            raise LLMError(f"{self.name}: {_NO_ANSWER[stop_reason]} (stop_reason {stop_reason})")
         text, calls = [], []
         for block in data["content"]:
             if block.get("type") == "text":
@@ -273,11 +289,14 @@ class AnthropicChatModel(_HttpModel):
                         raw_arguments=raw,
                     )
                 )
+        if calls and stop_reason not in {None, "tool_use"}:
+            raise LLMError(f"{self.name}: tool calls with stop_reason {stop_reason}")
         usage = data.get("usage") or {}
         return ModelReply(
             content="".join(text),
             tool_calls=calls,
             usage=Usage(int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))),
             model=data.get("model", self.model),
-            stop_reason=data.get("stop_reason"),
+            stop_reason=stop_reason,
+            provider_content=data["content"],
         )

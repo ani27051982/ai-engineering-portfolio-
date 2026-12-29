@@ -3,7 +3,8 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { auditHash, GENESIS_HASH, prepareAudit, verifyChain } from "./audit.js";
+import { type AuditHead, auditHash, GENESIS_HASH, prepareAudit, verifyChain } from "./audit.js";
+import { SupersededError } from "./types.js";
 import type {
   ActionRecord,
   Approval,
@@ -14,6 +15,7 @@ import type {
   Conversation,
   EvalRunRecord,
   Message,
+  OutboxEvent,
   Stats,
   SupportStore,
   TraceEvent,
@@ -31,6 +33,9 @@ export class MemorySupportStore implements SupportStore {
   private readonly actions = new Map<string, ActionRecord>();
   private readonly approvals = new Map<string, Approval>();
   private readonly audit: AuditEntry[] = [];
+  private auditHead: AuditHead = { seq: 0, hash: GENESIS_HASH };
+  private readonly outbox: OutboxEvent[] = [];
+  private draining = false;
   private readonly evalRuns: EvalRunRecord[] = [];
 
   async createConversation(c: Conversation): Promise<void> {
@@ -55,13 +60,31 @@ export class MemorySupportStore implements SupportStore {
       .map(clone);
   }
 
+  async addCustomerMessage(m: Omit<Message, "turn" | "role">): Promise<{ message: Message; duplicate: boolean }> {
+    const existing = this.repeated(m);
+    if (existing) return { message: clone(existing), duplicate: true };
+    const conversation = this.conversations.get(m.conversationId);
+    if (!conversation) throw new Error(`conversation ${m.conversationId} not found`);
+    const turns = this.messages.filter((x) => x.conversationId === m.conversationId && x.role === "customer");
+    const message: Message = { ...clone(m), role: "customer", turn: Math.max(0, ...turns.map((x) => x.turn)) + 1 };
+    this.messages.push(message);
+    conversation.updatedAt = m.createdAt;
+    return { message: clone(message), duplicate: false };
+  }
+
+  private repeated(m: Pick<Message, "id" | "conversationId" | "clientMessageId">): Message | undefined {
+    return this.messages.find(
+      (x) =>
+        x.id === m.id ||
+        (m.clientMessageId !== undefined &&
+          x.conversationId === m.conversationId &&
+          x.clientMessageId === m.clientMessageId),
+    );
+  }
+
   async addMessage(m: Message): Promise<{ message: Message; duplicate: boolean }> {
-    if (m.clientMessageId) {
-      const existing = this.messages.find(
-        (x) => x.conversationId === m.conversationId && x.clientMessageId === m.clientMessageId,
-      );
-      if (existing) return { message: clone(existing), duplicate: true };
-    }
+    const existing = this.repeated(m);
+    if (existing) return { message: clone(existing), duplicate: true };
     this.messages.push(clone(m));
     return { message: clone(m), duplicate: false };
   }
@@ -75,8 +98,10 @@ export class MemorySupportStore implements SupportStore {
     return this.messages.filter((m) => m.conversationId === conversationId).map(clone);
   }
 
-  async saveCheckpoint(cp: Omit<Checkpoint, "seq">): Promise<Checkpoint> {
+  async saveCheckpoint(cp: Omit<Checkpoint, "seq">, after?: number): Promise<Checkpoint> {
     const seq = this.checkpoints.filter((c) => c.conversationId === cp.conversationId).length + 1;
+    if (after !== undefined && seq !== after + 1)
+      throw new SupersededError(`conversation ${cp.conversationId} was continued by another process`);
     const full = { ...clone(cp), seq };
     this.checkpoints.push(full);
     return clone(full);
@@ -86,6 +111,11 @@ export class MemorySupportStore implements SupportStore {
     const list = this.checkpoints.filter((c) => c.conversationId === conversationId);
     const last = list[list.length - 1];
     return last && clone(last);
+  }
+
+  async listInterrupted(): Promise<Checkpoint[]> {
+    const latest = new Map(this.checkpoints.map((c) => [c.conversationId, c]));
+    return [...latest.values()].filter((c) => c.node !== "done").map(clone);
   }
 
   async countCheckpoints(conversationId: string): Promise<number> {
@@ -122,6 +152,32 @@ export class MemorySupportStore implements SupportStore {
   ): Promise<void> {
     const a = this.actions.get(id);
     if (a) Object.assign(a, clone(patch));
+  }
+
+  async completeAction(
+    id: string,
+    done: { result: Record<string, unknown>; executedAt: string },
+    audit: AuditInput,
+    event?: OutboxEvent,
+  ): Promise<boolean> {
+    const a = this.actions.get(id);
+    if (!a || (a.status === "executed" && a.result && a.executedAt)) return false;
+    Object.assign(a, { status: "executed", result: clone(done.result), executedAt: done.executedAt });
+    this.append(audit, done.executedAt);
+    if (event) this.push(event);
+    return true;
+  }
+
+  async listUnfinishedActions(after?: Pick<ActionRecord, "id" | "createdAt">): Promise<ActionRecord[]> {
+    const order = (a: Pick<ActionRecord, "id" | "createdAt">, b: Pick<ActionRecord, "id" | "createdAt">) =>
+      a.createdAt.localeCompare(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    return [...this.actions.values()]
+      .filter((a) => !a.approvalId)
+      .filter((a) => a.status === "executing" || (a.status === "executed" && !(a.result && a.executedAt)))
+      .filter((a) => !after || order(a, after) > 0)
+      .sort(order)
+      .slice(0, 100)
+      .map(clone);
   }
 
   async getAction(id: string): Promise<ActionRecord | undefined> {
@@ -174,14 +230,53 @@ export class MemorySupportStore implements SupportStore {
     reviewer: string,
     note: string | undefined,
     at: string,
+    audit?: AuditInput,
   ): Promise<Approval | undefined> {
     const a = this.approvals.get(id);
     if (!a || a.status !== "pending") return undefined;
     Object.assign(a, { status, reviewer, decidedAt: at, ...(note ? { note } : {}) });
+    if (audit) this.append(audit, at);
     return clone(a);
   }
 
+  async settleApproval(id: string, at: string, failure?: string): Promise<void> {
+    const a = this.approvals.get(id);
+    if (a) Object.assign(a, { settledAt: at, ...(failure ? { failure } : {}) });
+  }
+
+  async listUnsettledApprovals(): Promise<Approval[]> {
+    return [...this.approvals.values()].filter((a) => a.status !== "pending" && !a.settledAt).map(clone);
+  }
+
+  private push(e: OutboxEvent): void {
+    if (!this.outbox.some((x) => x.id === e.id)) this.outbox.push(clone(e));
+  }
+
+  async enqueueEvent(e: OutboxEvent): Promise<void> {
+    this.push(e);
+  }
+
+  async drainEvents(publish: (e: OutboxEvent) => Promise<void>): Promise<number> {
+    if (this.draining) return 0;
+    this.draining = true;
+    let sent = 0;
+    try {
+      for (let next = this.outbox[0]; next; next = this.outbox[0]) {
+        await publish(clone(next));
+        this.outbox.shift();
+        sent += 1;
+      }
+    } finally {
+      this.draining = false;
+    }
+    return sent;
+  }
+
   async appendAudit(input: AuditInput, at: string): Promise<AuditEntry> {
+    return this.append(input, at);
+  }
+
+  private append(input: AuditInput, at: string): AuditEntry {
     const e = prepareAudit(input);
     const prev = this.audit[this.audit.length - 1];
     const base = {
@@ -192,6 +287,7 @@ export class MemorySupportStore implements SupportStore {
     };
     const entry: AuditEntry = { ...base, hash: auditHash(base) };
     this.audit.push(entry);
+    this.auditHead = { seq: entry.seq, hash: entry.hash };
     return clone(entry);
   }
 
@@ -203,13 +299,18 @@ export class MemorySupportStore implements SupportStore {
   }
 
   async verifyAudit(): Promise<{ ok: boolean; entries: number; brokenAt?: number }> {
-    return verifyChain(this.audit);
+    return verifyChain(this.audit, this.auditHead);
   }
 
   /** Test hook: lets a test tamper with an entry to prove verification catches it. */
   tamperAudit(seq: number, data: Record<string, unknown>): void {
     const e = this.audit.find((x) => x.seq === seq);
     if (e) e.data = data;
+  }
+
+  /** Test hook: removes the newest entry, as someone with access to the table could. */
+  dropLastAudit(): void {
+    this.audit.pop();
   }
 
   async saveEvalRun(r: EvalRunRecord): Promise<void> {

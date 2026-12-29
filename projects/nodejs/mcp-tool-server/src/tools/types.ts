@@ -21,6 +21,8 @@ export class ToolError extends Error {
   constructor(
     readonly reason: string,
     message: string,
+    /** Extra fields of the answer, such as the id of a request that may have been accepted. */
+    readonly details: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = 'ToolError';

@@ -101,6 +101,14 @@ export class KafkajsConsumer implements ConsumerClient {
     });
   }
 
+  onStopped(listener: (err: Error) => void): void {
+    // kafkajs restarts by itself after an error it can retry. After any other (a rejected password, for
+    // example) it only emits this event, and run() may even have resolved.
+    this.consumer.on(this.consumer.events.CRASH, ({ payload }) => {
+      if (!payload.restart) listener(payload.error);
+    });
+  }
+
   disconnect(): Promise<void> {
     return this.consumer.disconnect();
   }

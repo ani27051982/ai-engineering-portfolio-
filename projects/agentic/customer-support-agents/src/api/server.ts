@@ -8,9 +8,10 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { App } from "../app.js";
-import type { AgentEvent, EventSink } from "../agents/events.js";
+import { publicEvent, type AgentEvent, type EventSink } from "../agents/events.js";
 import { BusyError, ConflictError, NotFoundError, RateLimitedError } from "../service.js";
 import { safeEqual } from "../util/hash.js";
+import type { TurnResult } from "../agents/orchestrator.js";
 import { Metrics } from "./metrics.js";
 import { runEvaluation } from "../eval/run.js";
 
@@ -176,29 +177,47 @@ export function buildServer(app: App, opts: ServerOptions = {}): FastifyInstance
     const clientId = body.client_message_id ?? idem;
     const { message, duplicate } = await service.receiveMessage(id, body.text, clientId);
     const wantsStream = (req.headers.accept ?? "").includes("text/event-stream");
+    const forConsole = isConsole(req);
     metrics.inc("support_messages_received_total", "Customer messages received.", { duplicate: String(duplicate) });
 
     if (settings.ingestMode === "kafka") {
-      if (!duplicate) {
-        await service.d.bus.publish(
-          "message.received",
-          id,
-          {
-            event_type: "support.message.received",
-            schema_version: 1,
-            event_id: service.d.ids.next("evt"),
-            conversation_id: id,
-            message_id: message.id,
-            turn: message.turn,
-            channel: (await service.d.store.getConversation(id))?.channel ?? "web",
-            received_at: message.createdAt,
-          },
-          id,
-        );
+      // The stream is subscribed before the message is published: a fast worker's first events count too.
+      const live = wantsStream ? await subscribeLive(id) : undefined;
+      let answer: TurnResult | undefined;
+      try {
+        // A repeated message without an answer is published again: the first attempt may have stopped
+        // between storing it and publishing it. The worker answers each message once, however often it comes.
+        answer = duplicate ? await service.findAnswer(message) : undefined;
+        if (!answer) {
+          const event_id = `evt_${message.id}`;
+          await service.d.bus.publish(
+            "message.received",
+            id,
+            {
+              event_type: "support.message.received",
+              schema_version: 1,
+              event_id,
+              conversation_id: id,
+              message_id: message.id,
+              turn: message.turn,
+              channel: (await service.d.store.getConversation(id))?.channel ?? "web",
+              received_at: message.createdAt,
+            },
+            id,
+          );
+        }
+      } catch (err) {
+        await live?.unsubscribe();
+        throw err;
       }
-      if (!wantsStream)
-        return reply.code(202).send({ message_id: message.id, turn: message.turn, duplicate, mode: "kafka" });
-      return streamFromWorkers(req, reply, id, message.turn, opts.kafkaReplyTimeoutMs ?? 60_000);
+      if (!live) return reply.code(202).send({ message_id: message.id, turn: message.turn, duplicate, mode: "kafka" });
+      if (!answer) return streamFromWorkers(reply, live, message.turn, forConsole, opts.kafkaReplyTimeoutMs ?? 60_000);
+      await live.unsubscribe();
+      reply.hijack();
+      const raw = openSse(reply, settings.corsOrigin);
+      writeAnswer(raw, answer);
+      raw.end();
+      return;
     }
 
     if (!wantsStream) {
@@ -209,16 +228,20 @@ export function buildServer(app: App, opts: ServerOptions = {}): FastifyInstance
     }
     reply.hijack();
     const raw = openSse(reply, settings.corsOrigin);
-    const sink: EventSink = { emit: (e) => writeSse(raw, e) };
+    const sink: EventSink = {
+      emit: (e) => {
+        if (e.type === "reply") replied = true;
+        writeSse(raw, e, forConsole);
+      },
+    };
+    let replied = false;
     writeSse(raw, { type: "typing", agent: "supervisor" });
     try {
       const started = Date.now();
       const result = await service.handleMessage(id, message.id, sink);
       recordTurn(result.outcome, result.agent, Date.now() - started);
-      if (duplicate) {
-        writeSse(raw, { type: "reply", agent: result.agent, text: result.reply, status: result.outcome });
-        writeSse(raw, { type: "done", status: result.status, turn: result.turn });
-      }
+      // A turn that ran just now has streamed its reply; one that was finished before has not.
+      if (!replied) writeAnswer(raw, result);
     } catch (err) {
       service.d.log.error("turn failed", { conversation: id, error: (err as Error).message });
       writeSse(raw, {
@@ -230,17 +253,23 @@ export function buildServer(app: App, opts: ServerOptions = {}): FastifyInstance
     }
   });
 
-  /** Live events of one conversation (typing, tool calls, replies), for the console and reconnecting widgets. */
+  /**
+   * Live events of one conversation (typing, tool calls, replies), for the console and reconnecting
+   * widgets. Without a console key the internal ones are left out (see publicEvent).
+   */
   server.get("/conversations/:id/events", async (req, reply) => {
     const { id } = parse(ConvId, req.params);
     if (!(await service.d.store.getConversation(id))) throw new NotFoundError(`conversation ${id} not found`);
     reply.hijack();
+    // reply.raw closes when the client leaves; req.raw is done as soon as the request was read.
+    const left = new Promise<void>((resolve) => reply.raw.once("close", resolve));
     const raw = openSse(reply, settings.corsOrigin);
-    const unsubscribe = await service.d.platform.subscribe(id, (e) => writeSse(raw, e));
+    const forConsole = isConsole(req);
+    const unsubscribe = await service.d.platform.subscribe(id, (e) => writeSse(raw, e, forConsole));
     const ping = setInterval(() => raw.write(": ping\n\n"), 15_000);
-    req.raw.on("close", () => {
+    void left.then(() => {
       clearInterval(ping);
-      void unsubscribe();
+      return unsubscribe().catch(() => undefined);
     });
   });
 
@@ -305,25 +334,44 @@ export function buildServer(app: App, opts: ServerOptions = {}): FastifyInstance
     metrics.observe("support_turn_seconds", "Turn duration in seconds.", ms / 1000);
   }
 
+  interface Live {
+    /** Calls `handler` with every event since the subscription, then with each new one. */
+    follow(handler: (e: AgentEvent) => void): void;
+    unsubscribe(): Promise<void>;
+  }
+
+  async function subscribeLive(id: string): Promise<Live> {
+    const early: AgentEvent[] = [];
+    let handle = (e: AgentEvent): void => void early.push(e);
+    const unsubscribe = await service.d.platform.subscribe(id, (e) => handle(e));
+    return {
+      follow: (handler) => {
+        handle = handler;
+        early.forEach(handler);
+      },
+      unsubscribe: () => unsubscribe().catch(() => undefined),
+    };
+  }
+
   /** INGEST_MODE=kafka: the turn runs in a worker; its events arrive over Redis pub/sub. */
-  async function streamFromWorkers(
-    req: FastifyRequest,
+  function streamFromWorkers(
     reply: FastifyReply,
-    id: string,
+    live: Live,
     turn: number,
+    forConsole: boolean,
     timeoutMs: number,
-  ): Promise<void> {
+  ): void {
     reply.hijack();
-    const raw = openSse(reply, settings.corsOrigin);
     let finished = false;
-    const subscription: { unsubscribe?: () => Promise<void> } = {};
     const end = () => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      void subscription.unsubscribe?.();
+      void live.unsubscribe();
       raw.end();
     };
+    reply.raw.once("close", end);
+    const raw = openSse(reply, settings.corsOrigin);
     const timer = setTimeout(() => {
       writeSse(raw, {
         type: "error",
@@ -331,13 +379,12 @@ export function buildServer(app: App, opts: ServerOptions = {}): FastifyInstance
       });
       end();
     }, timeoutMs);
-    req.raw.on("close", end);
-    subscription.unsubscribe = await service.d.platform.subscribe(id, (e) => {
+    writeSse(raw, { type: "typing", agent: "supervisor" });
+    live.follow((e) => {
       if (finished) return;
-      writeSse(raw, e);
+      writeSse(raw, e, forConsole);
       if (e.type === "done" && e.turn >= turn) end();
     });
-    writeSse(raw, { type: "typing", agent: "supervisor" });
   }
 
   return server;
@@ -355,7 +402,13 @@ function openSse(reply: FastifyReply, corsOrigin?: string) {
   return raw;
 }
 
-function writeSse(raw: FastifyReply["raw"], e: AgentEvent): void {
-  if (raw.writableEnded) return;
+function writeAnswer(raw: FastifyReply["raw"], r: TurnResult): void {
+  writeSse(raw, { type: "reply", agent: r.agent, text: r.reply, status: r.outcome });
+  writeSse(raw, { type: "done", status: r.status, turn: r.turn });
+}
+
+function writeSse(raw: FastifyReply["raw"], event: AgentEvent, forConsole = false): void {
+  const e = forConsole ? event : publicEvent(event);
+  if (!e || raw.writableEnded || raw.destroyed) return;
   raw.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
 }

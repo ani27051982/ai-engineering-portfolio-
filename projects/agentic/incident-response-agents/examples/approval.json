@@ -1,4 +1,5 @@
 {
+  "approval_id": "apr-REPLACE_ME",
   "decision": "approve",
   "approver": "on-call-sre",
   "reason": "the proposed action matches the runbook and the cited evidence"

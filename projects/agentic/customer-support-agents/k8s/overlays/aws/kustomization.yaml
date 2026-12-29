@@ -3,7 +3,7 @@ kind: Kustomization
 # EKS with RDS for PostgreSQL (pgvector, sslmode=require), ElastiCache for Redis (TLS, rediss://)
 # and MSK. Replace every REPLACE_WITH_... and <...> placeholder with the values from
 #   terraform -chdir=../../../infra/terraform/aws output -json workloads
-# (role_arn, secret_name, image) once customer-support-agents is in that stack's projects list.
+# (role_arn, secret_name, image).
 namespace: customer-support-agents
 resources:
   - namespace.yaml

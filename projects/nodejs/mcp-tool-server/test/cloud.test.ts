@@ -4,7 +4,7 @@
  * Settings for managed services: Kafka over TLS and SASL, rediss:// with a private CA, and the
  * sslmode in the DATABASE_URL Terraform writes. No server is contacted.
  */
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadDatabaseSettings, postgresConfig } from '../src/db/config.js';
@@ -190,5 +190,40 @@ describe('PEM values', () => {
     writeFileSync(notPem, 'hello');
     expect(() => readPem('X_CA', notPem)).toThrow(/X_CA names .* no PEM/);
     expect(() => readPem('X_CA', '/nonexistent/x.pem')).toThrow(/X_CA must be PEM text or the path/);
+  });
+});
+
+describe('what a cloud overlay puts on the internet', () => {
+  /** The locations of the nginx template, and the upstream path for a request as nginx picks it. */
+  function upstreamFor(path: string): string | undefined {
+    const template = readFileSync('frontend/nginx/default.conf.template', 'utf8');
+    const locations = [...template.matchAll(/location (= )?(\S+) \{\n([\s\S]*?)\n {4}\}/g)].map(([, exact, prefix, body]) => ({
+      exact: exact !== undefined,
+      prefix: prefix!,
+      target: /proxy_pass http:\/\/\$\{API_UPSTREAM\}(\S*);/.exec(body!)?.[1],
+    }));
+    const match =
+      locations.find((l) => l.exact && l.prefix === path) ??
+      locations.filter((l) => !l.exact && path.startsWith(l.prefix)).sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    return match?.target === undefined ? undefined : match.target + path.slice(match.prefix.length);
+  }
+
+  it('the web UI forwards the admin API, /mcp and /health, and not /metrics', () => {
+    expect(upstreamFor('/api/admin/audit/verify')).toBe('/admin/audit/verify');
+    expect(upstreamFor('/api/mcp')).toBe('/mcp');
+    expect(upstreamFor('/api/health')).toBe('/health');
+    for (const path of ['/api/metrics', '/api/', '/api/livez', '/api/healthz', '/metrics', '/']) expect(upstreamFor(path), path).toBeUndefined();
+  });
+
+  it('every ingress admits only the address ranges that are filled in', () => {
+    const ingress = (cloud: string) => readFileSync(`k8s/overlays/${cloud}/ingress.yaml`, 'utf8');
+    expect(ingress('aws')).toMatch(/^ {4}alb\.ingress\.kubernetes\.io\/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS$/m);
+    expect(ingress('azure')).toMatch(/^ {4}nginx\.ingress\.kubernetes\.io\/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS$/m);
+    const gcp = ingress('gcp');
+    expect(gcp.match(/^kind: BackendConfig$/gm)).toHaveLength(2);
+    expect(gcp.match(/^ {2}securityPolicy:\n {4}name: REPLACE_WITH_CLOUD_ARMOR_POLICY$/gm)).toHaveLength(2);
+    // GKE acts on the annotation only.
+    expect(gcp).toMatch(/^ {4}kubernetes\.io\/ingress\.class: "gce"$/m);
+    expect(gcp).not.toMatch(/^\s*ingressClassName:/m);
   });
 });

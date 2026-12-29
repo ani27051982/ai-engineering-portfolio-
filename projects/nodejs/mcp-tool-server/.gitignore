@@ -8,6 +8,8 @@ npm-debug.log*
 # Local runtime data (audit log, scratch files)
 /data/
 *.jsonl
+*.jsonl.lock
+*.jsonl.torn-*
 
 # Editors and OS
 .idea/

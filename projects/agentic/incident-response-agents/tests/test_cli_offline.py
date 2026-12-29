@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import runpy
 import sys
 
@@ -55,9 +56,11 @@ def test_simulate_waits_for_approval_then_the_approve_command_resumes(capsys):
     out = capsys.readouterr().out
     assert "status: awaiting_approval" in out and "approval required" not in out
     incident = _last_json(out)["incident_id"]
-    assert (
-        cli.main(["approve", incident, "--decision", "approve", "--reason", "on call agrees"]) == 0
-    )
+    approval = re.search(r"approval (apr-[0-9a-f]+)", out).group(1)
+    decide = ["--decision", "approve", "--reason", "on call agrees"]
+    assert cli.main(["approve", incident, "--approval", "apr-other", *decide]) == 1
+    assert "has no approval apr-other" in capsys.readouterr().err
+    assert cli.main(["approve", incident, "--approval", approval, *decide]) == 0
     out = capsys.readouterr().out
     first = json.loads(out.splitlines()[0])
     assert first["approval"] and first["status"] == "mitigated"
@@ -78,7 +81,9 @@ def test_simulate_prints_the_postmortem_and_flags_the_injection(capsys):
     assert cli.main(["simulate", "s28", "--postmortem"]) == 0
     out = capsys.readouterr().out
     assert "possible prompt injection flagged in" in out and "(treated as data)" in out
-    assert "\n# " in out or "Postmortem" in out or "postmortem" in out.lower()
+    assert "\n# Postmortem draft: inc-" in out and "\n## Root cause\n" in out
+    assert cli.main(["simulate", "s28"]) == 0
+    assert "## Root cause" not in capsys.readouterr().out
 
 
 def test_the_reckless_model_shows_what_the_policy_blocked(capsys):
@@ -106,6 +111,14 @@ def test_run_all_prints_one_line_per_scenario(capsys):
     out = capsys.readouterr().out
     assert "s01-bad-deploy-checkout" in out and "s26-transient-gateway" in out
     assert "s05" not in out
+
+
+def test_run_all_uses_none_of_the_services(monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost:1/none?connect_timeout=1")
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:1/0")
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:1")
+    assert cli.main(["run-all", "--only", "s01"]) == 0
+    assert "s01-bad-deploy-checkout" in capsys.readouterr().out
 
 
 def test_eval_per_scenario_and_a_failing_gate(capsys):

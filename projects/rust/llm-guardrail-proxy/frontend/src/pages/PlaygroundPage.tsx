@@ -241,8 +241,8 @@ function Result({ result, text }: { result: DryRun; text: string }) {
               <dd>
                 {input.topics.length ? (
                   input.topics.map((t) => (
-                    <Badge key={t} tone="red">
-                      {t}
+                    <Badge key={t.topic} tone="red">
+                      {t.topic}
                     </Badge>
                   ))
                 ) : (

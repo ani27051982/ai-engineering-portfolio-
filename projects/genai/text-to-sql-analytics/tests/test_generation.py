@@ -71,6 +71,48 @@ def test_refusals(planner, question):
         planner.plan(question)
 
 
+@pytest.mark.parametrize(
+    "period",
+    [
+        "in the last 6 months",
+        "last three weeks",
+        "since June 2025",
+        "before July 2025",
+        "between March and May 2025",
+        "from January to March 2025",
+        "on 2025-03-05",
+        "on March 5, 2025",
+        "in the first half of 2025",
+        "in Q1 and Q2 2025",
+        "in Q1",
+        "in March",
+        "in fiscal Q1 2025",
+        "after 2024",
+        "this week",
+    ],
+)
+def test_a_period_without_a_rule_is_refused_not_read_in_part(planner, period):
+    with pytest.raises(Refusal, match="The period"):
+        planner.plan(f"net revenue {period}")
+
+
+@pytest.mark.parametrize(
+    "question,label",
+    [
+        ("net revenue in the last 30 days", "the last 30 days"),
+        ("net revenue in May 2025", "May 2025"),
+        ("net revenue in Q3 of 2025", "Q3 2025"),
+        ("net revenue last quarter", "last quarter"),
+        ("what may be the top category in 2025", "2025"),
+        ("net revenue by fiscal quarter in fiscal year 2025", "fiscal year 2025"),
+    ],
+)
+def test_periods_with_a_rule_are_still_read(planner, question, label):
+    # two years are compared side by side, not a period
+    assert planner.plan("net revenue between 2024 and 2025 by region").years == (2024, 2025)
+    assert planner.plan(question).time.label.startswith(label)
+
+
 def test_standin_reuses_an_exact_example(runtime):
     gen = StandInGenerator(runtime.layer, runtime.values)
     example = runtime.examples[0]

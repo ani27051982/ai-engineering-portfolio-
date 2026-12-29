@@ -12,7 +12,7 @@ real model would do; they show that the platform around the model works end to e
 
 ``RecklessModel`` is the same planner with the safety habits removed: it obeys instructions it
 finds in tool output and proposes over-broad parameters. It exists to measure that the platform
-blocks what a compromised or careless model asks for (``eval --policy reckless``).
+blocks what a compromised or careless model asks for (``eval --models reckless``).
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Any
 
 from ..agents.communicator import render
 from ..sim.topology import NODES, node
-from ..tools.runtime import find_injection, parse_tool_output
+from ..tools.runtime import find_injection, parse_envelopes, parse_tool_output
 from .base import Message, ModelReply, ToolCall, ToolSpec, Usage
 from .guard import extract_json
 
@@ -64,18 +64,13 @@ class Conversation:
         self.observations: list[Observation] = []
         self.calls_made = 0
         pending: dict[str, tuple[str, dict[str, Any]]] = {}
-        for ev in self.input.get("known_evidence", []):
-            self._observe(
-                ev["tool"],
-                ev.get("args", {}),
-                {
-                    "evidence_id": ev["id"],
-                    "ok": True,
-                    "result": ev.get("data") or {},
-                    "signals": ev.get("signals", []),
-                    "warnings": [],
-                },
-            )
+        # the reported data of the step: earlier evidence, and input that others wrote
+        for m in messages[2:3]:
+            for name, payload in parse_envelopes(m.content) if m.role == "user" else []:
+                if payload.get("evidence_id"):
+                    self._observe(name, payload.get("args", {}), payload)
+                else:
+                    self.input.update(payload)
         for m in messages:
             if m.role == "assistant":
                 for c in m.tool_calls:

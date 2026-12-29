@@ -8,6 +8,7 @@ keyword side as full-text search and the vector side in pgvector and fuses with 
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import re
@@ -18,6 +19,8 @@ from typing import Any, Protocol
 
 import httpx
 import numpy as np
+
+from ..llm.base import LLMError
 
 _TOKEN = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")
 STOPWORDS = frozenset(
@@ -106,13 +109,16 @@ class OpenAIEmbedder:
         self._client = client or httpx.Client(timeout=timeout)
 
     def embed(self, texts: Sequence[str]) -> np.ndarray:
-        resp = self._client.post(
-            self._url,
-            headers=self._headers,
-            json={"model": self.model, "input": list(texts), "dimensions": self.dim},
-        )
+        try:
+            resp = self._client.post(
+                self._url,
+                headers=self._headers,
+                json={"model": self.model, "input": list(texts), "dimensions": self.dim},
+            )
+        except httpx.HTTPError as exc:
+            raise LLMError(f"OpenAI embeddings: {type(exc).__name__}") from exc
         if resp.status_code != 200:
-            raise RuntimeError(f"OpenAI embeddings returned HTTP {resp.status_code}")
+            raise LLMError(f"OpenAI embeddings returned HTTP {resp.status_code}")
         rows = sorted(resp.json()["data"], key=lambda r: r["index"])
         arr = np.asarray([r["embedding"] for r in rows], dtype=np.float32)
         norms = np.linalg.norm(arr, axis=1, keepdims=True)
@@ -186,6 +192,12 @@ class HybridIndex:
             if self.docs
             else np.zeros((0, embedder.dim), dtype=np.float32)
         )
+
+    def copy(self) -> HybridIndex:
+        """An index that can grow on its own (``add`` replaces the shared parts)."""
+        other = copy.copy(self)
+        other.docs = list(self.docs)
+        return other
 
     def add(self, doc: Doc) -> None:
         self.docs.append(doc)

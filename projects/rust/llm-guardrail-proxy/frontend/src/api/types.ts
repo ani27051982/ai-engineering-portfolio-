@@ -242,7 +242,7 @@ export interface DryRun {
         score: number;
         contributions: { feature: string; value: number; contribution: number }[];
       } | null;
-      topics: string[];
+      topics: { topic: string; pattern: number | null; keyword_hits: number }[];
       input_tokens: number;
     };
     redacted_text: string;

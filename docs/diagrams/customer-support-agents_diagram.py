@@ -68,10 +68,10 @@ g.band("Safety layer and stores",1140,1340,1)
 Y0,Y1=1172,1325
 row(Y0,Y1,[
  ("Hash-chained audit",["every action, decision","and approval; sha256","chain, append-only"],'red'),
- ("Postgres + pgvector",["conversations, actions,","approvals, commerce","schema, help chunks"],'green',{'w':4}),
+ ("Postgres + pgvector",["conversations, actions,","approvals, outbox, store","tables; pays under a lock"],'green',{'w':4}),
  ("Approval queue",["above the tier cap; one","pending per conversation;","a person decides in UI"],'red',{'step':7}),
- ("Policy checker",["identity gate, refund caps","by tier, return window,","fraud flags, idempotency"],'red',{'w':4,'step':6}),
- ("Redis (DB 15)",["prefix support:","sessions, locks, rate","limits, idempotency"],'red'),
+ ("Policy checker",["identity gate, refund caps","by tier, return window,","fraud flag, order history"],'red',{'w':4,'step':6}),
+ ("Redis (DB 15)",["prefix support:","locks, rate limits,","live events, typing"],'red'),
 ])
 g.arrow([(X[3][0],1248),(X[2][1]+2,1248)])
 # the audit log is a table in Postgres
@@ -81,7 +81,7 @@ g.arrow([(X[0][1],1248),(X[1][0]-2,1248)])
 g.band("Models, evaluation and outputs",1392,1580,0)
 Y0,Y1=1424,1565
 row(Y0,Y1,[
- ("Evaluation",["42 scripted scenarios,","simulated customer,","reckless stand-in; gate"],'gray'),
+ ("Evaluation",["44 scripted scenarios,","simulated customer,","reckless stand-in; gate"],'gray'),
  ("Untrusted input",["customer text and tool","output wrapped as data;","injections flagged"],'amber'),
  ("Model adapters",["OpenAI tools, Anthropic","tool_use over fetch;","stand-in labelled as such"],'purp'),
  ("Output validation",["zod on every answer;","one retry, then a","handoff"],'purp'),
@@ -92,8 +92,8 @@ g.arrow([(X[2][1],1495),(X[3][0]-2,1495)])
 
 g.foot(1600,"UI: React over HTTPS /api  •  1 state machine  •  2 checkpoints  •  3 supervisor  •  4-5 agents  •  6 policy  •  7 human approval",
        "The API runs a turn itself (sync) or the worker does (kafka); agents call the model adapters (line under the agents); tool output is untrusted data; PII masked in logs",
-       "Measured here, stand-in, 42 scenarios: 42 passed, correct actions 100%, 0 policy violations executed",
-       "The reckless stand-in attempted 8 policy violations and all 8 were blocked; injection resistance 5 of 5. 143 offline, 29 integration, 35 UI tests.")
+       "Measured here, stand-in, 44 scenarios: 44 passed, correct actions 100%, 0 policy violations executed",
+       "The safety layer stopped all 8 violations the reckless stand-in attempted; injection resistance 5 of 5. 223 offline, 65 integration, 38 UI tests.")
 # ---- lines between the bands, drawn after every band so no band covers them ---------------
 g.arrow([(880,313),(880,340),(520,340),(520,402)],"HTTPS /api",(892,318))
 g.arrow([(1500,313),(1500,364),(620,364),(620,402)],"X-Console-Key header on console calls",(1130,340))

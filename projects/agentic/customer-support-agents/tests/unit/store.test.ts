@@ -37,6 +37,14 @@ describe("audit log", () => {
     store.tamperAudit(3, { i: 99 });
     expect(await store.verifyAudit()).toMatchObject({ ok: false, brokenAt: 3 });
   });
+
+  it("detects that the newest entries were removed", async () => {
+    const store = new MemorySupportStore();
+    for (let i = 0; i < 4; i++) await store.appendAudit({ actor: "t", event: `e${i}`, data: { i } }, at);
+    expect(await store.verifyAudit()).toEqual({ ok: true, entries: 4 });
+    store.dropLastAudit();
+    expect(await store.verifyAudit()).toEqual({ ok: false, entries: 3, brokenAt: 4 });
+  });
 });
 
 describe("memory platform", () => {

@@ -1,5 +1,5 @@
 # The full stack: PostgreSQL with pgvector (the warehouse in schema `warehouse`, read through
-# the NOLOGIN role texttosql_reader, plus the application tables and the schema index),
+# the login texttosql_reader, plus the application tables and the schema index),
 # Redis (result cache, LLM cache, rate limit), Kafka in KRaft mode, one-shot topic and
 # database setup, the API, the audit and feedback workers and the SQL Analyst web UI
 # (frontend/, on http://localhost:8501).
@@ -62,6 +62,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+      KAFKA_LOG_DIRS: /var/lib/kafka/data   # the volume; the image's default is under /tmp
+    volumes:
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
       interval: 5s
@@ -78,8 +81,8 @@ services:
     command:
       - |
         set -e
-        for spec in sql.query.executed:3:2592000000 sql.query.executed.dlt:1:2419200000 \
-                    sql.feedback.submitted:3:2592000000 sql.feedback.submitted.dlt:1:2419200000; do
+        for spec in sql.query.executed:3:604800000 sql.query.executed.dlt:1:2419200000 \
+                    sql.feedback.submitted:3:2419200000 sql.feedback.submitted.dlt:1:2419200000; do
           name=$${spec%%:*}; rest=$${spec#*:}; partitions=$${rest%%:*}; retention=$${rest#*:}
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
             --topic "$$name" --partitions "$$partitions" --replication-factor 1 \
@@ -98,7 +101,7 @@ services:
       DATABASE_URL: postgresql://texttosql:${POSTGRES_PASSWORD:-texttosql-local}@postgres:5432/texttosql
       WAREHOUSE_BACKEND: postgres
       WAREHOUSE_SCHEMA: warehouse
-      WAREHOUSE_READER_ROLE: texttosql_reader
+      WAREHOUSE_READER_ROLE: texttosql_reader   # db-init creates it; its password derives from DATABASE_URL's
       REDIS_URL: redis://redis:6379/14
       REDIS_KEY_PREFIX: "sql:"
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
@@ -171,3 +174,4 @@ services:
 
 volumes:
   postgres-data:
+  kafka-data:

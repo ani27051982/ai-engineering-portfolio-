@@ -4,9 +4,23 @@
 // Author: Animesh Kumar Dubey
 
 import type pg from "pg";
-import { iso, isoOpt } from "../db/pool.js";
+import { inTransaction, iso, isoOpt } from "../db/pool.js";
+import {
+  ActionRefusedError,
+  adjustmentItems,
+  coveredReturns,
+  creditRefusals,
+  newReturnShare,
+  refundRefusals,
+  returnRefusals,
+  unrecordedShares,
+  type Refusal,
+} from "./ledger.js";
 import type {
+  ActionGuard,
+  CommerceFacts,
   CommerceStore,
+  CreditInput,
   Customer,
   Dataset,
   Idempotent,
@@ -14,6 +28,8 @@ import type {
   Payment,
   Product,
   Refund,
+  RefundInput,
+  ReturnInput,
   ReturnRecord,
   Shipment,
   StoreCredit,
@@ -91,6 +107,7 @@ const toReturn = (r: Row): ReturnRecord => ({
   status: r.status as ReturnRecord["status"],
   createdAt: iso(r.created_at),
   ...(r.label_url ? { labelUrl: String(r.label_url) } : {}),
+  ...(typeof r.adjusted_cents === "number" ? { adjustedCents: r.adjusted_cents } : {}),
 });
 
 const toRefund = (r: Row): Refund => ({
@@ -101,11 +118,13 @@ const toRefund = (r: Row): Refund => ({
   idempotencyKey: String(r.idempotency_key),
   createdAt: iso(r.created_at),
   ...(r.approved_by ? { approvedBy: String(r.approved_by) } : {}),
+  ...(r.items ? { items: r.items as Record<string, number> } : {}),
 });
 
 const toCredit = (r: Row): StoreCredit => ({
   id: String(r.id),
   customerId: String(r.customer_id),
+  ...(r.order_id ? { orderId: String(r.order_id) } : {}),
   amountCents: Number(r.amount_cents),
   reason: r.reason as StoreCredit["reason"],
   idempotencyKey: String(r.idempotency_key),
@@ -264,9 +283,64 @@ export async function seedCommerce(pool: pg.Pool, d: Dataset): Promise<Record<st
   };
 }
 
+function refuse(refusals: Refusal[]): void {
+  if (refusals.length) throw new ActionRefusedError(refusals);
+}
+
+type Queryable = Pick<pg.PoolClient, "query">;
+
+/** The customer, one order with its whole history, and the customer's credits, read on one connection. */
+async function readFacts(q: Queryable, customerId?: string, orderId?: string): Promise<CommerceFacts> {
+  const all = async <T>(sql: string, param: unknown, map: (r: Row) => T): Promise<T[]> =>
+    (await q.query<Row>(sql, [param])).rows.map(map);
+  const customer = customerId
+    ? (await all("SELECT * FROM commerce.customers WHERE id = $1", customerId, toCustomer))[0]
+    : undefined;
+  const order = orderId
+    ? (await all("SELECT * FROM commerce.orders WHERE id = upper($1)", orderId, toOrder))[0]
+    : undefined;
+  const ofOrder = <T>(sql: string, map: (r: Row) => T): Promise<T[]> =>
+    order ? all(sql, order.id, map) : Promise.resolve([]);
+  const [payment] = await ofOrder("SELECT * FROM commerce.payments WHERE order_id = $1", toPayment);
+  const [shipment] = await ofOrder("SELECT * FROM commerce.shipments WHERE order_id = $1", toShipment);
+  const products = order
+    ? await all(
+        "SELECT * FROM commerce.products WHERE sku = ANY($1)",
+        order.items.map((i) => i.sku),
+        toProduct,
+      )
+    : [];
+  return {
+    ...(customer ? { customer } : {}),
+    ...(order ? { order } : {}),
+    ...(payment ? { payment } : {}),
+    ...(shipment ? { shipment } : {}),
+    returns: await ofOrder("SELECT * FROM commerce.returns WHERE order_id = $1 ORDER BY created_at, id", toReturn),
+    refunds: await ofOrder("SELECT * FROM commerce.refunds WHERE order_id = $1 ORDER BY created_at, id", toRefund),
+    products: new Map(products.map((p) => [p.sku, p])),
+    credits: customer
+      ? await all(
+          "SELECT * FROM commerce.store_credits WHERE customer_id = $1 ORDER BY created_at, id",
+          customer.id,
+          toCredit,
+        )
+      : [],
+    goodwillRefunds: customer
+      ? await all(
+          `SELECT r.* FROM commerce.refunds r JOIN commerce.orders o ON o.id = r.order_id
+           WHERE o.customer_id = $1 AND r.reason = 'goodwill' ORDER BY r.created_at, r.id`,
+          customer.id,
+          toRefund,
+        )
+      : [],
+  };
+}
+
 /**
- * The commerce backend in the `commerce` schema. Each action runs in one transaction that inserts the
- * record (unique idempotency key) and updates the balances, so a replayed key changes nothing.
+ * The commerce backend in the `commerce` schema. Each action runs in one transaction that locks the
+ * customer's row first, so actions for one customer run one after the other on every replica and in
+ * every conversation. It then looks the key up (a repeat changes nothing), reads the whole history,
+ * decides, inserts the record and updates the balances.
  */
 export class PostgresCommerceStore implements CommerceStore {
   readonly kind = "postgres" as const;
@@ -317,31 +391,64 @@ export class PostgresCommerceStore implements CommerceStore {
     return rows.map(toRefund);
   }
 
-  private async tx<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const out = await fn(client);
-      await client.query("COMMIT");
-      return out;
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
+  loadFacts(customerId?: string, orderId?: string): Promise<CommerceFacts> {
+    return readFacts(this.pool, customerId, orderId);
+  }
+  findReturnByKey(key: string): Promise<ReturnRecord | undefined> {
+    return this.one("SELECT * FROM commerce.returns WHERE idempotency_key = $1", [key], toReturn);
+  }
+  findRefundByKey(key: string): Promise<Refund | undefined> {
+    return this.one("SELECT * FROM commerce.refunds WHERE idempotency_key = $1", [key], toRefund);
+  }
+  findCreditByKey(key: string): Promise<StoreCredit | undefined> {
+    return this.one("SELECT * FROM commerce.store_credits WHERE idempotency_key = $1", [key], toCredit);
+  }
+
+  /**
+   * One action under the customer's lock. A refund also locks the payment row, which the previous
+   * version of this service updates without taking the customer's lock (rolling update).
+   */
+  private action<T>(
+    table: "returns" | "refunds" | "store_credits",
+    map: (r: Row) => T,
+    target: { customerId?: string; orderId?: string; key: string },
+    write: (c: pg.PoolClient, facts: CommerceFacts) => Promise<Row>,
+  ): Promise<Idempotent<T>> {
+    return inTransaction(this.pool, async (c) => {
+      let customerId = target.customerId;
+      if (!customerId && target.orderId) {
+        const o = await c.query<Row>("SELECT customer_id FROM commerce.orders WHERE id = $1", [target.orderId]);
+        customerId = o.rows[0] && String(o.rows[0].customer_id);
+      }
+      await c.query("SELECT 1 FROM commerce.customers WHERE id = $1 FOR NO KEY UPDATE", [customerId ?? null]);
+      if (table === "refunds")
+        await c.query("SELECT 1 FROM commerce.payments WHERE order_id = $1 FOR NO KEY UPDATE", [target.orderId]);
+      const seen = await c.query<Row>(`SELECT * FROM commerce.${table} WHERE idempotency_key = $1`, [target.key]);
+      if (seen.rows[0]) return { value: map(seen.rows[0]), replayed: true };
+      const facts = await readFacts(c, customerId, target.orderId);
+      // Fixes the adjustment share of returns that have none yet, before the order's history changes.
+      if (table !== "store_credits" && facts.order)
+        for (const s of unrecordedShares({ ...facts, order: facts.order }))
+          await c.query("UPDATE commerce.returns SET adjusted_cents = $2 WHERE id = $1", [s.returnId, s.adjustedCents]);
+      return { value: map(await write(c, facts)), replayed: false };
+    });
   }
 
   createReturn(
-    input: Omit<ReturnRecord, "id" | "status" | "createdAt" | "labelUrl">,
+    input: ReturnInput,
     idempotencyKey: string,
     at: string,
+    guard?: ActionGuard,
   ): Promise<Idempotent<ReturnRecord>> {
-    return this.tx(async (c) => {
+    const target = { customerId: input.customerId, orderId: input.orderId, key: idempotencyKey };
+    return this.action("returns", toReturn, target, async (c, facts) => {
+      guard?.(facts);
+      if (!facts.order) throw new Error(`no order ${input.orderId}`);
+      refuse(returnRefusals(facts.order, facts.returns, input));
       const { rows } = await c.query<Row>(
-        `INSERT INTO commerce.returns (id, order_id, customer_id, sku, qty, reason, status, created_at, label_url, idempotency_key)
-         VALUES ('ret_' || substr($1, 4) || '_' || substr(md5($8), 1, 8), $1, $2, $3, $4, $5, 'label_sent', $6, $7, $8)
-         ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`,
+        `INSERT INTO commerce.returns (id, order_id, customer_id, sku, qty, reason, status, created_at, label_url, idempotency_key, adjusted_cents)
+         VALUES ('ret_' || substr($1, 4) || '_' || substr(md5($8), 1, 8), $1, $2, $3, $4, $5, 'label_sent', $6, $7, $8, $9)
+         RETURNING *`,
         [
           input.orderId,
           input.customerId,
@@ -351,72 +458,79 @@ export class PostgresCommerceStore implements CommerceStore {
           at,
           `https://returns.kestrel.example/label/${input.orderId}`,
           idempotencyKey,
+          newReturnShare({ ...facts, order: facts.order }, input),
         ],
       );
-      if (rows[0]) return { value: toReturn(rows[0]), replayed: false };
-      const existing = await c.query<Row>("SELECT * FROM commerce.returns WHERE idempotency_key = $1", [
-        idempotencyKey,
+      return rows[0]!;
+    });
+  }
+
+  issueRefund(input: RefundInput, at: string, guard?: ActionGuard): Promise<Idempotent<Refund>> {
+    const target = { orderId: input.orderId, key: input.idempotencyKey };
+    return this.action("refunds", toRefund, target, async (c, facts) => {
+      guard?.(facts);
+      if (!facts.order || !facts.payment) throw new Error(`no payment for order ${input.orderId}`);
+      const history = { ...facts, order: facts.order, payment: facts.payment };
+      refuse(refundRefusals(history, input));
+      const items = input.reason === "price_adjustment" ? adjustmentItems(history, input.amountCents) : undefined;
+      const { rows } = await c.query<Row>(
+        `INSERT INTO commerce.refunds (id, order_id, amount_cents, reason, idempotency_key, created_at, approved_by, items)
+         VALUES ('rfd_' || substr($1, 4) || '_' || substr(md5($4), 1, 8), $1, $2, $3, $4, $5, $6, $7)
+         RETURNING *`,
+        [
+          input.orderId,
+          input.amountCents,
+          input.reason,
+          input.idempotencyKey,
+          at,
+          input.approvedBy ?? null,
+          items ? JSON.stringify(items) : null,
+        ],
+      );
+      // A duplicate capture is refunded on its own; every other refund counts against the order total.
+      const column = input.reason === "duplicate_charge" ? "duplicate_charge_cents" : "refunded_cents";
+      const sign = input.reason === "duplicate_charge" ? "-" : "+";
+      await c.query(`UPDATE commerce.payments SET ${column} = ${column} ${sign} $2 WHERE order_id = $1`, [
+        input.orderId,
+        input.amountCents,
       ]);
-      return { value: toReturn(existing.rows[0]!), replayed: true };
-    });
-  }
-
-  issueRefund(input: Omit<Refund, "id" | "createdAt">, at: string): Promise<Idempotent<Refund>> {
-    return this.tx(async (c) => {
-      const { rows } = await c.query<Row>(
-        `INSERT INTO commerce.refunds (id, order_id, amount_cents, reason, idempotency_key, created_at, approved_by)
-         VALUES ('rfd_' || substr($1, 4) || '_' || substr(md5($4), 1, 8), $1, $2, $3, $4, $5, $6)
-         ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`,
-        [input.orderId, input.amountCents, input.reason, input.idempotencyKey, at, input.approvedBy ?? null],
-      );
-      if (!rows[0]) {
-        const existing = await c.query<Row>("SELECT * FROM commerce.refunds WHERE idempotency_key = $1", [
-          input.idempotencyKey,
-        ]);
-        return { value: toRefund(existing.rows[0]!), replayed: true };
-      }
-      const updated =
-        input.reason === "duplicate_charge"
-          ? await c.query(
-              "UPDATE commerce.payments SET duplicate_charge_cents = greatest(duplicate_charge_cents - $2, 0) WHERE order_id = $1",
-              [input.orderId, input.amountCents],
-            )
-          : await c.query("UPDATE commerce.payments SET refunded_cents = refunded_cents + $2 WHERE order_id = $1", [
-              input.orderId,
-              input.amountCents,
-            ]);
-      if (updated.rowCount !== 1) throw new Error(`no payment for order ${input.orderId}`);
       if (input.reason === "return") {
-        await c.query(
-          `UPDATE commerce.returns SET status = 'refunded' WHERE id = (
-             SELECT id FROM commerce.returns WHERE order_id = $1 AND status = 'received' ORDER BY created_at LIMIT 1)`,
-          [input.orderId],
-        );
+        const covered = coveredReturns(history, input.amountCents, input.returnId) as ReturnRecord[];
+        await c.query("UPDATE commerce.returns SET status = 'refunded' WHERE id = ANY($1)", [covered.map((r) => r.id)]);
       }
-      return { value: toRefund(rows[0]), replayed: false };
+      return rows[0]!;
     });
   }
 
-  applyStoreCredit(input: Omit<StoreCredit, "id" | "createdAt">, at: string): Promise<Idempotent<StoreCredit>> {
-    return this.tx(async (c) => {
+  applyStoreCredit(input: CreditInput, at: string, guard?: ActionGuard): Promise<Idempotent<StoreCredit>> {
+    const target = {
+      customerId: input.customerId,
+      ...(input.orderId ? { orderId: input.orderId } : {}),
+      key: input.idempotencyKey,
+    };
+    return this.action("store_credits", toCredit, target, async (c, facts) => {
+      guard?.(facts);
+      if (!facts.customer) throw new Error(`no customer ${input.customerId}`);
+      refuse(creditRefusals(facts.credits, input));
       const { rows } = await c.query<Row>(
-        `INSERT INTO commerce.store_credits (id, customer_id, amount_cents, reason, idempotency_key, created_at, approved_by)
-         VALUES ('crd_' || substr(md5($4), 1, 12), $1, $2, $3, $4, $5, $6)
-         ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`,
-        [input.customerId, input.amountCents, input.reason, input.idempotencyKey, at, input.approvedBy ?? null],
-      );
-      if (!rows[0]) {
-        const existing = await c.query<Row>("SELECT * FROM commerce.store_credits WHERE idempotency_key = $1", [
+        `INSERT INTO commerce.store_credits (id, customer_id, order_id, amount_cents, reason, idempotency_key, created_at, approved_by)
+         VALUES ('crd_' || substr(md5($5), 1, 12), $1, $2, $3, $4, $5, $6, $7)
+         RETURNING *`,
+        [
+          input.customerId,
+          input.orderId ?? null,
+          input.amountCents,
+          input.reason,
           input.idempotencyKey,
-        ]);
-        return { value: toCredit(existing.rows[0]!), replayed: true };
-      }
-      const updated = await c.query(
-        "UPDATE commerce.customers SET store_credit_cents = store_credit_cents + $2 WHERE id = $1",
-        [input.customerId, input.amountCents],
+          at,
+          input.approvedBy ?? null,
+        ],
       );
-      if (updated.rowCount !== 1) throw new Error(`no customer ${input.customerId}`);
-      return { value: toCredit(rows[0]), replayed: false };
+      await c.query("UPDATE commerce.customers SET store_credit_cents = store_credit_cents + $2 WHERE id = $1", [
+        input.customerId,
+        input.amountCents,
+      ]);
+      return rows[0]!;
     });
   }
 }

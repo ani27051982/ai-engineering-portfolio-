@@ -24,7 +24,9 @@ spec:
       serviceAccountName: incident-response-agents
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 30
+      # SIGTERM: open streams end after at most 20 s, a run that an approval started stops after
+      # its current step, and a worker continues it from the checkpoint
+      terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -53,7 +55,7 @@ spec:
         - name: api
           image: incident-response-agents
           command: ["uvicorn", "incident_agents.api:create_app", "--factory", "--host",
-                    "0.0.0.0", "--port", "8000"]
+                    "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "20"]
           ports:
             - name: http
               containerPort: 8000
@@ -66,7 +68,8 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
             failureThreshold: 60
-          # ready only when Postgres and Redis answer
+          # ready only when Postgres answers; Redis is reported but not required, since this
+          # Deployment only publishes alerts (INGEST_MODE=kafka)
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10

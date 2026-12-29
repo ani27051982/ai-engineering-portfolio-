@@ -46,7 +46,9 @@ fn db(e: impl std::fmt::Display) -> StoreError {
 fn pg(e: tokio_postgres::Error) -> StoreError {
     // Class 22 (data exception) and 23 (integrity constraint violation) will fail again.
     let permanent = e.code().map(|c| c.code().starts_with("22") || c.code().starts_with("23")).unwrap_or(false);
-    StoreError::new(e.to_string(), !permanent)
+    // The driver's own text is only "db error".
+    let message = e.as_db_error().map_or_else(|| e.to_string(), ToString::to_string);
+    StoreError::new(message, !permanent)
 }
 
 /// Connection settings.
@@ -82,6 +84,11 @@ pub fn parse_config(opts: &PgOptions) -> Result<tokio_postgres::Config, StoreErr
     if cfg.get_connect_timeout().is_none() {
         cfg.connect_timeout(Duration::from_secs(10));
     }
+    // A server that vanishes without closing its connections is noticed within half a minute.
+    cfg.keepalives_idle(Duration::from_secs(10));
+    cfg.keepalives_interval(Duration::from_secs(5));
+    cfg.keepalives_retries(3);
+    cfg.tcp_user_timeout(Duration::from_secs(20));
     cfg.application_name("llm-guardrail-proxy");
     Ok(cfg)
 }
@@ -236,7 +243,10 @@ impl PgStore {
     /// `SELECT 1`, for `/readyz`.
     pub async fn ping(&self) -> bool {
         match tokio::time::timeout(Duration::from_secs(2), self.pool.get()).await {
-            Ok(Ok(c)) => c.query_one("SELECT 1", &[]).await.is_ok(),
+            Ok(Ok(c)) => {
+                let query = c.query_one("SELECT 1", &[]);
+                matches!(tokio::time::timeout(Duration::from_secs(2), query).await, Ok(Ok(_)))
+            }
             _ => false,
         }
     }
@@ -244,6 +254,13 @@ impl PgStore {
     /// Inserts a decision and, if it is new, adds it to the day's aggregate, in one
     /// transaction. Returns false for a decision already stored (a redelivery).
     pub async fn insert_decision(&self, d: &Decision) -> Result<bool, StoreError> {
+        // Repeating it after a timeout is safe: a decision is stored once.
+        tokio::time::timeout(Duration::from_secs(30), self.insert(d))
+            .await
+            .unwrap_or_else(|_| Err(StoreError::new("the database did not answer within 30 s", true)))
+    }
+
+    async fn insert(&self, d: &Decision) -> Result<bool, StoreError> {
         let mut client = self.pool.get().await.map_err(db)?;
         let tx = client.transaction().await.map_err(pg)?;
         let input = counts_json(&d.input_findings);

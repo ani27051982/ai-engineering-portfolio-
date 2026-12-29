@@ -14,7 +14,8 @@
   script so the window always gets its expiry.
 
 Every Redis call has a short timeout and fails open: with Redis down, results are not
-cached and requests are not limited, and the errors are counted for /metrics.
+cached and requests are not limited. After a timeout Redis is left alone for a few seconds,
+so a host that stopped answering does not add the timeout to every call of every request.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+import redis
 
 from .config import parse_redis_url
 
@@ -62,10 +65,12 @@ class MemoryCache:
 
     def set(self, key: str, value: str, ttl_s: int) -> None:
         with self._lock:
-            if len(self._data) >= self._max:
-                oldest = min(self._data, key=lambda k: self._data[k][1])
-                del self._data[oldest]
+            self._make_room(key)
             self._data[key] = (value, self._clock() + ttl_s)
+
+    def _make_room(self, key: str) -> None:
+        if key not in self._data and len(self._data) >= self._max:
+            del self._data[min(self._data, key=lambda k: self._data[k][1])]
 
     def incr_window(self, key: str, window_ms: int) -> int:
         with self._lock:
@@ -74,6 +79,7 @@ class MemoryCache:
             if expires <= now:
                 value, expires = "0", now + window_ms / 1000
             count = int(value) + 1
+            self._make_room(key)
             self._data[key] = (str(count), expires)
             return count
 
@@ -90,21 +96,26 @@ return n
 
 class RedisCache:
     backend = "redis"
+    REST_S = 5.0
 
     def __init__(
         self, url: str, prefix: str = "sql:", timeout_s: float = 0.5, client: Any = None, ca_cert: str | None = None
     ) -> None:
-        import redis
-
         self.prefix = prefix
         self.client = client or redis.Redis.from_url(url, **redis_options(url, timeout_s, ca_cert))
         self._incr = self.client.register_script(_INCR_WINDOW)
         self.errors = 0
+        self._resting_until = 0.0
 
     def _key(self, key: str) -> str:
         return f"{self.prefix}{key}"
 
+    def _resting(self) -> bool:
+        return time.monotonic() < self._resting_until
+
     def get(self, key: str) -> str | None:
+        if self._resting():
+            return None
         try:
             return self.client.get(self._key(key))
         except Exception as exc:  # fail open
@@ -112,12 +123,16 @@ class RedisCache:
             return None
 
     def set(self, key: str, value: str, ttl_s: int) -> None:
+        if self._resting():
+            return
         try:
             self.client.set(self._key(key), value, ex=max(1, int(ttl_s)))
         except Exception as exc:
             self._error("set", exc)
 
     def incr_window(self, key: str, window_ms: int) -> int:
+        if self._resting():
+            return 0
         try:
             return int(self._incr(keys=[self._key(key)], args=[int(window_ms)]))
         except Exception as exc:
@@ -132,6 +147,8 @@ class RedisCache:
 
     def _error(self, op: str, exc: Exception) -> None:
         self.errors += 1
+        if isinstance(exc, TimeoutError | redis.TimeoutError):
+            self._resting_until = time.monotonic() + self.REST_S
         if self.errors <= 3 or self.errors % 100 == 0:
             logger.warning("redis %s failed (%d errors so far): %s", op, self.errors, exc)
 

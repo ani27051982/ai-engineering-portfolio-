@@ -1,6 +1,9 @@
 # AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM. Everything goes to the
 # web UI, whose nginx serves the app and proxies /api/ to support-api (Server-Sent Events
-# included), so there is one origin and no CORS.
+# included), so there is one origin and no CORS. The customer chat has no login: anyone who reaches it
+# can start conversations and try to verify as a customer (email and postcode). So the ALB only admits
+# the CIDRs in inbound-cidrs (your office or VPN ranges); put your own access control in front before
+# widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -12,6 +15,7 @@ metadata:
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
     # streamed replies can take a while between frames
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
 spec:

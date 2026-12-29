@@ -3,10 +3,10 @@
 /**
  * Redis implementation. Every key is under REDIS_KEY_PREFIX (default "support:"):
  *   events:<conversation>        pub/sub channel of live agent events
- *   lock:<name>                  SET NX PX, released by compare-and-delete (Lua)
+ *   lock:<name>                  SET NX PX, extended and released only by its holder (Lua)
  *   rl:<key>:<window>            fixed-window counters (INCR + EXPIRE)
- *   once:<key>                   idempotency claims (SET NX EX)
- *   session:<conversation>       short-term memory: status and the last transcript lines (JSON, EX)
+ *   once:<key>                   claims that expire (SET NX EX); no payment depends on one
+ *   session:<conversation>       latest snapshot: status and the last transcript lines (JSON, EX)
  *   typing:<conversation>        which agent is working (EX 15)
  */
 import { randomBytes } from "node:crypto";
@@ -15,12 +15,14 @@ import type { AgentEvent } from "../agents/events.js";
 import type { Platform, RateLimitResult, SessionSnapshot } from "./types.js";
 import { redisTls } from "../config.js";
 
+const EXTEND = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`;
+const GIVE_BACK = `if tonumber(redis.call("get", KEYS[1]) or "0") > 0 then return redis.call("decr", KEYS[1]) else return 0 end`;
 const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
 export class RedisPlatform implements Platform {
   readonly kind = "redis" as const;
   private subscriber?: RedisClient;
-  private readonly handlers = new Map<string, Set<(e: AgentEvent) => void>>();
+  private readonly handlers = new Map<string, { set: Set<(e: AgentEvent) => void>; ready: Promise<unknown> }>();
 
   private constructor(
     private readonly redis: RedisClient,
@@ -36,6 +38,8 @@ export class RedisPlatform implements Platform {
         maxRetriesPerRequest: 2,
         enableOfflineQueue: true,
         connectTimeout: 5_000,
+        commandTimeout: 5_000, // a server that never answers
+        keepAlive: 10_000,
         lazyConnect: false,
         ...(tls ? { tls } : {}),
       });
@@ -56,7 +60,7 @@ export class RedisPlatform implements Platform {
     if (!this.subscriber) {
       this.subscriber = this.makeSubscriber();
       this.subscriber.on("message", (channel: string, raw: string) => {
-        const set = this.handlers.get(channel);
+        const set = this.handlers.get(channel)?.set;
         if (!set) return;
         let event: AgentEvent;
         try {
@@ -68,28 +72,35 @@ export class RedisPlatform implements Platform {
       });
     }
     const channel = this.k(`events:${conversationId}`);
-    let set = this.handlers.get(channel);
-    if (!set) {
-      set = new Set();
-      this.handlers.set(channel, set);
-      await this.subscriber.subscribe(channel);
+    let entry = this.handlers.get(channel);
+    if (!entry) {
+      entry = { set: new Set(), ready: this.subscriber.subscribe(channel) };
+      this.handlers.set(channel, entry);
     }
+    const { set, ready } = entry;
     set.add(handler);
-    return async () => {
-      const s = this.handlers.get(channel);
-      if (!s) return;
-      s.delete(handler);
-      if (s.size === 0) {
-        this.handlers.delete(channel);
-        await this.subscriber?.unsubscribe(channel);
-      }
+    const unsubscribe = async () => {
+      if (!set.delete(handler) || set.size > 0 || this.handlers.get(channel)?.set !== set) return;
+      this.handlers.delete(channel);
+      await this.subscriber?.unsubscribe(channel);
     };
+    try {
+      await ready;
+    } catch (err) {
+      await unsubscribe().catch(() => undefined);
+      throw err;
+    }
+    return unsubscribe;
   }
 
   async acquireLock(name: string, ttlMs: number): Promise<string | null> {
     const token = randomBytes(8).toString("hex");
     const ok = await this.redis.set(this.k(`lock:${name}`), token, "PX", ttlMs, "NX");
     return ok === "OK" ? token : null;
+  }
+
+  async extendLock(name: string, token: string, ttlMs: number): Promise<boolean> {
+    return (await this.redis.eval(EXTEND, 1, this.k(`lock:${name}`), token, ttlMs)) === 1;
   }
 
   async releaseLock(name: string, token: string): Promise<void> {
@@ -110,6 +121,11 @@ export class RedisPlatform implements Platform {
       remaining: Math.max(limit - n, 0),
       resetSeconds: (window + 1) * windowSeconds - nowS,
     };
+  }
+
+  async releaseRate(key: string, windowSeconds: number): Promise<void> {
+    const window = Math.floor(Math.floor(Date.now() / 1000) / windowSeconds);
+    await this.redis.eval(GIVE_BACK, 1, this.k(`rl:${key}:${window}`));
   }
 
   async claimOnce(key: string, ttlSeconds: number): Promise<boolean> {

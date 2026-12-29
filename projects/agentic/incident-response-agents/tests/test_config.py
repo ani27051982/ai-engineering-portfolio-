@@ -93,6 +93,13 @@ def test_kafka_sasl_without_credentials_fails():
         kafka_client_config(s.with_(kafka_security_protocol="TLS13"))
 
 
+def test_the_age_limit_of_runs():
+    assert Settings.from_env({}).max_run_age_s == 86_400
+    assert Settings.from_env({"MAX_RUN_AGE_S": "3600"}).max_run_age_s == 3600
+    with pytest.raises(ValueError, match="MAX_RUN_AGE_S"):
+        Settings.from_env({"MAX_RUN_AGE_S": "0"})
+
+
 def test_redis_tls_and_postgres_sslmode_from_urls():
     assert redis_uses_tls("rediss://cache.example:6380/0")
     assert not redis_uses_tls("redis://localhost:6379/11")

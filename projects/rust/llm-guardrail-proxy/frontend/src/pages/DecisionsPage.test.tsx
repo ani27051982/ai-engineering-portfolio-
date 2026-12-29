@@ -54,6 +54,13 @@ describe('DecisionsPage', () => {
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeDisabled();
   });
 
+  it('ignores a date in the URL that cannot be read', async () => {
+    const seen = recordQueries();
+    renderApp('/decisions?since=abc');
+    expect(await screen.findByText('5 decisions')).toBeInTheDocument();
+    expect(seen[0]).toBe('?limit=25&offset=0');
+  });
+
   it('pages through older decisions', async () => {
     const seen = recordQueries();
     server.use(

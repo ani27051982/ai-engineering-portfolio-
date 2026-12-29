@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import uuid
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -15,6 +17,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from ..config import PROJECT_ROOT
+from ..text import is_storable
 
 SCHEMA_VERSION = "1"
 CONTENT_TYPE = "application/json"
@@ -43,7 +46,17 @@ def validate(event_type: str, payload: dict[str, Any], version: str = SCHEMA_VER
     if errors:
         first = errors[0]
         where = "/".join(str(p) for p in first.path) or "(root)"
-        raise SchemaError(f"{event_type} v{version} invalid at {where}: {first.message}")
+        raise SchemaError(f"{event_type} v{version} invalid at {where}: {first.message[:500]}")
+    try:  # jsonschema leaves "format": "date-time" unchecked
+        datetime.fromisoformat(payload["occurred_at"])
+    except ValueError as exc:
+        raise SchemaError(f"{event_type} v{version} invalid at occurred_at: {str(exc)[:200]}") from exc
+    for name, value in payload.items():
+        for text in value if isinstance(value, list) else [value]:
+            if isinstance(text, str) and not is_storable(text):
+                raise SchemaError(f"{event_type} v{version} invalid at {name}: text that cannot be stored")
+            if isinstance(text, float) and not math.isfinite(text):
+                raise SchemaError(f"{event_type} v{version} invalid at {name}: not a finite number")
 
 
 def new_event(event_type: str, **fields: Any) -> dict[str, Any]:
@@ -83,11 +96,13 @@ def decode(expected_type: str, value: bytes | None, headers: list[tuple[str, byt
     if meta.get("event-type", expected_type) != expected_type:
         raise SchemaError(f"unexpected event-type header {meta.get('event-type')!r}")
     version = meta.get("schema-version", SCHEMA_VERSION)
+    if not re.fullmatch(r"[0-9]{1,4}", version):  # it becomes part of a file name
+        raise SchemaError(f"unknown schema-version header {version[:40]!r}")
     if value is None:
         raise SchemaError("record has no value")
     try:
         payload = json.loads(value)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise SchemaError(f"value is not JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise SchemaError("value is not a JSON object")

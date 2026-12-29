@@ -30,8 +30,9 @@ configMapGenerator:
     literals:
       - KAFKA_CREATE_TOPICS=true
       - KAFKA_REPLICATION_FACTOR=1        # Event Hubs manages replication itself
-      # Event Hubs closes idle connections after 240 s; keep the client below that.
-      - "KAFKA_EXTRA_PROPERTIES=socket.keepalive.enable=true;metadata.max.age.ms=180000;connections.max.idle.ms=180000"
+      # Event Hubs accepts gzip or no compression only, and closes idle connections after
+      # 240 s; keep the client below that.
+      - "KAFKA_EXTRA_PROPERTIES=compression.type=gzip;socket.keepalive.enable=true;metadata.max.age.ms=180000;connections.max.idle.ms=180000"
 patches:
   - target:
       kind: ServiceAccount

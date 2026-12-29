@@ -5,11 +5,13 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
-import { PostgresCommerceStore } from "../../src/commerce/postgres.js";
+import { PostgresCommerceStore, seedCommerce } from "../../src/commerce/postgres.js";
 import { PostgresHelpCenter } from "../../src/helpcenter/postgres.js";
 import { MemoryHelpCenter } from "../../src/helpcenter/search.js";
 import { PostgresCustomerMemory } from "../../src/agents/memory.js";
-import { RUN, embedder, prepareDatabase } from "./env.js";
+import { commerceContract } from "../commerce-contract.js";
+import { moneyDataset } from "../helpers.js";
+import { RUN, embedder, postgresWorld, prepareDatabase } from "./env.js";
 
 let pool: pg.Pool;
 let commerce: PostgresCommerceStore;
@@ -79,6 +81,56 @@ describe("Postgres commerce store", () => {
     await commerce.applyStoreCredit(input, at);
     expect((await commerce.applyStoreCredit(input, at)).replayed).toBe(true);
     expect((await commerce.getCustomer("cus_0002"))!.storeCreditCents).toBe(before + 1_500);
+  });
+});
+
+describe("Postgres commerce store, money rules", () => {
+  commerceContract(async () => {
+    await seedCommerce(pool, moneyDataset());
+    return { store: commerce, world: postgresWorld(pool) };
+  });
+
+  it("makes a second connection wait for the customer's lock, then decides on what the first one wrote", async () => {
+    await seedCommerce(pool, moneyDataset());
+    const other = await pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM commerce.customers WHERE id = 'cus_0006' FOR NO KEY UPDATE");
+      let settled = false;
+      const refund = commerce
+        .issueRefund({ orderId: "KE-1008", amountCents: 5_999, reason: "duplicate_charge", idempotencyKey: "late" }, at)
+        .finally(() => (settled = true));
+      const outcome = expect(refund).rejects.toThrow(/no duplicate capture/);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(settled).toBe(false);
+      await other.query("UPDATE commerce.payments SET duplicate_charge_cents = 0 WHERE order_id = 'KE-1008'");
+      await other.query("COMMIT");
+      await outcome;
+    } finally {
+      other.release();
+    }
+    expect(await commerce.listRefunds("KE-1008")).toHaveLength(0);
+  });
+
+  it("splits a price adjustment of the previous version over the items when it reads it", async () => {
+    await seedCommerce(pool, moneyDataset());
+    await pool.query(
+      `INSERT INTO commerce.refunds (id, order_id, amount_cents, reason, idempotency_key, created_at)
+       VALUES ('rfd_old', 'KE-9003', 2000, 'price_adjustment', 'old', $1)`,
+      [at],
+    );
+    await pool.query(
+      `INSERT INTO commerce.returns (id, order_id, customer_id, sku, qty, reason, status, created_at)
+       VALUES ('ret_old', 'KE-9003', 'cus_0022', 'KE-AUD-100', 1, 'changed_mind', 'received', $1)`,
+      [at],
+    );
+    const pay = (amountCents: number) =>
+      commerce.issueRefund(
+        { orderId: "KE-9003", amountCents, reason: "return", idempotencyKey: `p${amountCents}` },
+        at,
+      );
+    await expect(pay(16_900)).rejects.toThrow(/ret_old: 149.00 USD/);
+    expect((await pay(14_900)).replayed).toBe(false);
   });
 });
 

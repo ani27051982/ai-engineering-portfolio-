@@ -33,6 +33,25 @@ describe("Redis platform (DB 15, own prefix)", () => {
     expect(await b.acquireLock("conv:x", 5_000)).toBeTruthy();
   });
 
+  it("extends a lock only for its holder", async () => {
+    const token = (await a.acquireLock("conv:y", 1_000))!;
+    expect(await b.extendLock("conv:y", "not-the-token", 60_000)).toBe(false);
+    expect(await b.extendLock("conv:y", token, 60_000)).toBe(true);
+    await new Promise((r) => setTimeout(r, 1_100));
+    expect(await b.acquireLock("conv:y", 1_000)).toBeNull();
+    await a.releaseLock("conv:y", token);
+    expect(await a.extendLock("conv:y", token, 60_000)).toBe(false);
+  });
+
+  it("gives a count back within the window", async () => {
+    await a.rateLimit("verify:x", 1, 86_400);
+    await b.releaseRate("verify:x", 86_400);
+    expect((await a.rateLimit("verify:x", 1, 86_400)).allowed).toBe(true);
+    expect((await a.rateLimit("verify:x", 1, 86_400)).allowed).toBe(false);
+    await a.releaseRate("verify:never-used", 86_400);
+    expect((await a.rateLimit("verify:never-used", 1, 86_400)).allowed).toBe(true);
+  });
+
   it("limits a fixed window across connections", async () => {
     const results = await Promise.all(Array.from({ length: 6 }, (_, i) => (i % 2 ? a : b).rateLimit("msg:c1", 4, 60)));
     expect(results.filter((r) => r.allowed)).toHaveLength(4);
@@ -56,6 +75,20 @@ describe("Redis platform (DB 15, own prefix)", () => {
     await a.setTyping("conv_1", null);
     expect(await b.getTyping("conv_1")).toBeNull();
     expect(await b.loadSession("conv_missing")).toBeUndefined();
+  });
+
+  it("is really subscribed when subscribe returns, also for the second subscriber of a conversation", async () => {
+    const c = await RedisPlatform.connect(REDIS_URL, prefix);
+    try {
+      const got: string[] = [];
+      const first = c.subscribe("conv_3", () => got.push("first"));
+      await c.subscribe("conv_3", () => got.push("second"));
+      await a.publish("conv_3", { type: "token", text: "Hello" });
+      await expect.poll(() => got.length, { timeout: 2_000 }).toBe(2);
+      await first;
+    } finally {
+      await c.close();
+    }
   });
 
   it("relays agent events to subscribers on another connection", async () => {

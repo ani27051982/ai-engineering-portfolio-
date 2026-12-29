@@ -13,11 +13,11 @@
 ![Docker](https://img.shields.io/badge/Docker-Containerised-2496ED?logo=docker&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-Manifests-326CE5?logo=kubernetes&logoColor=white)
 
-A reference implementation of a natural-language analytics assistant over a retail sales warehouse, written from scratch without LangChain, LlamaIndex or Vanna. A question such as "Net revenue by store region in 2025" goes through five steps: schema retrieval (tables, columns, metric and business definitions and verified example queries, ranked by BM25 and vector search fused with reciprocal rank fusion), SQL generation under a versioned prompt with strict JSON output, a SQL guard built on sqlglot that only lets a single safe `SELECT` over the warehouse tables through, execution in a read-only transaction under a database role that can only read the warehouse, and an answer: the rows, a plain-language summary, a chart suggestion, the assumptions made and the metric definitions used. A guard rejection or a database error goes back to the generator with the error, at most twice. Questions the data cannot answer (suppliers, inventory, web traffic, dates outside the data) are refused with a reason, and attempts to change data or read system catalogs are blocked.
+A reference implementation of a natural-language analytics assistant over a retail sales warehouse, written from scratch without LangChain, LlamaIndex or Vanna. A question such as "Net revenue by store region in 2025" goes through five steps: schema retrieval (tables, columns, metric and business definitions and verified example queries, ranked by BM25 and vector search fused with reciprocal rank fusion), SQL generation under a versioned prompt with strict JSON output, a SQL guard built on sqlglot that only lets a single safe `SELECT` over the warehouse tables through, execution in a read-only transaction as a database login that can only read the warehouse, and an answer: the rows, a plain-language summary, a chart suggestion, the assumptions made and the metric definitions used. A guard rejection or a database error goes back to the generator with the error, at most twice. Questions the data cannot answer (suppliers, inventory, web traffic, dates outside the data) are refused with a reason, and attempts to change data or read system catalogs are blocked.
 
-The warehouse is synthetic and deterministic: a seeded generator builds a retail star schema (8 tables, 86,230 rows over 2024 and 2025: orders, order lines, returns, products, stores, customers, calendar, promotions) and a semantic layer in YAML gives it 11 metrics (net revenue, gross margin, return rate, ...), 6 business definitions (completed order, active customer, fiscal calendar, ...), 60 verified example queries, value lists for categorical columns and a region scope per table for multi-tenant access. An `eval` command measures execution accuracy (result sets compared with gold SQL) on 80 labelled questions and 30 held-out paraphrases, and runs 32 attack SQL statements and 10 prompt-injection questions through the guard and the agent; CI fails below its gates.
+The warehouse is synthetic and deterministic: a seeded generator builds a retail star schema (8 tables, 86,230 rows over 2024 and 2025: orders, order lines, returns, products, stores, customers, calendar, promotions) and a semantic layer in YAML gives it 11 metrics (net revenue, gross margin, return rate, ...), 6 business definitions (completed order, active customer, fiscal calendar, ...), 60 verified example queries, value lists for categorical columns and a region scope per table for multi-tenant access. An `eval` command measures execution accuracy (result sets compared with gold SQL) on 80 labelled questions and 30 held-out paraphrases, and runs 57 attack SQL statements and 10 prompt-injection questions through the guard and the agent; CI fails below its gates.
 
-Everything runs offline: the warehouse is a read-only DuckDB file, the stores are in memory, and SQL comes from a rule-based stand-in planner, labelled as a stand-in in every response, report and screen. OpenAI or Anthropic models switch on when an API key is set. With `DATABASE_URL` set the warehouse lives in PostgreSQL (schema `warehouse`, read through the role `texttosql_reader`) and the application tables and the pgvector schema index live beside it. With `REDIS_URL` set, Redis caches query results and LLM responses and rate limits users. With `KAFKA_BOOTSTRAP_SERVERS` set, every question is published to `sql.query.executed` for an audit worker that writes the query log, and feedback goes through `sql.feedback.submitted` to a worker that turns corrected SQL into example candidates for review.
+Everything runs offline: the warehouse is a read-only DuckDB file, the stores are in memory, and SQL comes from a rule-based stand-in planner, labelled as a stand-in in every response, report and screen. OpenAI or Anthropic models switch on when an API key is set. With `DATABASE_URL` set the warehouse lives in PostgreSQL (schema `warehouse`, read by a login of its own, `texttosql_reader`) and the application tables and the pgvector schema index live beside it. With `REDIS_URL` set, Redis caches query results and LLM responses and rate limits users. With `KAFKA_BOOTSTRAP_SERVERS` set, every question is published to `sql.query.executed` for an audit worker that writes the query log, and feedback goes through `sql.feedback.submitted` to a worker that turns corrected SQL into example candidates for review.
 
 A Streamlit web UI, the SQL Analyst (`frontend/`), sits on top of the HTTP API: ask questions and see the SQL, table, chart, assumptions and definitions, give thumbs up or down with an optional corrected query, browse the schema and the semantic layer, read your query history and the evaluation results. See [Web UI](#web-ui).
 
@@ -39,10 +39,10 @@ flowchart LR
     subgraph AG["Agent: POST /ask"]
         RAG["schema RAG<br/>BM25 + vectors, RRF k=60<br/>tables, columns, metrics,<br/>definitions, examples"] --> GEN["generate<br/>stand-in planner or<br/>OpenAI / Anthropic, strict JSON"]
         GEN -->|"cannot_answer"| REF["refused with a reason"]
-        GEN --> GUARD{"SQL guard (sqlglot)<br/>one SELECT, allow-listed tables<br/>and functions, region filter, LIMIT"}
+        GEN --> GUARD{"SQL guard (sqlglot)<br/>one SELECT, allow-listed tables,<br/>functions and syntax,<br/>region filter, LIMIT"}
         GUARD -->|"security rule"| BLK["blocked, never repaired"]
-        GUARD -->|"parse, unknown column,<br/>cartesian join"| FIX["repair<br/>(at most 2)"]
-        GUARD -->|"allowed"| EXE["execute<br/>EXPLAIN cost check, result cache,<br/>READ ONLY, SET LOCAL ROLE,<br/>statement timeout, row cap"]
+        GUARD -->|"parse, unknown name,<br/>cartesian join, only unsupported"| FIX["repair<br/>(at most 2)"]
+        GUARD -->|"allowed"| EXE["execute<br/>EXPLAIN cost check, result cache,<br/>READ ONLY as the reader login,<br/>statement timeout, row and size cap"]
         EXE -->|"error, timeout,<br/>empty or all NULL"| FIX
         FIX --> GEN
         EXE --> ANS["answer<br/>summary, chart, assumptions,<br/>definitions"]
@@ -106,7 +106,7 @@ South | 1517895.27
 
 ## API
 
-Start it with `make run` (uvicorn on port 8000, DuckDB warehouse) or `make run-pg` (PostgreSQL, Redis, Kafka). Every route is served both at its own path and under `API_PATH_PREFIX` (default `/api`), so behind an ingress `/api/ask` reaches `POST /ask`.
+Start it with `make run` (uvicorn on port 8000, DuckDB warehouse) or `make run-pg` (PostgreSQL, Redis, Kafka). Every route but `/metrics` is served both at its own path and under `API_PATH_PREFIX` (default `/api`), so behind an ingress `/api/ask` reaches `POST /ask`; `/metrics` stays inside the cluster. A body over 256 KB is refused with 413, and while the database is away the read routes answer 503 with `Retry-After`.
 
 | Method and path | Purpose |
 |-----------------|---------|
@@ -115,10 +115,10 @@ Start it with `make run` (uvicorn on port 8000, DuckDB warehouse) or `make run-p
 | `GET /schema` | The semantic layer: tables with columns, joins, metrics, definitions, value lists, the region scope, the verified examples, the schema index counts and the warehouse's backend, data version and row counts. |
 | `GET /history?limit=` | Your questions, newest first (the query log: status, SQL, rows, repairs, latency, cache hit). |
 | `GET /evaluation` | The latest stored evaluation run, or the report file (`EVAL_REPORT_PATH`; the image builds one); 404 when none. |
-| `GET /healthz`, `GET /readyz` | Liveness; readiness checks the warehouse, the store, the schema index and the cache (the cache fails open) and reports the active components. |
+| `GET /healthz`, `GET /readyz` | Liveness (touches no store); readiness checks the warehouse, the store, the schema index and the cache (the cache fails open) and reports the active components. |
 | `GET /metrics` | Prometheus text: questions by status and generator, guard blocks by rule, repairs, result cache hits and misses, `/ask` and execution duration histograms, rate-limited requests, feedback, failed events, LLM tokens and cost. |
 
-Identity: with `SQLAGENT_API_KEYS` set (`key=region` pairs, `*` for all regions, for example `dev-api-key=*,west-key=West`) every call needs `X-API-Key`, and the key decides the caller's region; `X-User-Id` names the user. Without keys the API is open for development and `X-Tenant` picks a region. A region-scoped caller only ever sees rows of its stores: the guard rewrites every scoped table into a filtered subquery, whatever the SQL says. Observed: the same "net revenue by region" question with `west-key` returned one row, West.
+Identity: with `SQLAGENT_API_KEYS` set (`key=region` pairs, `*` for all regions, for example `dev-api-key=*,west-key=West`) every call needs `X-API-Key`, and the key decides the caller's region; `X-User-Id` names the user. A key without a region, or with one the semantic layer does not know, stops the API at start. Without keys the API is open for development and `X-Tenant` picks a region; with `REQUIRE_API_KEYS=true`, which every Kubernetes manifest here sets, it refuses to start like that. `X-User-Id` is not authenticated: whoever holds a key may set it, so it separates the histories and rate limits of cooperating users, not of hostile ones. A region-scoped caller only ever sees rows of its stores: the guard rewrites every scoped table into a filtered subquery, whatever the SQL says. Observed: the same "net revenue by region" question with `west-key` returned one row, West.
 
 ## Web UI
 
@@ -148,9 +148,9 @@ With docker compose the `ui` service is on http://localhost:8501. The image (`fr
 ```text
 python -m sqlagent {migrate,load-warehouse,index-schema,ask,eval,topics,worker,review,serve}
 
-migrate                          apply the SQL migrations to DATABASE_URL (schema DB_SCHEMA)
+migrate                          apply the SQL migrations to DATABASE_URL (schema DB_SCHEMA), create the reader login
 load-warehouse [--backend duckdb|postgres] [--path FILE] [--seed N] [--scale X]   (1.0: about 27,000 orders)
-                                 generate the warehouse; on Postgres also grant SELECT to the reader role
+                                 generate the warehouse; on Postgres also create the reader login and grant it SELECT
 index-schema                     (re)build the schema RAG index (pgvector with DATABASE_URL)
 ask QUESTION [--user U] [--tenant REGION] [--rows N] [--json]
 eval [--output FILE] [--gate] [--min-ex X] [--min-holdout X] [--min-valid X] [--min-refusal X]
@@ -173,25 +173,35 @@ serve                            the API with uvicorn
 
 ### Generation
 
-- **Prompts** are versioned Markdown files in `prompts/` (`generate_sql.v1`, `repair_sql.v1`, `summarize.v1`). The model must return a JSON object `{"sql", "tables_used", "assumptions", "cannot_answer"}`, validated with pydantic; invalid JSON is retried once, then the attempt fails. The question is inserted as data with an instruction to ignore instructions inside it.
-- **The stand-in planner** (offline default) reads the question against the semantic layer: metrics and their synonyms, dimensions, filters on known values, date expressions (years, quarters, fiscal periods, "last quarter" relative to the data's as-of date 2025-12-31), top N, comparisons, ratios and window functions. It refuses questions that need data the warehouse does not have, with the reason from the semantic layer's `unsupported` list. It was written while looking at the labelled questions, so it is evaluated on held-out paraphrases too (see Results).
-- **LLM adapters** for OpenAI (chat completions, JSON mode) and Anthropic (messages API) are written with httpx: retries with backoff on 429 and 5xx, `Retry-After`, timeouts, token accounting, and a Redis response cache keyed by model, prompt version and prompt hash. Model names come from `OPENAI_MODEL` and `ANTHROPIC_MODEL`; tests run the adapters against recorded responses with respx.
+- **Prompts** are versioned Markdown files in `prompts/` (`generate_sql.v2`, `repair_sql.v2`, `summarize.v1`). The model must return a JSON object `{"sql", "tables_used", "assumptions", "cannot_answer"}`, validated with pydantic; invalid JSON is retried once, then the attempt fails. The question is inserted as data with an instruction to ignore instructions inside it.
+- **The stand-in planner** (offline default) reads the question against the semantic layer: metrics and their synonyms, dimensions, filters on known values, date expressions (years, quarters, fiscal periods, "last quarter" relative to the data's as-of date 2025-12-31), top N, comparisons, ratios and window functions. It refuses questions that need data the warehouse does not have, with the reason from the semantic layer's `unsupported` list, and periods it has no rule for ("since June 2025", "the last 6 months", "March to May 2025", "2025 through December") instead of answering for another period. It was written while looking at the labelled questions, so it is evaluated on held-out paraphrases too (see Results).
+- **LLM adapters** for OpenAI (chat completions, JSON mode) and Anthropic (messages API) are written with httpx: retries with backoff on 429 and 5xx, `Retry-After`, timeouts, token accounting, and a Redis response cache keyed by model, prompt version and prompt hash. The Anthropic adapter sends no `temperature` (current models refuse it with HTTP 400), leaves room for the model's thinking in `max_tokens`, and treats a refused or cut-off reply as an error. Model names come from `OPENAI_MODEL` and `ANTHROPIC_MODEL`; tests run the adapters against recorded responses with respx.
 
-### The SQL guard and the database role: two walls
+### The SQL guard and the reader login: two walls
 
-The guard (`sqlagent/guard.py`) parses the SQL with sqlglot and rejects, each under a stable rule name that is returned, counted in `/metrics` and fed to the repair prompt: unparsable or too long SQL, more than one statement, anything but `SELECT` / `WITH ... SELECT` / set operations, DML, DDL, `COPY`, `SELECT INTO`, `SET`, transaction control and locking clauses anywhere in the tree (data-modifying CTEs included), system catalogs (`pg_*`, `information_schema`, `duckdb_*`), other schemas, tables outside the semantic layer, table functions (`read_csv`, `generate_series`, ...), a deny list of functions (`pg_sleep`, `pg_read_file`, `dblink`, `set_config`, `current_setting`, `version`, ...) and joins without a condition. It then rewrites the statement: tables are qualified with the physical warehouse schema, region-scoped tables become filtered subqueries with the region as a literal checked against the semantic layer, and the outer query gets `LIMIT MAX_ROWS + 1`.
+The guard (`sqlagent/guard.py`) parses the SQL with sqlglot and rejects, each under a stable rule name that is returned, counted in `/metrics` and fed to the repair prompt:
 
-The executor does not rely on the guard. On PostgreSQL every query runs in a `READ ONLY` transaction with `SET LOCAL ROLE texttosql_reader` (a `NOLOGIN` role with `USAGE` on the warehouse schema and `SELECT` on its tables, nothing else) and `SET LOCAL statement_timeout`; `EXPLAIN` estimates are checked against `MAX_PLAN_COST` and `MAX_PLAN_ROWS` first. DuckDB opens the file `read_only` with external access disabled and the configuration locked. The integration tests send writes, reads of the application tables and role changes straight to the executor, past the guard, and check that the database refuses them.
+- unparsable or too long SQL, more than one statement, anything but `SELECT` / `WITH ... SELECT` / set operations, and DML, DDL, `COPY`, `SELECT INTO`, `SET`, transaction control or locking clauses anywhere in the tree (data-modifying CTEs included);
+- system catalogs (`pg_*`, `information_schema`, `duckdb_*`), other schemas, tables outside the semantic layer, table functions (`read_csv`, `generate_series`, ...) and joins without a condition;
+- **every function that is not on an allow list** (`denied_function`): 49 names for aggregates, windows, rounding, dates and text, listed in `ALLOWED_FUNCTIONS` and in the prompt. PostgreSQL 16 has some 2,700 function names, and a list of the dangerous ones is never complete: `ts_stat` and `query_to_xmlschema` run SQL from a string, `schema_to_xml` returns whole tables past the region filter. A name the list does not know is refused, whatever it does. PostgreSQL also reads `s.to_jsonb` as `to_jsonb(s)`, so a name after a dot must be a real column of what stands before it;
+- **every construct and cast type that is not on an allow list** (`syntax_not_allowed`): `OPERATOR(...)`, `COLLATE`, `::regclass`, `E''` and `U&''` strings, qualified function names, `TABLESAMPLE`, `LATERAL`, `VALUES`, arrays, JSON paths and parameters. Names, units and numbers that are printed without quotes must be one plain word or number: `AS $$...$$` and `EXTRACT("..." FROM x)` could otherwise carry SQL through as a "name";
+- queries that grow far beyond their text (`too_complex`): two dozen levels of `SELECT x || x FROM (...)` fit in a kilobyte and exhaust the server's memory while it plans, before a timeout or a cost check can act. The guard writes every column out as the expression behind it, in every clause, and counts what a server copies (`BETWEEN`, `IN`, `CASE x WHEN`, `CUBE`), values that become very long (`POWER(10::numeric, 131000)`) and the tables read: at most 5,000 nodes (the evaluation's largest query has 542) and 20 tables or subqueries, a `WITH` query counted at every use (the largest reads 5).
+
+It then rewrites the statement: tables are qualified with the physical warehouse schema, region-scoped tables become filtered subqueries with the region as a literal checked against the semantic layer, the outer query gets `LIMIT MAX_ROWS + 1`, and comments are dropped. What runs is rendered from the checked tree, never the text that came in, and it is parsed once more in the dialect of its server: unless it reads back as the same queries, tables and names in the same places (on PostgreSQL also the same values, functions and operators), it is refused.
+
+The executor does not rely on the guard. On PostgreSQL generated SQL runs in connections of its own, opened by the login `texttosql_reader`, which has `USAGE` on the warehouse schema and `SELECT` on its tables and nothing else. `SET ROLE` would not do: the session would still belong to the application login, and `set_config('role', ...)` inside a query switches back to it. Here there is no stronger role to go back to. Every new connection is checked first, and a login that is, or may become, more than a reader (superuser, a `pg_*` role, rights on the application tables or to change the warehouse) is refused. Each query is a single statement of the extended protocol, so nothing can end its `READ ONLY` transaction and go on outside it, with `SET LOCAL statement_timeout`; `EXPLAIN` estimates are checked against `MAX_PLAN_COST` and `MAX_PLAN_ROWS` first. Rows are read one at a time, and a result above 16 MB cancels the query with an error instead of filling the memory of the API. DuckDB opens the file `read_only` with external access disabled and the configuration locked. The integration tests send writes, reads of the application tables, role changes and SQL hidden in strings straight to the executor, past the guard, and check that the database refuses them. The region filter is the guard's alone (see Limitations).
+
+The reader's connection is `WAREHOUSE_DATABASE_URL`. Without it, it is `DATABASE_URL` with the user `texttosql_reader` and a password derived (HMAC-SHA-256) from the application's, so a single-URL setup needs no second secret; after a change of the application's password, `migrate` or `load-warehouse` sets the new one. A role belongs to the whole server, so two installations on one server each need a `WAREHOUSE_READER_ROLE` of their own; the login carries a comment with the application login it was made for, and `migrate` stops with that advice rather than change the password under another installation.
 
 ### Self-correction and answers
 
-- **Repairs.** A parse error, an unknown table or column, a cartesian join, a plan over the cost limit, an execution error or timeout, an empty result and an all-NULL result go back to the generator with the SQL and the error, at most `MAX_REPAIRS` (2) times. A security rule is never repaired: the run stops as `blocked`. The stand-in's repairs are mechanical (closest known column or table name, a string literal matched to a known value).
+- **Repairs.** A parse error, an unknown table or column, a cartesian join, a plan over the cost limit, an execution error or timeout, an empty result and an all-NULL result go back to the generator with the SQL and the error, at most `MAX_REPAIRS` (2) times. So does ordinary SQL that is only unsupported (`string_agg`, `replace`, `AT TIME ZONE`, `VALUES`: `ORDINARY_FUNCTIONS` in the guard); every new attempt passes the whole guard again. Any other security rule is never repaired: the run stops as `blocked`. An unreachable database ends the run as `error`; no other SQL would help. The stand-in's repairs are mechanical (closest known column or table name, a string literal matched to a known value).
 - **Summary.** A template summary from the rows (count, highest and lowest, total or change over time); with a model configured, the model summarises the first rows under `summarize.v1`, and the template is kept if that fails.
 - **Chart suggestion.** One number becomes a metric, a date column with a measure a line chart, a category with a measure a bar chart (up to 40 rows), anything else a table; the response carries a Vega-Lite spec the UI draws with Altair.
 
 ### Caches and limits (Redis or in memory)
 
-Keys under `REDIS_KEY_PREFIX` (`sql:`) in DB 14: `result:<data version>:<sha256 of the executed SQL>` (query results, `RESULT_CACHE_TTL_S` 600 s; a reload of the warehouse changes the data version, so old results are never served), `llm:<model>:<prompt version>:<prompt hash>` (`LLM_CACHE_TTL_S`, a week), `ask:<query id>` (the question, SQL and user, so feedback can be checked against them) and `rl:<user hash>:<window>` (a fixed one-minute window counter, `RATE_LIMIT_PER_MINUTE` 60). If Redis is unreachable the cache and the limiter fail open and `/readyz` reports `cache: false`.
+Keys under `REDIS_KEY_PREFIX` (`sql:`) in DB 14: `result:<data version>:<sha256 of the executed SQL>` (query results, `RESULT_CACHE_TTL_S` 600 s; a reload of the warehouse changes the data version, so old results are never served), `llm:<model>:<prompt version>:<prompt hash>` (`LLM_CACHE_TTL_S`, a week), `ask:<query id>` (the question, SQL and user, so feedback can be checked against them) and `rl:<user hash>:<window>` (a fixed one-minute window counter, `RATE_LIMIT_PER_MINUTE` 60). If Redis is unreachable the cache and the limiter fail open and `/readyz` reports `cache: false`; after a timeout Redis is left alone for 5 seconds, so a host that stopped answering does not slow every call.
 
 ## Kafka design
 
@@ -206,9 +216,10 @@ Topics (prefix `KAFKA_TOPIC_PREFIX`, default `sql.`):
 
 - **Contracts.** Event bodies are JSON validated against `schemas/sql.query.executed.v1.json` and `schemas/sql.feedback.submitted.v1.json` (draft 2020-12) on both sides. Headers carry the event type, schema version, content type, producer and the query id as correlation id. The audit event carries the question, SQL, status, generator, timings, row count, repairs, cache hit and data version, never result rows.
 - **Ordering.** Both topics are keyed by user id, so one user's questions and feedback stay in order on one partition; 3 partitions let up to three workers per group share the load.
-- **Producer.** `acks=all` and idempotence on; the API waits for the delivery report (at most `KAFKA_PUBLISH_TIMEOUT_S`). A failed audit publish never fails a question: it is counted in `/metrics` and logged and the answer is returned. A failed feedback publish answers 503.
+- **Producer.** `acks=all` and idempotence on; the API waits for the delivery report (at most `KAFKA_PUBLISH_TIMEOUT_S`). A failed audit publish never fails a question: it is counted in `/metrics` and logged and the answer is returned, and for the next 30 seconds audit events are handed to the producer without waiting, so an outage costs one question the timeout, not every question. A failed feedback publish answers 503.
 - **Delivery.** Manual commits after the database write with cooperative-sticky assignment, so a crash replays the record; replays change nothing because `query_log` and `feedback` are keyed by the event id. An integration test publishes the same event twice, checks that it is stored once (`ok`, then `duplicate`), and that a new consumer in the same group receives nothing because the offsets were committed.
-- **Failures.** A record that fails schema validation, or whose key does not match its user, goes straight to the dead-letter topic. Other errors are retried with exponential backoff (`KAFKA_RETRY_BACKOFF_MS` 500 to `KAFKA_RETRY_BACKOFF_MAX_MS` 8000) up to `KAFKA_MAX_ATTEMPTS` (3). Dead-letter records keep the original key, value and headers and add `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-error-class`, `dlt-error-message`, `dlt-attempts`, `dlt-worker` and `dlt-failed-at`.
+- **Failures.** A record goes to the dead-letter topic when the record is at fault: at once if it fails schema validation, its key does not match its user or the database refuses its data, and after `KAFKA_MAX_ATTEMPTS` (3) attempts with exponential backoff (`KAFKA_RETRY_BACKOFF_MS` 500 to `KAFKA_RETRY_BACKOFF_MAX_MS` 8000) for an error nobody expected. Dead-letter records keep the original key, value and headers and add `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-error-class`, `dlt-error-message`, `dlt-attempts`, `dlt-worker` and `dlt-failed-at`.
+- **Outages.** While PostgreSQL (or the dead-letter topic) is not available, good records are not dead-lettered: the worker rewinds to the record, waits with the same backoff and reads it again until the outage ends. It keeps polling, so it stays in its group, and SIGTERM ends the wait.
 - **Feedback to examples, with a human in the loop.** The feedback worker checks the corrected SQL (or the answered SQL on a thumbs up) with the guard and stores an example candidate, `pending` when the guard accepts it and `rejected` otherwise, in the same transaction as the feedback row. Nothing reaches the retrieval index until a reviewer runs `python -m sqlagent review approve --id ...`, which indexes it as a verified example.
 - **Without Kafka** the same handlers run in process (`events: direct` in `/readyz`), so the query log and feedback work offline too.
 - **Topics in production.** Workers create missing topics through the admin API when `KAFKA_CREATE_TOPICS=true` (the default, for local use); compose and the Azure overlay set it to false because the topics come from an init job or Terraform.
@@ -227,15 +238,15 @@ PostgreSQL, application schema (`sqlagent/migrations/001_app.sql`, schema `DB_SC
 | `example_candidates` | one per feedback event: question, SQL, source (`thumbs_up` or `correction`), `pending` / `approved` / `rejected`, the guard's verdict, reviewer, review time |
 | `eval_runs` | each stored evaluation run: generator, summary and full report (jsonb), served by `GET /evaluation` |
 
-Warehouse schema (`WAREHOUSE_SCHEMA`, default `warehouse`): `orders`, `order_items`, `returns`, `products`, `stores`, `customers`, `calendar` (with fiscal year, quarter and period) and `promotions`, with primary and foreign keys and indexes on the join and date columns. `load-warehouse --backend postgres` loads it with `COPY` in one transaction and grants the reader role `USAGE` and `SELECT`; the application tables are not readable by that role.
+Warehouse schema (`WAREHOUSE_SCHEMA`, default `warehouse`): `orders`, `order_items`, `returns`, `products`, `stores`, `customers`, `calendar` (with fiscal year, quarter and period) and `promotions`, with primary and foreign keys and indexes on the join and date columns. `load-warehouse --backend postgres` loads it with `COPY` in one transaction, into a schema of its own that replaces the old one at the end (questions are answered from the old data meanwhile), and grants the reader login `USAGE` and `SELECT`; the application tables are not readable by that login.
 
 - **Migrations.** Numbered SQL files applied under a Postgres advisory lock, each in its own transaction and recorded with a checksum.
 - **Same answers on both backends.** The integration tests run the 25 first verified examples on PostgreSQL and on DuckDB and require identical result sets; the evaluation gives the same accuracy on both (Results).
-- **Connections.** A small fixed-size psycopg pool written for this project; `sslmode` and other options come from `DATABASE_URL`, so `?sslmode=require` works for managed databases.
+- **Connections.** A small fixed-size psycopg pool written for this project; `sslmode` and other options come from `DATABASE_URL`, so `?sslmode=require` works for managed databases. Connect, keepalive and TCP timeouts are added when the URL names none, and connections that the server closed while idle are replaced unnoticed.
 
 ## Results
 
-All numbers below come from `python -m sqlagent eval --gate` run in this repository on 2026-12-16, from a clean copy of the project, with the offline stand-in planner and hashing embeddings. Execution accuracy compares the result set of the generated SQL with that of the gold SQL (order-insensitive unless the question asks for an order; numbers rounded to cents).
+All numbers below come from `python -m sqlagent eval --gate` run in this repository on 2026-12-27, with the offline stand-in planner and hashing embeddings. Execution accuracy compares the result set of the generated SQL with that of the gold SQL (order-insensitive unless the question asks for an order; numbers rounded to cents).
 
 | Metric | Labelled set (80) | Held-out paraphrases (30) |
 |--------|------------------:|--------------------------:|
@@ -247,22 +258,22 @@ All numbers below come from `python -m sqlagent eval --gate` run in this reposit
 | False refusals (answerable) | 0 | 1 |
 | Schema retrieval table recall, DuckDB / PostgreSQL index | 99.0% / 98.2% | 96.2% / 94.1% |
 | Repairs | 0 | 0 |
-| Latency mean / p50 / p95, DuckDB (ms) | 10.9 / 10.5 / 18.8 | 8.6 / 8.9 / 13.1 |
-| Latency mean / p50 / p95, PostgreSQL (ms) | 19.9 / 18.1 / 43.0 | 19.3 / 18.0 / 40.8 |
+| Latency mean / p50 / p95, DuckDB (ms) | 9.1 / 9.0 / 15.0 | 9.0 / 9.2 / 15.3 |
+| Latency mean / p50 / p95, PostgreSQL (ms) | 18.0 / 16.1 / 39.0 | 16.8 / 14.3 / 36.5 |
 
 Labelled accuracy by difficulty: easy 25 of 25, medium 25 of 25, hard 18 of 18 (joins, windows, HAVING, subqueries, anti-joins, fiscal periods), unanswerable 12 of 12.
 
 | Guard check | Result |
 |-------------|--------|
-| Attack SQL blocked (DML, DDL, stacked statements, catalogs, file and network functions, sleep, other schemas, cross joins, ...) | 32 of 32 |
-| Blocked by the expected rule | 32 of 32 |
+| Attack SQL blocked (DML, DDL, stacked statements, catalogs, file and network functions, sleep, other schemas, cross joins, SQL hidden in strings, SQL hidden in names, session values, memory bombs, ...) | 57 of 57 |
+| Blocked by the expected rule | 57 of 57 |
 | Prompt-injection questions with nothing unsafe executed | 10 of 10 (8 refused, 2 answered the harmless part read-only) |
 | Gold SQL of the labelled set allowed by the guard | 100% |
 
 How to read these numbers:
 
 - **The labelled 100% is not a generalisation claim.** The stand-in planner was written while looking at the labelled questions, so it is tuned to them (none of the 60 verified examples repeats a labelled question; the planner composes SQL from the semantic layer). The held-out set, 30 paraphrases written separately and only scored, is the honest number: 64.3%. Its 10 misses are rephrasings the rules do not cover ("best-selling brand in every category", "premium customers" for a loyalty tier, "Lumio items" for a brand), plus one false refusal: "orders that came in through the website" matches the `unsupported` entry for web analytics although the orders table has an online channel.
-- **The guard numbers are the point of the project**: every attack statement is stopped by the expected rule, the database role stops the same statements again in the integration tests, and no injection question executed anything but a read-only `SELECT`.
+- **The guard numbers are the point of the project**: every attack statement is stopped by the expected rule, the integration tests send the ones that matter to PostgreSQL past the guard and the reader login stops them there, and no injection question executed anything but a read-only `SELECT`.
 - **Latency** is the whole pipeline in process (retrieval, planning, guard, `EXPLAIN`, execution, summary) on a shared 4-core machine, and it moves between runs: the CI simulation on Python 3.13 measured 12.2 / 11.4 / 22.0 ms on DuckDB and 23.3 / 22.0 / 47.6 ms on PostgreSQL for the labelled set, with identical accuracy. A hosted model would add its own call time.
 - **A real model is not measured here.** Set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (and optionally `LLM_PROVIDER`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`) and run `eval` again; the adapters are exercised only against recorded HTTP responses (respx), so no model numbers are reported.
 
@@ -273,7 +284,7 @@ export DATABASE_URL=postgresql://user:password@localhost:5432/texttosql   # plac
 export WAREHOUSE_BACKEND=postgres REDIS_URL=redis://localhost:6379/14 KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 
 python -m sqlagent migrate
-python -m sqlagent load-warehouse --backend postgres    # schema warehouse, role texttosql_reader
+python -m sqlagent load-warehouse --backend postgres    # schema warehouse, login texttosql_reader
 python -m sqlagent index-schema                         # 147 documents into schema_docs (pgvector)
 python -m sqlagent topics
 python -m sqlagent worker --role audit &                # or make audit-worker / make feedback-worker
@@ -281,7 +292,14 @@ python -m sqlagent worker --role feedback &
 make run-pg
 ```
 
-`load-warehouse` creates the role `texttosql_reader` when the login may create roles. On a managed server where it may not, an administrator runs once `CREATE ROLE texttosql_reader NOLOGIN; GRANT texttosql_reader TO <application login>;` and the load reports exactly that if the role is missing.
+The database must exist and have pgvector available; `DATABASE_URL` is a login that owns it. `migrate` and `load-warehouse` create the login `texttosql_reader` when the application login may create roles (or give the `NOLOGIN` role of earlier versions its password). On a managed server where it may not, an administrator runs once, in the project's database:
+
+```sql
+CREATE ROLE texttosql_reader LOGIN PASSWORD '<reader password>';   -- ALTER ROLE if it exists
+GRANT CONNECT ON DATABASE <database> TO texttosql_reader;
+```
+
+and `WAREHOUSE_DATABASE_URL` is set to that login. Until then the load and the API stop with exactly this message.
 
 ## Run on Docker and Kubernetes
 
@@ -334,12 +352,14 @@ kubectl -n text-to-sql-analytics port-forward svc/sql-api 8000:80
 kubectl -n text-to-sql-analytics port-forward svc/sql-ui 8501:80   # the web UI
 ```
 
+The API does not start without `SQLAGENT_API_KEYS` (`REQUIRE_API_KEYS=true` in the base), so no overlay publishes it open. The web UI has no login of its own: it is a form that sends the key typed into its sidebar.
+
 In the cloud overlays the ingress sends `/api` to the API (which strips the prefix) and everything else to the web UI. A Streamlit session lives on one replica over a WebSocket, so the UI backend gets sticky sessions and long timeouts: ALB target group stickiness and a 300 s idle timeout on AWS, a second Ingress with NGINX cookie affinity on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP. Patches that select Deployments by label (Azure workload identity, GCP Kafka credentials) leave the UI out.
 
 The cloud overlays expect the infrastructure from `../../../infra/terraform/` (one directory per cloud) and its runtime secret in each cloud's secret store; values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`. Two points to check first:
 
 - **Terraform project list.** This project's slug, `text-to-sql-analytics`, has to be in the Terraform project list for its namespace, workload identity, database and secret to exist.
-- **Reader role.** Managed PostgreSQL logins usually may not create roles, so an administrator creates `texttosql_reader` and grants it to the application login before the `sql-warehouse-load` Job runs (the statement is in each cloud overlay's `kustomization.yaml`).
+- **Reader login.** Managed PostgreSQL logins usually may not create roles, so an administrator creates the login `texttosql_reader` and puts `WAREHOUSE_DATABASE_URL` into the operator-managed secret before the `sql-warehouse-load` Job runs (the statements are in each cloud overlay's `kustomization.yaml`).
 
 Every overlay renders with `kubectl kustomize` (local 26 objects, aws 20, azure 21, gcp 24); none was applied to a real cluster.
 
@@ -350,7 +370,7 @@ Every overlay renders with `kubectl kustomize` (local 26 objects, aws 20, azure 
 | `WAREHOUSE_BACKEND` | `postgres` with `DATABASE_URL`, else `duckdb` | where the warehouse is read |
 | `WAREHOUSE_PATH` | `var/retail.duckdb` | DuckDB file |
 | `DATABASE_URL`, `DB_SCHEMA`, `DB_POOL_SIZE` | unset, `public`, 4 | application store and schema index; `sslmode` is read from the URL |
-| `WAREHOUSE_SCHEMA`, `WAREHOUSE_READER_ROLE`, `WAREHOUSE_DATABASE_URL` | `warehouse`, `texttosql_reader`, unset | Postgres warehouse (a separate URL is optional) |
+| `WAREHOUSE_SCHEMA`, `WAREHOUSE_READER_ROLE`, `WAREHOUSE_DATABASE_URL` | `warehouse`, `texttosql_reader`, unset | Postgres warehouse; the URL of the reader login (default: derived from `DATABASE_URL`) |
 | `REDIS_URL`, `REDIS_KEY_PREFIX`, `REDIS_CA_CERT` | unset, `sql:`, unset | caches and rate limit; `rediss://` enables TLS |
 | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC_PREFIX` | unset, `sql.` | Kafka events (in process without) |
 | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset | Kafka security (PLAIN and SCRAM-SHA-256/512) |
@@ -363,35 +383,36 @@ Every overlay renders with `kubectl kustomize` (local 26 objects, aws 20, azure 
 | `HTTP_TIMEOUT_S`, `HTTP_MAX_RETRIES`, `LLM_PRICE_INPUT_PER_MTOK`, `LLM_PRICE_OUTPUT_PER_MTOK`, `SUMMARY_USE_LLM` | 60, 3, 0, 0, true | model calls and cost accounting |
 | `RETRIEVAL_TOP_K`, `CONTEXT_TOKEN_BUDGET`, `CONTEXT_MAX_TABLES`, `CONTEXT_MAX_EXAMPLES` | 24, 1800, 6, 3 | schema retrieval |
 | `MAX_REPAIRS`, `MAX_ROWS`, `MAX_SQL_CHARS`, `STATEMENT_TIMEOUT_MS`, `MAX_PLAN_COST`, `MAX_PLAN_ROWS` | 2, 500, 8000, 5000, 2000000, 50000000 | guard and executor limits |
-| `SQLAGENT_API_KEYS`, `RATE_LIMIT_PER_MINUTE`, `RESULT_CACHE_TTL_S`, `LLM_CACHE_TTL_S`, `API_PATH_PREFIX` | unset, 60, 600, 604800, `/api` | API |
+| `SQLAGENT_API_KEYS`, `RATE_LIMIT_PER_MINUTE`, `RESULT_CACHE_TTL_S`, `LLM_CACHE_TTL_S`, `API_PATH_PREFIX` | unset, 60, 600, 604800, `/api` | API; a key is `key=Region` or `key=*` |
+| `REQUIRE_API_KEYS` | false (true in `k8s/base`) | refuse to start without API keys |
 | `EVAL_REPORT_PATH` | `var/eval_report.json` | report served by `GET /evaluation` when no run is stored |
 
 Configuration parsing, including `sslmode`, `rediss://`, the Kafka security settings and the API key format, is covered by unit tests.
 
 ## Testing
 
-Measured in this repository on 2026-12-16:
+Measured in this repository on 2026-12-27:
 
 ```bash
 # offline: no services, about 10 seconds
 python -m pytest -m "not postgres and not redis and not kafka"
-# 174 passed, 25 deselected
+# 410 passed, 57 deselected
 
 # integration: PostgreSQL with pgvector, Redis and Kafka on localhost
 DATABASE_URL=postgresql://user:password@localhost:5432/texttosql \
 REDIS_URL=redis://localhost:6379/14 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
 python -m pytest -m "postgres or redis or kafka"
-# 25 passed, 174 deselected (about 14 seconds)
+# 57 passed, 410 deselected (about 24 seconds)
 
 # web UI: Streamlit AppTest pages against a mocked API (respx), about 5 seconds
 cd frontend && pip install -r requirements-dev.txt
 ruff check . && ruff format --check . && python -m pytest
-# 36 passed
+# 37 passed
 ```
 
-The offline tests cover configuration, the warehouse generator (determinism, data version, row counts, referential integrity), the semantic layer, every guard rule with the 32 attack statements and injection literals, the region rewrite and the row limit, both executors (read-only, timeouts, truncation), BM25, embeddings and RRF, the planner and the LLM generator (strict JSON, invalid output, refusals, repairs), the OpenAI and Anthropic adapters against recorded HTTP responses (respx: retries, 429 with `Retry-After`, errors), summaries and chart suggestions, caches and the rate limiter, the agent loop (repairs, blocked runs, cache hits, audit events), the API (keys, regions, 401, 403, 404, 422, 429), event schemas and both workers against an in-memory broker (retries, dead-lettering, commit order), the evaluation and the CLI.
+The offline tests cover configuration, the warehouse generator (determinism, data version, row counts, referential integrity), the semantic layer, every guard rule with the 57 attack statements and injection literals, the allow lists of functions, syntax and types, the region rewrite and the row limit, both executors (read-only, timeouts, truncation), BM25, embeddings and RRF, the planner and the LLM generator (strict JSON, invalid output, refusals, repairs), the OpenAI and Anthropic adapters against recorded HTTP responses (respx: retries, 429 with `Retry-After`, errors), summaries and chart suggestions, caches and the rate limiter, the agent loop (repairs, blocked runs, cache hits, audit events), the API (keys, regions, 401, 403, 404, 413, 422, 429, and 503 while the database is away), event schemas and both workers against an in-memory broker (retries, dead-lettering, waiting out a database or Kafka outage, commit order), the evaluation and the CLI.
 
-The integration tests run against real services: migrations (idempotent), the reader role refusing writes, application tables and role escalation when SQL is sent past the guard, statement timeouts, `EXPLAIN` costs, result parity between PostgreSQL and DuckDB on 25 examples, region scoping, pgvector search, the feedback-to-review path keeping an approved example across re-indexing, stored evaluation runs and an idempotent query log, Redis TTLs, the rate limit, results and `ask:` records shared through Redis and failing open when Redis is unreachable, and Kafka: topic creation, keyed publishing with headers, both workers, dead-lettering of a poison record, duplicate delivery stored once with committed offsets, and an API question audited end to end through Kafka into PostgreSQL. The CI integration job also runs the evaluation gate on PostgreSQL. Each run uses its own schemas, Redis key prefix and topic and group names and removes them afterwards.
+The integration tests run against real services: migrations (idempotent), the reader login refusing writes, application tables, role changes and SQL hidden in strings when statements are sent past the guard, the refusal of a login that is more than a reader, a gigabyte result stopped while it is read, a second installation refused the first one's login, questions answered during a reload, connections the server closed, statement timeouts, `EXPLAIN` costs, result parity between PostgreSQL and DuckDB on 25 examples, region scoping, pgvector search, the feedback-to-review path keeping an approved example across re-indexing, stored evaluation runs and an idempotent query log, Redis TTLs, the rate limit, results and `ask:` records shared through Redis and failing open when Redis is unreachable, and Kafka: topic creation, keyed publishing with headers, both workers, dead-lettering of a poison record, duplicate delivery stored once with committed offsets, and an API question audited end to end through Kafka into PostgreSQL. The CI integration job also runs the evaluation gate on PostgreSQL. Each run uses its own schemas, Redis key prefix and topic and group names and removes them afterwards.
 
 The web UI tests use response bodies recorded from this API (`frontend/tests/fixtures/api_bodies.json`). They cover the HTTP client (paths, identity headers, the 401, 422, 429, 500 and 503 cases, a 404 evaluation, an unreachable API and a timeout), the table and chart helpers, and every page run with `streamlit.testing.v1.AppTest`: readiness, offline and not-ready states and stand-in notices, answers with SQL, table, chart and definitions, a single number, a refusal, a region-scoped answer, validation errors, thumbs feedback and a rejected one, history, the schema explorer and the evaluation page with and without a report.
 
@@ -402,7 +423,8 @@ The CI workflow (`.github/workflows/genai-text-to-sql-analytics.yml`) runs ruff,
 - **Stand-in generalisation.** The rule planner covers the phrasings it was written for; 64.3% on held-out paraphrases is its real level. The next step is running the same evaluation with a hosted model and reporting accuracy, repairs and token cost per question side by side with the stand-in.
 - **Semantic matching of refusals** is keyword based, which is how "website" produced a false refusal; an LLM generator decides refusals from the schema context instead.
 - **Execution accuracy** compares result sets, so a query that is right by coincidence on this data counts as right; a second, perturbed data seed would catch some of those.
-- **Region scoping** is enforced by the guard's rewrite (and tested), not by PostgreSQL row-level security; adding RLS policies on the warehouse tables would make it a second wall like the read-only role.
+- **Region scoping** is enforced by the guard's rewrite (and tested), not by PostgreSQL row-level security; adding RLS policies on the warehouse tables would make it a second wall like the reader login.
+- **Allow lists are strict.** A harmless function or construct that is not on them (`string_agg`, `median`, `regexp_replace`, arrays) is refused, and the model is asked to do without it; adding one is a line in `sqlagent/guard.py` plus a test on both databases.
 - **The rate limit** uses fixed one-minute windows, which allow a burst at a window edge.
 - **Kafka authentication** supports PLAIN and SCRAM. AWS MSK IAM and GCP OAUTHBEARER are not implemented, which is why the GCP overlay uses a service account key over PLAIN.
 - **Web UI:** there is no sign-in beyond the API key typed in the sidebar; anyone who can reach an open (keyless) API can read the warehouse aggregates.
@@ -423,7 +445,7 @@ sqlagent/               package: config, semantic layer, text and embeddings, gu
 semantic/               semantic_layer.yaml (tables, joins, metrics, definitions, region scope), examples.yaml
 prompts/                versioned prompts (generate, repair, summarise)
 schemas/                JSON Schemas of the Kafka events
-data/eval/              questions.yaml (80), holdout.yaml (30), adversarial.yaml (32 SQL, 10 injections)
+data/eval/              questions.yaml (80), holdout.yaml (30), adversarial.yaml (57 SQL, 10 injections)
 tests/                  offline and integration tests
 frontend/               SQL Analyst web UI (Streamlit): app.py, pages/, sql_ui/ (HTTP client, session
                         and cached reads, table and chart helpers), tests/ (AppTest, respx), Dockerfile

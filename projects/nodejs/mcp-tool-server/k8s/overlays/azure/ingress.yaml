@@ -1,11 +1,15 @@
 # AKS application routing add-on (managed NGINX). /mcp goes to the MCP server (Streamable HTTP; its
 # Host check needs the host name in ALLOWED_HOSTS, set in kustomization.yaml), everything else to
-# the MCP Admin web UI, whose nginx proxies /api/ to the server's read-only /admin API.
+# the MCP Admin web UI, whose nginx proxies /api/admin, /api/mcp and /api/health to the server.
+# /health and the web UI itself have no login, so NGINX only admits the CIDRs in
+# whitelist-source-range (your office or VPN ranges, and those of your MCP clients); put your own access
+# control in front before widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: mcp-tool-server
   annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-body-size: 256k

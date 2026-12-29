@@ -4,6 +4,7 @@
 //
 // Author: Animesh Kumar Dubey
 
+import type { EventEmitter } from "node:events";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -151,10 +152,94 @@ describe("INGEST_MODE=kafka", () => {
     expect(res.json()).toMatchObject({ turn: 1, duplicate: false, mode: "kafka" });
     const again = await say(s, id, "Where is my order KE-1001?", { "idempotency-key": "k1" });
     expect(again.json()).toMatchObject({ duplicate: true });
-    expect(rig.bus.published).toHaveLength(1); // the duplicate is not published again
+    // Not answered yet, so the repeat is published again, recognisably the same event.
+    expect(rig.bus.published.map((e) => e.value.event_id)).toEqual(Array(2).fill(rig.bus.published[0]!.value.event_id));
     const event = rig.bus.published[0]!;
     expect(event.topic).toBe("support.message.received");
     expect(event.value).toMatchObject({ event_type: "support.message.received", conversation_id: id, channel: "web" });
+  });
+
+  it("publishes a message whose first publish failed when the client retries it, and not once it is answered", async () => {
+    const { s, rig } = await start(env);
+    const id = await newConversation(s);
+    const publish = rig.bus.publish.bind(rig.bus);
+    rig.bus.publish = async () => {
+      throw new Error("no broker");
+    };
+    const post = () => say(s, id, "What payment methods do you accept?", { "idempotency-key": "k1" });
+    expect((await post()).statusCode).toBe(500);
+    rig.bus.publish = publish;
+    const retried = await post();
+    expect(retried.json()).toMatchObject({ duplicate: true });
+    expect(rig.bus.published).toHaveLength(1);
+    await rig.service.handleMessage(id, retried.json<{ message_id: string }>().message_id, { emit: () => undefined });
+    await post();
+    expect(rig.bus.published.filter((e) => e.topic === "support.message.received")).toHaveLength(1);
+  });
+
+  it("sends the stored reply at once when a finished message is repeated over SSE", async () => {
+    const { s, rig } = await start(env, { kafkaReplyTimeoutMs: 300 });
+    const id = await newConversation(s);
+    const h = { "idempotency-key": "k1" };
+    const first = await say(s, id, "What payment methods do you accept?", h);
+    await rig.service.handleMessage(id, first.json<{ message_id: string }>().message_id, { emit: () => undefined });
+    const res = await say(s, id, "What payment methods do you accept?", { ...h, accept: "text/event-stream" });
+    const got = events(res.body);
+    expect(got.map((e) => e.event)).toEqual(["reply", "done"]);
+    expect(got[0]!.data.text).toMatch(/PayPal/);
+  });
+
+  it("does not miss the events of a worker that is faster than the response", async () => {
+    const { s, rig } = await start(env, { kafkaReplyTimeoutMs: 300 });
+    const id = await newConversation(s);
+    const publish = rig.bus.publish.bind(rig.bus);
+    rig.bus.publish = async (name, key, value, ...rest) => {
+      await publish(name, key, value, ...rest);
+      if (name === "message.received")
+        await rig.service.handleMessage(id, String(value.message_id), { emit: () => undefined });
+    };
+    const res = await say(s, id, "What payment methods do you accept?", { accept: "text/event-stream" });
+    expect(events(res.body).map((e) => e.event)).toEqual(expect.arrayContaining(["turn.started", "reply", "done"]));
+  });
+
+  it("drops the subscription when the stored answer of a repeated message cannot be read", async () => {
+    const { s, rig } = await start(env);
+    const id = await newConversation(s);
+    const headers = { accept: "text/event-stream", "idempotency-key": "m1" };
+    await rig.service.receiveMessage(id, "Where is my order KE-1001?", "m1");
+    vi.spyOn(rig.store, "latestCheckpoint").mockRejectedValue(new Error("connection terminated"));
+    expect((await say(s, id, "Where is my order KE-1001?", headers)).statusCode).toBe(500);
+    expect((rig.platform as unknown as { bus: EventEmitter }).bus.listenerCount(id)).toBe(0);
+  });
+
+  it("drops the subscription when the client leaves", async () => {
+    const { s, rig } = await start(env);
+    const id = await newConversation(s);
+    await s.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = s.server.address() as AddressInfo;
+    const listeners = () => (rig.platform as unknown as { bus: EventEmitter }).bus.listenerCount(id);
+    await new Promise<void>((resolve) => {
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: `/conversations/${id}/messages`,
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "text/event-stream" },
+        },
+        (res) => {
+          res.once("data", () => {
+            expect(listeners()).toBe(1);
+            req.destroy();
+            resolve();
+          });
+          res.on("error", () => undefined);
+        },
+      );
+      req.on("error", () => undefined);
+      req.end(JSON.stringify({ text: "Where is my order KE-1001?" }));
+    });
+    await expect.poll(listeners, { timeout: 2_000 }).toBe(0);
   });
 
   it("streams the events a worker publishes until the turn is done", async () => {

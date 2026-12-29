@@ -26,6 +26,10 @@ pub struct Metrics {
     pub breaker_state: IntGaugeVec,
     /// Fallbacks taken.
     pub fallbacks: IntCounter,
+    /// Rate limit and budget operations answered in process because Redis failed.
+    pub limit_fallbacks: IntCounter,
+    /// Unreadable events of provider streams, dropped.
+    pub dropped_events: IntCounter,
     /// Tokens by tenant and direction.
     pub tokens: IntCounterVec,
     /// Rate limit and budget refusals by tenant and kind.
@@ -80,8 +84,17 @@ impl Metrics {
             IntGaugeVec::new(Opts::new("breaker_state", "0 closed, 1 half-open, 2 open"), &["upstream"])
                 .expect("metric");
         registry.register(Box::new(breaker_state.clone())).expect("register");
-        let fallbacks = IntCounter::new("fallbacks_total", "Requests answered by a fallback upstream").expect("metric");
-        registry.register(Box::new(fallbacks.clone())).expect("register");
+        let single = |name: &str, help: &str| {
+            let c = IntCounter::new(name, help).expect("metric");
+            registry.register(Box::new(c.clone())).expect("register");
+            c
+        };
+        let fallbacks = single("fallbacks_total", "Requests answered by a fallback upstream");
+        let limit_fallbacks = single(
+            "limit_fallbacks_total",
+            "Rate limit and budget operations answered in process because Redis failed",
+        );
+        let dropped_events = single("stream_events_dropped_total", "Unreadable events of provider streams");
         let tokens = counter("tokens_total", "Tokens by direction", &["tenant", "direction"]);
         let limited = counter("limited_total", "Rate limit and budget refusals", &["tenant", "kind"]);
         let decisions = counter("decisions_total", "Decisions by sink result", &["result"]);
@@ -102,6 +115,8 @@ impl Metrics {
             upstream_calls,
             breaker_state,
             fallbacks,
+            limit_fallbacks,
+            dropped_events,
             tokens,
             limited,
             decisions,

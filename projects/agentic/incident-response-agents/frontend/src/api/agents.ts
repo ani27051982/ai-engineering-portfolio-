@@ -11,8 +11,8 @@ import type {
   Approval,
   ApprovalIn,
   AuditLog,
-  Incident,
   IncidentDetail,
+  IncidentPage,
   Readiness,
   Scenario,
   Step,
@@ -29,11 +29,13 @@ export async function getReadiness(signal?: AbortSignal): Promise<Readiness> {
   return (await res.json()) as Readiness;
 }
 
-export async function listIncidents(status?: string, signal?: AbortSignal): Promise<Incident[]> {
-  const q = new URLSearchParams({ limit: '200' });
+/** How many incidents one page holds. */
+export const PAGE_SIZE = 200;
+
+export function listIncidents(status?: string, signal?: AbortSignal): Promise<IncidentPage> {
+  const q = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (status) q.set('status', status);
-  const body = await getJSON<{ incidents: Incident[] }>(`/incidents?${q.toString()}`, signal);
-  return body.incidents;
+  return getJSON<IncidentPage>(`/incidents?${q.toString()}`, signal);
 }
 
 export const getIncident = (id: string, signal?: AbortSignal) =>

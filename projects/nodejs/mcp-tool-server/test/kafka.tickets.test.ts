@@ -3,7 +3,7 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SharedProducer } from '../src/events/publisher.js';
@@ -11,9 +11,11 @@ import {
   decodeMessage,
   incidentEventSchema,
   incidentRequestedSchema,
+  type IncidentEvent,
   type IncidentRequested,
 } from '../src/events/schemas.js';
-import { FileTicketTracker, TicketWorker, type TicketTracker } from '../src/events/ticketWorker.js';
+import { TicketRequestStore, type TicketRequestView } from '../src/events/incidents.js';
+import { FileTicketTracker, StoreUnavailableError, TicketWorker, type TicketTracker } from '../src/events/ticketWorker.js';
 import { DEFAULT_TOPICS } from '../src/kafka/config.js';
 import { InMemoryKafka } from '../src/kafka/memory.js';
 import { Metrics } from '../src/metrics.js';
@@ -238,5 +240,108 @@ describe('asynchronous ticket requests over Kafka', () => {
     await kafka.drainAll();
     const json = resultJson(await fresh.gateway.call(principalFor(fresh, 'ops'), 'test', 'get_ticket_request', { request_id }));
     expect(json).toMatchObject({ status: 'created', ticket_id: 'INC-3001' });
+  });
+
+  it('reports a request that failed and was sent again as created', async () => {
+    const { kafka, call } = setup();
+    const path = join(tempDir(), 'tickets.jsonl');
+    const broken = await startWorker(kafka, new FileTicketTracker(path, new Set(['billing-worker'])));
+    const { request_id } = resultJson(await call('ops', 'create_incident_ticket', { ...TICKET, dry_run: false }));
+    await kafka.drainAll();
+    expect(resultJson(await call('ops', 'get_ticket_request', { request_id }))).toMatchObject({ status: 'failed' });
+
+    // The tracker is repaired and the dead letter goes back on the command topic.
+    await kafka.consumers.at(-1)!.disconnect();
+    expect(broken.metrics.value('mcp_ticket_worker_commands_total', { result: 'failed' })).toBe(1);
+    await startWorker(kafka, new FileTicketTracker(path));
+    const dead = kafka.messages(T.incidentCommandsDlq)[0]!;
+    kafka.append(T.incidentCommands, { key: dead.key, value: dead.value, headers: dead.headers });
+    await kafka.drainAll();
+    expect(resultJson(await call('ops', 'get_ticket_request', { request_id }))).toMatchObject({ status: 'created', ticket_id: 'INC-3001', error: null });
+  });
+
+  it('keeps a command while the tracker database is down: no attempt used up, nothing dead-lettered', async () => {
+    const { kafka, call } = setup();
+    const file = tracker();
+    let down = true;
+    let tries = 0;
+    const flaky: TicketTracker = {
+      findByRequest: (id) => file.findByRequest(id),
+      create: (cmd) => {
+        tries += 1;
+        if (down) throw new StoreUnavailableError('Postgres could not take the ticket');
+        return file.create(cmd);
+      },
+    };
+    const { metrics } = await startWorker(kafka, flaky);
+    const { request_id } = resultJson(await call('ops', 'create_incident_ticket', { ...TICKET, dry_run: false }));
+    await expect(kafka.drainAll()).rejects.toThrow('Postgres could not take the ticket');
+    expect(tries).toBe(1);
+    expect(kafka.messages(T.incidentCommandsDlq)).toEqual([]);
+    down = false;
+    await kafka.drainAll();
+    expect(metrics.value('mcp_ticket_worker_commands_total', { result: 'created' })).toBe(1);
+    expect(file.findByRequest(request_id)?.id).toBe('INC-3001');
+  });
+
+  it('starts after a crash in the middle of writing a ticket', () => {
+    const t = tracker();
+    const cmd = (request_id: string) => ({ ...TICKET, request_id, requested_by: 'ops' }) as unknown as IncidentRequested;
+    t.create(cmd('req-1'));
+    appendFileSync(t.path, '{"id":"INC-3002","request');
+    const again = new FileTicketTracker(t.path);
+    expect(again.size).toBe(1);
+    expect(again.create(cmd('req-2')).id).toBe('INC-3002');
+    expect(new FileTicketTracker(t.path).size).toBe(2);
+  });
+
+  it('refuses a title that the ticket table cannot hold', async () => {
+    const { kafka, call } = setup();
+    for (const title of ['Backlog\u0000 again', 'Backlog \ud800', '\u{1F600}\u{1F600}\u{1F600}']) {
+      expect(resultJson(await call('ops', 'create_incident_ticket', { ...TICKET, title, dry_run: false })), title).toMatchObject({ error: 'invalid_arguments' });
+    }
+    expect(kafka.messages(T.incidentCommands)).toEqual([]);
+  });
+
+  it('retries by a caller while the audit log cannot be written queue at most one ticket', async () => {
+    const { kafka, services, call } = setup();
+    const t = tracker();
+    await startWorker(kafka, t);
+    services.audit.appendLinked = () => {
+      throw new Error('disk full');
+    };
+    const answers = [];
+    for (let i = 0; i < 3; i++) answers.push(resultJson(await call('ops', 'create_incident_ticket', { ...TICKET, dry_run: false })));
+    await kafka.drainAll();
+    expect(t.size).toBe(1);
+    expect(t.findByRequest(answers[0]!.request_id)).toBeDefined(); // the caller can look it up
+    expect(answers.map((a) => a.may_have_taken_effect)).toEqual([true, undefined, undefined]);
+  });
+
+  it('keeps a bounded number of requests in memory and finds older ones in the ticket store', async () => {
+    const cmd = (i: number) => ({ ...TICKET, request_id: `req-${i}`, requested_by: 'ops', requested_at: '2026-12-01T12:00:00Z' }) as unknown as IncidentRequested;
+    const store = new TicketRequestStore(() => new Date(), 2);
+    for (const i of [1, 2, 3]) store.recordQueued(cmd(i));
+    expect(store.size).toBe(2);
+    expect(store.get('req-1')).toBeUndefined();
+
+    // A restarted server reads all commands, then all outcomes: what is still queued is known nowhere else.
+    const rebuilt = new TicketRequestStore(() => new Date(), 5);
+    for (let i = 1; i <= 10; i++) rebuilt.recordQueued(cmd(i));
+    for (let i = 1; i <= 9; i++) rebuilt.applyEvent({ ...cmd(i), event_type: 'incident.created', ticket_id: `INC-${i}`, created_by: 'ops', created_at: 'then' } as unknown as IncidentEvent);
+    expect(rebuilt.get('req-10')?.status).toBe('queued');
+    expect(rebuilt.get('req-9')).toMatchObject({ status: 'created', ticket_id: 'INC-9' });
+    expect(rebuilt.size).toBe(5);
+    expect(rebuilt.countByStatus()).toEqual({ publish_failed: 0, queued: 1, created: 4, failed: 0 });
+
+    const id = 'req-00000000-0000-4000-8000-000000000001';
+    const stored: TicketRequestView = { request_id: id, status: 'created', service: 'billing-worker', severity: 'sev3', title: 'Old one', requested_by: 'ops', requested_at: 'then', ticket_id: 'INC-3001', error: null, updated_at: 'then' };
+    const services = makeKafkaServices(new InMemoryKafka(1), {}, {
+      tickets: { backend: 'postgres', create: () => Promise.reject(new Error('unused')), findRequest: async (q) => (q === id ? stored : undefined) },
+      clients: testClients({ reader: { scopes: ['incidents:read'] } }),
+    });
+    const get = async (client: string) => resultJson(await services.gateway.call(principalFor(services, client), 'test', 'get_ticket_request', { request_id: id }));
+    expect(await get('ops')).toMatchObject({ status: 'created', ticket_id: 'INC-3001' });
+    expect(await get('reader')).toMatchObject({ error: 'not_found' }); // somebody else's request
   });
 });

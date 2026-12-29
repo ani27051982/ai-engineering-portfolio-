@@ -43,4 +43,5 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
 # Without DATABASE_URL the API keeps incidents in memory and runs alerts synchronously.
 # The same image runs the Kafka worker (python -m incident_agents worker), the migrations
 # (python -m incident_agents migrate) and the evaluation; see docker-compose.yml and k8s/.
-CMD ["uvicorn", "incident_agents.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "incident_agents.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", \
+     "--timeout-graceful-shutdown", "20"]

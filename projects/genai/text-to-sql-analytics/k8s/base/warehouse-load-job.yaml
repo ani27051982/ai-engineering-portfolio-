@@ -1,7 +1,7 @@
 # Migrates the application schema, loads the synthetic warehouse into the schema `warehouse`
-# (deterministic: a reload gives the same data version), grants SELECT on it to the NOLOGIN
-# role texttosql_reader and builds the schema index (examples approved from feedback are
-# kept). Retried by the Job until Postgres is ready. To reload, delete the Job and apply again.
+# (deterministic: a reload gives the same data version), creates the login texttosql_reader if
+# it may, grants it SELECT on the warehouse and builds the schema index (examples approved from
+# feedback are kept). Retried by the Job until Postgres is ready. To reload, delete the Job and apply again.
 apiVersion: batch/v1
 kind: Job
 metadata:

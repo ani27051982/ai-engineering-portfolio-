@@ -36,10 +36,12 @@ export interface PolicySettings {
   refundCapCents: Record<Tier, number>;
   /** Largest store credit an agent may apply without a human approval, per customer tier. */
   creditCapCents: Record<Tier, number>;
-  /** Goodwill refunds or credits above this are refused outright, never queued. */
+  /** Goodwill and service-failure money per customer in 30 days; above this it is refused, never queued. */
   goodwillMaxCents: number;
   maxActionsPerConversation: number;
   maxVerificationAttempts: number;
+  /** Wrong identity answers for one email address in a day, over all conversations. */
+  maxVerificationFailuresPerDay: number;
 }
 
 export interface BudgetSettings {
@@ -187,7 +189,13 @@ export function postgresConfig(
   url: string,
   caCert?: string,
 ): { connectionString: string; ssl?: false | ConnectionOptions } {
-  const parsed = new URL(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // The original error carries the whole URL, password included.
+    throw new Error("DATABASE_URL is not a valid URL (percent-encode special characters in the password)");
+  }
   const mode = parsed.searchParams.get("sslmode")?.toLowerCase();
   parsed.searchParams.delete("sslmode");
   const connectionString = parsed.toString();
@@ -283,6 +291,7 @@ export function loadSettings(env: Env = process.env): Settings {
       goodwillMaxCents: num(env, "GOODWILL_MAX_CENTS", 2_500),
       maxActionsPerConversation: num(env, "MAX_ACTIONS_PER_CONVERSATION", 3),
       maxVerificationAttempts: num(env, "MAX_VERIFICATION_ATTEMPTS", 3),
+      maxVerificationFailuresPerDay: num(env, "MAX_VERIFICATION_FAILURES_PER_DAY", 10),
     },
     messagesPerMinute: num(env, "MESSAGES_PER_MINUTE", 20),
     consoleApiKeys: list(env.CONSOLE_API_KEYS),

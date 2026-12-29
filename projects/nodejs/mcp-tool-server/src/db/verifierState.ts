@@ -8,7 +8,7 @@
  */
 import { OUTCOMES, type Outcome } from '../audit.js';
 import type { ClientState, StateChange, VerifierSnapshot, VerifierStateStore } from '../events/verifier.js';
-import { withTransaction, type Pool } from './pool.js';
+import { withTransaction, type Pool, type PoolClient } from './pool.js';
 
 export class PgVerifierState implements VerifierStateStore {
   constructor(
@@ -35,8 +35,25 @@ export class PgVerifierState implements VerifierStateStore {
     return snapshot;
   }
 
+  async loadClient(client: string): Promise<{ state: ClientState; usage: Partial<Record<Outcome, number>> } | undefined> {
+    const { rows } = await this.pool.query<ClientState & { outcome: Outcome | null; calls: number }>(
+      `SELECT s.client_seq, s.hash, s.entry_seq, u.outcome, u.calls
+       FROM verifier_client_state s LEFT JOIN verifier_usage u USING (consumer_group, client_id)
+       WHERE s.consumer_group = $1 AND s.client_id = $2`,
+      [this.group, client],
+    );
+    const first = rows[0];
+    if (!first) return undefined;
+    return {
+      state: { client_seq: first.client_seq, hash: first.hash, entry_seq: first.entry_seq },
+      usage: Object.fromEntries(rows.filter((r) => r.outcome !== null).map((r) => [r.outcome, r.calls])),
+    };
+  }
+
   async record(change: StateChange): Promise<void> {
     await withTransaction(this.pool, async (c) => {
+      // A late event is behind the head already, so only its call is counted.
+      if (change.late) return this.countCall(c, change);
       const moved = await c.query(
         `INSERT INTO verifier_client_state (consumer_group, client_id, client_seq, hash, entry_seq)
          VALUES ($1, $2, $3, $4, $5)
@@ -45,12 +62,15 @@ export class PgVerifierState implements VerifierStateStore {
            WHERE verifier_client_state.client_seq < EXCLUDED.client_seq`,
         [this.group, change.client, change.state.client_seq, change.state.hash, change.state.entry_seq],
       );
-      if (moved.rowCount !== 1) return;
-      await c.query(
-        `INSERT INTO verifier_usage (consumer_group, client_id, outcome, calls) VALUES ($1, $2, $3, 1)
-         ON CONFLICT (consumer_group, client_id, outcome) DO UPDATE SET calls = verifier_usage.calls + 1`,
-        [this.group, change.client, change.outcome],
-      );
+      if (moved.rowCount === 1) await this.countCall(c, change);
     });
+  }
+
+  private async countCall(c: PoolClient, change: StateChange): Promise<void> {
+    await c.query(
+      `INSERT INTO verifier_usage (consumer_group, client_id, outcome, calls) VALUES ($1, $2, $3, 1)
+       ON CONFLICT (consumer_group, client_id, outcome) DO UPDATE SET calls = verifier_usage.calls + 1`,
+      [this.group, change.client, change.outcome],
+    );
   }
 }

@@ -8,9 +8,11 @@
 
 Repairs: a parse error, an unknown table or column, a cartesian join, a plan that is too
 expensive, an execution error or timeout, an empty result and an all-NULL result are fed
-back to the generator together with the SQL that caused them. A security violation
-(DDL or DML, several statements, system catalogs, denied functions, table functions,
-other schemas) is never repaired: the run stops as ``blocked``.
+back to the generator together with the SQL that caused them, and so is ordinary SQL that is
+only unsupported (STRING_AGG, AT TIME ZONE; the guard checks every new attempt from the start).
+A security violation (DDL or DML, several statements, system catalogs, any other function or
+syntax off the allow lists, table functions, other schemas) is never repaired: the run stops as
+``blocked``. An unreachable warehouse is not repaired either: no other SQL would help.
 """
 
 from __future__ import annotations
@@ -36,18 +38,20 @@ from .metrics import Registry
 from .retrieval import SchemaContext, build_context
 from .semantic import SemanticLayer
 from .store.base import SchemaIndex
+from .text import storable
 
 logger = logging.getLogger(__name__)
 
-REPAIRABLE_RULES = {"parse_error", "table_not_allowed", "cartesian_join", "empty", "too_long"}
+REPAIRABLE_RULES = {"parse_error", "table_not_allowed", "cartesian_join", "empty", "too_long", "too_complex"}
 
 
 @dataclass
 class Attempt:
     sql: str
-    outcome: str  # ok, blocked, cost, error, timeout, empty, null
+    outcome: str  # ok, blocked, cost, error, timeout, unavailable, empty, null
     problem: str = ""
     guard_rules: list[str] = field(default_factory=list)
+    repairable: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {"sql": self.sql, "outcome": self.outcome, "problem": self.problem, "guard_rules": self.guard_rules}
@@ -123,7 +127,7 @@ class AskResult:
         }
 
     def audit_event(self) -> dict[str, Any]:
-        return {
+        event = {
             "event_id": uuid.uuid4().hex,
             "event_type": "sql.query.executed",
             "occurred_at": datetime.now(UTC).isoformat(timespec="milliseconds"),
@@ -147,6 +151,17 @@ class AskResult:
             "data_version": self.data_version or "unknown",
             "error": (self.error or None) and self.error[:2000],
         }
+        return {k: storable(v) if isinstance(v, str) else v for k, v in event.items()}
+
+
+DATABASE_AWAY = "the database is not available"
+
+
+def _public_error(exc: Exception) -> str:
+    """What the caller may read. A database driver's message names hosts and logins: log only."""
+    if type(exc).__module__.partition(".")[0] == "psycopg" or isinstance(exc, OSError):
+        return DATABASE_AWAY
+    return f"{type(exc).__name__}: {exc}"[:2000]
 
 
 class Agent:
@@ -237,8 +252,10 @@ class Agent:
             self._loop(result, ctx, generation)
         except Exception as exc:  # anything unexpected is an error answer, never a 500
             logger.exception("ask failed")
-            result.status, result.error = "error", f"{type(exc).__name__}: {exc}"[:2000]
+            result.status, result.error = "error", _public_error(exc)
             result.summary = "Something went wrong while answering this question."
+            if result.error == DATABASE_AWAY:
+                result.summary = "The database is not available; try again in a moment."
         timings["total"] = (time.perf_counter() - started) * 1000
         self._finish(result)
         return result
@@ -265,12 +282,12 @@ class Agent:
             result.attempts.append(attempt)
             if attempt.outcome == "ok":
                 return
-            if attempt.outcome == "blocked" and not set(attempt.guard_rules) <= REPAIRABLE_RULES:
+            if attempt.outcome == "blocked" and not attempt.repairable:
                 result.status = "blocked"
                 result.summary = f"The generated SQL was blocked by the guard: {attempt.problem}"
                 self._metric("sql_guard_blocks_total", rule=attempt.guard_rules[0] if attempt.guard_rules else "?")
                 return
-            if len(result.attempts) > self.settings.max_repairs:
+            if attempt.outcome == "unavailable" or len(result.attempts) > self.settings.max_repairs:
                 self._give_up(result, attempt)
                 return
             t0 = time.perf_counter()
@@ -313,7 +330,8 @@ class Agent:
             "tenant": result.tenant,
         }
         if not guard.allowed:
-            return Attempt(sql, "blocked", guard.error_message(), guard.rules)
+            repairable = all(v.ordinary or v.rule in REPAIRABLE_RULES for v in guard.violations)
+            return Attempt(sql, "blocked", guard.error_message(), guard.rules, repairable)
         executable = guard.executable_sql
         result.executed_sql = executable
         key = result_key(result.data_version, executable)
@@ -332,6 +350,8 @@ class Agent:
             try:
                 cost = self.executor.explain(executable)
             except ExecutionError as exc:
+                if exc.kind == "unavailable":
+                    return Attempt(sql, "unavailable", str(exc))
                 return Attempt(sql, "error", f"EXPLAIN failed: {exc}")
             result.plan_cost = cost
             if cost > self.max_cost:
@@ -346,9 +366,9 @@ class Agent:
             try:
                 query_result = self.executor.execute(executable, self.settings.max_rows)
             except ExecutionError as exc:
-                outcome = "timeout" if exc.kind == "timeout" else "error"
+                outcome = exc.kind if exc.kind in {"timeout", "unavailable"} else "error"
                 if exc.kind in {"permission", "read_only"}:
-                    return Attempt(sql, "blocked", str(exc), [exc.kind])
+                    return Attempt(sql, "blocked", str(exc), [exc.kind], repairable=False)
                 return Attempt(sql, outcome, str(exc))
             finally:
                 result.timings_ms["execution"] = (time.perf_counter() - t0) * 1000

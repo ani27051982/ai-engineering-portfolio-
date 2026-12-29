@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/agentops/action.requested.v1.json",
   "title": "ops.action.requested v1",
-  "description": "A remediation action passed the policy engine and needs a human approval, or is about to run. Key: incident id.",
+  "description": "A remediation action needs a human decision. Actions that the policy engine allows by itself are not announced here; they appear on ops.action.executed. Key: incident id.",
   "type": "object",
   "required": ["event_id", "event_type", "occurred_at", "incident_id", "run_id", "action", "risk", "needs_approval"],
   "properties": {

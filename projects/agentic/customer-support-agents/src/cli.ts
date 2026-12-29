@@ -176,7 +176,15 @@ async function cmdEval(args: string[]): Promise<void> {
 async function cmdWorker(): Promise<void> {
   const s = loadSettings();
   const app = await buildApp(s);
-  const worker = await startWorker(app);
+  const worker = await startWorker(app, {
+    onFatal: () => {
+      // The consumer is gone for good: end the process, so that it is started again.
+      process.exitCode = 1;
+      setTimeout(() => process.exit(1), 1_000).unref();
+      void app.close().finally(() => process.exit(1));
+    },
+  });
+  const stopMaintenance = app.service.startMaintenance();
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
@@ -184,6 +192,7 @@ async function cmdWorker(): Promise<void> {
       stopping = true;
       void worker
         .stop()
+        .then(() => stopMaintenance())
         .then(() => app.close())
         .finally(() => process.exit(0));
     });

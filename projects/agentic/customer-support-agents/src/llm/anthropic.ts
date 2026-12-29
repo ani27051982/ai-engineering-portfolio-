@@ -44,7 +44,17 @@ export function toAnthropicMessages(messages: ChatMessage[]): { role: "user" | "
   return out;
 }
 
-/** Anthropic Messages API with tool_use, over plain fetch. */
+/**
+ * Current models think before they answer, and that counts toward max_tokens, so the limit leaves room
+ * for it above what the answer itself needs. The turn's token budget still bounds the total.
+ */
+const THINKING_HEADROOM = 8_000;
+
+/**
+ * Anthropic Messages API with tool_use, over plain fetch. No temperature: current models refuse any
+ * other than the default. Thinking blocks are not sent back: they are valid only while everything
+ * before them stays the same, and the context block at the start changes with the conversation's state.
+ */
 export class AnthropicChatModel implements ChatModel {
   readonly provider = "anthropic";
   readonly isStandIn = false;
@@ -63,8 +73,7 @@ export class AnthropicChatModel implements ChatModel {
   async complete(req: ModelRequest): Promise<ModelResponse> {
     const body = {
       model: this.model,
-      max_tokens: req.maxTokens ?? 1024,
-      temperature: 0,
+      max_tokens: (req.maxTokens ?? 1024) + THINKING_HEADROOM,
       system: req.system,
       messages: toAnthropicMessages(req.messages),
       ...(req.tools.length
@@ -83,10 +92,14 @@ export class AnthropicChatModel implements ChatModel {
       .filter((b) => b.type === "text" && typeof b.text === "string")
       .map((b) => b.text)
       .join("");
-    const toolCalls: ToolCall[] = blocks
+    // Cut off at max_tokens, a tool call's arguments can be incomplete: such a call is never run. The cut
+    // text goes through the same validation, retry and handoff as any other invalid answer.
+    const cutOff = res.stop_reason === "max_tokens";
+    const toolCalls: ToolCall[] = (cutOff ? [] : blocks)
       .filter((b) => b.type === "tool_use" && b.id && b.name)
       .map((b) => ({ id: b.id!, name: b.name!, arguments: b.input ?? {} }));
-    if (!text && toolCalls.length === 0) throw new LlmHttpError("anthropic response had no text or tool_use content");
+    if (!text && toolCalls.length === 0 && !cutOff)
+      throw new LlmHttpError("anthropic response had no text or tool_use content");
     return {
       ...(text ? { text } : {}),
       toolCalls,

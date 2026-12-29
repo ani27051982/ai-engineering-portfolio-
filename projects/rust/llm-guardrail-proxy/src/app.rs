@@ -25,7 +25,7 @@ use crate::decisions::kafka::{DecisionProducer, ensure_topics, service_topics};
 use crate::decisions::recorder::Sink;
 use crate::decisions::{MemoryLog, Recorder};
 use crate::detect::injection::InjectionModel;
-use crate::limits::{Limits, connect_redis};
+use crate::limits::{Limits, redis_client};
 use crate::metrics::Metrics;
 use crate::policy::PolicySet;
 use crate::policy::store::PolicyStore;
@@ -116,16 +116,15 @@ async fn healthz() -> impl IntoResponse {
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
     let mut checks = serde_json::Map::new();
-    let mut ok = state.accepting.load(Ordering::Relaxed);
+    let ok = state.accepting.load(Ordering::Relaxed);
     checks.insert("accepting".into(), json!(ok));
     checks.insert("policies".into(), json!(state.policies.current().version));
+    // Neither takes the proxy out of service: without Postgres only the admin pages and the
+    // audit wait, without Redis the limits count per replica.
     if let Some(store) = &state.store {
-        let up = store.ping().await;
-        ok &= up;
-        checks.insert("postgres".into(), json!(up));
+        checks.insert("postgres".into(), json!(store.ping().await));
     }
     if let Some(up) = state.limits.redis_ok().await {
-        // Redis down degrades to per-replica limits; it does not take the proxy out.
         checks.insert("redis".into(), json!(up));
     }
     checks.insert("decisions_sink".into(), json!(state.recorder.sink_kind()));
@@ -142,14 +141,15 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
 pub fn router(state: Arc<AppState>) -> axum::Router {
     let admin = admin::routes().layer(axum::middleware::from_fn_with_state(state.clone(), admin::require_admin));
     let mut app = axum::Router::new()
-        .route("/v1/chat/completions", post(proxy::chat_completions))
-        .route("/v1/messages", post(proxy::messages))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .merge(admin)
-        .layer(DefaultBodyLimit::max(state.config.max_body_bytes))
         .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, state.config.request_timeout))
+        // These two keep the time limit themselves, to answer and record it like any other error.
+        .route("/v1/chat/completions", post(proxy::chat_completions))
+        .route("/v1/messages", post(proxy::messages))
+        .layer(DefaultBodyLimit::max(state.config.max_body_bytes))
         .layer(TraceLayer::new_for_http());
     if let Some(origin) = &state.config.cors_origin {
         let allow = if origin == "*" {
@@ -191,15 +191,13 @@ pub async fn build(config: Config) -> anyhow::Result<(Arc<AppState>, Option<toki
         Arc::new(Registry::from_process_env(RetrySettings { base: config.retry_base, cap: config.retry_cap }));
     let store = open_store(&config).await?;
     let limits = match &config.redis_url {
-        Some(url) => match connect_redis(url, config.redis_ca_pem.as_deref()).await {
-            Ok(conn) => Limits::with_redis(Some(conn), &config.redis_key_prefix),
-            Err(e) => {
-                warn!(error = %e, "redis unreachable at startup; limits are per replica until restart");
-                Limits::local()
-            }
-        },
+        Some(url) => {
+            let client = redis_client(url, config.redis_ca_pem.as_deref()).context("REDIS_URL or REDIS_CA_CERT")?;
+            Limits::connect(client, &config.redis_key_prefix).await
+        }
         None => Limits::local(),
-    };
+    }
+    .counting_in(metrics.limit_fallbacks.clone());
     let sink = match (&config.kafka, &store) {
         (Some(k), _) => {
             if k.create_topics {
@@ -230,25 +228,31 @@ pub async fn build(config: Config) -> anyhow::Result<(Arc<AppState>, Option<toki
     Ok((state, task))
 }
 
-/// Resolves on SIGINT or SIGTERM.
-pub async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+/// Resolves on SIGINT or SIGTERM. The SIGTERM handler is in place when this returns, not only
+/// when the future is polled: call it before the address answers, or an early SIGTERM kills the
+/// process.
+pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
-    let term = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut s) => {
-                s.recv().await;
+    let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    async move {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let term = async {
+            match term {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
             }
-            Err(_) => std::future::pending::<()>().await,
+        };
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = term => {},
         }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
     }
 }
 
@@ -260,6 +264,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let (state, recorder_task) = build(config).await?;
     let (stop_tx, stop_rx) = watch::channel(false);
     let watcher = tokio::spawn(state.policies.clone().watch(poll, stop_rx.clone()));
+    let stop = shutdown_signal();
     let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("binding {addr}"))?;
     info!(%addr, "listening");
     // Small SSE frames must not wait for Nagle's algorithm.
@@ -269,7 +274,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let shutdown_state = state.clone();
     axum::serve(listener, router(state.clone()))
         .with_graceful_shutdown(async move {
-            shutdown_signal().await;
+            stop.await;
             shutdown_state.accepting.store(false, Ordering::Relaxed);
             info!("shutting down: draining requests");
         })
@@ -279,7 +284,9 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     // Dropping the last recorder closes the queue; the task drains it and flushes Kafka.
     drop(state);
     if let Some(t) = recorder_task {
-        let _ = tokio::time::timeout(Duration::from_secs(10), t).await;
+        if tokio::time::timeout(Duration::from_secs(10), t).await.is_err() {
+            warn!("decisions were still waiting for the sink; they are lost");
+        }
     }
     info!("stopped");
     Ok(())

@@ -19,7 +19,7 @@ import { loadRedisSettings } from '../redis/config.js';
 import { RedisRequestDedupe } from '../redis/dedupe.js';
 import { createKafkajsClients } from '../kafka/kafkajs.js';
 import { Metrics } from '../metrics.js';
-import { onShutdown, positiveIntEnv, startOpsServer, startWithRetry } from './opsServer.js';
+import { exitWhenStopped, onShutdown, positiveIntEnv, startOpsServer, startWithRetry } from './opsServer.js';
 
 const settings = loadKafkaSettings();
 const clients = await createKafkajsClients(settings);
@@ -45,6 +45,7 @@ const worker = new TicketWorker({
   topics: settings.topics,
   group: settings.workerGroup,
   metrics,
+  onStopped: exitWhenStopped('ticket worker'),
   maxAttempts: positiveIntEnv('TICKET_WORKER_MAX_ATTEMPTS', 4),
   backoffBaseMs: positiveIntEnv('TICKET_WORKER_BACKOFF_MS', 200),
   ...(dedupe ? { dedupe } : {}),

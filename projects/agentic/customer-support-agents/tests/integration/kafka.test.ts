@@ -10,6 +10,7 @@ import { buildApp, type App } from "../../src/app.js";
 import { buildServer } from "../../src/api/server.js";
 import { ensureTopics, kafkaConfig } from "../../src/events/kafka.js";
 import { startWorker, type RunningWorker } from "../../src/events/worker.js";
+import { StandInModel } from "../../src/llm/standin.js";
 import { SequentialIds } from "../../src/util/ids.js";
 import { RUN, cleanRedis, integrationSettings, prepareDatabase } from "./env.js";
 
@@ -116,6 +117,57 @@ describe("Kafka ingest, worker and events", () => {
     const resolved = await readTopic(`${prefix}conversation.resolved`, 1);
     expect(resolved.some((m) => m.key?.toString() === conv.id)).toBe(true);
   });
+
+  it("keeps a slow turn on its worker, answers it once and goes on consuming", async () => {
+    // A model that needs longer for one call than the group's session timeout.
+    const slow = new StandInModel();
+    const complete = slow.complete.bind(slow);
+    let calls = 0;
+    slow.complete = async (req) => {
+      calls += 1;
+      if (calls === 1) await new Promise((r) => setTimeout(r, 9_000));
+      return complete(req);
+    };
+    const k = {
+      ...settings.kafka,
+      topicPrefix: `${prefix}slow.`,
+      group: `${settings.kafka.group}-slow`,
+      partitions: 1,
+    };
+    const slowSettings = { ...settings, kafka: k };
+    const one = await buildApp(slowSettings, { ids: new SequentialIds(`s${RUN}_`), model: slow });
+    const two = await buildApp(slowSettings, { ids: new SequentialIds(`t${RUN}_`), model: slow });
+    const crashed: string[] = [];
+    const start = (a: App) => startWorker(a, { sessionTimeoutMs: 6_000, onFatal: (e) => crashed.push(e.message) });
+    const workers = [await start(one), await start(two)];
+    try {
+      const server = buildServer(one);
+      const post = async (text: string) => {
+        const { id } = (await server.inject({ method: "POST", url: "/conversations", payload: {} })).json<{
+          id: string;
+        }>();
+        await server.inject({ method: "POST", url: `/conversations/${id}/messages`, payload: { text } });
+        return id;
+      };
+      const ids = [await post("What payment methods do you accept?")];
+      for (let i = 0; i < 4; i++) ids.push(await post("How long do refunds take?"));
+      const answers = async () =>
+        (await Promise.all(ids.map((id) => one.service.d.store.listMessages(id))))
+          .flat()
+          .filter((m) => m.role === "agent").length;
+      await expect.poll(answers, { timeout: 40_000, interval: 250 }).toBe(5);
+      expect(crashed).toEqual([]);
+      // Counted a moment after the answer is stored.
+      await expect.poll(() => workers.reduce((n, w) => n + w.stats.processed, 0), { timeout: 5_000 }).toBe(5);
+      const trace = await one.service.d.store.listTrace(ids[0]!);
+      expect(trace.filter((t) => t.type === "turn.started" || t.type === "turn.resumed")).toHaveLength(1);
+      await server.close();
+    } finally {
+      for (const w of workers) await w.stop();
+      await one.close();
+      await two.close();
+    }
+  }, 90_000);
 
   it("sends poison records and records for missing messages to the dead-letter topic and moves on", async () => {
     const producer = kafka.producer();

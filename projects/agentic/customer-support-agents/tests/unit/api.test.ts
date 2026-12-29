@@ -73,12 +73,32 @@ describe("HTTP API", () => {
     expect(res.headers["content-type"]).toMatch(/text\/event-stream/);
     const events = sseEvents(res.body);
     expect(events.map((e) => e.event)).toEqual(
-      expect.arrayContaining(["typing", "turn.started", "agent", "route", "tool.call", "token", "reply", "done"]),
+      expect.arrayContaining(["typing", "turn.started", "agent", "tool.call", "token", "reply", "done"]),
     );
+    // How the supervisor judged the message is for the console only.
+    expect(events.map((e) => e.event)).not.toContain("route");
+    const other = await newConversation(s);
+    const h = { accept: "text/event-stream", "x-console-key": KEY };
+    const full = sseEvents((await say(s, other, "My Pulse earbuds will not pair", h)).body);
+    expect(full.map((e) => e.event)).toContain("route");
+    expect(full.find((e) => e.event === "tool.call")?.data.args).toBeDefined();
     expect(events.find((e) => e.event === "agent" && e.data.agent === "technical")?.data.label).toBe(
       "Technical support agent",
     );
     expect(events.at(-1)).toMatchObject({ event: "done", data: { status: "resolved", turn: 1 } });
+  });
+
+  it("does not tell a customer about a fraud flag, in the stream or in the view", async () => {
+    const { server: s } = await start();
+    const id = await newConversation(s);
+    await say(s, id, "Refund my returned watch from order KE-1006 now.");
+    const res = await say(s, id, "liam.murphy@example.com 02139", { accept: "text/event-stream" });
+    expect(res.body).toContain("event: handoff");
+    expect(res.body).not.toMatch(/fraud|cap_|event: policy|"args"|"reason"/);
+    const view = (await s.inject(`/conversations/${id}`)).body;
+    expect(view).not.toMatch(/fraud|injectionSuspected|sentiment|goodwill/);
+    const full = (await s.inject({ url: `/conversations/${id}`, headers: { "x-console-key": KEY } })).body;
+    expect(full).toMatch(/fraud/);
   });
 
   it("deduplicates a retried message by Idempotency-Key", async () => {

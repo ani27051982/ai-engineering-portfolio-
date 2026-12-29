@@ -3,7 +3,8 @@ kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server (sslmode=require), Azure Cache for Redis
 # (TLS on 6380, rediss://) and Event Hubs through its Kafka endpoint (9093). Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/azure output -json workloads | jq '."mcp-tool-server"'
+# this command, run in the project folder:
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads | jq '."mcp-tool-server"'
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server. Namespace and service
 # account are the ones Terraform federates: mcp-tool-server / mcp-tool-server. Clients are not
 # seeded here: load your own with node dist/src/db/cli.js seed-clients <file> (see the README).

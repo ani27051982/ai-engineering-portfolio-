@@ -43,6 +43,23 @@ def test_chart_suggestions():
     assert suggest_chart(qr(["a", "b"], [["x", "y"], ["z", "w"]]))["kind"] == "table"
 
 
+def test_pct_columns_are_already_percentages():
+    result = qr(["channel", "average_discount_pct"], [["mobile", 25.0], ["online", 12.5]])
+    chart = suggest_chart(result, LAYER)
+    assert chart["spec"]["encoding"]["x"]["title"].endswith("(%)")
+    assert "axis" not in chart["spec"]["encoding"]["x"]  # ".1%" would show 2500.0%
+    summary = template_summary("q", result, LAYER)
+    assert "mobile with 25%" in summary and "online with 12.5%" in summary
+    rate = suggest_chart(qr(["channel", "return_rate"], [["mobile", 0.05], ["online", 0.04]]), LAYER)
+    assert rate["spec"]["encoding"]["x"]["axis"] == {"format": ".1%"}
+
+
+def test_llm_summary_reads_json_escapes():
+    result = qr(["store_region"], [["West"]])
+    chat = FakeChat([r'{"summary": "Region \u00abWest\u00bb\nonly, \"one\"."}'])
+    assert llm_summary(chat, "q", "SELECT 1", result, []) == 'Region «West» only, "one".'
+
+
 def test_numbers_grounded():
     result = qr(["store_region", "cancellation_rate"], [["West", 0.0712], ["East", 0.05]])
     assert numbers_grounded("West has the highest rate, 7.12%, across 2 regions.", result)

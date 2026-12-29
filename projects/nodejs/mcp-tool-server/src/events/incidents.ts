@@ -9,7 +9,8 @@
  *
  * The status that get_ticket_request reports is a read model built from Kafka: this process reads
  * the command topic (queued) and the outcome topic (created or failed) with its own consumer group,
- * from the beginning, so a restarted server rebuilds it.
+ * from the beginning, so a restarted server rebuilds it. It keeps 10,000 requests in memory; with
+ * Postgres any other is looked up in ticket_requests.
  */
 import { randomUUID } from 'node:crypto';
 import type { Metrics } from '../metrics.js';
@@ -55,36 +56,48 @@ export interface TicketDraft {
 /** What tools see: submit a request, read one back. */
 export interface IncidentRequests {
   submit(draft: TicketDraft): Promise<IncidentRequested>;
-  get(requestId: string): TicketRequestView | undefined;
+  get(requestId: string): TicketRequestView | undefined | Promise<TicketRequestView | undefined>;
 }
 
-const RANK: Record<RequestStatus, number> = { publish_failed: 0, queued: 1, created: 2, failed: 2 };
+// A request that failed can still be created later (the dead-lettered command is sent again after the
+// tracker was repaired), but a created ticket never becomes a failure.
+const RANK: Record<RequestStatus, number> = { publish_failed: 0, queued: 1, failed: 2, created: 3 };
+const MAX_VIEWS = 10_000;
 
-/** Request id to status. Status only moves forward, whatever order the two topics arrive in. */
+/**
+ * Request id to status. Status only moves forward, whatever order the two topics arrive in. When there
+ * are too many, the oldest request with an outcome goes first: an open one is known nowhere else.
+ */
 export class TicketRequestStore {
-  private readonly views = new Map<string, TicketRequestView>();
+  private readonly open = new Map<string, TicketRequestView>();
+  private readonly done = new Map<string, TicketRequestView>();
 
-  constructor(private readonly clock: () => Date = () => new Date()) {}
+  constructor(
+    private readonly clock: () => Date = () => new Date(),
+    private readonly maxViews = MAX_VIEWS,
+  ) {}
 
   get(id: string): TicketRequestView | undefined {
-    return this.views.get(id);
+    return this.done.get(id) ?? this.open.get(id);
   }
 
   get size(): number {
-    return this.views.size;
+    return this.open.size + this.done.size;
   }
 
   countByStatus(): Record<RequestStatus, number> {
     const out = { publish_failed: 0, queued: 0, created: 0, failed: 0 };
-    for (const v of this.views.values()) out[v.status] += 1;
+    for (const v of [...this.open.values(), ...this.done.values()]) out[v.status] += 1;
     return out;
   }
 
   private upsert(id: string, status: RequestStatus, base: Omit<TicketRequestView, 'status' | 'updated_at' | 'ticket_id' | 'error'>, extra: Partial<TicketRequestView> = {}): void {
-    const cur = this.views.get(id);
+    const cur = this.get(id);
     if (cur && RANK[cur.status] > RANK[status]) return;
     if (cur && RANK[cur.status] === RANK[status] && cur.status !== 'publish_failed') return;
-    this.views.set(id, {
+    const isDone = status === 'created' || status === 'failed';
+    if (isDone) this.open.delete(id);
+    (isDone ? this.done : this.open).set(id, {
       ...base,
       ticket_id: cur?.ticket_id ?? null,
       error: null,
@@ -92,6 +105,9 @@ export class TicketRequestStore {
       status,
       updated_at: this.clock().toISOString(),
     });
+    if (this.size <= this.maxViews) return;
+    const from = this.done.size > 0 ? this.done : this.open;
+    from.delete(from.keys().next().value!);
   }
 
   private static base(cmd: IncidentRequested) {
@@ -114,7 +130,7 @@ export class TicketRequestStore {
   }
 
   applyEvent(event: IncidentEvent): void {
-    const cur = this.views.get(event.request_id);
+    const cur = this.get(event.request_id);
     if (event.event_type === 'incident.created') {
       this.upsert(
         event.request_id,
@@ -155,10 +171,12 @@ export class IncidentRequestQueue implements IncidentRequests {
     private readonly metrics: Metrics,
     private readonly timeoutMs: number,
     private readonly clock: () => Date = () => new Date(),
+    /** Where outcomes are kept for good (ticket_requests in Postgres), for ids no longer in memory. */
+    private readonly lookup?: (requestId: string) => Promise<TicketRequestView | undefined>,
   ) {}
 
-  get(requestId: string): TicketRequestView | undefined {
-    return this.store.get(requestId);
+  get(requestId: string): TicketRequestView | undefined | Promise<TicketRequestView | undefined> {
+    return this.store.get(requestId) ?? this.lookup?.(requestId);
   }
 
   async submit(draft: TicketDraft): Promise<IncidentRequested> {
@@ -187,6 +205,7 @@ export class IncidentRequestQueue implements IncidentRequests {
       throw new ToolError(
         'queue_unavailable',
         `The incident queue did not accept request ${cmd.request_id} (${reason}). It may still arrive; check get_ticket_request before retrying.`,
+        { request_id: cmd.request_id },
       );
     }
     this.store.recordQueued(cmd);

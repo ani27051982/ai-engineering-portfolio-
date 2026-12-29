@@ -217,8 +217,13 @@ async fn budgets(State(state): State<Arc<AppState>>) -> Json<Value> {
     let set = state.policies.current();
     let now = Utc::now();
     let mut items = Vec::new();
+    // One answer from this replica's own count is enough to say so.
+    let mut backend = state.limits.backend();
     for t in set.tenants() {
         let u = state.limits.usage(&t.id, &t.budget, now).await;
+        if u.backend == "memory" {
+            backend = "memory";
+        }
         items.push(json!({
             "tenant": t.id,
             "policy": t.policy,
@@ -228,7 +233,7 @@ async fn budgets(State(state): State<Arc<AppState>>) -> Json<Value> {
             "month_ratio": if u.month_limit > 0 { u.month_used as f64 / u.month_limit as f64 } else { 0.0 },
         }));
     }
-    Json(json!({"items": items, "backend": state.limits.backend(), "as_of": now}))
+    Json(json!({"items": items, "backend": backend, "as_of": now}))
 }
 
 async fn upstreams(State(state): State<Arc<AppState>>) -> Json<Value> {

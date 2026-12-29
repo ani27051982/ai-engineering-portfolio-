@@ -36,6 +36,22 @@ describe('IncidentsPage', () => {
     expect(await screen.findByText('No escalated incidents')).toBeInTheDocument();
   });
 
+  it('lets the API filter and count, since a page holds only the newest incidents', async () => {
+    const asked: (string | null)[] = [];
+    server.events.on('request:start', ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/incidents') asked.push(url.searchParams.get('status'));
+    });
+    const { user } = renderApp('/');
+    await screen.findByRole('table');
+    expect(screen.getByText('Mitigated or resolved').nextElementSibling).toHaveTextContent('412');
+    await user.selectOptions(screen.getByLabelText('Status'), 'escalated');
+    expect(await screen.findByText('No escalated incidents')).toBeInTheDocument();
+    expect(screen.getByText('Mitigated or resolved').nextElementSibling).toHaveTextContent('412');
+    expect(asked).toEqual([null, 'escalated']);
+    server.events.removeAllListeners();
+  });
+
   it('shows failing dependency checks', async () => {
     server.use(
       http.get('/api/readyz', () =>

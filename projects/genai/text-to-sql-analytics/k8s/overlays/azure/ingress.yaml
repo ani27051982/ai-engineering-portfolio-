@@ -1,6 +1,9 @@
 # AKS application routing add-on (managed NGINX). Two Ingresses on one host: /api goes to
 # the API; everything else goes to the web UI, with cookie affinity and long
 # timeouts for its WebSocket sessions (NGINX annotations apply per Ingress).
+# Nothing here creates the TLS secret sql-api-tls: create it from your certificate,
+#   kubectl -n text-to-sql-analytics create secret tls sql-api-tls --cert=<file> --key=<file>
+# or let the add-on read it from Key Vault. Without it NGINX serves its self-signed default.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

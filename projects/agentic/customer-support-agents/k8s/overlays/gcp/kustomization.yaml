@@ -4,8 +4,8 @@ kind: Kustomization
 # server CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka. Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
 #   terraform -chdir=../../../infra/terraform/gcp output -json workloads
-# (gsa_email, secret_id), project_id, region and the Artifact Registry repository, once
-# customer-support-agents is in that stack's projects list.
+# (gsa_email, secret_id), project_id, region and the Artifact Registry repository, and name the Cloud
+# Armor policy for ingress.yaml.
 namespace: customer-support-agents
 resources:
   - namespace.yaml
@@ -40,6 +40,11 @@ patches:
     target:
       kind: Deployment
       labelSelector: app.kubernetes.io/part-of=customer-support-agents,app.kubernetes.io/component!=ui
+  # The migrate init container of the API reads the same settings, although it never connects to Kafka.
+  - path: kafka-sasl-plain-init.yaml
+    target:
+      kind: Deployment
+      name: support-api
   - path: kafka-sasl-plain.yaml
     target:
       kind: Job

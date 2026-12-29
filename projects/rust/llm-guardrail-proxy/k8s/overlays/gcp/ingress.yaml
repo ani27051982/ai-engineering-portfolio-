@@ -1,14 +1,15 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate; the
-# load balancer's health check uses /readyz through the BackendConfig, whose timeout also
-# covers streamed answers (SSE).
+# load balancer's health check uses /readyz through the BackendConfig, whose timeout is the
+# longest a whole answer may take, streamed answers (SSE) included.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: guard-api
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: guard-api
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:
@@ -42,7 +43,7 @@ kind: BackendConfig
 metadata:
   name: guard-api
 spec:
-  timeoutSec: 120
+  timeoutSec: 900
   healthCheck:
     type: HTTP
     requestPath: /readyz

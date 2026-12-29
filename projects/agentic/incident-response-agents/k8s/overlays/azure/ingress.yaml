@@ -1,8 +1,19 @@
-# AKS application routing add-on (managed NGINX).
+# AKS application routing add-on (managed NGINX). Only decisions on approvals need a key:
+# anybody who reaches the API can send alerts, which start agent runs, and read every incident.
+# So NGINX only admits the CIDRs in whitelist-source-range (your office or VPN ranges and the
+# egress addresses of your alert sources); put your own access control in front before
+# widening it.
+# Nothing here creates the TLS secret agentops-api-tls: create it from your certificate,
+#   kubectl -n incident-response-agents create secret tls agentops-api-tls --cert=<file> --key=<file>
+# or let the add-on read it from Key Vault (annotation kubernetes.azure.com/tls-cert-keyvault-uri,
+# which creates a secret named keyvault-agentops-api). Without a secret NGINX serves its
+# self-signed default certificate.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: agentops-api
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

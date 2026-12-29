@@ -12,13 +12,14 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from .base import ChatModel, Message, ModelReply
 
 M = TypeVar("M", bound=BaseModel)
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 
@@ -27,6 +28,14 @@ class InvalidModelOutput(RuntimeError):
     def __init__(self, message: str, attempts: int) -> None:
         super().__init__(message)
         self.attempts = attempts
+
+
+class ModelUnavailable(InvalidModelOutput):
+    """The provider failed, refused or cut the answer off: no usable output either."""
+
+
+class BudgetExhausted(InvalidModelOutput):
+    """The run's budget ran out in the middle of a node."""
 
 
 def extract_json(text: str) -> object:
@@ -62,8 +71,20 @@ def extract_json(text: str) -> object:
     raise ValueError("no JSON object found in the reply")
 
 
+def scrub(value: Any) -> Any:
+    """Model text with NUL characters and lone surrogates replaced: JSON can carry both, but
+    PostgreSQL stores neither, and one of them in a checkpoint would stop the run for good."""
+    if isinstance(value, str):
+        return _SURROGATE.sub("\ufffd", value.replace("\x00", "\ufffd"))
+    if isinstance(value, dict):
+        return {scrub(k): scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    return value
+
+
 def parse_reply(text: str, model_type: type[M]) -> M:
-    value = extract_json(text)
+    value = scrub(extract_json(text))
     return model_type.model_validate(value)
 
 

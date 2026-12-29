@@ -149,4 +149,19 @@ describe('audit chain end to end', () => {
       'TAMPERED: line 2: hash does not match the entry contents (1 entries verified before it)\n',
     );
   });
+
+  it('names the client of a valid key in a header, and nobody without one', async () => {
+    const { url } = await serve();
+    expect((await post(url, { authorization: `Bearer ${READER_KEY}` })).headers.get('x-mcp-client')).toBe('reader');
+    expect((await post(url, { authorization: `Bearer ${RETIRED_KEY}` })).headers.get('x-mcp-client')).toBeNull();
+  });
+
+  it('tells a caller of /health that a store is down, but not where it is', async () => {
+    const services = makeServices();
+    services.auth.count = () => Promise.reject(new Error('connect ECONNREFUSED 10.1.2.3:5432'));
+    const { url } = await serve(services);
+    const res = await fetch(`${url}/health`);
+    expect(res.status).toBe(503);
+    expect(await res.text()).toBe('{"status":"unavailable","error":"the audit log or the clients cannot be read; see the server log"}');
+  });
 });

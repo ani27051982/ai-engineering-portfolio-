@@ -60,9 +60,7 @@ def make_platform(base_platform: Platform) -> Callable[..., Platform]:
             publisher=bus,
             policy=PolicyEngine(settings, coord),
             model=model or StandInModel(),
-            knowledge=type(base_platform.knowledge).from_files(
-                settings.runbooks_dir, settings.history_file
-            ),
+            knowledge=base_platform.knowledge.copy(),
         )
 
     return _make

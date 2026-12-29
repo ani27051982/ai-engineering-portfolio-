@@ -19,6 +19,9 @@ import { createPool } from '../src/db/pool.js';
 function report(result: VerifyResult, unit: string): void {
   if (result.ok) {
     console.log(`OK: ${result.entries} entries, chain intact, head ${result.headHash}`);
+    if (result.unfinishedBytes) {
+      console.log(`note: the file ends in ${result.unfinishedBytes} bytes of an unfinished line, as after a crash during a write; the server sets it aside at its next start`);
+    }
   } else {
     console.log(`TAMPERED: ${unit} ${result.error?.line}: ${result.error?.reason} (${result.entries} entries verified before it)`);
     process.exitCode = 1;

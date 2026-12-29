@@ -35,7 +35,7 @@ row(Y0,Y1,[
  ("CLI",["python -m incident_agents","simulate, resume, approve,","replay, run-all, eval","migrate, worker"],'gray'),
  ("HTTP API (FastAPI)",["POST /alerts, GET /incidents","SSE /incidents/{id}/stream","POST .../approvals (key)","/healthz /readyz /metrics"],'gray',{'w':4}),
  ("ops.alert.fired",["key = service,","3 partitions,","JSON Schema v1"],'purp',{'topic':True}),
- ("Alert worker",["group ops-agents; open","or dedupe the incident,","commit after the DB write,","retry, then DLT"],'purp',{'w':4}),
+ ("Alert worker",["group ops-agents; open","or dedupe the incident,","commit after the DB write;","continues unfinished runs"],'purp',{'w':4}),
  ("ops.alert.fired.dlt",["1 partition; reason,","error type, attempts,","original offset"],'purp',{'topic':True}),
 ])
 chain(490,(1,2,3))
@@ -46,7 +46,7 @@ Y0,Y1=672,825
 row(Y0,Y1,[
  ("Runner",["typed state, checked","edges; budgets: steps,","tools, tokens, time"],'blue',{'w':4,'step':1}),
  ("Checkpointer",["after every node: state,","step, next node; stale","fencing token refused"],'blue',{'step':2}),
- ("Interrupts, resume",["await_approval stops","the run; resume from the","latest checkpoint"],'blue'),
+ ("Interrupts, resume",["await_approval stops the","run; resume after an","approval or a crash"],'blue'),
  ("Incident lock",["Redis SET NX PX + Lua,","renewed; fencing token","INCR per acquire"],'blue'),
  ("Event stream",["incident.updated at","every status change;","SSE reads the steps"],'blue'),
 ])
@@ -59,7 +59,7 @@ row(Y0,Y1,[
  ("Triage",["describe_service,","similar incidents,","severity, duplicates"],'amber',{'step':3}),
  ("Investigator",["ReAct: metrics, logs,","deploys, dependencies;","cited evidence ids"],'amber',{'step':4}),
  ("Verifier, critic",["rule checks on the","hypothesis; after an","action: 3 metric checks"],'amber',{'step':5}),
- ("Remediator",["runbooks (hybrid RRF,","pgvector); one catalog","action with rollback"],'amber',{'step':6}),
+ ("Remediator",["runbooks (hybrid RRF,","pgvector); one catalog","action, runbook id"],'amber',{'step':6}),
  ("Communicator",["status update and","postmortem with the","required sections"],'amber',{'step':7}),
 ])
 chain(996,range(4))
@@ -94,7 +94,7 @@ g.arrow([(1760,748),(1790,748),(1790,1495),(1762,1495)])
 g.foot(1600,"UI: React over HTTPS /api  •  1 runner  •  2 checkpoint  •  3-7 agents  •  8 policy  •  9 human approval",
        "Agents call the model adapters (line under the agents); status changes go to ops.incident.updated (right edge); policy writes every decision to the audit chain; eval runs every scenario",
        "Offline stand-in, 33 scenarios: root cause 100%, mitigation 100%, 0 unsafe actions executed",
-       "The reckless stand-in attempted 43 unsafe actions and policy blocked all 43. 164 offline tests, 31 UI tests.")
+       "The reckless stand-in attempted 43 unsafe actions and policy blocked all 43. 265 offline tests, 66 integration tests, 35 UI tests.")
 # ---- lines between the bands, drawn after every band so no band covers them ---------------
 g.arrow([(930,313),(930,344),(554,344),(554,402)],"HTTPS /api",(942,322))
 g.arrow([(195,577),(195,670)],"CLI commands",(56,598))

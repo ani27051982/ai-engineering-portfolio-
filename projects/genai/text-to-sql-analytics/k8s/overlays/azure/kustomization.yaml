@@ -6,10 +6,14 @@ kind: Kustomization
 #   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
 #
-# Read-only role: generated SQL runs under SET LOCAL ROLE texttosql_reader. The managed
-# server's application login usually may not create roles, so an admin runs once:
-#   CREATE ROLE texttosql_reader NOLOGIN; GRANT texttosql_reader TO <application login>;
-# before the sql-warehouse-load Job (base) loads the warehouse and grants SELECT on it.
+# Reader login: generated SQL runs in connections of texttosql_reader, a login that may only read
+# the warehouse. The managed server's application login usually may not create it, so an admin
+# runs once, in the project's database:
+#   CREATE ROLE texttosql_reader LOGIN PASSWORD '<reader password>';   (ALTER ROLE if it exists)
+#   GRANT CONNECT ON DATABASE text_to_sql_analytics TO texttosql_reader;
+# and puts WAREHOUSE_DATABASE_URL (DATABASE_URL with that user and password) into the
+# operator-managed secret (externalsecret.yaml) before the sql-warehouse-load Job (base) loads
+# the warehouse and grants SELECT on it. Without it the API and the Job stop with this message.
 namespace: text-to-sql-analytics
 resources:
   - namespace.yaml

@@ -18,7 +18,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from incident_agents.coord.coordination import LockBusy
+from incident_agents.coord.coordination import LockBusy, MemoryCoordinator
 from incident_agents.engine.graph import SimulatedCrash
 from incident_agents.policy.audit import verify_chain
 from incident_agents.rag.corpus import load_history, load_runbooks
@@ -222,14 +222,25 @@ def test_approvals_and_action_ledger(pg_store):
         "incident_id": "inc-1",
         "run_id": "run-1",
         "action": {"action": "restart_pods", "target": "search", "params": {"percent": 50}},
-        "outcome": "executed",
-        "message": "done",
         "sim_minute": 70,
     }
-    assert pg_store.record_action("run-1:action:1", record) is True
-    assert pg_store.record_action("run-1:action:1", record) is False
-    stored = pg_store.action_record("run-1:action:1")
+    key = "run-1:action:1"
+    assert pg_store.begin_action(key, record, 1) is True
+    assert pg_store.begin_action(key, record, 1) is False  # claimed once
+    with pytest.raises(StaleFenceError):
+        pg_store.begin_action("run-1:action:2", record, 0)
+    assert pg_store.unannounced_actions(-1) == []  # it has no outcome to announce yet
+    entry = {"actor": "executor", "kind": "action", "name": "restart_pods", "outcome": "executed"}
+    assert pg_store.finish_action(key, "executed", "done", 71, entry) is True
+    assert pg_store.finish_action(key, "failed", "late", 72, entry) is False
+    stored = pg_store.action_record(key)
     assert stored["outcome"] == "executed" and stored["action"]["params"] == {"percent": 50}
+    assert [e["outcome"] for e in pg_store.audit_entries()] == ["executed"]
+    assert [a["idempotency_key"] for a in pg_store.unannounced_actions(-1)] == [key]
+    assert [a["id"] for a in pg_store.unannounced_approvals(-1)] == ["apr-1"]
+    pg_store.mark_action_announced(key)
+    pg_store.mark_approval_announced("apr-1")
+    assert pg_store.unannounced_actions(-1) == [] == pg_store.unannounced_approvals(-1)
 
 
 def test_pgvector_hybrid_search_and_episodic_memory(pg_store):
@@ -407,3 +418,172 @@ def test_platform_from_settings_indexes_an_empty_schema(pg_schema):
         assert platform.store.ping()
     finally:
         platform.close()
+
+
+def _index_rows(schema):
+    with psycopg.connect(DATABASE_URL) as conn:
+        chunks = conn.execute(f'SELECT count(*) FROM "{schema}".runbook_chunks').fetchone()[0]
+        memory = conn.execute(f'SELECT count(*) FROM "{schema}".incident_memory').fetchone()[0]
+    return chunks, memory
+
+
+def test_processes_that_start_together_index_once(pg_schema):
+    settings = make_settings(database_url=DATABASE_URL, db_schema=pg_schema)
+    errors = []
+
+    def start():
+        try:
+            Platform.from_settings(settings).close()
+        except Exception as exc:  # noqa: BLE001 - reported by the assertion
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=start) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert _index_rows(pg_schema) == (69, 16)
+
+
+def test_the_index_follows_the_files_and_the_embedder(pg_schema, pg_store, tmp_path):
+    from incident_agents.rag.retrieval import HashingEmbedder
+    from incident_agents.store.postgres import PgKnowledge
+
+    settings = make_settings()
+    runbooks, history = load_runbooks(settings.runbooks_dir), load_history(settings.history_file)
+    kn = PgKnowledge(pg_store, make_embedder(settings))
+    kn.index_runbooks(runbooks)  # and the process stops before the history is indexed
+    kn.ensure_indexed(runbooks, history)
+    assert _index_rows(pg_schema) == (69, 16)
+    kn.remember(
+        {
+            "id": "inc-1",
+            "title": "zebra stripes fading",
+            "symptoms": "zebra",
+            "root_cause": "leak",
+            "resolution": "restart",
+        }
+    )
+    runbooks[0].text = "xylophone maintenance"
+    history[0].title, history[0].meta["resolution"] = "a new title", "a new resolution"
+    other = HashingEmbedder(384)
+    other.name = "another-embedder"
+    changed = PgKnowledge(pg_store, other)
+    changed.ensure_indexed(runbooks, history)
+    assert changed.search_runbooks("xylophone", k=1)[0]["text"] == "xylophone maintenance"
+    with psycopg.connect(DATABASE_URL) as conn:
+        rows = conn.execute(
+            f'SELECT DISTINCT embedder FROM "{pg_schema}".incident_memory UNION '
+            f'SELECT DISTINCT embedder FROM "{pg_schema}".runbook_chunks'
+        ).fetchall()
+        row = conn.execute(
+            f'SELECT title, resolution FROM "{pg_schema}".incident_memory WHERE incident_id = %s',
+            (history[0].id,),
+        ).fetchone()
+    assert rows == [("another-embedder",)]  # the remembered incident was embedded again too
+    assert row == ("a new title", "a new resolution")
+
+
+def test_a_store_that_is_there_starts_without_the_embeddings_provider(pg_store):
+    from incident_agents.llm.base import LLMError
+    from incident_agents.store.postgres import PgKnowledge
+
+    class Down:
+        name, dim = "openai:x", 384
+
+        def embed(self, texts):
+            raise LLMError("OpenAI embeddings returned HTTP 500")
+
+    settings = make_settings()
+    runbooks, history = load_runbooks(settings.runbooks_dir), load_history(settings.history_file)
+    with pytest.raises(LLMError):
+        PgKnowledge(pg_store, Down()).ensure_indexed(runbooks, history)
+    PgKnowledge(pg_store, make_embedder(settings)).ensure_indexed(runbooks, history)
+    PgKnowledge(pg_store, Down()).ensure_indexed(runbooks, history)  # keeps what is there
+
+
+def test_rows_of_the_previous_version_are_not_announced_again(pg_store):
+    """During a rolling update the old version still writes, without the new columns."""
+    _incident(pg_store)
+    with pg_store.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO actions (idempotency_key, incident_id, run_id, action, outcome, message,"
+            " sim_minute) VALUES ('k', 'inc-1', 'run-1', '{}', 'executed', 'done', 70)"
+        )
+        conn.execute(
+            "INSERT INTO approvals (id, incident_id, run_id, action, risk) "
+            "VALUES ('apr-old', 'inc-1', 'run-1', '{}', 'high')"
+        )
+    assert pg_store.unannounced_actions(-1) == [] == pg_store.unannounced_approvals(-1)
+
+
+def test_the_same_alert_handled_twice_at_once_opens_one_incident(make_platform, pg_store):
+    platform = pg_platform(make_platform, pg_store)
+    services = [
+        IncidentService(replace(platform, coord=MemoryCoordinator())) for _ in range(6)
+    ]  # no shared dedup window, so only the database can tell
+    alert = services[0].alert_for(platform.scenarios["s05-memory-leak-recommendations"])
+    barrier, outcomes = threading.Barrier(6), []
+
+    def handle(service):
+        barrier.wait()
+        outcomes.append(service.handle_alert(alert, run=False)["outcome"])
+
+    threads = [threading.Thread(target=handle, args=(s,)) for s in services]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(outcomes) == ["already_received"] * 5 + ["opened"]
+    assert len(pg_store.list_incidents()) == 1
+
+
+def test_every_wait_for_the_database_has_an_end(pg_store):
+    with pg_store.pool.connection() as conn:
+        limits = [
+            conn.execute(f"SHOW {name}").fetchone()[name]
+            for name in ("statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout")
+        ]
+        assert limits == ["30s", "10s", "30s"]
+        params = conn.info.get_parameters()
+        assert params["connect_timeout"] == "5" and params["tcp_user_timeout"] == "15000"
+    # connections that the server closed (restart, failover) are not handed out
+    with pg_store.pool.connection() as conn:
+        pid = conn.info.backend_pid
+    with psycopg.connect(DATABASE_URL, autocommit=True) as admin:
+        admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+    time.sleep(0.1)
+    assert pg_store.list_incidents() == []
+
+
+def test_the_audit_log_is_read_in_pages(pg_store, monkeypatch):
+    from incident_agents.policy.audit import ChainVerifier
+
+    entry = {"actor": "t", "kind": "tool_call", "name": "n", "outcome": "ok"}
+    for _ in range(7):
+        pg_store.append_audit(entry)
+    monkeypatch.setattr(ChainVerifier, "PAGE", 3)
+    verifier = ChainVerifier()
+    assert verifier.verify(pg_store) == (True, verifier.verify(pg_store)[1])
+    pg_store.append_audit(entry)
+    ok, message = verifier.verify(pg_store)
+    assert ok and message.startswith("8 entries verified")
+    assert [e["seq"] for e in pg_store.audit_entries(after_seq=5, limit=2)] == [6, 7]
+
+
+def test_only_the_api_and_the_worker_rewrite_the_index(pg_schema, monkeypatch, tmp_path, capsys):
+    from incident_agents import cli
+    from incident_agents.api import create_app
+
+    settings = make_settings(database_url=DATABASE_URL, db_schema=pg_schema)
+    Platform.from_settings(settings, update_index=True).close()
+    shutil.copytree(settings.runbooks_dir, tmp_path / "runbooks")  # another checkout
+    sorted((tmp_path / "runbooks").glob("*.md"))[0].unlink()
+    other = settings.with_(runbooks_dir=tmp_path / "runbooks")
+    monkeypatch.setattr(cli.Settings, "from_env", classmethod(lambda cls: other))
+    assert cli.main(["verify-audit"]) == 0 and "OK" in capsys.readouterr().out
+    assert _index_rows(pg_schema) == (69, 16)
+    app = create_app(settings=other)
+    app.state.platform.close()
+    assert _index_rows(pg_schema)[0] < 69

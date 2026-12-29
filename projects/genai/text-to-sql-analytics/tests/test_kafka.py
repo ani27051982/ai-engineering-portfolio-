@@ -23,6 +23,7 @@ from sqlagent.store.memory import MemoryAppStore
 
 from .conftest import KAFKA_BOOTSTRAP_SERVERS, unique
 from .test_events import GUARD, feedback_event, query_event
+from .test_outages import Store
 
 pytestmark = pytest.mark.kafka
 
@@ -124,6 +125,19 @@ def test_audit_worker_commits_and_ignores_redelivery(kafka_settings):
     # a new consumer in the same group sees nothing: the offsets were committed after the write
     again = audit_worker(make_consumer(kafka_settings, group, "audit"), pub, kafka_settings, store)
     assert run_worker(again, 1, timeout_s=6) == []
+
+
+def test_records_wait_in_kafka_while_the_database_is_away(kafka_settings):
+    pub = publisher(kafka_settings)
+    for i in range(3):
+        event = query_event(user="it-eve", event_id=f"event-{i:04d}", query_id=f"query-{i:04d}")
+        pub.publish(kafka_settings.topic_query_executed, "it-eve", "sql.query.executed", event)
+    store = Store(*[ConnectionError("away")] * 3)
+    consumer = make_consumer(kafka_settings, unique("audit"), "audit")
+    worker = audit_worker(consumer, pub, kafka_settings, store)
+    assert run_worker(worker, 6) == ["waiting"] * 3 + ["ok"] * 3
+    assert [q.event_id for q in store.queries.values()] == ["event-0000", "event-0001", "event-0002"]
+    assert worker.stats.dead_lettered == 0 and worker.stats.committed == 3
 
 
 def test_poison_message_is_dead_lettered(kafka_settings):

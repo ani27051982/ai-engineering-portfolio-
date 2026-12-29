@@ -33,9 +33,23 @@ const MAX_REPEAT = 30;
 
 interface CallRun {
   exchanges: McpExchange<CallToolResult>[];
+  /** Why the run stopped early: a call got no answer at all. The answers before it are kept. */
+  failure: string | null;
   audit: AuditEntry[] | null;
+  /** Why the entries and buckets could not be read, although the calls were made. */
+  adminFailure: string | null;
   buckets: Bucket[] | null;
   clientId: string | null;
+}
+
+/** Whose key it was, as the server says in a header of every authenticated answer. */
+function clientOf(exchanges: McpExchange<CallToolResult>[]): string | null {
+  const header = exchanges[0]?.headers.find(([name]) => name.toLowerCase() === 'x-mcp-client');
+  return header?.[1] ?? null;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function parseArgs(text: string): Record<string, unknown> | string {
@@ -168,22 +182,45 @@ export function PlaygroundPage() {
       const args = parseArgs(argsText);
       if (typeof args === 'string') throw new Error(args);
       const exchanges: McpExchange<CallToolResult>[] = [];
-      for (let i = 0; i < repeat; i++)
-        exchanges.push(await mcp.callTool(clientKey ?? '', toolName, args));
-      let audit: AuditEntry[] | null = null;
-      let buckets: Bucket[] | null = null;
-      let clientId: string | null = null;
-      if (adminKey) {
-        await queryClient.invalidateQueries({ queryKey: keys.admin });
-        const written = exchanges.filter((x) => !x.transportError).length;
-        if (written > 0) {
-          audit = (await api.audit(adminKey, Math.min(written, 500))).entries;
-          clientId = audit[0]?.client_id ?? null;
-          const levels = await api.rateLimits(adminKey);
-          buckets = levels.clients.find((c) => c.client_id === clientId)?.buckets ?? null;
+      const run: CallRun = {
+        exchanges,
+        failure: null,
+        audit: null,
+        adminFailure: null,
+        buckets: null,
+        clientId: null,
+      };
+      // Other clients write to the same log, so the run's entries are the ones after this position.
+      let start = 0;
+      try {
+        if (adminKey) start = (await api.audit(adminKey, 1)).chain_length;
+      } catch (err) {
+        run.adminFailure = errorText(err);
+      }
+      for (let i = 0; i < repeat; i++) {
+        try {
+          exchanges.push(await mcp.callTool(clientKey ?? '', toolName, args));
+        } catch (err) {
+          run.failure = errorText(err);
+          break;
         }
       }
-      return { exchanges, audit, buckets, clientId };
+      run.clientId = clientOf(exchanges);
+      const written = exchanges.filter((x) => !x.transportError).length;
+      if (adminKey && written > 0 && !run.adminFailure) {
+        try {
+          await queryClient.invalidateQueries({ queryKey: keys.admin });
+          const { entries } = await api.audit(adminKey, 500);
+          run.audit = entries
+            .filter((e) => e.seq > start && e.client_id === run.clientId && e.tool === toolName)
+            .slice(0, written);
+          const levels = await api.rateLimits(adminKey);
+          run.buckets = levels.clients.find((c) => c.client_id === run.clientId)?.buckets ?? null;
+        } catch (err) {
+          run.adminFailure = errorText(err);
+        }
+      }
+      return run;
     },
   });
 
@@ -341,6 +378,21 @@ export function PlaygroundPage() {
                 The response, its headers and the audit entry show here.
               </EmptyState>
             )}
+            {run.data?.failure && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              >
+                <p className="font-medium">
+                  Call {run.data.exchanges.length + 1} got no answer: {run.data.failure}
+                </p>
+                <p className="mt-1">
+                  It may have run all the same: check the audit log before sending it again.
+                  {repeat > 1 &&
+                    ` ${String(run.data.exchanges.length)} of ${String(repeat)} calls were answered; the calls after this one were not sent.`}
+                </p>
+              </div>
+            )}
             {run.data && run.data.exchanges.length > 1 && (
               <Card title={`${String(run.data.exchanges.length)} calls`}>
                 <Table label="Calls in this run">
@@ -386,7 +438,7 @@ export function PlaygroundPage() {
                 <ExchangeView exchange={last} />
               </Card>
             )}
-            {run.data && (
+            {run.data && last && (
               <Card title="After the call">
                 {!adminKey ? (
                   <p className="text-sm text-slate-600">
@@ -408,10 +460,14 @@ export function PlaygroundPage() {
                         ))}
                       </div>
                     )}
-                    {run.data.audit && run.data.audit.length > 0 ? (
+                    {run.data.adminFailure ? (
+                      <p className="text-sm text-red-800">
+                        The audit entries could not be read: {run.data.adminFailure}
+                      </p>
+                    ) : run.data.audit && run.data.audit.length > 0 ? (
                       <div>
                         <p className="mb-1 text-xs font-medium text-slate-500 uppercase">
-                          Newest audit entries
+                          Audit entries of this run
                         </p>
                         <Table label="Audit entries of this run">
                           <thead>
@@ -443,6 +499,10 @@ export function PlaygroundPage() {
                           </tbody>
                         </Table>
                       </div>
+                    ) : run.data.audit ? (
+                      <p className="text-sm text-slate-600">
+                        No audit entry of this run was found in the newest 500.
+                      </p>
                     ) : (
                       <p className="text-sm text-slate-600">
                         No audit entry: the request was refused before the MCP server ran, which is

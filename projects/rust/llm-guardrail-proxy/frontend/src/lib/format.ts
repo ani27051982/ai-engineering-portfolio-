@@ -5,6 +5,12 @@
 
 import type { Outcome, OutcomeCounts } from '../api/types';
 
+/** An ISO moment as the value of a datetime-local input (local time, minutes). */
+export function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 export function formatDate(iso: string | undefined | null): string {
   if (!iso) return '-';
   const d = new Date(iso);

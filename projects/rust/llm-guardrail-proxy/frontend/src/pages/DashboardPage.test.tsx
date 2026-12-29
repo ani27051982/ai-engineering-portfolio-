@@ -7,7 +7,7 @@ import { fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import { stats, upstreams } from '../test/fixtures';
+import { decisionPage, stats, upstreams } from '../test/fixtures';
 import { renderApp } from '../test/render';
 import { server } from '../test/server';
 
@@ -61,10 +61,27 @@ describe('DashboardPage', () => {
     expect(await screen.findByRole('list', { name: 'Decisions by policy' })).toBeInTheDocument();
     const cost = screen.getByRole('list', { name: 'Cost by tenant' });
     expect(within(cost).getByLabelText('ticket-triage: $0.00015')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Prompt injection/ })).toHaveAttribute(
-      'href',
-      '/decisions?reason=prompt_injection',
+    const reason = screen.getByRole('link', { name: /Prompt injection/ });
+    expect(reason).toHaveAttribute('href', expect.stringMatching(/reason=prompt_injection/));
+  });
+
+  it('links a reason to the log of the same tenant and time range', async () => {
+    const seen: string[] = [];
+    server.use(
+      http.get('/api/admin/decisions', ({ request }) => {
+        seen.push(new URL(request.url).search);
+        return HttpResponse.json(decisionPage);
+      }),
     );
+    const { user } = renderApp('/');
+    await screen.findByRole('option', { name: 'acme-support' });
+    await user.selectOptions(screen.getByLabelText('Tenant'), 'acme-support');
+    await user.click(await screen.findByRole('link', { name: /Prompt injection/ }));
+    await screen.findByText('5 decisions');
+    const query = new URLSearchParams(seen[0]);
+    expect(query.get('tenant')).toBe('acme-support');
+    expect(query.get('reason')).toBe('prompt_injection');
+    expect(new Date(query.get('since') ?? '').getTime()).toBe(new Date(stats.since).getTime());
   });
 
   it('asks the API again for the selected range and tenant', async () => {

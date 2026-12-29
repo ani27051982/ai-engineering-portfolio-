@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from .config import Settings
+from .warehouse.reader import ReaderError
 
 
 def _setup_logging(default: str = "WARNING") -> None:
@@ -30,6 +31,14 @@ def cmd_migrate(args: argparse.Namespace, settings: Settings) -> int:
         return 2
     applied = migrate(settings.database_url, settings.db_schema, settings.embedding_dim)
     print(f"applied {len(applied)} migration(s)" + "".join(f"\n  {m.version:03d}_{m.name}" for m in applied))
+    if settings.warehouse_backend == "postgres":
+        from .warehouse.reader import ensure_reader_login, reader_conninfo
+
+        try:
+            reader = reader_conninfo(settings.database_url, settings.reader_role, settings.warehouse_database_url)
+            ensure_reader_login(settings.database_url, reader)
+        except ReaderError as exc:  # the schema is migrated; whoever queries the warehouse needs the login
+            print(f"warning: {exc}", file=sys.stderr)
     return 0
 
 
@@ -44,9 +53,14 @@ def cmd_load_warehouse(args: argparse.Namespace, settings: Settings) -> int:
             print("load-warehouse --backend postgres needs DATABASE_URL", file=sys.stderr)
             return 2
         counts = load_postgres(
-            wh, settings.database_url, settings.warehouse_schema, settings.reader_role, settings.db_schema
+            wh,
+            settings.database_url,
+            settings.warehouse_schema,
+            settings.reader_role,
+            settings.db_schema,
+            settings.warehouse_database_url,
         )
-        where = f"postgres schema {settings.warehouse_schema} (read by role {settings.reader_role})"
+        where = f"postgres schema {settings.warehouse_schema} (read by its own login)"
     else:
         path = Path(args.path or settings.warehouse_path)
         counts = load_duckdb(wh, path, settings.warehouse_schema)
@@ -277,7 +291,11 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging()
     args = build_parser().parse_args(argv)
     settings = Settings.from_env()
-    return int(args.func(args, settings) or 0)
+    try:
+        return int(args.func(args, settings) or 0)
+    except ReaderError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

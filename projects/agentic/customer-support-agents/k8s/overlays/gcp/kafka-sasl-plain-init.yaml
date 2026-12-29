@@ -1,0 +1,13 @@
+# The settings of kafka-sasl-plain.yaml for the API's migrate init container. Every command checks the
+# Kafka settings when it starts and refuses the runtime secret's OAUTHBEARER.
+- op: add
+  path: /spec/template/spec/initContainers/0/env
+  value:
+    - name: KAFKA_SASL_MECHANISM
+      value: PLAIN
+    - name: KAFKA_SASL_USERNAME
+      valueFrom:
+        secretKeyRef: {name: support-kafka-gcp, key: username}
+    - name: KAFKA_SASL_PASSWORD
+      valueFrom:
+        secretKeyRef: {name: support-kafka-gcp, key: password}

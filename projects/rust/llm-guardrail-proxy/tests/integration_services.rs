@@ -15,18 +15,18 @@ use chrono::{DurationRound, Utc};
 use guard::config::Config;
 use guard::decisions::analytics::DecisionWriter;
 use guard::decisions::kafka::{
-    AnalyticsOptions, DecisionProducer, client_config, ensure_topics, run_analytics, service_topics,
+    AnalyticsOptions, DecisionProducer, client_config, close, ensure_topics, run_analytics, service_topics,
 };
 use guard::decisions::{Decision, DecisionQuery, StatsWindow};
 use guard::guard::Outcome;
 use guard::limits::{Limits, connect_redis};
 use guard::policy::{BudgetSpec, RateSpec};
 use guard::store::{PgOptions, PgStore};
-use rdkafka::Message;
-use rdkafka::consumer::{Consumer, StreamConsumer};
+use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext, Rebalance, StreamConsumer};
 use rdkafka::message::Headers;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::util::Timeout;
+use rdkafka::{ClientContext, Message};
 use uuid::Uuid;
 
 fn run_id() -> String {
@@ -139,7 +139,7 @@ async fn redis_rate_limits_and_budgets_are_atomic_and_shared() {
         }
     }
     assert_eq!(ok, 10, "exactly the daily budget is reserved under contention");
-    a.settle("acme", now, -400).await;
+    a.settle("acme", now, -400, "redis").await;
     let u = a.usage("acme", &budget, now).await;
     assert_eq!((u.day_used, u.month_used, u.backend), (600, 600, "redis"));
     assert_eq!(a.fallbacks(), 0);
@@ -399,7 +399,7 @@ async fn redis_month_budget_binds_and_settling_keeps_ttl_and_floor() {
     let (day_key, _) = guard::limits::periods(now);
     let key = format!("{prefix}budget:acme:d:{day_key}");
     let before: i64 = redis::cmd("PTTL").arg(&key).query_async(&mut c).await.unwrap();
-    limits.settle("acme", now, -1000).await;
+    limits.settle("acme", now, -1000, "redis").await;
     let after: i64 = redis::cmd("PTTL").arg(&key).query_async(&mut c).await.unwrap();
     assert!(before > 0 && after > 0 && after <= before, "settling keeps the expiry ({before} -> {after})");
     let u = limits.usage("acme", &spec, now).await;
@@ -605,4 +605,245 @@ async fn the_proxy_records_through_kafka_into_postgres_with_redis_limits() {
     drop_schema(&store, &id).await;
     let url = std::env::var("TEST_REDIS_URL").unwrap();
     delete_keys(&connect_redis(&url, None).await.unwrap(), &prefix).await;
+}
+
+/// Forwards a local port to Redis, and can be switched off like a server that dies.
+struct Forward {
+    port: u16,
+    server: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Forward {
+    async fn reserve() -> Self {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self { port: l.local_addr().unwrap().port(), server: None }
+    }
+
+    /// `redis://` URL through this port, and the real address behind it.
+    fn urls(&self) -> (String, String) {
+        let real = std::env::var("TEST_REDIS_URL").expect("TEST_REDIS_URL");
+        let rest = real.strip_prefix("redis://").unwrap();
+        let (host, db) = rest.split_once('/').unwrap_or((rest, "0"));
+        (format!("redis://127.0.0.1:{}/{db}", self.port), host.to_string())
+    }
+
+    async fn up(&mut self) {
+        let host = self.urls().1;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", self.port)).await.unwrap();
+        self.server = Some(tokio::spawn(async move {
+            // Dropped with this task, which cuts every connection.
+            let mut connections = tokio::task::JoinSet::new();
+            while let Ok((mut a, _)) = listener.accept().await {
+                let host = host.clone();
+                connections.spawn(async move {
+                    let mut b = tokio::net::TcpStream::connect(host).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+                });
+            }
+        }));
+    }
+
+    async fn down(&mut self) {
+        if let Some(s) = self.server.take() {
+            s.abort();
+            let _ = s.await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn limits_move_to_redis_when_it_comes_and_come_back_after_an_outage() {
+    let prefix = format!("guard:test:{}:", run_id());
+    let mut forward = Forward::reserve().await;
+    let client = guard::limits::redis_client(&forward.urls().0, None).unwrap();
+    // Redis is not there yet.
+    let limits = Limits::connect(client, &prefix).await;
+    assert_eq!((limits.backend(), limits.redis_ok().await), ("memory", Some(false)));
+    let budget = BudgetSpec { daily_tokens: 1000, monthly_tokens: 1000 };
+    let now = Utc::now();
+    let in_process = limits.reserve("acme", &budget, 100, now).await;
+    assert_eq!(in_process.backend, "memory");
+    forward.up().await;
+    let is_redis = |want: bool| {
+        let limits = &limits;
+        async move { limits.redis_ok().await == Some(want) }
+    };
+    assert!(eventually(5, || is_redis(true)).await, "connected in the background");
+
+    let shared = limits.reserve("acme", &budget, 300, now).await;
+    assert_eq!((shared.backend, shared.day_used), ("redis", 300));
+    limits.settle("acme", now, -90, in_process.backend).await;
+    let u = limits.usage("acme", &budget, now).await;
+    assert_eq!((u.day_used, u.backend), (300, "redis"), "a correction goes where the reservation is");
+
+    forward.down().await;
+    assert!(eventually(5, || is_redis(false)).await);
+    let started = Instant::now();
+    assert!(limits.check_rate("acme", &RateSpec { rps: 1.0, burst: 1 }).await.allowed);
+    limits.settle("acme", now, -250, "redis").await;
+    assert_eq!(limits.usage("acme", &budget, now).await.backend, "memory");
+    assert!(started.elapsed() < Duration::from_millis(200), "no waiting for Redis: {:?}", started.elapsed());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    forward.up().await;
+    let back = Instant::now();
+    assert!(eventually(5, || is_redis(true)).await, "back within 5 s after the outage");
+    println!("back after {:?}", back.elapsed());
+    let settled = || async { limits.usage("acme", &budget, now).await.day_used == 50 };
+    assert!(eventually(5, settled).await, "the correction from the outage is applied");
+    assert!(limits.fallbacks() > 0);
+    delete_keys(&connect_redis(&forward.urls().0, None).await.unwrap(), &prefix).await;
+}
+
+#[tokio::test]
+async fn the_recorder_keeps_up_with_thousands_of_decisions_in_order() {
+    use guard::decisions::recorder::Sink;
+    use guard::decisions::{MemoryLog, Recorder};
+
+    let id = run_id();
+    let kafka = kafka_settings(&id);
+    ensure_topics(&kafka, &service_topics(&kafka), Duration::from_secs(30)).await.unwrap();
+    let metrics = Arc::new(guard::metrics::Metrics::new());
+    let sink = Sink::Kafka(Arc::new(DecisionProducer::new(&kafka).unwrap()));
+    let (recorder, task) = Recorder::start(Arc::new(MemoryLog::new(100)), sink, metrics.clone(), 10_000);
+    let sent: Vec<Decision> = (0..5000)
+        .map(|i| {
+            let mut d = decision("acme", Outcome::Allowed);
+            d.input_tokens = i;
+            d
+        })
+        .collect();
+    let started = Instant::now();
+    for d in &sent {
+        recorder.record(d.clone());
+    }
+    drop(recorder);
+    tokio::time::timeout(Duration::from_secs(30), task.unwrap()).await.expect("drained").unwrap();
+    let took = started.elapsed();
+    assert!(metrics.render().contains("guard_decisions_total{result=\"kafka\"} 5000"), "{}", metrics.render());
+    assert!(took < Duration::from_secs(5), "5000 decisions took {took:?}");
+
+    let reader: StreamConsumer = client_config(&kafka)
+        .set("group.id", format!("{id}-reader"))
+        .set("auto.offset.reset", "earliest")
+        .create()
+        .unwrap();
+    reader.subscribe(&[&kafka.decisions_topic()]).unwrap();
+    for i in 0..5000 {
+        let msg = tokio::time::timeout(Duration::from_secs(30), reader.recv()).await.unwrap().unwrap();
+        let d: Decision = serde_json::from_slice(msg.payload().unwrap()).unwrap();
+        assert_eq!(d.input_tokens, i, "a tenant's decisions stay in order");
+    }
+}
+
+/// Refuses writes for a while, like a database that restarts.
+struct Outage {
+    until: Instant,
+    seen: parking_lot::Mutex<Vec<Uuid>>,
+}
+
+#[async_trait::async_trait]
+impl DecisionWriter for Outage {
+    async fn write(&self, d: &Decision) -> Result<bool, guard::store::StoreError> {
+        if Instant::now() < self.until {
+            return Err(guard::store::StoreError { message: "connection refused".into(), retryable: true });
+        }
+        self.seen.lock().push(d.id);
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn the_consumer_waits_out_a_database_outage_and_loses_nothing() {
+    let id = run_id();
+    let kafka = kafka_settings(&id);
+    ensure_topics(&kafka, &service_topics(&kafka), Duration::from_secs(30)).await.unwrap();
+    let producer = DecisionProducer::new(&kafka).unwrap();
+    let sent: Vec<Decision> = (0..20).map(|i| decision(&format!("t{}", i % 5), Outcome::Allowed)).collect();
+    for d in &sent {
+        producer.send(d).await.unwrap();
+    }
+    // Longer than the group allows a member not to poll.
+    let mut opts = AnalyticsOptions::from_settings(&kafka);
+    opts.max_poll_interval = Duration::from_secs(6);
+    opts.retry.max_delay = Duration::from_secs(1);
+    let outage = Outage { until: Instant::now() + Duration::from_secs(14), seen: Default::default() };
+    let writer = Arc::new(outage);
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_analytics(writer.clone(), kafka.clone(), opts, None, rx));
+    let w = writer.clone();
+    let all = eventually(40, || {
+        let w = w.clone();
+        async move { w.seen.lock().len() >= 20 }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tx.send(true).unwrap();
+    let stats = task.await.unwrap().unwrap();
+    assert!(all, "{stats:?}");
+    assert_eq!((stats.stored, stats.dead_lettered), (20, 0), "each once, none in the dead-letter topic");
+    let mut seen = writer.seen.lock().clone();
+    seen.sort();
+    let mut want: Vec<Uuid> = sent.iter().map(|d| d.id).collect();
+    want.sort();
+    assert_eq!(seen, want);
+}
+
+#[tokio::test]
+async fn postgres_refuses_a_nul_character_for_good() {
+    let schema = run_id();
+    let store = pg(&schema).await;
+    let mut nul = decision("acme", Outcome::Allowed);
+    nul.model = Some("gpt\0".into());
+    let e = store.insert_decision(&nul).await.unwrap_err();
+    assert!(!e.retryable, "{}", e.message);
+    drop_schema(&store, &schema).await;
+}
+
+/// Never comes back from the revocation of its partitions, like a consumer that librdkafka
+/// leaves without an answer while it closes.
+struct StuckInClose;
+
+impl ClientContext for StuckInClose {}
+
+impl ConsumerContext for StuckInClose {
+    fn pre_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
+        if matches!(rebalance, Rebalance::Revoke(_)) {
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_consumer_that_cannot_close_does_not_hold_up_the_stop() {
+    let id = run_id();
+    let brokers = std::env::var("TEST_KAFKA_BROKERS").expect("TEST_KAFKA_BROKERS");
+    let env: HashMap<String, String> = [
+        ("KAFKA_BOOTSTRAP_SERVERS", brokers.as_str()),
+        ("KAFKA_TOPIC_PREFIX", &format!("{id}.guard.")),
+        ("KAFKA_PARTITIONS", "1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let kafka = Config::from_source(&env).unwrap().kafka.unwrap();
+    ensure_topics(&kafka, &service_topics(&kafka), Duration::from_secs(30)).await.unwrap();
+    DecisionProducer::new(&kafka).unwrap().send(&decision("acme", Outcome::Allowed)).await.unwrap();
+    let consumer: StreamConsumer<StuckInClose> = client_config(&kafka)
+        .set("group.id", format!("{id}-stuck"))
+        .set("auto.offset.reset", "earliest")
+        .create_with_context(StuckInClose)
+        .unwrap();
+    consumer.subscribe(&[&kafka.decisions_topic()]).unwrap();
+    // With a record it has its partition, which closing has to take away again.
+    drop(tokio::time::timeout(Duration::from_secs(30), consumer.recv()).await.unwrap().unwrap());
+
+    // In a runtime of its own, so that a close that blocks fails this test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(close(consumer, Duration::from_secs(1)));
+        tx.send(()).unwrap();
+    });
+    assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok(), "the stop hangs");
 }

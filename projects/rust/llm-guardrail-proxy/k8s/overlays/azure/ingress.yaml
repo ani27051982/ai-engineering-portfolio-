@@ -1,12 +1,12 @@
 # AKS application routing add-on (managed NGINX). Streamed answers (SSE) need buffering
-# off and a read timeout longer than the slowest answer.
+# off, and the read timeout is above REQUEST_TIMEOUT_SECS, so the proxy ends a slow request.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: guard-api
   annotations:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "130"
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

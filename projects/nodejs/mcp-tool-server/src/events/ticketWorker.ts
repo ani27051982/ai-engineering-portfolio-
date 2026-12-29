@@ -9,10 +9,12 @@
  * and republishes its `incident.created` instead of opening a second ticket. Tracker failures are
  * retried with exponential backoff; after the last attempt the command goes to the dead-letter
  * topic and an `incident.failed` event tells the requester. Unreadable commands go straight to the
- * dead-letter topic.
+ * dead-letter topic. While the tracker's database is down nothing is used up and nothing is
+ * dead-lettered: the command is not committed and comes back.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { appendWhole, readRange, setTailAside } from '../jsonl.js';
 import type { KafkaTopics } from '../kafka/config.js';
 import type { ConsumerClient, IncomingMessage } from '../kafka/types.js';
 import type { Metrics } from '../metrics.js';
@@ -45,10 +47,15 @@ export interface TrackedTicket {
 
 type MaybePromise<T> = T | Promise<T>;
 
+/** The tracker cannot answer right now, which says nothing about the command. */
+export class StoreUnavailableError extends Error {
+  override name = 'StoreUnavailableError';
+}
+
 /** The tracker the worker writes to: a JSON Lines file (default) or Postgres (src/db/tickets.ts). */
 export interface TicketTracker {
   findByRequest(requestId: string): MaybePromise<TrackedTicket | undefined>;
-  /** Creates the ticket, or returns the existing one for this request id. */
+  /** Creates the ticket, or returns the existing one for this request id. Throws StoreUnavailableError in an outage. */
   create(cmd: IncidentRequested): MaybePromise<TrackedTicket>;
   /** Records a request that failed after every attempt (Postgres keeps it in ticket_requests). */
   recordFailed?(cmd: IncidentRequested, attempts: number, error: string): MaybePromise<void>;
@@ -69,13 +76,30 @@ export class FileTicketTracker implements TicketTracker {
     private readonly clock: () => Date = () => new Date(),
   ) {
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path)) {
-      for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (existsSync(path)) this.load();
+  }
+
+  private load(): void {
+    this.withFile((fd) => {
+      const text = readRange(fd, 0, fstatSync(fd).size);
+      const end = text.lastIndexOf(10) + 1; // after the last complete line
+      for (const line of text.subarray(0, end).toString('utf8').split('\n')) {
         if (!line.trim()) continue;
         const t = JSON.parse(line) as TrackedTicket;
         this.byRequest.set(t.request_id, t);
         this.next = Math.max(this.next, Number(t.id.slice(4)) + 1);
       }
+      // Half a line is a ticket whose write a crash cut off. Its command was not committed, so it comes back.
+      if (end < text.length) console.warn(`tickets file ${this.path}: unfinished last line moved to ${setTailAside(fd, this.path, end)}`);
+    });
+  }
+
+  private withFile(fn: (fd: number) => void): void {
+    const fd = openSync(this.path, 'a+', 0o600);
+    try {
+      fn(fd);
+    } finally {
+      closeSync(fd);
     }
   }
 
@@ -99,7 +123,7 @@ export class FileTicketTracker implements TicketTracker {
       created_by: cmd.requested_by,
       created_at: this.clock().toISOString(),
     };
-    appendFileSync(this.path, `${JSON.stringify(ticket)}\n`, { encoding: 'utf8', mode: 0o600 });
+    this.withFile((fd) => appendWhole(fd, `${JSON.stringify(ticket)}\n`));
     this.next += 1;
     this.byRequest.set(ticket.request_id, ticket);
     return ticket;
@@ -117,6 +141,8 @@ export interface TicketWorkerDeps {
   backoffBaseMs: number;
   /** Redis fast path for request ids already handled (optional; the tracker stays the authority). */
   dedupe?: RequestDedupe;
+  /** Called when the consumer stopped for good; the process should exit so that it is started again. */
+  onStopped?: (err: Error) => void;
   sleep?: (ms: number) => Promise<void>;
   clock?: () => Date;
 }
@@ -139,6 +165,7 @@ export class TicketWorker {
       fromBeginning: true,
       metrics: this.deps.metrics,
       handle: (m) => this.handle(m),
+      ...(this.deps.onStopped ? { onStopped: this.deps.onStopped } : {}),
     });
   }
 
@@ -170,6 +197,7 @@ export class TicketWorker {
     const created = await withRetries(() => tracker.create(cmd), {
       attempts: this.deps.maxAttempts,
       baseMs: this.deps.backoffBaseMs,
+      giveUp: (err) => err instanceof StoreUnavailableError,
       ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
     });
     if (created.ok) {

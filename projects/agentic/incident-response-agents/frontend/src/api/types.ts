@@ -53,6 +53,13 @@ export interface Incident {
   closed_at: string | null;
 }
 
+/** One page of incidents, newest first, with the number of all incidents by status. */
+export interface IncidentPage {
+  incidents: Incident[];
+  /** Missing while an API pod of the previous version still answers. */
+  counts?: Partial<Record<RunStatus, number>>;
+}
+
 export interface Run {
   id: string;
   incident_id: string;
@@ -216,6 +223,12 @@ export interface AuditEntry {
   hash: string;
 }
 
+/** Nothing more will happen to the run. `mitigated` alone is not the end: the postmortem follows. */
+export function isFinished(d: IncidentDetail): boolean {
+  const next = d.run?.next_node;
+  return TERMINAL.has(d.incident.status) && (!next || next === '__end__');
+}
+
 export interface AuditLog {
   entries: AuditEntry[];
   chain_ok: boolean;
@@ -249,6 +262,8 @@ export interface AlertAccepted {
 }
 
 export interface ApprovalIn {
+  /** The approval the person looked at: a decision never lands on a later one. */
+  approval_id: string;
   decision: 'approve' | 'reject';
   approver: string;
   reason: string;

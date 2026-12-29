@@ -75,7 +75,7 @@ class Settings:
     anthropic_base_url: str = "https://api.anthropic.com/v1"
     embeddings_provider: str = "hashing"  # hashing | openai
     embedding_dim: int = 384
-    http_timeout_s: float = 60.0
+    http_timeout_s: float = 120.0
     llm_max_retries: int = 2
     llm_rate_limit_per_min: int = 120
 
@@ -86,6 +86,7 @@ class Settings:
     max_wall_clock_s: float = 300.0
     max_investigation_rounds: int = 3
     max_react_iterations: int = 14
+    max_run_age_s: int = 86_400  # an older unfinished run goes to a human and does not act
 
     # policy and safety
     dry_run: bool = False
@@ -129,6 +130,9 @@ class Settings:
         mode = env.get("INGEST_MODE", "sync")
         if mode not in {"sync", "kafka"}:
             raise ValueError(f"INGEST_MODE must be sync or kafka, got {mode!r}")
+        max_run_age = _int(env, "MAX_RUN_AGE_S", 86_400)
+        if max_run_age <= 0:
+            raise ValueError(f"MAX_RUN_AGE_S must be positive, got {max_run_age}")
         return cls(
             state_file=Path(state_file) if state_file else None,
             database_url=env.get("DATABASE_URL") or None,
@@ -157,13 +161,14 @@ class Settings:
             anthropic_model=env.get("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
             anthropic_base_url=env.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1"),
             embeddings_provider=embeddings,
-            http_timeout_s=_float(env, "HTTP_TIMEOUT_S", 60.0),
+            http_timeout_s=_float(env, "HTTP_TIMEOUT_S", 120.0),
             llm_max_retries=_int(env, "LLM_MAX_RETRIES", 2),
             llm_rate_limit_per_min=_int(env, "LLM_RATE_LIMIT_PER_MIN", 120),
             max_steps=_int(env, "MAX_STEPS", 40),
             max_tool_calls=_int(env, "MAX_TOOL_CALLS", 30),
             max_tokens=_int(env, "MAX_TOKENS", 120_000),
             max_wall_clock_s=_float(env, "MAX_WALL_CLOCK_S", 300.0),
+            max_run_age_s=max_run_age,
             dry_run=_bool(env.get("DRY_RUN"), False),
             auto_approve_max_risk=risk,
             blast_radius_max=_int(env, "BLAST_RADIUS_MAX", 5),

@@ -1,7 +1,9 @@
 # Kafka consumer group ops-agents on ops.alert.fired (3 partitions, keyed by service). More
 # replicas than partitions would sit idle, so it is not autoscaled on CPU. Two workers never
 # run the same incident: the Redis lock carries a fencing token that Postgres checks on every
-# checkpoint. A worker that starts resumes runs left in status running by a dead one.
+# checkpoint. Every worker looks for runs that nobody has moved on for a minute (another
+# worker or an API pod died) when it starts and every 15 seconds, and continues them, or
+# escalates them when they are older than MAX_RUN_AGE_S.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +25,8 @@ spec:
       serviceAccountName: incident-response-agents
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # SIGTERM: the current node finishes and is checkpointed; the next owner resumes
+      # SIGTERM: the current node finishes and is checkpointed, and another worker continues the
+      # run. A worker killed inside a long model call loses nothing but that step.
       terminationGracePeriodSeconds: 45
       securityContext:
         runAsNonRoot: true
@@ -51,14 +54,16 @@ spec:
       containers:
         - name: worker
           image: incident-response-agents
-          command: ["python", "-m", "incident_agents", "worker", "--stale-after", "180"]
+          command: ["python", "-m", "incident_agents", "worker"]
           envFrom:
             - configMapRef:
                 name: agentops-config
             - secretRef:
                 name: agentops-secrets
-          # The poll loop touches WORKER_HEARTBEAT_FILE at most every 5 seconds; a file older
-          # than two minutes means the loop is stuck (a long agent run included).
+          # The poll loop, every step of a run and every wait for a database or broker that is
+          # down touch WORKER_HEARTBEAT_FILE, at most every 5 seconds. One model call with its
+          # retries may take six minutes (3 x HTTP_TIMEOUT_S), so only ten silent minutes mean
+          # that the process hangs. An outage never restarts the pod.
           readinessProbe:
             exec:
               command: ["sh", "-c", "test -n \"$(find /tmp/agent-worker.heartbeat -mmin -2 2>/dev/null)\""]
@@ -67,7 +72,7 @@ spec:
             failureThreshold: 3
           livenessProbe:
             exec:
-              command: ["sh", "-c", "test -n \"$(find /tmp/agent-worker.heartbeat -mmin -5 2>/dev/null)\""]
+              command: ["sh", "-c", "test -n \"$(find /tmp/agent-worker.heartbeat -mmin -10 2>/dev/null)\""]
             initialDelaySeconds: 60
             periodSeconds: 30
             failureThreshold: 3

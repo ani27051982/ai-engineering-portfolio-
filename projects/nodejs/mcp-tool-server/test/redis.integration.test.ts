@@ -158,12 +158,16 @@ describe.skipIf(!REDIS_URL)('Redis integration', { timeout: 30_000 }, () => {
     expect(ttl).toBeGreaterThan(50);
     expect(ttl).toBeLessThanOrEqual(60);
 
-    // Revoke: the database says disabled, the cache entry is deleted, the next request is refused.
+    // Revoke: the database says disabled, the cache entry is replaced by a marker, the next request is refused.
     clients.find((c) => c.id === 'ops')!.disabled = true;
     expect(await cache.invalidate([hashKey(OPS_KEY)])).toBe(1);
     expect(await auth.authenticate(OPS_KEY)).toBeUndefined();
     expect(lookups).toBe(2);
-    expect(await r.redis.exists(cache.key(hashKey(OPS_KEY)))).toBe(0); // revoked clients are not cached
+    // Not cached again: a marker keeps a request that read the old row from putting it back.
+    expect(await r.redis.get(cache.key(hashKey(OPS_KEY)))).toBe('changed');
+    await cache.set(hashKey(OPS_KEY), { ...clients.find((c) => c.id === 'ops')!, disabled: false });
+    expect(await cache.get(hashKey(OPS_KEY))).toBeUndefined();
+    expect(await r.redis.ttl(cache.key(hashKey(OPS_KEY)))).toBeGreaterThan(50);
 
     // A corrupted entry is ignored, not trusted.
     await r.redis.set(cache.key(hashKey(READER_KEY)), '{"id":"reader","scopes":["incidents:write"]}');

@@ -46,6 +46,8 @@ export interface ConsumerClient {
   commit(topic: string, partition: number, nextOffset: string): Promise<void>;
   /** Called with the consumer lag per partition after each fetched batch, when the client reports it. */
   onLag?(listener: (topic: string, partition: number, lag: number) => void): void;
+  /** Called when the consumer stopped after an error the client does not retry: nothing is read any more. */
+  onStopped?(listener: (err: Error) => void): void;
   disconnect(): Promise<void>;
 }
 

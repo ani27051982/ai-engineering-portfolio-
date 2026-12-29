@@ -1,13 +1,17 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything
-# goes to the web UI, whose nginx proxies /api/ to support-api.
+# goes to the web UI, whose nginx proxies /api/ to support-api. The customer chat has no login: anyone
+# who reaches it can start conversations and try to verify as a customer (email and postcode). So the
+# backend sits behind a Cloud Armor policy that admits only your office or VPN ranges; put your own
+# access control in front before widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: support
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: support
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:
@@ -27,13 +31,15 @@ metadata:
 spec:
   domains: [REPLACE_WITH_HOSTNAME]
 ---
-# The UI's health check (nginx answers /healthz itself) and a backend timeout long enough for
-# streamed replies.
+# The Cloud Armor policy, the UI's health check (nginx answers /healthz itself) and a backend timeout
+# long enough for streamed replies.
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
   name: support-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   timeoutSec: 300
   healthCheck:
     type: HTTP

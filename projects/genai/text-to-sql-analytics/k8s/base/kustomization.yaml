@@ -6,7 +6,7 @@ kind: Kustomization
 # PostgreSQL (pgvector), Redis and Kafka are external (managed services in the cloud
 # overlays); overlays/local adds single replica instances of them for kind.
 #
-# Connection settings and keys (DATABASE_URL, REDIS_URL, KAFKA_* security, SQLAGENT_API_KEYS,
+# Connection settings and keys (DATABASE_URL, WAREHOUSE_DATABASE_URL, REDIS_URL, KAFKA_* security, SQLAGENT_API_KEYS,
 # provider API keys) come from the Secret "sql-secrets", which this base names but does not
 # contain: overlays/local generates it, the cloud overlays sync it from the cloud's secret
 # service with External Secrets Operator.
@@ -38,11 +38,12 @@ configMapGenerator:
       - DB_POOL_SIZE=4
       - WAREHOUSE_BACKEND=postgres
       - WAREHOUSE_SCHEMA=warehouse
-      - WAREHOUSE_READER_ROLE=texttosql_reader   # NOLOGIN, SELECT on the warehouse schema only
+      - WAREHOUSE_READER_ROLE=texttosql_reader   # the login generated SQL runs as: SELECT on the warehouse only
       - STATEMENT_TIMEOUT_MS=5000
       - MAX_ROWS=500
       - MAX_PLAN_COST=2000000
       - MAX_REPAIRS=2
+      - REQUIRE_API_KEYS=true              # the API does not start without SQLAGENT_API_KEYS
       - "API_PATH_PREFIX=/api"             # the Ingress sends /api/* here and / to the web UI
       - LLM_PROVIDER=standin               # openai or anthropic once a key is in sql-secrets
       - EMBEDDINGS_PROVIDER=hashing        # openai: text-embedding-3 with dimensions=EMBEDDING_DIM

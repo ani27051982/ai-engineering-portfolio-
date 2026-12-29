@@ -4,6 +4,7 @@
 import type pg from "pg";
 import type { Embedder } from "../helpcenter/text.js";
 import { cosine } from "../helpcenter/text.js";
+import { storable } from "../util/text.js";
 
 export interface MemoryNote {
   customerId: string;
@@ -13,6 +14,7 @@ export interface MemoryNote {
 }
 
 export interface CustomerMemory {
+  /** A note the customer already has (a repeated step) is not stored again. */
   remember(note: MemoryNote): Promise<void>;
   recall(customerId: string, query: string, k?: number): Promise<MemoryNote[]>;
 }
@@ -22,6 +24,8 @@ export class InMemoryCustomerMemory implements CustomerMemory {
   constructor(private readonly embedder: Embedder) {}
 
   async remember(note: MemoryNote): Promise<void> {
+    if (this.notes.some((n) => n.customerId === note.customerId && n.kind === note.kind && n.text === note.text))
+      return;
     const [vector] = await this.embedder.embed([note.text]);
     this.notes.push({ ...note, vector: vector! });
   }
@@ -47,8 +51,10 @@ export class PostgresCustomerMemory implements CustomerMemory {
   async remember(note: MemoryNote): Promise<void> {
     const [vector] = await this.embedder.embed([note.text]);
     await this.pool.query(
-      `INSERT INTO customer_memory (customer_id, kind, text, embedding, created_at) VALUES ($1, $2, $3, $4::vector, $5)`,
-      [note.customerId, note.kind, note.text, `[${vector!.join(",")}]`, note.createdAt],
+      `INSERT INTO customer_memory (customer_id, kind, text, embedding, created_at)
+       SELECT $1::text, $2::text, $3::text, $4::vector, $5::timestamptz
+       WHERE NOT EXISTS (SELECT 1 FROM customer_memory WHERE customer_id = $1 AND kind = $2 AND text = $3)`,
+      [note.customerId, note.kind, storable(note.text), `[${vector!.join(",")}]`, note.createdAt],
     );
   }
 

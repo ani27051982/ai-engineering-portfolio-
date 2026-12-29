@@ -36,14 +36,14 @@ const PAGE = 25;
 function filtersFrom(params: URLSearchParams): DecisionFilters {
   const get = (k: string) => params.get(k) ?? undefined;
   const outcome = get('outcome');
-  const since = get('since');
+  // datetime-local has no zone: read it as local time and send UTC
+  const since = new Date(get('since') ?? '');
   return {
     tenant: get('tenant'),
     policy: get('policy'),
     outcome: OUTCOMES.includes(outcome as Outcome) ? (outcome as Outcome) : undefined,
     reason: get('reason'),
-    // datetime-local has no zone: read it as local time and send UTC
-    since: since ? new Date(since).toISOString() : undefined,
+    since: Number.isNaN(since.getTime()) ? undefined : since.toISOString(),
     limit: PAGE,
     offset: Number(get('offset') ?? 0) || 0,
   };

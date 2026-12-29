@@ -2,16 +2,22 @@
 
 //! Hands decisions off the request path: the memory ring is updated at once, and a
 //! bounded channel feeds one background task that produces to Kafka or writes to
-//! Postgres. A full channel drops the decision from the sink (it stays in the ring)
-//! and counts it, so a slow broker never slows requests down.
+//! Postgres. Many deliveries are under way at the same time, so the rate does not depend
+//! on how long one acknowledgement takes; Kafka keeps the order of a tenant's decisions,
+//! because they are handed to the producer in order. While the sink is down the task
+//! retries and the channel fills; a full channel drops the decision from the sink (it
+//! stays in the ring) and counts it, so a slow broker never slows requests down.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use super::kafka::DecisionProducer;
+use super::analytics::RetryPolicy;
+use super::kafka::{DecisionProducer, SendError};
 use super::{Decision, MemoryLog};
 use crate::metrics::Metrics;
 use crate::store::PgStore;
@@ -34,6 +40,57 @@ impl Sink {
             Sink::Kafka(_) => "kafka",
             Sink::Postgres(_) => "postgres",
             Sink::None => "memory",
+        }
+    }
+
+    /// Deliveries under way at the same time.
+    fn parallel(&self) -> usize {
+        match self {
+            Sink::Kafka(_) => 500,
+            _ => 4, // half of the default connection pool
+        }
+    }
+
+    /// Delivers one decision, retrying as long as the sink may recover. For Kafka the
+    /// decision is queued in the producer before this returns, in the order of the calls.
+    fn deliver(&self, d: Decision, metrics: Arc<Metrics>) -> impl Future<Output = ()> + Send + use<> {
+        let sink = self.clone();
+        let mut queued = match &sink {
+            Sink::Kafka(p) => Some(p.enqueue(&d)),
+            _ => None,
+        };
+        async move {
+            let retry = RetryPolicy::default();
+            let mut attempt = 0;
+            loop {
+                attempt += 1;
+                let result = match &sink {
+                    Sink::Kafka(p) => match queued.take().unwrap_or_else(|| p.enqueue(&d)) {
+                        Ok(delivery) => DecisionProducer::delivered(delivery).await,
+                        Err(e) => Err(e),
+                    },
+                    Sink::Postgres(s) => match s.insert_decision(&d).await {
+                        Ok(_) => Ok(()),
+                        Err(e) => Err(SendError { message: e.message, retryable: e.retryable }),
+                    },
+                    Sink::None => Ok(()),
+                };
+                match result {
+                    Ok(()) => {
+                        metrics.decisions.with_label_values(&[sink.kind()]).inc();
+                        return;
+                    }
+                    Err(e) if e.retryable => {
+                        warn!(error = %e.message, attempt, "decision sink failed; retrying");
+                        tokio::time::sleep(retry.delay(attempt)).await;
+                    }
+                    Err(e) => {
+                        metrics.decisions.with_label_values(&["failed"]).inc();
+                        warn!(error = %e.message, id = %d.id, "decision refused by the sink (kept in memory)");
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -63,32 +120,17 @@ impl Recorder {
         let (tx, mut rx) = mpsc::channel::<Decision>(capacity.max(16));
         let m = metrics.clone();
         let handle = tokio::spawn(async move {
-            while let Some(d) = rx.recv().await {
-                let mut attempt = 0u32;
-                loop {
-                    attempt += 1;
-                    let result = match &sink {
-                        Sink::Kafka(p) => p.send(&d).await,
-                        Sink::Postgres(s) => s.insert_decision(&d).await.map(|_| ()).map_err(|e| e.message),
-                        Sink::None => Ok(()),
-                    };
-                    match result {
-                        Ok(()) => {
-                            m.decisions.with_label_values(&[sink.kind()]).inc();
-                            break;
-                        }
-                        Err(e) if attempt < 3 => {
-                            warn!(error = %e, attempt, "decision sink failed; retrying");
-                            tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
-                        }
-                        Err(e) => {
-                            m.decisions.with_label_values(&["failed"]).inc();
-                            warn!(error = %e, id = %d.id, "decision not delivered to the sink (kept in memory)");
-                            break;
-                        }
-                    }
+            let mut under_way = FuturesUnordered::new();
+            loop {
+                tokio::select! {
+                    d = rx.recv(), if under_way.len() < sink.parallel() => match d {
+                        Some(d) => under_way.push(sink.deliver(d, m.clone())),
+                        None => break,
+                    },
+                    Some(()) = under_way.next() => {}
                 }
             }
+            while under_way.next().await.is_some() {}
             if let Sink::Kafka(p) = &sink {
                 p.flush(Duration::from_secs(5));
             }

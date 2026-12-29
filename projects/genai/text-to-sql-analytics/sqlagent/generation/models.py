@@ -7,11 +7,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..retrieval import SchemaContext
+from ..text import storable
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 _FENCE = re.compile(r"^```(?:json|sql)?\s*|\s*```$")
@@ -45,6 +46,17 @@ class SqlDraft(BaseModel):
         return value or None
 
 
+def _storable(value: Any) -> Any:
+    """A model can write \\u0000 or half a surrogate pair, which no store or response can carry."""
+    if isinstance(value, str):
+        return storable(value)
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _storable(v) for k, v in value.items()}
+    return value
+
+
 def parse_draft(text: str) -> SqlDraft:
     """Parse a model reply. Code fences and prose around the outermost JSON object are
     tolerated; anything else raises ValueError (pydantic's ValidationError included)."""
@@ -52,7 +64,7 @@ def parse_draft(text: str) -> SqlDraft:
     match = _JSON_OBJECT.search(candidate)
     if not match:
         raise ValueError("no JSON object in the reply")
-    draft = SqlDraft.model_validate(json.loads(match.group(0)))
+    draft = SqlDraft.model_validate(_storable(json.loads(match.group(0))))
     if not draft.sql and not draft.cannot_answer:
         raise ValueError("the reply has neither sql nor cannot_answer")
     return draft

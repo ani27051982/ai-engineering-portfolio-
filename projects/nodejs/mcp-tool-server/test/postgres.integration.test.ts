@@ -16,18 +16,18 @@ import { hashKey } from '../src/clients.js';
 import { DbAuthenticator, PgClientStore } from '../src/db/clients.js';
 import { PgAuditStore, verifyAuditTable } from '../src/db/audit.js';
 import { migrate } from '../src/db/migrate.js';
-import { createPool } from '../src/db/pool.js';
+import { createPool, withTransaction } from '../src/db/pool.js';
 import { PgTicketStore, PgTicketTracker } from '../src/db/tickets.js';
 import { PgVerifierState } from '../src/db/verifierState.js';
 import type { IncidentRequested } from '../src/events/schemas.js';
 import { SharedProducer } from '../src/events/publisher.js';
-import { TicketWorker } from '../src/events/ticketWorker.js';
+import { StoreUnavailableError, TicketWorker } from '../src/events/ticketWorker.js';
 import { AuditChainVerifier, AuditVerifierService } from '../src/events/verifier.js';
 import { InMemoryKafka } from '../src/kafka/memory.js';
 import { loadKafkaSettings } from '../src/kafka/config.js';
 import { Metrics } from '../src/metrics.js';
 import { connectHttp, makeServices, OPS_KEY, principalFor, READER_KEY, RETIRED_KEY, resultJson, startHttp, testClients } from './helpers.js';
-import { createTestDatabase, DATABASE_URL, type TestDatabase } from './integration.js';
+import { createTestDatabase, DATABASE_URL, runId, type TestDatabase } from './integration.js';
 
 const run = promisify(execFile);
 
@@ -243,6 +243,81 @@ describe.skipIf(!DATABASE_URL)('Postgres integration', { timeout: 60_000 }, () =
     expect((await verifyAuditTable(db.pool)).ok).toBe(true);
   });
 
+  it('stores and verifies whatever a caller sends as a tool name or argument', async () => {
+    const services = await pgServices(db);
+    const reader = principalFor(makeServices(), 'reader');
+    const before = (await services.audit.status()).entries;
+    const names = ['\ud800', `${'a'.repeat(99)}\u{1F600}`, 'x\u0000y', '', '\u{1F600}'.repeat(60), 'constructor'];
+    for (const name of names) {
+      const args = { text: 'a\u0000b \ud83d', big: 1e300, minus: -0, long: '\u{1F600}'.repeat(200), ['k\u0000\udc00']: [null, true] };
+      expect(resultJson(await services.gateway.call(reader, 'test', name, args)).error).toBe('tool_not_available');
+    }
+    expect(await verifyAuditTable(db.pool)).toMatchObject({ ok: true, entries: before + names.length });
+  });
+
+  it('verifies rows whose tool name an earlier version hashed before the driver changed it, and only those', async () => {
+    const store = new PgAuditStore(db.pool);
+    const before = (await store.status()).entries;
+    // The earlier version passed the name on unchanged.
+    for (const tool of ['\ud800', `${'a'.repeat(99)}\ud83d`, 'x\uFFFD \udfff y']) {
+      await store.appendLinked({ client_id: 'reader', transport: 'http', tool, args: {}, outcome: 'denied', reason: 'unknown_tool', latency_ms: 0.1 });
+    }
+    expect(await verifyAuditTable(db.pool)).toMatchObject({ ok: true, entries: before + 3 });
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update_delete');
+      await client.query(`UPDATE audit_log SET outcome = 'ok' WHERE seq = $1`, [before + 1]);
+      expect(await verifyAuditTable(client)).toMatchObject({ ok: false, error: { line: before + 1, reason: 'hash does not match the entry contents' } });
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+  });
+
+  it('is intact in every check made while replicas append', async () => {
+    const writer = createPool(db.settings);
+    try {
+      const store = new PgAuditStore(writer);
+      let stop = false;
+      const writing = (async () => {
+        while (!stop) await store.appendLinked({ client_id: 'ops', transport: 'test', tool: 'get_service_status', args: {}, outcome: 'ok', latency_ms: 0.1 });
+      })();
+      const problems = [];
+      for (let i = 0; i < 100; i++) {
+        const result = await verifyAuditTable(db.pool, 50);
+        if (!result.ok) problems.push(result.error);
+      }
+      stop = true;
+      await writing;
+      expect(problems).toEqual([]);
+    } finally {
+      await writer.end();
+    }
+  });
+
+  it('finds a deleted tail, a deleted row and a row added behind the head', async () => {
+    const attempt = async (sql: string) => {
+      const client = await db.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('ALTER TABLE audit_log DISABLE TRIGGER USER');
+        await client.query(sql);
+        return (await verifyAuditTable(client)).error;
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    };
+    const n = (await new PgAuditStore(db.pool).status()).entries;
+    expect(await attempt('DELETE FROM audit_log WHERE seq > (SELECT max(seq) - 2 FROM audit_log)')).toEqual({
+      line: n - 1,
+      reason: `audit_chain_head says seq ${n}, the table ends at seq ${n - 2}`,
+    });
+    expect(await attempt('DELETE FROM audit_log WHERE seq = 3')).toEqual({ line: 4, reason: 'expected seq 3, found 4' });
+    expect(await attempt('UPDATE audit_chain_head SET seq = seq - 1')).toMatchObject({ line: n + 1 });
+  });
+
   it('verify-audit --db and the clients CLI work against the schema', async () => {
     const env = { ...process.env, DATABASE_URL: db.settings.url, DATABASE_SCHEMA: db.settings.schema, REDIS_URL: '' };
     const ok = await run('node_modules/.bin/tsx', ['scripts/verify-audit.ts', '--db'], { env });
@@ -255,6 +330,34 @@ describe.skipIf(!DATABASE_URL)('Postgres integration', { timeout: 60_000 }, () =
     expect(await new DbAuthenticator(new PgClientStore(db.pool)).authenticate(READER_KEY)).toBeUndefined();
     const missing = await run('node_modules/.bin/tsx', ['src/db/cli.ts', 'revoke', 'nobody'], { env }).catch((e: { code: number }) => e);
     expect(missing).toMatchObject({ code: 1 });
+  });
+});
+
+describe.skipIf(!DATABASE_URL)('Postgres connections', { timeout: 60_000 }, () => {
+  it('several processes that start at once all migrate, one after the other', async () => {
+    const settings = { url: DATABASE_URL!, schema: runId('it_mig'), poolMax: 1, migrateOnStart: true };
+    try {
+      const applied = await Promise.all(Array.from({ length: 5 }, () => migrate(settings)));
+      expect(applied.map((a) => a.length).sort()).toEqual([0, 0, 0, 0, 4]);
+    } finally {
+      const pool = createPool(settings);
+      await pool.query(`DROP SCHEMA IF EXISTS ${settings.schema} CASCADE`);
+      await pool.end();
+    }
+  });
+
+  it('limits every statement and every transaction left open, and does not reuse a connection that broke', async () => {
+    const pool = createPool({ url: DATABASE_URL!, schema: 'public', poolMax: 1, migrateOnStart: false });
+    try {
+      const { rows } = await pool.query(`SELECT current_setting('statement_timeout') AS s, current_setting('idle_in_transaction_session_timeout') AS i`);
+      expect(rows[0]).toEqual({ s: '10s', i: '15s' });
+      const pid = async () => (await pool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+      const first = await pid();
+      await expect(withTransaction(pool, (c) => c.query('SELECT pg_terminate_backend(pg_backend_pid())'))).rejects.toThrow();
+      expect(await pid()).not.toBe(first);
+    } finally {
+      await pool.end();
+    }
   });
 });
 
@@ -375,5 +478,50 @@ describe.skipIf(!DATABASE_URL)('Postgres ticket tracker and verifier state', { t
     expect(second.verifier.usageFor('reader')).toEqual({ ok: 2, denied: 1 });
     expect(await new PgVerifierState(db.pool, 'other-group').load()).toBeUndefined();
     await kafkaServices.kafka!.close(1000);
+  });
+
+  it('dead-letters a command the ticket table can never hold and goes on with the next one', async () => {
+    const kafka = new InMemoryKafka(1);
+    const settings = loadKafkaSettings({ KAFKA_ENABLED: 'true' });
+    const metrics = new Metrics();
+    await new TicketWorker({
+      consumer: kafka.consumer('worker'),
+      producer: new SharedProducer(kafka.producer()),
+      tracker: new PgTicketTracker(db.pool),
+      topics: settings.topics,
+      group: 'worker',
+      metrics,
+      maxAttempts: 2,
+      backoffBaseMs: 1,
+    }).start();
+    const good = command('5');
+    // A NUL, an id the table's check refuses, and three characters that zod counts as six.
+    for (const cmd of [command('4', { title: 'Backlog\u0000 again' }), command('4', { request_id: 'no-prefix' }), command('4', { title: '\u{1F600}\u{1F600}\u{1F600}' }), good]) {
+      kafka.append(settings.topics.incidentCommands, { key: cmd.service, value: JSON.stringify(cmd), headers: {} });
+    }
+    await kafka.drainAll();
+    expect(kafka.messages(settings.topics.incidentCommandsDlq)).toHaveLength(3);
+    expect(metrics.value('mcp_ticket_worker_commands_total', { result: 'created' })).toBe(1);
+
+    const tickets = new PgTicketStore(db.pool);
+    expect(await tickets.findRequest(good.request_id)).toMatchObject({ status: 'created', requested_by: 'ops', requested_at: '2026-12-16T05:00:00.000Z', error: null });
+    expect(await tickets.findRequest('req-unknown')).toBeUndefined();
+  });
+
+  it('says that the database, not the command, is the problem in an outage', async () => {
+    const pool = createPool({ ...db.settings, url: 'postgresql://portfolio:portfolio@127.0.0.1:1/mcp_server' });
+    await expect(new PgTicketTracker(pool).create(command('6'))).rejects.toBeInstanceOf(StoreUnavailableError);
+    await expect(new PgTicketTracker(pool).recordFailed(command('6'), 1, 'x')).rejects.toThrow(/ECONNREFUSED/);
+    await pool.end();
+  });
+
+  it('verifier state: one client read back, a late event counted without moving the head, a forged number refused', async () => {
+    const state = new PgVerifierState(db.pool, 'late-group');
+    const at = (client_seq: number) => ({ client: 'ops', state: { client_seq, hash: 'a'.repeat(64), entry_seq: client_seq }, outcome: 'ok' as const });
+    await state.record(at(5));
+    await state.record({ ...at(5), outcome: 'denied', late: true });
+    expect(await state.loadClient('ops')).toEqual({ state: at(5).state, usage: { ok: 1, denied: 1 } });
+    expect(await state.loadClient('nobody')).toBeUndefined();
+    await expect(state.record(at(2 ** 40))).rejects.toMatchObject({ code: '22003' });
   });
 });

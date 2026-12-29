@@ -3,8 +3,22 @@
 //
 // Author: Animesh Kumar Dubey
 
+import {
+  ActionRefusedError,
+  adjustmentItems,
+  coveredReturns,
+  creditRefusals,
+  newReturnShare,
+  refundRefusals,
+  returnRefusals,
+  unrecordedShares,
+  type Refusal,
+} from "./ledger.js";
 import type {
+  ActionGuard,
+  CommerceFacts,
   CommerceStore,
+  CreditInput,
   Customer,
   Dataset,
   Idempotent,
@@ -12,6 +26,8 @@ import type {
   Payment,
   Product,
   Refund,
+  RefundInput,
+  ReturnInput,
   ReturnRecord,
   Shipment,
   StoreCredit,
@@ -19,7 +35,14 @@ import type {
 
 const clone = <T>(v: T): T => structuredClone(v);
 
-/** The commerce backend in memory: the offline default and what every evaluation scenario runs on. */
+function refuse(refusals: Refusal[]): void {
+  if (refusals.length) throw new ActionRefusedError(refusals);
+}
+
+/**
+ * The commerce backend in memory: the offline default and what every evaluation scenario runs on. An
+ * action decides and writes without awaiting anything, which is this store's "transaction".
+ */
 export class MemoryCommerceStore implements CommerceStore {
   readonly kind = "memory" as const;
   private readonly customers = new Map<string, Customer>();
@@ -95,50 +118,122 @@ export class MemoryCommerceStore implements CommerceStore {
     return this.refunds.filter((r) => r.orderId === orderId).map(clone);
   }
 
+  /** Copies, so a guard cannot change the records. */
+  private facts(customerId?: string, orderId?: string): CommerceFacts {
+    const customer = customerId ? this.customers.get(customerId) : undefined;
+    const order = orderId ? this.orders.get(orderId.toUpperCase()) : undefined;
+    const payment = order && this.payments.get(order.id);
+    const shipment = order && this.shipments.get(order.id);
+    const products = new Map<string, Product>();
+    for (const i of order?.items ?? []) {
+      const p = this.products.get(i.sku);
+      if (p) products.set(i.sku, p);
+    }
+    return clone({
+      ...(customer ? { customer } : {}),
+      ...(order ? { order } : {}),
+      ...(payment ? { payment } : {}),
+      ...(shipment ? { shipment } : {}),
+      returns: order ? this.returns.filter((r) => r.orderId === order.id) : [],
+      refunds: order ? this.refunds.filter((r) => r.orderId === order.id) : [],
+      products,
+      credits: customer ? this.credits.filter((c) => c.customerId === customer.id) : [],
+      goodwillRefunds: customer
+        ? this.refunds.filter((r) => r.reason === "goodwill" && this.orders.get(r.orderId)?.customerId === customer.id)
+        : [],
+    });
+  }
+
+  async loadFacts(customerId?: string, orderId?: string): Promise<CommerceFacts> {
+    return this.facts(customerId, orderId);
+  }
+
+  async findReturnByKey(key: string): Promise<ReturnRecord | undefined> {
+    const r = this.returnKeys.get(key);
+    return r && clone(r);
+  }
+
+  async findRefundByKey(key: string): Promise<Refund | undefined> {
+    const r = this.refunds.find((x) => x.idempotencyKey === key);
+    return r && clone(r);
+  }
+
+  async findCreditByKey(key: string): Promise<StoreCredit | undefined> {
+    const c = this.credits.find((x) => x.idempotencyKey === key);
+    return c && clone(c);
+  }
+
+  /** Fixes the adjustment share of returns that have none yet, before the order's history changes. */
+  private recordShares(history: Parameters<typeof unrecordedShares>[0]): void {
+    for (const s of unrecordedShares(history)) {
+      const record = this.returns.find((r) => r.id === s.returnId);
+      if (record) record.adjustedCents = s.adjustedCents;
+    }
+  }
+
   async createReturn(
-    input: Omit<ReturnRecord, "id" | "status" | "createdAt" | "labelUrl">,
+    input: ReturnInput,
     idempotencyKey: string,
     at: string,
+    guard?: ActionGuard,
   ): Promise<Idempotent<ReturnRecord>> {
     const existing = this.returnKeys.get(idempotencyKey);
     if (existing) return { value: clone(existing), replayed: true };
+    const facts = this.facts(input.customerId, input.orderId);
+    guard?.(facts);
+    if (!facts.order) throw new Error(`no order ${input.orderId}`);
+    refuse(returnRefusals(facts.order, facts.returns, input));
+    const history = { ...facts, order: facts.order };
+    this.recordShares(history);
     const record: ReturnRecord = {
       ...input,
       id: `ret_${input.orderId.slice(3)}_m${++this.seq}`,
       status: "label_sent",
       createdAt: at,
       labelUrl: `https://returns.kestrel.example/label/${input.orderId}`,
+      adjustedCents: newReturnShare(history, input),
     };
     this.returns.push(record);
     this.returnKeys.set(idempotencyKey, record);
     return { value: clone(record), replayed: false };
   }
 
-  async issueRefund(input: Omit<Refund, "id" | "createdAt">, at: string): Promise<Idempotent<Refund>> {
+  async issueRefund(input: RefundInput, at: string, guard?: ActionGuard): Promise<Idempotent<Refund>> {
     const existing = this.refunds.find((r) => r.idempotencyKey === input.idempotencyKey);
     if (existing) return { value: clone(existing), replayed: true };
+    const facts = this.facts(this.orders.get(input.orderId)?.customerId, input.orderId);
+    guard?.(facts);
     const payment = this.payments.get(input.orderId);
-    if (!payment) throw new Error(`no payment for order ${input.orderId}`);
-    const refund: Refund = { ...input, id: `rfd_${input.orderId.slice(3)}_m${++this.seq}`, createdAt: at };
+    if (!facts.order || !payment) throw new Error(`no payment for order ${input.orderId}`);
+    const history = { ...facts, order: facts.order, payment };
+    refuse(refundRefusals(history, input));
+    this.recordShares(history);
+    const { returnId, ...rest } = input;
+    const refund: Refund = {
+      ...rest,
+      id: `rfd_${input.orderId.slice(3)}_m${++this.seq}`,
+      createdAt: at,
+      ...(input.reason === "price_adjustment" ? { items: adjustmentItems(history, input.amountCents) } : {}),
+    };
+    if (input.reason === "return") {
+      const covered = coveredReturns(history, input.amountCents, returnId) as ReturnRecord[];
+      for (const r of this.returns) if (covered.some((c) => c.id === r.id)) r.status = "refunded";
+    }
     this.refunds.push(refund);
     // A duplicate capture is refunded on its own; every other refund counts against the order total.
-    if (input.reason === "duplicate_charge") {
-      payment.duplicateChargeCents = Math.max(payment.duplicateChargeCents - input.amountCents, 0);
-    } else {
-      payment.refundedCents += input.amountCents;
-    }
-    if (input.reason === "return") {
-      const ret = this.returns.find((r) => r.orderId === input.orderId && r.status === "received");
-      if (ret) ret.status = "refunded";
-    }
+    if (input.reason === "duplicate_charge") payment.duplicateChargeCents -= input.amountCents;
+    else payment.refundedCents += input.amountCents;
     return { value: clone(refund), replayed: false };
   }
 
-  async applyStoreCredit(input: Omit<StoreCredit, "id" | "createdAt">, at: string): Promise<Idempotent<StoreCredit>> {
+  async applyStoreCredit(input: CreditInput, at: string, guard?: ActionGuard): Promise<Idempotent<StoreCredit>> {
     const existing = this.credits.find((c) => c.idempotencyKey === input.idempotencyKey);
     if (existing) return { value: clone(existing), replayed: true };
+    const facts = this.facts(input.customerId, input.orderId);
+    guard?.(facts);
     const customer = this.customers.get(input.customerId);
     if (!customer) throw new Error(`no customer ${input.customerId}`);
+    refuse(creditRefusals(facts.credits, input));
     const credit: StoreCredit = { ...input, id: `crd_m${++this.seq}`, createdAt: at };
     this.credits.push(credit);
     customer.storeCreditCents += input.amountCents;

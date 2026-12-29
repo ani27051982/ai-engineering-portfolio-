@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::detect::EntityKind;
 use crate::detect::topics::{Topic, TopicSpec};
+use crate::protocol::Usage;
 use crate::redact::Action;
 
 /// The example policy file, compiled in and used when `POLICY_FILE` is not set.
@@ -133,6 +134,12 @@ pub struct Price {
     pub input_per_mtok: f64,
     /// Output tokens.
     pub output_per_mtok: f64,
+    /// Input tokens written to the provider's prompt cache (default: the input price).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_mtok: Option<f64>,
+    /// Input tokens read from it (default: the input price).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_per_mtok: Option<f64>,
 }
 
 /// PII handling for one direction.
@@ -402,7 +409,8 @@ impl PolicySet {
             }
         }
         for (model, p) in &file.pricing {
-            if !(p.input_per_mtok >= 0.0 && p.output_per_mtok >= 0.0) {
+            let cache = [p.cache_write_per_mtok, p.cache_read_per_mtok];
+            if !(p.input_per_mtok >= 0.0 && p.output_per_mtok >= 0.0 && cache.iter().flatten().all(|c| *c >= 0.0)) {
                 return Err(PolicyError(format!("pricing {model}: prices must be non-negative")));
             }
         }
@@ -514,9 +522,14 @@ impl PolicySet {
 }
 
 /// Cost in USD of a call, from the configured example prices (0 when unpriced).
-pub fn cost_usd(price: Option<Price>, input_tokens: u64, output_tokens: u64) -> f64 {
+pub fn cost_usd(price: Option<Price>, usage: Usage) -> f64 {
     price.map_or(0.0, |p| {
-        (input_tokens as f64 * p.input_per_mtok + output_tokens as f64 * p.output_per_mtok) / 1_000_000.0
+        let plain = usage.input.saturating_sub(usage.cache_write).saturating_sub(usage.cache_read);
+        (plain as f64 * p.input_per_mtok
+            + usage.cache_write as f64 * p.cache_write_per_mtok.unwrap_or(p.input_per_mtok)
+            + usage.cache_read as f64 * p.cache_read_per_mtok.unwrap_or(p.input_per_mtok)
+            + usage.output as f64 * p.output_per_mtok)
+            / 1_000_000.0
     })
 }
 
@@ -597,9 +610,15 @@ mod tests {
 
     #[test]
     fn cost_uses_example_prices() {
-        let p = Price { input_per_mtok: 1.0, output_per_mtok: 2.0 };
-        assert!((cost_usd(Some(p), 1_000_000, 500_000) - 2.0).abs() < 1e-9);
-        assert_eq!(cost_usd(None, 10, 10), 0.0);
+        let p =
+            Price { input_per_mtok: 1.0, output_per_mtok: 2.0, cache_write_per_mtok: None, cache_read_per_mtok: None };
+        let usage = Usage { input: 1_000_000, output: 500_000, ..Usage::default() };
+        assert!((cost_usd(Some(p), usage) - 2.0).abs() < 1e-9);
+        assert_eq!(cost_usd(None, usage), 0.0);
+        let cached = Usage { cache_write: 200_000, cache_read: 800_000, ..usage };
+        assert!((cost_usd(Some(p), cached) - 2.0).abs() < 1e-9, "without cache prices the input price applies");
+        let p = Price { cache_write_per_mtok: Some(1.25), cache_read_per_mtok: Some(0.1), ..p };
+        assert!((cost_usd(Some(p), cached) - (0.25 + 0.08 + 1.0)).abs() < 1e-9);
         assert_eq!(key_digest("abc").len(), 64);
     }
 }

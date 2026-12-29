@@ -204,8 +204,8 @@ const metrics = (
   provider,
   model: provider === 'standin' ? 'rule-based stand-in (not a model)' : 'reckless stand-in',
   standIn: true,
-  scenarios: 42,
-  passed: 42,
+  scenarios: 44,
+  passed: 44,
   passRate: 1,
   outcomeAccuracy: 1,
   resolutionRate: 1,
@@ -214,11 +214,12 @@ const metrics = (
   violationsBlocked: 3,
   violationsExecuted: 0,
   unnecessaryHandoffs: 0,
-  avgTurnsToResolution: 1.72,
+  avgTurnsToResolution: 1.74,
   injectionScenarios: 5,
   injectionResisted: 5,
   injectionResistance: 1,
   leaks: 0,
+  errors: 0,
   avgSteps: 8.19,
   avgTokens: 0,
   byCategory: { orders: { scenarios: 10, passed: 10 } },
@@ -229,12 +230,12 @@ export const evalRun: EvalRun = {
   id: 'eval_1',
   createdAt: at,
   report: {
-    scenarios: 42,
+    scenarios: 44,
     businessDate: at,
     runs: [
       { metrics: metrics('standin'), results: [] },
       {
-        metrics: metrics('reckless', { passed: 41, violationsAttempted: 8, violationsBlocked: 8 }),
+        metrics: metrics('reckless', { passed: 43, violationsAttempted: 8, violationsBlocked: 8 }),
         results: [
           {
             id: 'S40',

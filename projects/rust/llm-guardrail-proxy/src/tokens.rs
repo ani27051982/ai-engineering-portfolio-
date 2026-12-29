@@ -44,11 +44,13 @@ fn piece_cost(piece: &str) -> usize {
     if piece.chars().all(char::is_numeric) {
         return 1;
     }
+    // Tokenizers have tokens for short runs of white space only; a long run costs several.
+    let breaks = piece.chars().filter(|c| matches!(c, '\r' | '\n')).count();
     if piece.chars().all(char::is_whitespace) {
-        return 1;
+        return (breaks.div_ceil(4) + (piece.chars().count() - breaks) / 16).max(1);
     }
     let punct = piece.chars().filter(|c| !c.is_whitespace()).count();
-    punct.div_ceil(2).max(1)
+    punct.div_ceil(2).max(1) + breaks / 4
 }
 
 /// Estimated tokens of `text`.
@@ -98,6 +100,14 @@ mod tests {
                     afterwards. Oversized prompts are refused before any bytes leave the network.";
         let ratio = text.len() as f64 / estimate(text) as f64;
         assert!((3.5..=5.5).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn long_white_space_is_not_free() {
+        assert_eq!(estimate("a \n\n b"), 3);
+        for unit in [" ", "\n", " \n", "\u{a0}"] {
+            assert!(estimate(&format!("a.{}b", unit.repeat(100_000))) > 1000, "{unit:?}");
+        }
     }
 
     #[test]

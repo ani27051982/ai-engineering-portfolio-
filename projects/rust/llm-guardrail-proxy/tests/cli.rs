@@ -195,6 +195,15 @@ async fn serve_runs_the_proxy_until_terminated() {
     assert!(terminate(child).success());
 }
 
+#[tokio::test]
+async fn a_sigterm_that_comes_early_is_not_missed() {
+    // Not polled yet, like a process that is stopped right after its address answers.
+    let stop = guard::app::shutdown_signal();
+    let sent = Command::new("kill").args(["-TERM", &std::process::id().to_string()]).status().unwrap();
+    assert!(sent.success());
+    tokio::time::timeout(Duration::from_secs(10), stop).await.expect("the signal was seen");
+}
+
 #[cfg(feature = "integration")]
 mod services {
     use super::*;

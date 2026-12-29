@@ -9,7 +9,7 @@ import { Link, useParams } from 'react-router';
 
 import { getIncident } from '../api/agents';
 import { describeError } from '../api/client';
-import { TERMINAL, type IncidentDetail } from '../api/types';
+import { isFinished, type IncidentDetail } from '../api/types';
 import { ApprovalPanel } from '../components/ApprovalPanel';
 import { AuditView } from '../components/AuditView';
 import { RiskBadge, SeverityBadge, StatusBadge } from '../components/badges';
@@ -183,10 +183,19 @@ export function IncidentPage() {
   const detail = useQuery({
     queryKey: ['incident', id],
     queryFn: ({ signal }) => getIncident(id, signal),
-    refetchInterval: (q) =>
-      q.state.data && TERMINAL.has(q.state.data.incident.status) ? false : 5_000,
+    refetchInterval: (q) => (q.state.data && isFinished(q.state.data) ? false : 5_000),
   });
   const { steps, stream } = useTrace(id, generation);
+  // The stream ended because the run waits. When newer data says that it goes on (somebody else
+  // decided, or this decision was picked up a little later), follow it again.
+  const run = detail.data?.run;
+  if (
+    stream.status === 'awaiting_approval' &&
+    detail.dataUpdatedAt > (stream.endedAt ?? Infinity) &&
+    run &&
+    run.status !== 'awaiting_approval'
+  )
+    setGeneration(generation + 1);
 
   if (detail.isPending) return <Spinner />;
   if (detail.isError)
@@ -235,6 +244,7 @@ export function IncidentPage() {
         )}
         {d.pending_approval && (
           <ApprovalPanel
+            key={d.pending_approval.id}
             approval={d.pending_approval}
             onDecided={() => {
               void qc.invalidateQueries({ queryKey: ['incident', id] });

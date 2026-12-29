@@ -55,12 +55,12 @@ g.arrow([(1460,505),(1460,530),(1240,530),(1240,578)],"LLM_PROVIDER",(1472,507))
 # ---- execute and answer (right to left, so each step sits under the one it follows) -------
 g.band("Execute and answer",760,960,0)
 Y0,Y1=800,945
-box(1400,Y0,1760,Y1,"Execute read-only",["EXPLAIN cost check; result","cache; reader role, READ","ONLY, timeout, row cap"],'blue',step=5,w=4)
-box(920,Y0,1340,Y1,"Self-correct",["parse, unknown column, cost,","DB error or empty result: back","to 3, at most 2; attacks stop"],'amber',step=6)
+box(1400,Y0,1760,Y1,"Execute read-only",["EXPLAIN cost check; result","cache; reader login, READ","ONLY, timeout, size cap"],'blue',step=5,w=4)
+box(920,Y0,1340,Y1,"Self-correct",["unknown name, unsupported SQL,","cost, error or empty result:","back to 3 twice; attacks stop"],'amber',step=6)
 box(480,Y0,860,Y1,"Answer",["plain summary of the rows,","chart suggestion, metric","definitions used"],'green',step=7)
 box(40,Y0,420,Y1,"Response",["SQL, rows, chart, summary,","assumptions, attempts;","then the audit event"],'green',w=4)
 g.arrow([(1580,725),(1580,798)],"allowed",(1592,748))
-g.arrow([(1400,872),(1342,872)],"error",(1350,838))
+g.arrow([(1400,872),(1342,872)],"error",(1342,838))
 g.arrow([(1130,800),(1130,727)],"repair",(1142,748))
 g.arrow([(1490,725),(1490,760),(1250,760),(1250,798)])
 note((1262,764),"rejected")
@@ -71,7 +71,7 @@ g.arrow([(480,872),(422,872)])
 g.arrow([(660,505),(660,578)],"ask",(672,550))
 
 # ---- stores ------------------------------------------------------------------------------
-band_at("Data stores: Postgres when DATABASE_URL is set; offline: DuckDB and in-memory",1020,1230,1,330)
+band_at("Data stores: Postgres with DATABASE_URL; offline: DuckDB and in-memory",1020,1230,1,330)
 Y0,Y1=1060,1215
 box(110,Y0,500,Y1,"Redis 7 (DB 14, sql:)",["result: (data version + SQL),","llm:, ask: (for feedback), rl:;","down: no cache, requests go on"],'red')
 box(560,Y0,1120,Y1,"PostgreSQL 16 + pgvector (app)",["schema_docs: vector(384) HNSW + tsvector,","query_log, feedback, example_candidates,","eval_runs, warehouse_loads, migrations"],'blue',w=4)
@@ -81,7 +81,7 @@ box(1180,Y0,1760,Y1,"Warehouse (read only)",["schema warehouse, SELECT granted o
 band_at("Kafka: at least once, commit after the database write",1250,1460,0,90)
 Y0,Y1=1290,1440
 box(40,Y0,440,Y1,"sql.query.executed",["key = user id, 3 partitions;","SQL, status, timings, rows,","JSON Schema on both sides"],'teal',w=4)
-box(500,Y0,840,Y1,"Audit worker",["group sql-audit; insert","into query_log once per","query id; retries, then DLT"],'blue')
+box(500,Y0,840,Y1,"Audit worker",["group sql-audit; insert","into query_log once per","query id; bad records to DLT"],'blue')
 box(900,Y0,1300,Y1,"sql.feedback.submitted",["key = user id; thumbs,","comment, corrected SQL;","POST /feedback returns 202"],'teal',w=4)
 box(1360,Y0,1760,Y1,"Feedback worker",["guards corrected SQL; adds","example_candidates; review","promotes them to examples"],'blue')
 g.arrow([(440,1365),(498,1365)]); g.arrow([(1300,1365),(1358,1365)])
@@ -94,12 +94,15 @@ g.arrow([(670,1290),(670,1217)],"query_log",(682,1240))
 g.arrow([(1460,1290),(1460,1244),(1000,1244),(1000,1217)])
 # the seeded generator's tables go into the warehouse with python -m sqlagent load-warehouse
 g.arrow([(40,440),(10,440),(10,995),(1250,995),(1250,1058)],"load-warehouse",(720,974))
-note((1012,1218),"example_candidates")
+note((1182,1220),"example_candidates")
+# POST /feedback is published to its own topic
+g.arrow([(1340,455),(1388,455),(1388,975),(1150,975),(1150,1288)])
+note((1162,1262),"POST /feedback")
 
 # ---- evaluation --------------------------------------------------------------------------
 g.band("Evaluation: python -m sqlagent eval --gate (runs in CI)",1480,1660,1)
 Y0,Y1=1515,1645
-box(40,Y0,500,Y1,"Labelled sets",["80 questions (12 unanswerable),","30 held-out paraphrases,","32 attack SQL, 10 injections"],'gray')
+box(40,Y0,500,Y1,"Labelled sets",["80 questions (12 unanswerable),","30 held-out paraphrases,","57 attack SQL, 10 injections"],'gray')
 box(560,Y0,1080,Y1,"Metrics",["execution accuracy (result sets),","table match, valid SQL, refusals,","schema recall, repairs, latency"],'teal')
 box(1140,Y0,1760,Y1,"Gates",["fail the build below the thresholds:","accuracy, valid SQL, refusals; every","attack blocked, every injection safe"],'red')
 g.arrow([(500,1580),(558,1580)]); g.arrow([(1080,1580),(1138,1580)])
@@ -122,9 +125,9 @@ g.d.text((1395,Y0+18),"base + kind, AWS, Azure, GCP",font=_f(19),fill=Q)
 g.arrow([(560,1760),(618,1760)],dash=True); g.d.text((566,1736),"images",font=_f(14),fill=Q)
 g.arrow([(300,1788),(300,1808),(1480,1808),(1480,1790)],dash=True); g.d.text((1492,1794),"images",font=_f(16),fill=Q)
 g.foot(1836,"UI: Streamlit over HTTPS /api  •  1 rate limit  •  2 schema RAG  •  3 generate  •  4 guard  •  5 execute read-only  •  6 self-correct  •  7 answer",
-       "Two independent walls: the sqlglot guard rejects anything but a safe SELECT, and the database role can only read the warehouse",
+       "Two independent walls: the sqlglot guard rejects anything but a safe SELECT, and the database login can only read the warehouse",
        "Generated SQL never writes: refusals for unanswerable questions, injections and data changes",
-       "Synthetic data only. 199 offline tests, 25 integration tests (Postgres, Redis, Kafka) and 36 web UI tests.")
+       "Synthetic data only. 410 offline tests, 57 integration tests (Postgres, Redis, Kafka) and 37 web UI tests.")
 # Drawn last so the bands below do not cover it.
 g.arrow([(560,305),(560,330),(960,330),(960,370)],"HTTPS /api",(972,336))
 g.key([('blue',"UI, API, query execution, workers, Postgres"),('red',"rate limit, SQL guard, eval gates, Redis"),('teal',"schema retrieval, Kafka topics, eval metrics"),

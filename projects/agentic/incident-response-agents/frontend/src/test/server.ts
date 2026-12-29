@@ -16,6 +16,9 @@ import {
   traceBody,
 } from './fixtures';
 
+/** Of all incidents in the store, of which the API returns only the newest. */
+export const counts = { awaiting_approval: 1, mitigated: 412, escalated: 0 };
+
 export const KEY = 'test-approver-key';
 
 /** Streams a text/event-stream body in several chunks, splitting frames mid-line. */
@@ -40,6 +43,7 @@ export const handlers = [
     const status = new URL(request.url).searchParams.get('status');
     return HttpResponse.json({
       incidents: incidents.filter((i) => !status || i.status === status),
+      counts,
     });
   }),
   http.get('/api/incidents/:id', ({ params }) => {

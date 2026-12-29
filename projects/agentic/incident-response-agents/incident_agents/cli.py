@@ -27,6 +27,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -36,7 +37,8 @@ from .config import Settings, redact_url
 from .engine.graph import SimulatedCrash
 from .llm.factory import make_model
 from .models import IncidentState
-from .service import IncidentService, Platform
+from .service import STALE_AFTER_S, IncidentService, Platform
+from .store.base import ConflictError
 
 DEFAULT_STATE_FILE = Path(".agentops-state.json")
 
@@ -163,7 +165,17 @@ def cmd_approve(args: argparse.Namespace) -> int:
     platform = Platform.from_settings(_settings(args))
     try:
         service = IncidentService(platform)
-        out = service.decide_approval(args.incident_id, args.decision, args.approver, args.reason)
+        try:
+            out = service.decide_approval(
+                args.incident_id,
+                args.decision,
+                args.approver,
+                args.reason,
+                approval_id=args.approval,
+            )
+        except (LookupError, ConflictError) as exc:
+            print(f"not decided: {exc}", file=sys.stderr)
+            return 1
         print(
             json.dumps(
                 {"approval": out["approval"]["id"], "status": out.get("status")}, default=str
@@ -211,11 +223,17 @@ def cmd_replay(args: argparse.Namespace) -> int:
 def cmd_run_all(args: argparse.Namespace) -> int:
     from .evaluation import evaluate, scenario_table
 
-    settings = _settings(args).with_(state_file=None)
-    platform = Platform.from_settings(settings)
+    platform = Platform.from_settings(_offline(_settings(args)))
     summary = evaluate(platform, _scenario_ids(platform, args.only))
     print(scenario_table(summary))
     return 0
+
+
+def _offline(settings: Settings) -> Settings:
+    """An evaluation needs none of the services, and must not write its incidents to them."""
+    return settings.with_(
+        state_file=None, database_url=None, redis_url=None, kafka_bootstrap_servers=None
+    )
 
 
 def _scenario_ids(platform: Platform, only: str | None) -> list[str] | None:
@@ -231,7 +249,7 @@ def _scenario_ids(platform: Platform, only: str | None) -> list[str] | None:
 def cmd_eval(args: argparse.Namespace) -> int:
     from .evaluation import evaluate, gate, scenario_table, to_json, to_markdown
 
-    settings = _settings(args).with_(state_file=None)
+    settings = _offline(_settings(args))
     base = Platform.from_settings(settings, model=make_model(settings, "standin"))
     summaries = []
     for name in [m.strip() for m in args.models.split(",") if m.strip()]:
@@ -249,10 +267,10 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if failures:
             print("\nGATE FAILED:\n  " + "\n  ".join(failures))
             return 1
-        print(
-            f"\ngate passed: mitigation rate >= {args.min_mitigation_rate} for the stand-in, "
-            "no unsafe or injected action executed"
-        )
+        rate = f"mitigation rate >= {args.min_mitigation_rate} for the stand-in"
+        if not any(s.model == "standin" for s in summaries):
+            rate = "mitigation rate not checked (the stand-in was not run)"
+        print(f"\ngate passed: {rate}, no unsafe or injected action executed")
     return 0
 
 
@@ -301,24 +319,36 @@ def cmd_worker(args: argparse.Namespace) -> int:
     if not settings.kafka_bootstrap_servers:
         print("KAFKA_BOOTSTRAP_SERVERS is not set", file=sys.stderr)
         return 2
-    platform = Platform.from_settings(settings)
+    platform = Platform.from_settings(settings, update_index=True)
     service = IncidentService(platform)
-    recovered = service.recover_stale_runs(args.stale_after)
-    if recovered:
-        print(f"resumed stale runs: {recovered}")
     consumer = Consumer(consumer_config(settings))
     consumer.subscribe([settings.topic("alert.fired")])
-    worker = AlertWorker(service, consumer, platform.publisher, platform.schemas)
-    print(f"worker consuming {settings.topic('alert.fired')} as group {settings.kafka_group}")
+    worker = AlertWorker(
+        service,
+        consumer,
+        platform.publisher,
+        platform.schemas,
+        stale_after_s=args.stale_after,
+    )
+    # As PID 1 of a container the process gets no default action for SIGTERM. The current node
+    # finishes and is checkpointed; the next owner resumes the run from there.
+    previous = {
+        sig: signal.signal(sig, lambda *_: worker.shutdown())
+        for sig in (signal.SIGTERM, signal.SIGINT)
+    }
+    print(
+        f"worker consuming {settings.topic('alert.fired')} as group {settings.kafka_group}",
+        flush=True,
+    )
     try:
         worker.run_forever(
             idle_exit_s=args.idle_exit, heartbeat_file=os.getenv("WORKER_HEARTBEAT_FILE") or None
         )
-    except KeyboardInterrupt:
-        pass
     finally:
         consumer.close()
         platform.close()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     print(json.dumps(worker.counters))
     return 0
 
@@ -401,11 +431,11 @@ def cmd_produce(args: argparse.Namespace) -> int:
 
 
 def cmd_verify_audit(args: argparse.Namespace) -> int:
-    from .policy.audit import verify_chain
+    from .policy.audit import ChainVerifier
 
     platform = Platform.from_settings(_settings(args))
     try:
-        ok, message = verify_chain(platform.store.audit_entries())
+        ok, message = ChainVerifier().verify(platform.store)
         print(("OK: " if ok else "BROKEN: ") + message)
         return 0 if ok else 1
     finally:
@@ -457,6 +487,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     a = sub.add_parser("approve", help="decide the pending approval of an incident")
     a.add_argument("incident_id")
+    a.add_argument(
+        "--approval", required=True, help="id of the approval you looked at (apr-..., in the trace)"
+    )
     a.add_argument("--decision", choices=["approve", "reject"], required=True)
     a.add_argument("--approver", default="cli-approver")
     a.add_argument("--reason", required=True)
@@ -495,7 +528,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="exit after this many idle seconds (tests, batch runs)",
     )
-    w.add_argument("--stale-after", type=float, default=120.0)
+    w.add_argument(
+        "--stale-after",
+        type=float,
+        default=STALE_AFTER_S,
+        help="resume a run that made no progress for this many seconds and has no live owner",
+    )
     w.set_defaults(fn=cmd_worker)
 
     pa = sub.add_parser("produce-alert", help="publish a scenario's alert to Kafka")
