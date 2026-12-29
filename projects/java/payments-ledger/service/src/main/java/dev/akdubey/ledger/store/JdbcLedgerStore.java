@@ -357,11 +357,11 @@ public class JdbcLedgerStore implements LedgerStore {
     public void insertPaymentEvents(List<PaymentEvent> events) {
         batch("""
                         INSERT INTO payment_events (id, payment_id, seq, from_state, to_state, amount,
-                            ledger_transaction_id, reason, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            ledger_transaction_id, reason, created_at, actor_id, actor_name)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 events.stream().map(e -> new Object[] {e.id(), e.paymentId(), e.seq(),
                         e.fromState() == null ? null : e.fromState().name(), e.toState().name(), e.amount(),
-                        e.ledgerTransactionId(), e.reason(), utc(e.createdAt())}).toList());
+                        e.ledgerTransactionId(), e.reason(), utc(e.createdAt()), e.actorId(), e.actorName()}).toList());
     }
 
     @Override
@@ -372,7 +372,8 @@ public class JdbcLedgerStore implements LedgerStore {
                     return new PaymentEvent(rs.getObject("id", UUID.class), rs.getString("payment_id"),
                             rs.getInt("seq"), from == null ? null : PaymentState.valueOf(from),
                             PaymentState.valueOf(rs.getString("to_state")), rs.getLong("amount"),
-                            rs.getString("ledger_transaction_id"), rs.getString("reason"), instant(rs, "created_at"));
+                            rs.getString("ledger_transaction_id"), rs.getString("reason"), instant(rs, "created_at"),
+                            rs.getString("actor_id"), rs.getString("actor_name"));
                 }).list();
     }
 
@@ -388,9 +389,11 @@ public class JdbcLedgerStore implements LedgerStore {
     public void insertReconciliation(ReconciliationRecord r) {
         try {
             jdbc.sql("""
-                            INSERT INTO reconciliations (id, file_sha256, file_name, rows_in_file, report, created_at)
-                            VALUES (?, ?, ?, ?, CAST(? AS jsonb), ?)""")
-                    .params(r.id(), r.fileSha256(), r.fileName(), r.rowsInFile(), r.reportJson(), utc(r.createdAt()))
+                            INSERT INTO reconciliations (id, file_sha256, file_name, rows_in_file, report, created_at,
+                                actor_id, actor_name)
+                            VALUES (?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?)""")
+                    .params(r.id(), r.fileSha256(), r.fileName(), r.rowsInFile(), r.reportJson(), utc(r.createdAt()),
+                            r.actorId(), r.actorName())
                     .update();
         } catch (DuplicateKeyException e) {
             throw new DuplicateException("reconciliation for file " + r.fileSha256() + " exists");
@@ -398,7 +401,7 @@ public class JdbcLedgerStore implements LedgerStore {
     }
 
     private static final String RECONCILIATION_COLUMNS =
-            "id, file_sha256, file_name, rows_in_file, report::text AS report, created_at";
+            "id, file_sha256, file_name, rows_in_file, report::text AS report, created_at, actor_id, actor_name";
 
     @Override
     public Optional<ReconciliationRecord> findReconciliation(String id) {
@@ -415,7 +418,7 @@ public class JdbcLedgerStore implements LedgerStore {
     @Override
     public List<ReconciliationRecord> listReconciliations(int limit) {
         return jdbc.sql("""
-                        SELECT id, file_sha256, file_name, rows_in_file, NULL AS report, created_at
+                        SELECT id, file_sha256, file_name, rows_in_file, NULL AS report, created_at, actor_id, actor_name
                         FROM reconciliations ORDER BY created_at DESC LIMIT ?""")
                 .param(limit).query(JdbcLedgerStore::reconciliation).list();
     }
@@ -513,7 +516,8 @@ public class JdbcLedgerStore implements LedgerStore {
 
     private static ReconciliationRecord reconciliation(ResultSet rs, int row) throws SQLException {
         return new ReconciliationRecord(rs.getString("id"), rs.getString("file_sha256"), rs.getString("file_name"),
-                rs.getInt("rows_in_file"), rs.getString("report"), instant(rs, "created_at"));
+                rs.getInt("rows_in_file"), rs.getString("report"), instant(rs, "created_at"), rs.getString("actor_id"),
+                rs.getString("actor_name"));
     }
 
     static OffsetDateTime utc(Instant instant) {

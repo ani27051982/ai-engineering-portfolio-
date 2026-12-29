@@ -5,7 +5,16 @@
 #   docker build -t payments-ledger-py:local .
 #   docker build -t payments-ledger-py-ui:local frontend
 #   kind load docker-image payments-ledger-py:local payments-ledger-py-ui:local
+#   docker build -t sign-in-gateway:local ../../../shared/sign-in-gateway && kind load docker-image sign-in-gateway:local
+#
+# Keycloak comes first, in its own namespace (from the root of the repository):
+#   kubectl create namespace identity
+#   kubectl -n identity create configmap realm-payments-ledger-python --from-file=payments-ledger-python.json=projects/python/payments-ledger/sign-in/realm-local.json
+#   kubectl apply -k shared/sign-in-gateway/k8s/keycloak/overlays/local
+# Then this overlay, and one port each for the browser:
 #   kubectl apply -k k8s/overlays/local
+#   kubectl -n identity port-forward svc/keycloak 8082:80
+#   kubectl -n payments-ledger-py port-forward svc/gateway 8080:80   # http://localhost:8080
 #
 # Author: Animesh Kumar Dubey
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -20,8 +29,11 @@ resources:
   - redis.yaml
   - kafka.yaml
   - kafka-topics-job.yaml
+  - network.yaml
 
 images:
+  - name: sign-in-gateway
+    newTag: local
   - name: payments-ledger-py
     newName: payments-ledger-py
     newTag: local
@@ -29,7 +41,40 @@ images:
     newName: payments-ledger-py-ui
     newTag: local
 
+configMapGenerator:
+  - name: ledger-config
+    behavior: merge
+    literals:
+      - OIDC_ISSUER_URI=http://localhost:8082/realms/payments-ledger-python
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=http://localhost:8080
+      - OIDC_ISSUER_URI=http://localhost:8082/realms/payments-ledger-python
 patches:
+  # The local realm knows the gateway by a secret, in place of the cluster's signature.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/containers/0/env
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: http://localhost:8082/realms/payments-ledger-python
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
   - path: pull-policy-api.yaml
     target:
       kind: Deployment
@@ -42,15 +87,13 @@ patches:
     target:
       kind: Deployment
       name: ledger-ui
-  - target:
-      kind: Ingress
-      name: payments-ledger-py
-    patch: |-
-      - op: add
-        path: /spec/ingressClassName
-        value: nginx
 
 secretGenerator:
+  - name: gateway-secrets
+    literals:
+      - REDIS_URL=redis://redis:6379/1
+      - SESSION_KEYS=bG9jYWwtZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYi4=
+      - OIDC_CLIENT_SECRET=local-gateway-secret
   - name: ledger-secrets
     behavior: replace
     literals:

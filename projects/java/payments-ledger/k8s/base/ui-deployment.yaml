@@ -1,6 +1,5 @@
-# Payments ledger web UI: the React build served by unprivileged nginx, which proxies /api/* to the ledger-api
-# Service. The browser reaches one origin (this Service), so the API needs no CORS. Expose it with
-# `kubectl port-forward svc/ledger-ui 5173:8080` or the overlay's Ingress.
+# Payments ledger web UI: the React build served by unprivileged nginx. It has no way to the API: the sign-in gateway
+# in front sends /api there and everything else here, so the browser talks to one origin.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: apps/v1
@@ -9,7 +8,7 @@ metadata:
   name: ledger-ui
   labels:
     app.kubernetes.io/name: ledger-ui
-    app.kubernetes.io/component: web-ui
+    app.kubernetes.io/component: ui
 spec:
   replicas: 1
   selector:
@@ -19,7 +18,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: ledger-ui
-        app.kubernetes.io/component: web-ui
+        app.kubernetes.io/component: ui
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -35,9 +34,6 @@ spec:
           ports:
             - name: http
               containerPort: 8080
-          env:
-            # host:port of the ledger API (Service ledger-api, port 80).
-            - {name: API_UPSTREAM, value: "ledger-api:80"}
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 10
@@ -56,15 +52,10 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
-            # nginx writes its pid and temp files to /tmp and the rendered config to /etc/nginx/conf.d.
+            # nginx writes its pid and temp files here.
             - name: tmp
               mountPath: /tmp
-            - name: nginx-conf
-              mountPath: /etc/nginx/conf.d
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 32Mi
-        - name: nginx-conf
-          emptyDir:
-            sizeLimit: 1Mi

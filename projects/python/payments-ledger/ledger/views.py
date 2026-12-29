@@ -121,8 +121,8 @@ def payment_summary(p: Payment) -> dict[str, Any]:
     }
 
 
-def event_view(e: PaymentEvent) -> dict[str, Any]:
-    return {
+def event_view(e: PaymentEvent, with_names: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "sequence": e.sequence,
         "event_id": e.id,
         "event_type": e.event_type,
@@ -132,6 +132,9 @@ def event_view(e: PaymentEvent) -> dict[str, Any]:
         "ledger_transaction_id": e.ledger_transaction_id,
         "occurred_at": ts(e.occurred_at),
     }
+    if with_names:
+        out["by"] = e.actor_name
+    return out
 
 
 def refund_view(r: Refund) -> dict[str, Any]:
@@ -161,10 +164,14 @@ def public_actions(p: Payment) -> list[str]:
     return out
 
 
-def payment_detail(p: Payment, events: list[PaymentEvent], refunds: list[Refund], tx_ids: list[str]) -> dict[str, Any]:
+def payment_detail(
+    p: Payment, events: list[PaymentEvent], refunds: list[Refund], tx_ids: list[str], with_names: bool = False
+) -> dict[str, Any]:
+    """``with_names`` adds who took each step. The answers to changes leave the names out: they
+    are stored under the merchant's key, and a merchant's system never reads them."""
     out = payment_summary(p)
     out["allowed_actions"] = public_actions(p)
-    out["history"] = [event_view(e) for e in sorted(events, key=lambda e: e.sequence)]
+    out["history"] = [event_view(e, with_names) for e in sorted(events, key=lambda e: e.sequence)]
     out["refunds"] = [refund_view(r) for r in refunds]
     out["ledger_transaction_ids"] = tx_ids
     return out

@@ -83,12 +83,13 @@ def timeline_frame(payment: dict[str, Any]) -> pd.DataFrame:
             "from": h["from_state"] or "",
             "to": h["to_state"],
             "amount": money(h["amount"], payment["currency"]) if h["amount"] else "",
+            "by": h.get("by") or "",
             "ledger transaction": h["ledger_transaction_id"] or "",
             "at": h["occurred_at"],
         }
         for h in payment.get("history", [])
     ]
-    return pd.DataFrame(rows, columns=["#", "event", "from", "to", "amount", "ledger transaction", "at"])
+    return pd.DataFrame(rows, columns=["#", "event", "from", "to", "amount", "by", "ledger transaction", "at"])
 
 
 def postings_frame(transactions: list[dict[str, Any]]) -> pd.DataFrame:

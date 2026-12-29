@@ -12,6 +12,18 @@
     "version": 2
   },
   "csv": "processor_ref,payment_id,amount,currency,status,settled_at\npsp_11a10bdafe076ed6,98418117-7906-4596-84f9-794cdd933160,4200,EUR,SETTLED,2026-12-16T23:00:00Z\npsp_11a10bdafe076ed6,98418117-7906-4596-84f9-794cdd933160,4200,EUR,SETTLED,2026-12-16T23:00:00Z\npsp_unknown,,700,USD,SETTLED,2026-12-16\n",
+  "me": {
+    "full_name": "Local user",
+    "merchant_id": null,
+    "name": "local",
+    "roles": [
+      "admin",
+      "auditor",
+      "finance",
+      "payments-operator"
+    ],
+    "sign_in": false
+  },
   "payment": {
     "allowed_actions": [
       "refund"
@@ -28,6 +40,7 @@
     "history": [
       {
         "amount": 0,
+        "by": "local",
         "event_id": "8a7d43b5-7863-4074-b797-0386fee29476",
         "event_type": "payment.created",
         "from_state": null,
@@ -38,6 +51,7 @@
       },
       {
         "amount": 10000,
+        "by": "local",
         "event_id": "3b5f3d86-268e-4c45-9c6b-f1e1a399f82a",
         "event_type": "payment.authorized",
         "from_state": "CREATED",
@@ -48,6 +62,7 @@
       },
       {
         "amount": 10000,
+        "by": "local",
         "event_id": "03e0a813-bdc2-4e99-a3d2-e49085ef3430",
         "event_type": "payment.captured",
         "from_state": "AUTHORIZED",
@@ -58,6 +73,7 @@
       },
       {
         "amount": 2500,
+        "by": "local",
         "event_id": "d2d58443-07f0-42ce-87b3-17d94d1fe09f",
         "event_type": "payment.partially_refunded",
         "from_state": "CAPTURED",

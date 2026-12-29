@@ -25,10 +25,22 @@ images:
   - name: payments-ledger-java-ui
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/payments-ledger-java-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-java
+      # In front stands the ALB.
+      - TRUSTED_PROXIES=1
   - name: payments-ledger-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-java
       # MSK with SASL/SCRAM over TLS (port 9096), the default of infra/terraform/aws. The secret's
       # KAFKA_* values take precedence over these. Other MSK listeners:
       #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
@@ -42,6 +54,14 @@ configMapGenerator:
       # dead-letter topic at startup.
       - KAFKA_CREATE_TOPICS="true"
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-java
   - target:
       kind: ServiceAccount
       name: payments-ledger-java
@@ -53,17 +73,8 @@ patches:
   # The API and the worker run under the workload identity.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=payments-ledger-java,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
     patch: |-
       - op: add
         path: /spec/template/spec/serviceAccountName
         value: payments-ledger-java
-  # The web UI's target group checks nginx's own health endpoint.
-  - target:
-      kind: Service
-      name: ledger-ui
-    patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          alb.ingress.kubernetes.io/healthcheck-path: /healthz

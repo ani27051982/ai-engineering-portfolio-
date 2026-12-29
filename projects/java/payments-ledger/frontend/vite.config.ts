@@ -9,8 +9,8 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 // In development the browser talks to Vite only; /api/* is forwarded to the Spring Boot service
-// (`make run` in the project root listens on :8080), so no CORS is needed. In the container the
-// same /api/ prefix is proxied by nginx (nginx/default.conf.template).
+// (`make run` in the project root listens on :8080, without sign-in), so no CORS is needed.
+// Everywhere else the sign-in gateway does the same.
 const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:8080';
 
 const proxy = {

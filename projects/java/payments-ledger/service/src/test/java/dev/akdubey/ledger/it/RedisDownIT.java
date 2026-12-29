@@ -2,6 +2,7 @@ package dev.akdubey.ledger.it;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.akdubey.ledger.support.TestRealm;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,8 @@ class RedisDownIT {
     @DynamicPropertySource
     static void platform(DynamicPropertyRegistry r) {
         IntegrationSupport.jdbcProperties(SCHEMA).forEach((k, v) -> r.add(k, () -> v));
+        r.add("OIDC_ISSUER_URI", TestRealm.shared()::issuer);
+        r.add("OIDC_AUDIENCE", () -> TestRealm.AUDIENCE);
         r.add("spring.flyway.schemas", () -> SCHEMA);
         r.add("spring.flyway.default-schema", () -> SCHEMA);
         r.add("spring.data.redis.url", () -> "redis://localhost:1");

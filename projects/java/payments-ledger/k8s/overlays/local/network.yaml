@@ -1,0 +1,22 @@
+# The gateway's rules close everything in this namespace, so the data services that live here on your own computer
+# need a door for the processes that use them.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: project-to-data
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["postgres", "redis", "kafka"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: ["api", "worker", "gateway"]

@@ -7,6 +7,7 @@ import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
 import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentState;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.TestLedger;
 import java.time.Clock;
 import java.time.Duration;
@@ -46,7 +47,7 @@ class IdempotencyServiceTest {
     }
 
     IdempotencyService.Result createPayment(String customer) {
-        Payment p = t.payments.create(t.payment(M, 5_000, "USD", customer, false));
+        Payment p = t.payments.create(t.payment(M, 5_000, "USD", customer, false), Actor.LOCAL);
         return new IdempotencyService.Result(201, java.util.Map.of("id", p.id(), "state", p.state().name()));
     }
 
@@ -119,7 +120,7 @@ class IdempotencyServiceTest {
     @Test
     void businessErrorsAreStoredAndReplayed() {
         var first = t.idempotency.execute(req("k-bad", "{}"), () -> {
-            t.payments.create(t.payment(M, 5_000, "USD", "c1", false));
+            t.payments.create(t.payment(M, 5_000, "USD", "c1", false), Actor.LOCAL);
             throw new LedgerException(ErrorCode.REFUND_EXCEEDS_CAPTURED, "nope");
         });
         assertThat(first.response().status()).isEqualTo(422);

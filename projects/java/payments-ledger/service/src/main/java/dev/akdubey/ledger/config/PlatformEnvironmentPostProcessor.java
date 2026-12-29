@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
@@ -26,7 +27,8 @@ import org.springframework.util.StringUtils;
  *   <li>{@code KAFKA_BOOTSTRAP_SERVERS} switches on the {@code kafka} profile (application-kafka.yml reads it);</li>
  *   <li>{@code KAFKA_SECURITY_PROTOCOL}, {@code KAFKA_SASL_*} and {@code KAFKA_SSL_CA_LOCATION} become
  *       {@code spring.kafka.properties.*} for every producer, consumer and admin client (see {@link KafkaSecurity});
- *       {@code rediss://} turns TLS on and {@code REDIS_CA_CERT} adds a private CA (see {@link RedisTls}).</li>
+ *       {@code rediss://} turns TLS on and {@code REDIS_CA_CERT} adds a private CA (see {@link RedisTls});</li>
+ *   <li>{@code OIDC_ISSUER_URI} and {@code OIDC_AUDIENCE} switch sign-in on (see {@link #openDoors}).</li>
  * </ul>
  * Invalid values stop the startup with a message that names the variable.
  * It runs before the config files are read, so the profile specific files load. Explicit
@@ -50,6 +52,7 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
         boolean switchProfiles = !"false".equalsIgnoreCase(env.getProperty("ledger.env-profiles", "true"));
 
         String databaseUrl = env.getProperty("DATABASE_URL");
+        props.putAll(openDoors(env));
         if (StringUtils.hasText(databaseUrl)) {
             props.putAll(datasourceProperties(databaseUrl));
             if (switchProfiles) {
@@ -82,6 +85,48 @@ public class PlatformEnvironmentPostProcessor implements EnvironmentPostProcesso
                 sources.addLast(source);
             }
         }
+    }
+
+    private static final Set<String> OWN_COMPUTER = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+
+    /**
+     * Checks the sign-in settings. Without them everybody may do everything, so the service then answers to its own
+     * computer only. (That it refuses a real database is up to SecurityConfig.)
+     */
+    static Map<String, Object> openDoors(ConfigurableEnvironment env) {
+        String issuer = env.getProperty("OIDC_ISSUER_URI", "").strip();
+        String audience = env.getProperty("OIDC_AUDIENCE", "").strip();
+        if (issuer.isEmpty() != audience.isEmpty()) {
+            throw new IllegalArgumentException("sign-in needs both OIDC_ISSUER_URI and OIDC_AUDIENCE");
+        }
+        if (!issuer.isEmpty()) {
+            URI uri = httpAddress("OIDC_ISSUER_URI", issuer);
+            if (!uri.getScheme().equals("https") && !OWN_COMPUTER.contains(uri.getHost())) {
+                throw new IllegalArgumentException(
+                        "OIDC_ISSUER_URI must start with https, except on your own computer");
+            }
+            httpAddress("OIDC_JWKS_URI", env.getProperty("OIDC_JWKS_URI", issuer).strip());
+            return Map.of();
+        }
+        String address = env.getProperty("server.address", "127.0.0.1").strip();
+        if (!OWN_COMPUTER.contains(address)) {
+            throw new IllegalArgumentException("without sign-in the service answers to this computer only:"
+                    + " SERVER_ADDRESS must not be " + address);
+        }
+        return Map.of("server.address", address);
+    }
+
+    private static URI httpAddress(String variable, String value) {
+        URI uri = null;
+        try {
+            uri = URI.create(value);
+        } catch (IllegalArgumentException e) {
+            // the message below names the variable
+        }
+        if (uri == null || uri.getHost() == null || !("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
+            throw new IllegalArgumentException(variable + " must be an http or https address, got '" + value + "'");
+        }
+        return uri;
     }
 
     /**

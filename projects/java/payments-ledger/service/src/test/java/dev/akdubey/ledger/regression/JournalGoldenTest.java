@@ -7,6 +7,7 @@ import dev.akdubey.ledger.ledger.LedgerTransaction;
 import dev.akdubey.ledger.ledger.Posting;
 import dev.akdubey.ledger.payment.PaymentDetails;
 import dev.akdubey.ledger.payment.PaymentEvent;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.Golden;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -48,8 +49,8 @@ public class JournalGoldenTest {
     @Test
     void scenarioJournalMatchesTheGolden() throws Exception {
         RegressionScenario s = new RegressionScenario();
-        s.t.reconciliation.reconcile(s.day1().getBytes(StandardCharsets.UTF_8), "day1.csv");
-        s.t.reconciliation.reconcile(s.day2().getBytes(StandardCharsets.UTF_8), "day2.csv");
+        s.t.reconciliation.reconcile(s.day1().getBytes(StandardCharsets.UTF_8), "day1.csv", Actor.LOCAL);
+        s.t.reconciliation.reconcile(s.day2().getBytes(StandardCharsets.UTF_8), "day2.csv", Actor.LOCAL);
 
         Map<String, Object> journal = new LinkedHashMap<>();
         s.p.forEach((name, created) -> {

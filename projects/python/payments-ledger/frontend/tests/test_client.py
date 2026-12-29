@@ -79,3 +79,16 @@ def test_unreachable_api():
         with pytest.raises(ApiError) as exc:
             LedgerClient(BASE).trial_balance()
     assert exc.value.unreachable
+
+
+def test_a_person_is_passed_on_to_the_gateway(api, bodies):
+    held = {"session": "abc", "XSRF-TOKEN": "def"}
+    with LedgerClient(BASE, person=held) as c:
+        assert c.me() == bodies["me"]
+        c.reconcile(b"x")
+    for call in api.calls:
+        assert call.request.headers["Cookie"] == "session=abc; XSRF-TOKEN=def"
+        assert call.request.headers["X-XSRF-TOKEN"] == "def"
+    with LedgerClient(BASE) as c:
+        c.me()
+    assert "Cookie" not in api.calls.last.request.headers

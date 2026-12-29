@@ -4,7 +4,9 @@
 # random ones when DATABASE_URL, REDIS_URL and KAFKA_BOOTSTRAP_SERVERS are set), runs the demo, and stops it again.
 #   make demo                          # in memory
 #   DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/ledger_java \
-#   REDIS_URL=redis://localhost:6379/10 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 make demo
+#   REDIS_URL=redis://localhost:6379/10 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
+#   OIDC_ISSUER_URI=http://localhost:8082/realms/payments-ledger-java OIDC_AUDIENCE=payments-ledger-java-api make demo
+# When the stack of docker compose is up on that port, the demo goes through its gateway.
 #
 # Author: Animesh Kumar Dubey
 set -euo pipefail
@@ -15,7 +17,10 @@ BASE="${BASE_URL:-http://localhost:$PORT}"
 OUT="${DEMO_OUT:-target/demo}"
 started=""
 
-up() { curl -sf --noproxy '*' "$BASE/readyz" >/dev/null 2>&1; }
+# 401: it is up and wants a sign-in, which demo.py then does.
+answer() { curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "$1/v1/me" 2>/dev/null || true; }
+up() { [[ "$(answer "$BASE")" =~ ^(200|401)$ ]]; }
+[[ "$(answer "$BASE")" != 401 && "$(answer "$BASE/api")" == 401 ]] && BASE="$BASE/api"
 
 if ! up; then
   jar=$(ls service/target/payments-ledger-service-*.jar 2>/dev/null | head -1 || true)

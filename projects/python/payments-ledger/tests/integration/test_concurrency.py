@@ -14,12 +14,11 @@ from dataclasses import replace
 
 import psycopg
 import pytest
-from fastapi.testclient import TestClient
 
-from ledger.api import build_runtime, create_app
+from ledger.api import build_runtime
 from ledger.store.postgres import PostgresStore
 from tests.conftest import Api
-from tests.integration.conftest import pg_settings
+from tests.integration.conftest import pg_settings, signed_in
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres]
 
@@ -165,7 +164,7 @@ WAITING_FOR_A_PAYMENT = """
 def test_waiting_for_a_payment_in_a_running_file_leaves_connections_free(pg_url):
     settings = replace(pg_settings(pg_url), db_pool_max=4)
     rt = build_runtime(settings, store=PostgresStore.connect(settings))
-    api = Api(TestClient(create_app(rt, start_relay=False), raise_server_exceptions=False), rt)
+    api = Api(signed_in(rt, raise_server_exceptions=False), rt)
     try:
         api.merchant()
         in_file = [api.payment(1_000 + i, capture=True) for i in range(4)]
@@ -198,7 +197,7 @@ def test_a_settlement_file_waits_longer_for_the_balances_than_a_request(pg_url, 
     monkeypatch.setattr("ledger.db.LOCK_TIMEOUT_MS", 300)  # every connection of this pool
     settings = pg_settings(pg_url)
     rt = build_runtime(settings, store=PostgresStore.connect(settings))
-    api = Api(TestClient(create_app(rt, start_relay=False), raise_server_exceptions=False), rt)
+    api = Api(signed_in(rt, raise_server_exceptions=False), rt)
     try:
         api.merchant()
         data = settlement([api.payment(1_000, capture=True)])
@@ -238,7 +237,7 @@ def test_a_settlement_file_that_fails_at_the_end_changes_nothing(pg_api, monkeyp
 def test_a_retry_never_takes_the_key_of_a_running_settlement(pg_url):
     settings = pg_settings(pg_url, idempotency_lock_timeout_s=0.9)
     rt = build_runtime(settings, store=PostgresStore.connect(settings))
-    api = Api(TestClient(create_app(rt, start_relay=False), raise_server_exceptions=False), rt)
+    api = Api(signed_in(rt, raise_server_exceptions=False), rt)
     try:
         api.merchant()
         data = settlement([api.payment(1_000, capture=True)])

@@ -1,0 +1,17 @@
+# The sign-in gateway of this project (shared/sign-in-gateway). An overlay adds PUBLIC_URL and OIDC_ISSUER_URI.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  GATEWAY_NAME: payments-ledger-java-gateway
+  OIDC_INTERNAL_ISSUER_URI: http://keycloak.identity/realms/payments-ledger-java
+  OIDC_AUDIENCE: payments-ledger-java-api
+  REDIS_PREFIX: payments-ledger-java
+  API_URL: http://ledger-api
+  SCREENS_URL: http://ledger-ui:8080
+  # /readyz, /metrics and the rest are missing on purpose: they are for the inside.
+  API_PATHS: /api/v1/**
+  UPLOAD_PATHS: /api/v1/reconciliations

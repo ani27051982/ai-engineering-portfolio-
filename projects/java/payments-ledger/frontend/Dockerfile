@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Payments ledger web UI: a static React build served by unprivileged nginx, which also
-# proxies /api/ to the ledger service so the browser talks to one origin.
+# Payments ledger web UI: a static React build served by unprivileged nginx. The sign-in gateway
+# in front sends /api to the ledger, so the browser talks to one origin (no CORS).
 #
 # Author: Animesh Kumar Dubey
 
@@ -12,9 +12,7 @@ COPY . .
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
-# host:port of the API: the compose service by default, ledger-api:80 in Kubernetes.
-ENV API_UPSTREAM=api:8080
-COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 # The base image already runs as the unprivileged nginx user (uid 101).
 USER 101

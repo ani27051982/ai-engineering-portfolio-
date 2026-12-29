@@ -2,6 +2,7 @@ package dev.akdubey.ledger.outbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.TestLedger;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
@@ -48,7 +49,7 @@ class OutboxRelayTest {
     void payments(int n) {
         t.payments.createMerchant("blue-heron-books", "Blue Heron Books", null, null);
         for (int i = 0; i < n; i++) {
-            t.payments.create(t.payment("blue-heron-books", 100 + i, "USD", "c" + i, false));
+            t.payments.create(t.payment("blue-heron-books", 100 + i, "USD", "c" + i, false), Actor.LOCAL);
         }
     }
 

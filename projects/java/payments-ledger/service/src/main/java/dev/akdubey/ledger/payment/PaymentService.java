@@ -14,6 +14,7 @@ import dev.akdubey.ledger.ledger.PostingLine;
 import dev.akdubey.ledger.ledger.TransactionType;
 import dev.akdubey.ledger.metrics.LedgerMetrics;
 import dev.akdubey.ledger.outbox.Outbox;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.store.IdGenerator;
 import dev.akdubey.ledger.store.LedgerStore;
 import dev.akdubey.ledger.store.Transactor;
@@ -36,6 +37,7 @@ import org.slf4j.LoggerFactory;
  *   <li>writes the payment one version later, a {@code payment_events} row and an outbox row for
  *       {@code <prefix>.payment-events.v1} keyed by the payment id.</li>
  * </ol>
+ * The event row names who took the step ({@link Actor}); the message for Kafka does not.
  * Ledger effects (A = authorized amount, C = captured amount, F = fee):
  * <pre>
  * authorize   DR auth:receivable A        CR auth:holds A
@@ -144,13 +146,13 @@ public class PaymentService {
         }
     }
 
-    private static LedgerException unknownMerchant(String merchantId) {
+    public static LedgerException unknownMerchant(String merchantId) {
         return new LedgerException(ErrorCode.UNKNOWN_MERCHANT, "merchant " + merchantId + " does not exist",
                 Map.of("merchant_id", merchantId));
     }
 
     /** CREATED, then authorized in the same call (and captured too with {@code capture: true}). */
-    public Payment create(CreatePayment cmd) {
+    public Payment create(CreatePayment cmd, Actor by) {
         requireMerchantId(cmd.merchantId());
         long amount = requireAmount(cmd.amount(), "amount");
         CurrencyCode currency = CurrencyCode.parse(cmd.currency());
@@ -169,7 +171,7 @@ public class PaymentService {
             Payment created = new Payment(ids.paymentId(), merchant.id(), amount, currency, PaymentState.CREATED, 0, 0,
                     0, 0, 0, null, cmd.customerRef(), cmd.description(), null, 0, now, now);
             store.insertPayment(created);
-            PaymentEvent creation = event(created, null, 0, null, null);
+            PaymentEvent creation = event(created, null, 0, null, null, by);
             store.insertPaymentEvent(creation);
             store.append(List.of(message(created, creation, 0)));
             Payment current = switch (processor.authorize(created)) {
@@ -178,12 +180,12 @@ public class PaymentService {
                         // Two postings follow. Take the rows of both now, in one id order, as a lone capture does.
                         ledger.lockBalances(captureAccounts(created));
                     }
-                    yield authorize(created, approved.processorRef());
+                    yield authorize(created, approved.processorRef(), by);
                 }
-                case PaymentProcessor.Declined declined -> fail(created, declined.reason());
+                case PaymentProcessor.Declined declined -> fail(created, declined.reason(), by);
             };
             if (cmd.capture() && current.state() == PaymentState.AUTHORIZED) {
-                current = doCapture(current, current.authorizedAmount());
+                current = doCapture(current, current.authorizedAmount(), by);
             }
             log.info("Payment {} for merchant {}: {} {} -> {}", current.id(), merchant.id(), amount, currency,
                     current.state());
@@ -191,25 +193,26 @@ public class PaymentService {
         });
     }
 
-    private Payment authorize(Payment p, String processorRef) {
+    private Payment authorize(Payment p, String processorRef, Actor by) {
         PaymentTransitions.require(p.id(), p.state(), PaymentState.AUTHORIZED);
         String ltx = ledger.post(TransactionType.AUTHORIZATION, p.id(), "authorization hold for " + p.id(), List.of(
                 PostingLine.debit(AccountIds.of(AccountIds.AUTH_RECEIVABLE, p.currency()), p.amount()),
                 PostingLine.credit(AccountIds.of(AccountIds.AUTH_HOLDS, p.currency()), p.amount())));
-        return move(p.withAuthorization(p.amount(), processorRef), PaymentState.AUTHORIZED, p.amount(), ltx, null, 0);
+        return move(p.withAuthorization(p.amount(), processorRef), PaymentState.AUTHORIZED, p.amount(), ltx, null, 0,
+                by);
     }
 
-    private Payment fail(Payment p, String reason) {
+    private Payment fail(Payment p, String reason, Actor by) {
         PaymentTransitions.require(p.id(), p.state(), PaymentState.FAILED);
         String ltx = null;
         if (p.authorizedAmount() > 0) {
             ltx = releaseHold(p, TransactionType.FAILURE);
         }
-        return move(p.withFailure(reason), PaymentState.FAILED, p.authorizedAmount(), ltx, reason, 0);
+        return move(p.withFailure(reason), PaymentState.FAILED, p.authorizedAmount(), ltx, reason, 0, by);
     }
 
     /** Captures {@code amount} (default: the whole authorization). Single capture: the rest of the hold is released. */
-    public Payment capture(String paymentId, Long amount) {
+    public Payment capture(String paymentId, Long amount, Actor by) {
         return tx.inTransaction(() -> {
             Payment p = lock(paymentId);
             requireTransition(p, PaymentState.CAPTURED);
@@ -219,7 +222,7 @@ public class PaymentService {
                         + " exceeds the authorized " + p.authorizedAmount(),
                         Map.of("authorized_amount", p.authorizedAmount(), "requested_amount", captureAmount));
             }
-            return doCapture(p, captureAmount);
+            return doCapture(p, captureAmount, by);
         });
     }
 
@@ -230,7 +233,7 @@ public class PaymentService {
                 .map(code -> AccountIds.of(code, p.currency())).toList();
     }
 
-    private Payment doCapture(Payment p, long amount) {
+    private Payment doCapture(Payment p, long amount, Actor by) {
         requireTransition(p, PaymentState.CAPTURED);
         Merchant merchant = merchant(p.merchantId());
         long fee = Fees.fee(amount, merchant.feeBps(), merchant.feeFixed());
@@ -247,16 +250,16 @@ public class PaymentService {
             lines.add(PostingLine.credit(AccountIds.of(AccountIds.REVENUE_FEES, p.currency()), fee));
         }
         String ltx = ledger.post(TransactionType.CAPTURE, p.id(), "capture of " + p.id(), lines);
-        return move(p.withCapture(amount, fee), PaymentState.CAPTURED, amount, ltx, null, fee);
+        return move(p.withCapture(amount, fee), PaymentState.CAPTURED, amount, ltx, null, fee, by);
     }
 
     /** Voids a payment before capture and releases its hold. */
-    public Payment voidPayment(String paymentId) {
+    public Payment voidPayment(String paymentId, Actor by) {
         return tx.inTransaction(() -> {
             Payment p = lock(paymentId);
             requireTransition(p, PaymentState.VOIDED);
             String ltx = p.authorizedAmount() > 0 ? releaseHold(p, TransactionType.VOID) : null;
-            return move(p, PaymentState.VOIDED, p.authorizedAmount(), ltx, "voided", 0);
+            return move(p, PaymentState.VOIDED, p.authorizedAmount(), ltx, "voided", 0, by);
         });
     }
 
@@ -267,7 +270,7 @@ public class PaymentService {
     }
 
     /** Refunds part or all of what is still refundable. Fees are not returned to the merchant. */
-    public Payment refund(String paymentId, Long amount, String reason) {
+    public Payment refund(String paymentId, Long amount, String reason, Actor by) {
         long refund = requireAmount(amount, "amount");
         if (reason != null && reason.length() > 200) {
             throw LedgerException.validation("reason must be at most 200 characters");
@@ -292,7 +295,7 @@ public class PaymentService {
             String ltx = ledger.post(TransactionType.REFUND, p.id(), "refund of " + p.id(), List.of(
                     PostingLine.debit(merchantAccount, refund),
                     PostingLine.credit(AccountIds.of(AccountIds.CASH_CLEARING, p.currency()), refund)));
-            return move(p.withRefunded(refundedAfter), to, refund, ltx, reason, 0);
+            return move(p.withRefunded(refundedAfter), to, refund, ltx, reason, 0, by);
         });
     }
 
@@ -308,7 +311,7 @@ public class PaymentService {
      *
      * @return the settlement ledger transactions, in the order of {@code settlements}
      */
-    public List<LedgerTransaction> settle(List<Settlement> settlements, String reconciliationId) {
+    public List<LedgerTransaction> settle(List<Settlement> settlements, String reconciliationId, Actor by) {
         settlements.forEach(s -> requireTransition(s.locked(), PaymentState.SETTLED));
         List<LedgerTransaction> written = ledger.writeJournal(settlements.stream()
                 .map(s -> new LedgerService.JournalEntry(TransactionType.SETTLEMENT, s.locked().id(),
@@ -323,7 +326,7 @@ public class PaymentService {
             moves.add(new Move(s.locked().withSettled(s.amount()), PaymentState.SETTLED, s.amount(),
                     written.get(i).id(), reconciliationId, 0));
         }
-        move(moves);
+        move(moves, by);
         return written;
     }
 
@@ -390,12 +393,12 @@ public class PaymentService {
     }
 
     private Payment move(Payment before, PaymentState to, long amount, String ledgerTransactionId, String reason,
-                         long fee) {
-        return move(List.of(new Move(before, to, amount, ledgerTransactionId, reason, fee))).get(0);
+                         long fee, Actor by) {
+        return move(List.of(new Move(before, to, amount, ledgerTransactionId, reason, fee)), by).get(0);
     }
 
     /** Writes the payments in their new state plus the event and outbox rows, all in the caller's transaction. */
-    private List<Payment> move(List<Move> moves) {
+    private List<Payment> move(List<Move> moves, Actor by) {
         List<Payment> after = moves.stream().map(m -> m.before().moved(m.to(), clock.instant())).toList();
         store.updatePayments(after);
         List<PaymentEvent> events = new ArrayList<>(moves.size());
@@ -403,12 +406,12 @@ public class PaymentService {
         for (int i = 0; i < moves.size(); i++) {
             Move m = moves.get(i);
             Payment p = after.get(i);
-            PaymentEvent event = event(p, m.before().state(), m.amount(), m.ledgerTransactionId(), m.reason());
+            PaymentEvent event = event(p, m.before().state(), m.amount(), m.ledgerTransactionId(), m.reason(), by);
             events.add(event);
             messages.add(message(p, event, m.fee()));
             metrics.transition(m.to().name());
-            log.info("Payment {} {} -> {} amount={} ltx={}", p.id(), m.before().state(), m.to(), m.amount(),
-                    m.ledgerTransactionId());
+            log.info("Payment {} {} -> {} amount={} ltx={} by={}", p.id(), m.before().state(), m.to(), m.amount(),
+                    m.ledgerTransactionId(), by.name());
         }
         store.insertPaymentEvents(events);
         store.append(messages);
@@ -416,10 +419,10 @@ public class PaymentService {
     }
 
     private static PaymentEvent event(Payment after, PaymentState from, long amount, String ledgerTransactionId,
-                                      String reason) {
+                                      String reason, Actor by) {
         int seq = (int) after.version() + 1;
         return new PaymentEvent(PaymentEventMessage.eventId(after.id(), seq), after.id(), seq, from, after.state(),
-                amount, ledgerTransactionId, reason, after.updatedAt());
+                amount, ledgerTransactionId, reason, after.updatedAt(), by.id(), by.name());
     }
 
     private Outbox.Entry message(Payment after, PaymentEvent event, long fee) {

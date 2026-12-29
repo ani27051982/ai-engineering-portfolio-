@@ -128,9 +128,9 @@ public interface LedgerStore extends Outbox {
 
     // --- reconciliations ---
 
-    /** A stored reconciliation run with its report as JSON. */
+    /** A stored reconciliation run with its report as JSON, and who uploaded the file. */
     record ReconciliationRecord(String id, String fileSha256, String fileName, int rowsInFile, String reportJson,
-                                java.time.Instant createdAt) {
+                                java.time.Instant createdAt, String actorId, String actorName) {
     }
 
     /**

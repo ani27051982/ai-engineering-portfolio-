@@ -8,6 +8,7 @@ import type {
   Balance,
   LedgerTransaction,
   ListResponse,
+  Me,
   Merchant,
   Mutation,
   NewPayment,
@@ -20,7 +21,7 @@ import type {
   TrialBalance,
 } from './types';
 
-/** Same-origin prefix: Vite's dev proxy and nginx both forward /api/* to the service. */
+/** Same-origin prefix: Vite's dev proxy and the sign-in gateway both forward /api/* to the service. */
 export const API_BASE = '/api';
 
 export class ApiError extends Error {
@@ -48,10 +49,19 @@ export function newIdempotencyKey(prefix = 'ui'): string {
   return `${prefix}-${crypto.randomUUID()}`;
 }
 
-async function request(path: string, init: RequestInit = {}): Promise<Response> {
+/**
+ * The gateway answers a change only when its own cookie comes back in this header, which another
+ * site cannot do. Without a gateway there is no cookie and no header.
+ */
+function forgeryHeader(): Record<string, string> {
+  const token = /(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
+  return token ? { 'X-XSRF-TOKEN': token } : {};
+}
+
+async function request(path: string, init: RequestInit = {}, base = API_BASE): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, init);
+    response = await fetch(`${base}${path}`, init);
   } catch {
     throw new ApiError(0, 'The ledger service cannot be reached. Is it running?');
   }
@@ -62,7 +72,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     problem = (await response.json()) as Problem;
     message = problem.detail ?? problem.title ?? message;
   } catch {
-    /* not JSON: an nginx error page, for example */
+    /* not JSON: a proxy's error page, for example */
   }
   if (response.status === 502 || response.status === 504)
     message = 'The ledger service is not answering (the proxy got no response).';
@@ -83,7 +93,12 @@ async function post<T>(
 ): Promise<Mutation<T>> {
   const response = await request(path, {
     method: 'POST',
-    headers: { ...headers, 'Content-Type': contentType, 'Idempotency-Key': key },
+    headers: {
+      ...headers,
+      ...forgeryHeader(),
+      'Content-Type': contentType,
+      'Idempotency-Key': key,
+    },
     body,
   });
   return {
@@ -99,6 +114,26 @@ function postJson<T>(path: string, key: string, body: unknown): Promise<Mutation
 }
 
 const enc = encodeURIComponent;
+
+export function getMe(): Promise<Me> {
+  return json<Me>('/v1/me');
+}
+
+/** Ends the session at the gateway. False: Keycloak could not be told, so it may still know them. */
+export async function signOut(): Promise<boolean> {
+  try {
+    const response = await request(
+      '/sign-out',
+      { method: 'POST', headers: forgeryHeader() },
+      '/auth',
+    );
+    const body = (await response.json()) as { signedOutEverywhere?: boolean };
+    return body.signedOutEverywhere !== false;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return true; // it had ended by itself
+    throw error;
+  }
+}
 
 export function getStats(): Promise<Stats> {
   return json<Stats>('/v1/stats');

@@ -2,8 +2,12 @@ package dev.akdubey.ledger.api;
 
 import dev.akdubey.ledger.idempotency.IdempotencyService;
 import dev.akdubey.ledger.idempotency.IdempotencyService.Result;
+import dev.akdubey.ledger.error.LedgerException;
+import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentService;
+import dev.akdubey.ledger.security.Actor;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +22,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Payments: create (authorize, optionally capture), capture, void, refund, read and list. Every POST needs an
  * {@code Idempotency-Key}; keys are scoped to the payment's merchant.
+ *
+ * <p>For a merchant's own system, whatever belongs to another merchant does not exist. That is checked before the key
+ * is used, so a repeated key never brings back another merchant's answer.
  *
  * @author Animesh Kumar Dubey
  */
@@ -53,9 +60,13 @@ public class PaymentController {
         CreateRequest req = idem.parse(body, CreateRequest.class);
         // Before the key is used: the id becomes the key's scope, so it must be one a merchant can have.
         PaymentService.requireMerchantId(req.merchantId());
+        Actor by = Actor.current();
+        if (!by.mayKnow(req.merchantId())) {
+            throw PaymentService.unknownMerchant(req.merchantId());
+        }
         return idem.json(req.merchantId(), key, request, body, () -> new Result(201, Views.payment(payments.create(
                 new PaymentService.CreatePayment(req.merchantId(), req.amount(), req.currency(), req.customerRef(),
-                        req.description(), Boolean.TRUE.equals(req.capture()))))));
+                        req.description(), Boolean.TRUE.equals(req.capture())), by))));
     }
 
     @PostMapping("/{id}/capture")
@@ -65,7 +76,7 @@ public class PaymentController {
         IdempotencyService.requireKey(key);
         CaptureRequest req = idem.parse(body, CaptureRequest.class);
         return idem.json(scope(id), key, request, body,
-                () -> new Result(200, Views.payment(payments.capture(id, req.amount()))));
+                () -> new Result(200, Views.payment(payments.capture(id, req.amount(), Actor.current()))));
     }
 
     @PostMapping("/{id}/void")
@@ -77,7 +88,7 @@ public class PaymentController {
         IdempotencyService.requireKey(key);
         idem.parse(body, java.util.Map.class);
         return idem.json(scope(id), key, request, body,
-                () -> new Result(200, Views.payment(payments.voidPayment(id))));
+                () -> new Result(200, Views.payment(payments.voidPayment(id, Actor.current()))));
     }
 
     @PostMapping("/{id}/refunds")
@@ -87,12 +98,14 @@ public class PaymentController {
         IdempotencyService.requireKey(key);
         RefundRequest req = idem.parse(body, RefundRequest.class);
         return idem.json(scope(id), key, request, body,
-                () -> new Result(201, Views.payment(payments.refund(id, req.amount(), req.reason()))));
+                () -> new Result(201, Views.payment(payments.refund(id, req.amount(), req.reason(),
+                        Actor.current()))));
     }
 
     @GetMapping("/{id}")
     public Views.PaymentView get(@PathVariable String id) {
-        return Views.payment(payments.details(id));
+        own(id);
+        return Views.payment(payments.details(id), !Actor.current().isMerchantOnly());
     }
 
     @GetMapping
@@ -100,11 +113,29 @@ public class PaymentController {
                                                   @RequestParam(name = "merchant_id", required = false)
                                                   String merchantId,
                                                   @RequestParam(required = false) Integer limit) {
-        return Views.ListView.of(payments.list(state, merchantId, limit).stream().map(Views::payment).toList());
+        Actor caller = Actor.current();
+        String merchant = merchantId;
+        if (caller.isMerchantOnly()) {
+            if (caller.merchantId() == null || (merchantId != null && !merchantId.isBlank()
+                    && !caller.mayKnow(merchantId))) {
+                return Views.ListView.of(List.of());
+            }
+            merchant = caller.merchantId();
+        }
+        return Views.ListView.of(payments.list(state, merchant, limit).stream().map(Views::payment).toList());
     }
 
     /** Keys of follow-up calls belong to the payment's merchant; an unknown payment is a 404 before anything. */
     private String scope(String paymentId) {
-        return payments.payment(paymentId).merchantId();
+        return own(paymentId).merchantId();
+    }
+
+    /** The payment, if the caller may know of it. */
+    private Payment own(String paymentId) {
+        Payment payment = payments.payment(paymentId);
+        if (!Actor.current().mayKnow(payment.merchantId())) {
+            throw LedgerException.notFound("payment", paymentId);
+        }
+        return payment;
     }
 }

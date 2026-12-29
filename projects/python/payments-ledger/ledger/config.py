@@ -143,8 +143,44 @@ class KafkaSecurity:
         )
 
 
+OWN_COMPUTER = {"localhost", "127.0.0.1", "::1"}
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """The Keycloak realm whose tokens are accepted."""
+
+    issuer: str  # the realm, as tokens name it
+    audience: str  # the name of this API; tokens for any other project are refused
+    jwks_uri: str  # where this process reads the public keys: in a cluster, Keycloak's own Service
+
+    @classmethod
+    def from_env(cls) -> SignIn | None:
+        """None when neither OIDC_ISSUER_URI nor OIDC_AUDIENCE is set: sign-in is off."""
+        issuer, audience = _env_str("OIDC_ISSUER_URI"), _env_str("OIDC_AUDIENCE")
+        if not issuer and not audience:
+            return None
+        if not issuer or not audience:
+            raise ConfigError("sign-in needs both OIDC_ISSUER_URI and OIDC_AUDIENCE")
+        if _http_url("OIDC_ISSUER_URI", issuer) not in OWN_COMPUTER and not issuer.startswith("https://"):
+            raise ConfigError("OIDC_ISSUER_URI must start with https, except on your own computer")
+        jwks_uri = _env_str("OIDC_JWKS_URI") or f"{issuer}/protocol/openid-connect/certs"
+        _http_url("OIDC_JWKS_URI", jwks_uri)
+        return cls(issuer, audience, jwks_uri)
+
+
+def _http_url(name: str, value: str) -> str:
+    url = urlparse(value)
+    if url.scheme not in ("http", "https") or not url.hostname:
+        raise ConfigError(f"{name} must be an http or https address, got {value!r}")
+    return url.hostname
+
+
 @dataclass(frozen=True)
 class Settings:
+    # Who may call the API; None switches sign-in off, for this computer only
+    sign_in: SignIn | None = None
+
     # Fees for merchants created without explicit values: 2.90 percent plus 30 minor units.
     default_fee_bps: int = 290
     default_fee_fixed: int = 30
@@ -233,6 +269,7 @@ class Settings:
     def from_env(cls) -> Settings:
         d = cls()
         return cls(
+            sign_in=SignIn.from_env(),
             default_fee_bps=_env_int("DEFAULT_FEE_BPS", d.default_fee_bps),
             default_fee_fixed=_env_int("DEFAULT_FEE_FIXED", d.default_fee_fixed),
             processor_max_amount=_env_int("PROCESSOR_MAX_AMOUNT", d.processor_max_amount),

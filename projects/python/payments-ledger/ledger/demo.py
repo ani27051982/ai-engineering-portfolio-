@@ -113,6 +113,27 @@ class DemoClient:
         return response.json()
 
 
+def sign_in_if_asked(http: Any) -> bool:
+    """An API with sign-in answers 401. The demo then signs in as the test system
+    ``demo-robot``, which only the realm for one computer has (sign-in/realm-local.json)."""
+    if http.get("/v1/me").status_code != 401:
+        return False
+    import os
+
+    import httpx
+
+    realm = os.getenv("OIDC_ISSUER_URI") or "http://localhost:8082/realms/payments-ledger-python"
+    secret = os.getenv("DEMO_ROBOT_SECRET") or "local-demo-robot-secret"
+    answer = httpx.post(
+        f"{realm}/protocol/openid-connect/token",
+        data={"grant_type": "client_credentials"},
+        auth=("demo-robot", secret),
+        timeout=10.0,
+    )
+    http.headers["Authorization"] = f"Bearer {_expect(answer, 200)['access_token']}"
+    return True
+
+
 def _expect(response: Any, *codes: int) -> dict[str, Any]:
     if response.status_code not in codes:
         raise RuntimeError(f"unexpected {response.status_code}: {response.text[:300]}")
@@ -381,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
         import httpx
 
         http = httpx.Client(base_url=args.base_url, timeout=30.0)
+        sign_in_if_asked(http)
         tag = f"s{args.seed}-{uuid.uuid4().hex[:8]}"  # fresh keys per live run
         out_dir = args.write_data or Path("out")
     else:

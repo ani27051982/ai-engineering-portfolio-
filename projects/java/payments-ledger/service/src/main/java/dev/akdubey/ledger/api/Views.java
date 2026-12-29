@@ -33,9 +33,9 @@ public final class Views {
                               List<String> ledgerTransactionIds) {
     }
 
-    /** One step of a payment's state history. */
+    /** One step of a payment's state history. {@code by} is who took it; a merchant's system never reads names. */
     public record EventView(int seq, String eventId, String fromState, String toState, long amount,
-                            String ledgerTransactionId, String reason, Instant createdAt) {
+                            String ledgerTransactionId, String reason, Instant createdAt, String by) {
     }
 
     public record ListView<T>(List<T> items, int count) {
@@ -67,8 +67,9 @@ public final class Views {
         return payment(p, null, null);
     }
 
-    public static PaymentView payment(PaymentDetails d) {
-        return payment(d.payment(), d.history().stream().map(Views::event).toList(), d.ledgerTransactionIds());
+    public static PaymentView payment(PaymentDetails d, boolean withNames) {
+        return payment(d.payment(), d.history().stream().map(e -> event(e, withNames)).toList(),
+                d.ledgerTransactionIds());
     }
 
     private static PaymentView payment(Payment p, List<EventView> history, List<String> ltx) {
@@ -80,9 +81,10 @@ public final class Views {
                 p.createdAt(), p.updatedAt(), history, ltx);
     }
 
-    public static EventView event(PaymentEvent e) {
+    private static EventView event(PaymentEvent e, boolean withNames) {
         return new EventView(e.seq(), e.id().toString(), e.fromState() == null ? null : e.fromState().name(),
-                e.toState().name(), e.amount(), e.ledgerTransactionId(), e.reason(), e.createdAt());
+                e.toState().name(), e.amount(), e.ledgerTransactionId(), e.reason(), e.createdAt(),
+                withNames ? e.actorName() : null);
     }
 
     public static AccountView account(Account a) {

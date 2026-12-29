@@ -18,6 +18,17 @@ export const PAYMENT_STATES = [
 
 export type PaymentState = (typeof PAYMENT_STATES)[number];
 
+export type Role = 'auditor' | 'payments-operator' | 'finance' | 'admin' | 'merchant';
+
+/** Whoever is signed in, or the local user when sign-in is off. */
+export interface Me {
+  sign_in: boolean;
+  name: string;
+  full_name: string;
+  roles: Role[];
+  merchant_id: string | null;
+}
+
 export interface PaymentEvent {
   seq: number;
   event_id: string;
@@ -27,6 +38,8 @@ export interface PaymentEvent {
   ledger_transaction_id: string | null;
   reason: string | null;
   created_at: string;
+  /** Who took the step; null for steps from before there was a sign-in. */
+  by?: string | null;
 }
 
 export interface Payment {
@@ -158,6 +171,8 @@ export interface ReconciliationRun {
   file_name: string;
   rows_in_file: number;
   created_at: string;
+  /** Who uploaded the file; only the list of runs says it. */
+  by?: string | null;
 }
 
 export interface ReconciliationReport extends ReconciliationRun {

@@ -6,7 +6,7 @@ kind: Kustomization
 # GKE with Cloud SQL for PostgreSQL (private IP), Memorystore for Redis (TLS) and
 # Managed Service for Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder
 # with the values from
-#   terraform -chdir=../../../../../../infra/terraform/gcp output -json workloads
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
 # (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
 #
 # Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
@@ -28,10 +28,24 @@ images:
   - name: payments-ledger-py-ui
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/payments-ledger-py-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
+      # In front stands Google's load balancer, which adds its own address too.
+      - TRUSTED_PROXIES=2
+      # Memorystore's certificate comes from a private authority, in REDIS_CA_CERT.
+      - SPRING_PROFILES_ACTIVE=redis-ca
   - name: ledger-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
       - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
@@ -43,6 +57,14 @@ secretGenerator:
     options:
       disableNameSuffixHash: true
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
   # The Secret ledger-secrets comes from the ExternalSecret: drop the base's
   # placeholder (generated without a hash suffix first, so the Deployments
   # reference the plain name that External Secrets Operator writes).
@@ -56,10 +78,6 @@ patches:
     target:
       kind: Deployment
       name: (ledger-api|statements-consumer)
-  - path: ingress-patch.yaml
-    target:
-      kind: Ingress
-      name: payments-ledger-py
   # Managed Kafka with SASL/PLAIN (see kafka-sasl-plain.yaml); the UI does not use Kafka.
   - path: kafka-sasl-plain.yaml
     target:
@@ -67,22 +85,13 @@ patches:
       name: (ledger-api|statements-consumer)
   - target:
       kind: Service
-      name: ledger-api
+      name: gateway
     patch: |-
       - op: add
         path: /metadata/annotations
         value:
           cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "ledger-api"}'
-  - target:
-      kind: Service
-      name: ledger-ui
-    patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "ledger-ui"}'
+          cloud.google.com/backend-config: '{"default": "gateway"}'
   # - path: cloud-sql-proxy-api.yaml
   #   target:
   #     kind: Deployment

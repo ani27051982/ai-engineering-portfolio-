@@ -49,7 +49,7 @@ class KafkaErrorHandlerTest {
     private static LedgerProperties props() {
         LedgerProperties.Kafka kafka = new LedgerProperties.Kafka("t", 3, (short) 1, true,
                 new LedgerProperties.Retry(3, Duration.ofMillis(1), 1.0, Duration.ofMillis(1)));
-        return new LedgerProperties(null, null, null, kafka, null, null);
+        return new LedgerProperties(null, null, null, kafka, null, null, null);
     }
 
     /** Delivers the record {@code attempts} times, failing each time; returns how often it is delivered again. */

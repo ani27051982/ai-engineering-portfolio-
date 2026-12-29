@@ -28,16 +28,38 @@ images:
   - name: payments-ledger-java-ui
     newName: <region>-docker.pkg.dev/<project-id>/payments-ledger-java/payments-ledger-java-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-java
+      # In front stands Google's load balancer, which adds its own address too.
+      - TRUSTED_PROXIES=2
+      # Memorystore's certificate comes from a private authority, in REDIS_CA_CERT.
+      - SPRING_PROFILES_ACTIVE=redis-ca
   - name: payments-ledger-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-java
       - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
       - KAFKA_REPLICATION_FACTOR="3"
       - KAFKA_CREATE_TOPICS="true"
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-java
   - target:
       kind: ServiceAccount
       name: payments-ledger-java
@@ -49,7 +71,7 @@ patches:
   # The API and the worker run under the workload identity.
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=payments-ledger-java,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
     patch: |-
       - op: add
         path: /spec/template/spec/serviceAccountName
@@ -57,26 +79,17 @@ patches:
   - path: kafka-sasl-plain.yaml
     target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/part-of=payments-ledger-java,app.kubernetes.io/component!=web-ui
+      labelSelector: app.kubernetes.io/component in (api, worker)
   - target:
       kind: Service
-      name: ledger-api
+      name: gateway
     patch: |-
       - op: add
         path: /metadata/annotations
         value:
           cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "ledger-api"}'
-  - target:
-      kind: Service
-      name: ledger-ui
-    patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "ledger-ui"}'
+          cloud.google.com/backend-config: '{"default": "gateway"}'
   # - path: cloud-sql-proxy.yaml
   #   target:
   #     kind: Deployment
-  #     labelSelector: app.kubernetes.io/part-of=payments-ledger-java,app.kubernetes.io/component!=web-ui
+  #     labelSelector: app.kubernetes.io/component in (api, worker)

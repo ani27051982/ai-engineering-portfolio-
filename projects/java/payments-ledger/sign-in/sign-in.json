@@ -1,0 +1,27 @@
+{
+  "realm": "payments-ledger-java",
+  "displayName": "Payments Ledger (Java)",
+  "namespace": "payments-ledger-java",
+  "audience": "payments-ledger-java-api",
+  "publicUrl": "http://localhost:8080",
+  "roles": {
+    "auditor": {"description": "Sees every payment, account and report, and who did what"},
+    "payments-operator": {"description": "Also creates, captures and voids payments", "secondStep": true},
+    "finance": {"description": "Also refunds payments and uploads settlement files", "secondStep": true},
+    "admin": {"description": "Also adds merchants and accounts", "secondStep": true},
+    "merchant": {"description": "A merchant's own system: works on and sees its own payments only", "system": true}
+  },
+  "people": [
+    {"username": "ava", "firstName": "Ava", "lastName": "Auditor", "roles": ["auditor"]},
+    {"username": "omar", "firstName": "Omar", "lastName": "Operator", "roles": ["payments-operator"]},
+    {"username": "fiona", "firstName": "Fiona", "lastName": "Finance", "roles": ["finance"]},
+    {"username": "adam", "firstName": "Adam", "lastName": "Admin", "roles": ["admin"]},
+    {"username": "sam", "firstName": "Sam", "lastName": "Both", "roles": ["payments-operator", "finance"]},
+    {"username": "nora", "firstName": "Nora", "lastName": "Newcomer", "roles": []}
+  ],
+  "systems": [
+    {"clientId": "blue-heron-books", "name": "Blue Heron Books", "roles": ["merchant"], "claims": {"merchant_id": "blue-heron-books"}},
+    {"clientId": "cobalt-cycles", "name": "Cobalt Cycles", "roles": ["merchant"], "claims": {"merchant_id": "cobalt-cycles"}, "localOnly": true},
+    {"clientId": "demo-robot", "name": "Runs the demo and the load test", "roles": ["payments-operator", "finance", "admin"], "localOnly": true}
+  ]
+}

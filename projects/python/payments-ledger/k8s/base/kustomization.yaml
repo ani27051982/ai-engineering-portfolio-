@@ -1,6 +1,7 @@
-# Base for the payments ledger: three Deployments (the ledger API, which also runs the
-# outbox relay, the merchant statements consumer and the Ledger Console UI), Services,
-# an HPA, PodDisruptionBudgets and an Ingress that publishes the UI. Postgres, Redis and
+# Base for the payments ledger: the ledger API, which also runs the outbox relay, the
+# merchant statements consumer, the Ledger Console UI, and the sign-in gateway, which is
+# the only way in to the API and the UI: its network rules close every other. An overlay
+# provides the gateway's Secret gateway-secrets (REDIS_URL and SESSION_KEYS). Postgres, Redis and
 # Kafka are not part of the base: production would use managed services, and the local
 # overlay adds single-replica StatefulSets for kind.
 #
@@ -21,7 +22,8 @@ resources:
   - statements-consumer-deployment.yaml
   - statements-consumer-pdb.yaml
   - ui-deployment.yaml
-  - ingress.yaml
+  - gateway-config.yaml
+  - ../../../../../shared/sign-in-gateway/k8s/gateway
 
 configMapGenerator:
   - name: ledger-config
@@ -36,6 +38,10 @@ configMapGenerator:
       - DEFAULT_FEE_BPS=290
       - DEFAULT_FEE_FIXED=30
       - LOG_LEVEL=INFO
+      # Who may call: tokens of the realm payments-ledger-python, for this API. An overlay adds
+      # OIDC_ISSUER_URI, the realm's public name.
+      - OIDC_JWKS_URI=http://keycloak.identity/realms/payments-ledger-python/protocol/openid-connect/certs
+      - OIDC_AUDIENCE=payments-ledger-python-api
 
 # Named here so every Deployment can reference it; the values are placeholders. An
 # overlay replaces them (secretGenerator behavior: replace) or a secret manager provides

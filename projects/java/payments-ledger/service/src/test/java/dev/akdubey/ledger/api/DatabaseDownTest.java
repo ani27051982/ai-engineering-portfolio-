@@ -7,12 +7,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.akdubey.ledger.store.IdGenerator;
+import dev.akdubey.ledger.support.TestRealm;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
@@ -28,6 +31,15 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc
 class DatabaseDownTest {
 
+    private static final String SIGNED_IN = "Bearer "
+            + TestRealm.shared().person("tester", "payments-operator", "finance", "admin");
+
+    @DynamicPropertySource
+    static void signIn(DynamicPropertyRegistry registry) {
+        registry.add("OIDC_ISSUER_URI", TestRealm.shared()::issuer);
+        registry.add("OIDC_AUDIENCE", () -> TestRealm.AUDIENCE);
+    }
+
     @Autowired
     MockMvc mvc;
     @Autowired
@@ -42,11 +54,13 @@ class DatabaseDownTest {
                 {"/v1/accounts", "application/json", "{\"code\":\"x\",\"type\":\"ASSET\",\"currency\":\"USD\"}"},
                 {"/v1/reconciliations", "text/csv", "processor_ref\n"}};
         for (String[] call : calls) {
-            mvc.perform(post(call[0]).contentType(call[1]).content(call[2]).header("Idempotency-Key", "k"))
+            mvc.perform(post(call[0]).contentType(call[1]).content(call[2]).header("Idempotency-Key", "k")
+                            .header("Authorization", SIGNED_IN))
                     .andExpect(status().isServiceUnavailable())
                     .andExpect(jsonPath("$.code").value("service_unavailable"));
         }
-        mvc.perform(get("/v1/payments").accept(MediaType.APPLICATION_JSON)).andExpect(status().isServiceUnavailable());
+        mvc.perform(get("/v1/payments").accept(MediaType.APPLICATION_JSON)
+                .header("Authorization", SIGNED_IN)).andExpect(status().isServiceUnavailable());
         mvc.perform(get("/readyz")).andExpect(status().isServiceUnavailable());
         mvc.perform(get("/healthz")).andExpect(status().isOk());
     }

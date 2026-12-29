@@ -6,6 +6,7 @@ import dev.akdubey.ledger.ledger.AccountIds;
 import dev.akdubey.ledger.ledger.CurrencyCode;
 import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentState;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.store.LedgerStore;
 import dev.akdubey.ledger.support.TestLedger;
 import java.lang.reflect.Proxy;
@@ -32,7 +33,7 @@ class ReconciliationServiceTest {
     }
 
     Payment captured(long amount, String currency) {
-        return t.payments.create(t.payment(M, amount, currency, "c", true));
+        return t.payments.create(t.payment(M, amount, currency, "c", true), Actor.LOCAL);
     }
 
     static String row(Payment p, long amount, String currency) {
@@ -40,7 +41,7 @@ class ReconciliationServiceTest {
     }
 
     ReconciliationService.Run run(String csv) {
-        return t.reconciliation.reconcile(csv.getBytes(StandardCharsets.UTF_8), "test.csv");
+        return t.reconciliation.reconcile(csv.getBytes(StandardCharsets.UTF_8), "test.csv", Actor.LOCAL);
     }
 
     @Test
@@ -67,7 +68,7 @@ class ReconciliationServiceTest {
         Payment amount = captured(2_000, "USD");
         Payment currency = captured(3_000, "EUR");
         Payment notInFile = captured(4_000, "GBP");
-        Payment authorizedOnly = t.payments.create(t.payment(M, 500, "USD", "c", false));
+        Payment authorizedOnly = t.payments.create(t.payment(M, 500, "USD", "c", false), Actor.LOCAL);
         Payment byRef = captured(600, "INR");
         String csv = HEADER + row(ok, 1_000, "USD") + row(amount, 1_999, "USD") + row(currency, 3_000, "USD")
                 + row(authorizedOnly, 500, "USD") + "psp_unknown,pay_ffffffffffffffffffffffff,10,USD,SETTLED,2026-12-02\n"
@@ -118,10 +119,10 @@ class ReconciliationServiceTest {
     void aPaymentRefundedAfterItsSettlementIsStillAlreadySettled() {
         Payment p = captured(1_000, "USD");
         run(HEADER + row(p, 1_000, "USD"));
-        t.payments.refund(p.id(), 100L, null);
+        t.payments.refund(p.id(), 100L, null, Actor.LOCAL);
         assertThat(run(HEADER + row(p, 1_000, "USD") + "\n").report().summary())
                 .containsEntry("already_settled", 1).containsEntry("missing_in_ledger", 0);
-        t.payments.refund(p.id(), 900L, null);
+        t.payments.refund(p.id(), 900L, null, Actor.LOCAL);
         assertThat(run(HEADER + row(p, 1_000, "USD") + "\n\n").report().summary())
                 .containsEntry("already_settled", 1);
         // The currency is compared first, as in the Python implementation.
@@ -166,10 +167,10 @@ class ReconciliationServiceTest {
         spied.payments.createMerchant(M, "Pixel Forge Games", null, null);
         StringBuilder csv = new StringBuilder(HEADER);
         for (String currency : List.of("USD", "EUR", "USD")) {
-            csv.append(row(spied.payments.create(spied.payment(M, 500, currency, "c", true)), 500, currency));
+            csv.append(row(spied.payments.create(spied.payment(M, 500, currency, "c", true), Actor.LOCAL), 500, currency));
         }
         calls.clear();
-        var report = spied.reconciliation.reconcile(csv.toString().getBytes(StandardCharsets.UTF_8), "f.csv").report();
+        var report = spied.reconciliation.reconcile(csv.toString().getBytes(StandardCharsets.UTF_8), "f.csv", Actor.LOCAL).report();
         assertThat(report.summary()).containsEntry("matched", 3);
         assertThat(calls).filteredOn("lockBalances"::equals).hasSize(1);
         assertThat(calls.subList(calls.indexOf("lockBalances"), calls.size()))

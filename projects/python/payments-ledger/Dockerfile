@@ -24,6 +24,7 @@ COPY ledger ./ledger
 COPY migrations ./migrations
 COPY schemas ./schemas
 COPY data ./data
+COPY permissions.json .
 
 # Runtime stage: the virtualenv and the code, non-root user.
 FROM python:3.13.5-slim-bookworm AS runtime

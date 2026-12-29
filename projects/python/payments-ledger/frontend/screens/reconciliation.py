@@ -16,11 +16,21 @@ st.caption(
     "Running the same file again returns the stored report and changes nothing."
 )
 
-upload = st.file_uploader("Settlement file", type=["csv"], key="upload")
-pasted = st.text_area("...or paste the CSV", key="pasted", height=120)
-lookup = st.text_input("...or open a stored report by id", key="lookup")
+try:
+    may_upload = "finance" in state.roles()
+except ApiError as exc:
+    state.show_error(exc)
+    st.stop()
 
-if st.button("Reconcile", type="primary", key="run"):
+if may_upload:
+    upload = st.file_uploader("Settlement file", type=["csv"], key="upload")
+    pasted = st.text_area("...or paste the CSV", key="pasted", height=120)
+    lookup = st.text_input("...or open a stored report by id", key="lookup")
+else:
+    st.info("Uploading a settlement file needs the role finance. You can open a stored report.")
+    lookup = st.text_input("Open a stored report by id", key="lookup")
+
+if may_upload and st.button("Reconcile", type="primary", key="run"):
     data = upload.getvalue() if upload is not None else pasted.encode("utf-8")
     if not data.strip():
         st.warning("Choose a file or paste its content first.")
@@ -52,7 +62,8 @@ if report:
         st.success(
             f"Reconciled {report['row_count']} file rows; {report['settlement_transaction_count']} payments settled."
         )
-    st.caption(f"Report {report['id']}, file SHA-256 {report['file_sha256'][:16]}..., {report['created_at']}")
+    by = f", uploaded by {report['by']}" if report.get("by") else ""
+    st.caption(f"Report {report['id']}, file SHA-256 {report['file_sha256'][:16]}..., {report['created_at']}{by}")
     cols = st.columns(len(report["settled_amounts"]) or 1)
     for col, (currency, amount) in zip(cols, report["settled_amounts"].items(), strict=False):
         col.metric(f"Settled {currency}", views.money(amount, currency), border=True)

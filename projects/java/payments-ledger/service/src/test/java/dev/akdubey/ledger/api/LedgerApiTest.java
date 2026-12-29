@@ -271,4 +271,14 @@ class LedgerApiTest {
             assertThat(report.get("file_name").asString()).isEqualTo(name[1]);
         }
     }
+
+    @Test
+    void withoutSignInEverybodyIsTheLocalUser() throws Exception {
+        mvc.perform(get("/v1/me")).andExpect(status().isOk()).andExpect(jsonPath("$.sign_in").value(false))
+                .andExpect(jsonPath("$.name").value("local")).andExpect(jsonPath("$.roles.length()").value(4));
+        String m = merchant();
+        String id = json(postJson("/v1/payments", key(), "{\"merchant_id\":\"" + m + "\",\"amount\":5,\"currency\":\"USD\"}"))
+                .get("id").asString();
+        mvc.perform(get("/v1/payments/" + id)).andExpect(jsonPath("$.history[1].by").value("local"));
+    }
 }

@@ -1,5 +1,6 @@
-# Ledger Console (Streamlit). It calls the ledger API server side through the
-# ledger-api Service (API_BASE_URL); it holds no state and no credentials.
+# Ledger Console (Streamlit). Its server asks the API through the sign-in gateway, with the
+# cookies of the person in front of the page; it holds no credentials of its own. One replica:
+# a page lives in the memory of the pod that drew it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: apps/v1
@@ -37,7 +38,13 @@ spec:
               containerPort: 8501
           env:
             - name: API_BASE_URL
-              value: http://ledger-api:80
+              value: http://gateway/api
+            # Streamlit opens its live connection only for pages of this address.
+            - name: STREAMLIT_SERVER_CORS_ALLOWED_ORIGINS
+              valueFrom:
+                configMapKeyRef:
+                  name: gateway-config
+                  key: PUBLIC_URL
             - name: HOME
               value: /tmp
           readinessProbe:

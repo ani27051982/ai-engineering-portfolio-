@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from .auth import LOCAL, Actor
 from .config import Settings
 from .domain import (
     SYSTEM_ACCOUNTS,
@@ -101,10 +102,11 @@ def invalid_amount(detail: str, **extra: Any) -> ProblemError:
 
 @dataclass
 class _Ctx:
-    """One unit of work plus what to do once it has committed (metrics, logs)."""
+    """One unit of work, who asked for it, and what to do once it has committed (metrics, logs)."""
 
     work: UnitOfWork
     now: datetime
+    by: Actor
     after_commit: list[Callable[[], None]] = field(default_factory=list)
 
 
@@ -127,10 +129,10 @@ class LedgerService:
 
     # ---- unit of work helpers ---------------------------------------------------------------
     def _mutate(
-        self, idem: IdemTicket | None, fn: Callable[[_Ctx], tuple[int, dict[str, Any]]]
+        self, idem: IdemTicket | None, fn: Callable[[_Ctx], tuple[int, dict[str, Any]]], by: Actor = LOCAL
     ) -> tuple[int, dict[str, Any]]:
         with self.store.uow() as work:
-            ctx = _Ctx(work, self.clock())
+            ctx = _Ctx(work, self.clock(), by)
             status, body = fn(ctx)
             if idem is not None:
                 # Same transaction as the effects: a crash cannot leave effects without a
@@ -204,6 +206,8 @@ class LedgerService:
             amount,
             tx.id if tx else None,
             ctx.now,
+            ctx.by.id,
+            ctx.by.name,
         )
         ctx.work.add_payment_event(event)
         payload = {
@@ -240,16 +244,18 @@ class LedgerService:
                 to_state=to_state.value,
                 amount=amount,
                 ledger_transaction_id=event.ledger_transaction_id,
+                by=ctx.by.name,
             ),
         )
         return event
 
-    def _detail(self, work: UnitOfWork, payment: Payment) -> dict[str, Any]:
+    def _detail(self, work: UnitOfWork, payment: Payment, with_names: bool = False) -> dict[str, Any]:
         return payment_detail(
             payment,
             work.payment_events(payment.id),
             work.payment_refunds(payment.id),
             work.payment_transaction_ids(payment.id),
+            with_names,
         )
 
     def _locked_payment(self, work: UnitOfWork, payment_id: str) -> Payment:
@@ -355,12 +361,14 @@ class LedgerService:
             raise not_found("merchant", merchant_id)
         return merchant_id
 
-    def payment_scope(self, payment_id: str) -> str:
-        """Idempotency scope of a payment action: the payment's merchant."""
+    def payment_scope(self, payment_id: str, by: Actor = LOCAL) -> str:
+        """Idempotency scope of a payment action: the payment's merchant. For a merchant's own
+        system, another merchant's payment does not exist; that is settled here, before the
+        key is used, so a repeated key never brings back another merchant's answer."""
         known = canonical_uuid(payment_id)
-        if known is None:
-            return PLATFORM_SCOPE
-        payment = self._read(lambda w: w.get_payment(known))
+        payment = self._read(lambda w: w.get_payment(known)) if known else None
+        if not by.may_know(payment.merchant_id if payment else None):
+            raise not_found("payment", payment_id)
         return payment.merchant_id if payment else PLATFORM_SCOPE
 
     # ---- payments -----------------------------------------------------------------------------
@@ -373,6 +381,7 @@ class LedgerService:
         description: str,
         capture: bool = False,
         idem: IdemTicket | None = None,
+        by: Actor = LOCAL,
     ) -> tuple[int, dict[str, Any]]:
         """Create a payment and authorize it in the same call (and capture it when asked).
         A decline leaves the payment FAILED with its reason; the response is still 201
@@ -433,7 +442,7 @@ class LedgerService:
             w.update_payment(payment)
             return 201, self._detail(w, payment)
 
-        return self._mutate(idem, run)
+        return self._mutate(idem, run, by)
 
     def _capture_accounts(self, w: UnitOfWork, merchant: Merchant, currency: str) -> dict[str, Account]:
         """Every account a capture posts to (an authorization uses the two auth accounts)."""
@@ -472,7 +481,7 @@ class LedgerService:
         self._transition(ctx, payment, Action.CAPTURE, amount, tx, fee=fee)
 
     def capture(
-        self, payment_id: str, amount: int | None = None, idem: IdemTicket | None = None
+        self, payment_id: str, amount: int | None = None, idem: IdemTicket | None = None, by: Actor = LOCAL
     ) -> tuple[int, dict[str, Any]]:
         if amount is not None:
             self._check_amount(amount)
@@ -485,9 +494,9 @@ class LedgerService:
             ctx.work.update_payment(payment)
             return 200, self._detail(ctx.work, payment)
 
-        return self._mutate(idem, run)
+        return self._mutate(idem, run, by)
 
-    def void(self, payment_id: str, idem: IdemTicket | None = None) -> tuple[int, dict[str, Any]]:
+    def void(self, payment_id: str, idem: IdemTicket | None = None, by: Actor = LOCAL) -> tuple[int, dict[str, Any]]:
         def run(ctx: _Ctx) -> tuple[int, dict[str, Any]]:
             w = ctx.work
             payment = self._locked_payment(w, payment_id)
@@ -512,10 +521,10 @@ class LedgerService:
             w.update_payment(payment)
             return 200, self._detail(w, payment)
 
-        return self._mutate(idem, run)
+        return self._mutate(idem, run, by)
 
     def refund(
-        self, payment_id: str, amount: int, reason: str, idem: IdemTicket | None = None
+        self, payment_id: str, amount: int, reason: str, idem: IdemTicket | None = None, by: Actor = LOCAL
     ) -> tuple[int, dict[str, Any]]:
         self._check_amount(amount)
 
@@ -549,15 +558,17 @@ class LedgerService:
             w.update_payment(payment)
             return 201, self._detail(w, payment)
 
-        return self._mutate(idem, run)
+        return self._mutate(idem, run, by)
 
-    def get_payment(self, payment_id: str) -> dict[str, Any]:
+    def get_payment(self, payment_id: str, by: Actor = LOCAL) -> dict[str, Any]:
+        """For a merchant's own system: only its own payments, and without the names of the people."""
+
         def run(w: UnitOfWork) -> dict[str, Any]:
             known = canonical_uuid(payment_id)
             payment = w.get_payment(known) if known else None
-            if payment is None:
+            if payment is None or not by.may_know(payment.merchant_id):
                 raise not_found("payment", payment_id)
-            return self._detail(w, payment)
+            return self._detail(w, payment, with_names=not by.merchant_only)
 
         return self._read(run)
 
@@ -647,7 +658,7 @@ class LedgerService:
         return self._read(lambda w: w.verify_balances())
 
     # ---- reconciliation -----------------------------------------------------------------------
-    def reconcile(self, data: bytes, idem: IdemTicket | None = None) -> tuple[int, dict[str, Any]]:
+    def reconcile(self, data: bytes, idem: IdemTicket | None = None, by: Actor = LOCAL) -> tuple[int, dict[str, Any]]:
         """Match a processor settlement file against the ledger. The file's SHA-256 is stored
         with the report: the same file again returns the stored report (200) and changes
         nothing, whatever Idempotency-Key it comes with. The file is settled in one
@@ -664,7 +675,7 @@ class LedgerService:
                 ctx.after_commit.append(lambda: self.metrics.inc("ledger_reconciliations_total", run="replayed"))
                 return 200, existing.report
             report = self._reconcile(ctx, sha, rows)
-            w.insert_reconciliation(Reconciliation(report["id"], sha, ctx.now, report))
+            w.insert_reconciliation(Reconciliation(report["id"], sha, ctx.now, report, ctx.by.id, ctx.by.name))
             summary = report["summary"]
 
             def done() -> None:
@@ -674,13 +685,13 @@ class LedgerService:
                         self.metrics.inc("ledger_reconciliation_outcomes_total", count, outcome=outcome)
                 logger.info(
                     "reconciliation finished",
-                    extra=log_fields(reconciliation_id=report["id"], file_sha256=sha, **summary),
+                    extra=log_fields(reconciliation_id=report["id"], file_sha256=sha, by=by.name, **summary),
                 )
 
             ctx.after_commit.append(done)
             return 201, report
 
-        return self._mutate(idem, run)
+        return self._mutate(idem, run, by)
 
     def _resolve(self, w: UnitOfWork, rows: list[SettlementRow]) -> list[tuple[SettlementRow, str | None, str]]:
         """The payment each row leads to, by payment_id, then by processor_ref; or None and why."""
@@ -813,7 +824,7 @@ class LedgerService:
         rec = self._read(lambda w: w.get_reconciliation(rec_id))
         if rec is None:
             raise not_found("reconciliation", rec_id)
-        return rec.report
+        return {**rec.report, "by": rec.actor_name}
 
     # ---- statements (Kafka projection) --------------------------------------------------------
     def statements(self, merchant_id: str) -> list[dict[str, Any]]:

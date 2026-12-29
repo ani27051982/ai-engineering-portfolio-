@@ -11,3 +11,5 @@ venv/
 tests/
 Dockerfile
 requirements-dev.txt
+e2e/
+requirements-e2e.txt

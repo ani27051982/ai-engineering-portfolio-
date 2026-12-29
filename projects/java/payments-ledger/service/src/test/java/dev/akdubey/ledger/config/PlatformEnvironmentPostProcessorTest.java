@@ -84,7 +84,7 @@ class PlatformEnvironmentPostProcessorTest {
         StandardEnvironment empty = env(Map.of());
         new PlatformEnvironmentPostProcessor().postProcessEnvironment(empty, new SpringApplication());
         assertThat(empty.getActiveProfiles()).isEmpty();
-        assertThat(empty.getPropertySources().contains(PlatformEnvironmentPostProcessor.SOURCE_NAME)).isFalse();
+        assertThat(empty.getProperty("spring.datasource.url")).isNull();
 
         StandardEnvironment disabled = env(Map.of("DATABASE_URL", "postgresql://localhost/ledger",
                 "ledger.env-profiles", "false"));
@@ -190,5 +190,37 @@ class PlatformEnvironmentPostProcessorTest {
                 "REDIS_URL", "redis://redis:6379/2", "REDIS_CA_CERT", "src/test/resources/tls/test-ca.pem")),
                 new SpringApplication()))
                 .hasMessageContaining("REDIS_URL does not use rediss://");
+    }
+
+    private static StandardEnvironment started(Map<String, Object> variables) {
+        StandardEnvironment env = env(variables);
+        new PlatformEnvironmentPostProcessor().postProcessEnvironment(env, new SpringApplication());
+        return env;
+    }
+
+    @Test
+    void withoutSignInTheServiceAnswersToThisComputerOnly() {
+        assertThat(started(Map.of()).getProperty("server.address")).isEqualTo("127.0.0.1");
+        assertThat(started(Map.of("server.address", "localhost")).getProperty("server.address")).isEqualTo("localhost");
+        assertThatThrownBy(() -> started(Map.of("server.address", "0.0.0.0")))
+                .hasMessageContaining("SERVER_ADDRESS must not be 0.0.0.0");
+        assertThat(started(Map.of("OIDC_ISSUER_URI", "https://id.example/realms/x", "OIDC_AUDIENCE", "ledger"))
+                .getProperty("server.address")).isNull();
+    }
+
+    @Test
+    void halfASignInStopsTheStartup() {
+        assertThatThrownBy(() -> started(Map.of("OIDC_ISSUER_URI", "https://id.example/realms/x")))
+                .hasMessageContaining("both OIDC_ISSUER_URI and OIDC_AUDIENCE");
+        assertThatThrownBy(() -> started(Map.of("OIDC_AUDIENCE", "ledger")))
+                .hasMessageContaining("both OIDC_ISSUER_URI and OIDC_AUDIENCE");
+        assertThatThrownBy(() -> started(Map.of("OIDC_ISSUER_URI", "http://id.example/realms/x", "OIDC_AUDIENCE", "l")))
+                .hasMessageContaining("must start with https");
+        for (String address : new String[] {"id.example", "ftp://id.example", "http:// x"}) {
+            assertThatThrownBy(() -> started(Map.of("OIDC_ISSUER_URI", address, "OIDC_AUDIENCE", "l")))
+                    .hasMessageContaining("OIDC_ISSUER_URI must be an http or https address");
+        }
+        assertThatThrownBy(() -> started(Map.of("OIDC_ISSUER_URI", "https://id.example", "OIDC_AUDIENCE", "l",
+                "OIDC_JWKS_URI", "keycloak:8080/certs"))).hasMessageContaining("OIDC_JWKS_URI");
     }
 }

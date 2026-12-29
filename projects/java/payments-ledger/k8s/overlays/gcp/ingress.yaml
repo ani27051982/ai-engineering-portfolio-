@@ -1,8 +1,8 @@
-# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the
-# ledger API (health check /readyz through its BackendConfig); everything else goes
-# to the payments ledger web UI (health check /healthz), whose nginx proxies /api/ to the API itself.
-# The service has no authentication of its own, so both backends sit behind a Cloud Armor policy that
-# admits only your office or VPN ranges; put your own access control in front before widening it.
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything goes to the sign-in
+# gateway, which signs people in and sends /api to the ledger API and the rest to the web UI, so they share one
+# origin and need no CORS. A Cloud Armor policy also admits only your office or VPN ranges; widen it when you open
+# the project, here and for Keycloak.
+# GKE acts on the kubernetes.io/ingress.class annotation and ignores spec.ingressClassName.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
@@ -10,7 +10,6 @@ kind: Ingress
 metadata:
   name: payments-ledger-java
   annotations:
-    # GKE reads the class from this annotation and ignores spec.ingressClassName.
     kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: payments-ledger-java
 spec:
@@ -18,19 +17,11 @@ spec:
     - host: REPLACE_WITH_HOSTNAME
       http:
         paths:
-          - path: /v1
-            pathType: Prefix
-            backend:
-              service:
-                name: ledger-api
-                port:
-                  name: http
-          # everything else is the payments ledger web UI
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: ledger-ui
+                name: gateway
                 port:
                   name: http
 ---
@@ -44,26 +35,13 @@ spec:
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
-  name: ledger-api
+  name: gateway
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   # The default of 30 s would cut off a large settlement file.
-  timeoutSec: 60
-  securityPolicy:
-    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
+  timeoutSec: 75
   healthCheck:
     type: HTTP
-    requestPath: /readyz
-    port: 8080
----
-apiVersion: cloud.google.com/v1
-kind: BackendConfig
-metadata:
-  name: ledger-ui
-spec:
-  timeoutSec: 60
-  securityPolicy:
-    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
-  healthCheck:
-    type: HTTP
-    requestPath: /healthz
+    requestPath: /auth/healthz
     port: 8080

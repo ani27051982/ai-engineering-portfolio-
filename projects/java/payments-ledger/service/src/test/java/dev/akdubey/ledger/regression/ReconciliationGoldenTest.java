@@ -6,6 +6,7 @@ import dev.akdubey.ledger.config.Json;
 import dev.akdubey.ledger.ledger.TrialBalance;
 import dev.akdubey.ledger.reconciliation.ReconciliationReport;
 import dev.akdubey.ledger.reconciliation.ReconciliationService;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.Golden;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -46,10 +47,10 @@ public class ReconciliationGoldenTest {
 
         // Reconcile the committed files (not the strings), as a user would.
         ReconciliationService.Run day1 = s.t.reconciliation.reconcile(
-                Golden.read(data.resolve("settlement-2026-12-01.csv")), "settlement-2026-12-01.csv");
+                Golden.read(data.resolve("settlement-2026-12-01.csv")), "settlement-2026-12-01.csv", Actor.LOCAL);
         s.t.clock.advance(Duration.ofDays(1));
         ReconciliationService.Run day2 = s.t.reconciliation.reconcile(
-                Golden.read(data.resolve("settlement-2026-12-02.csv")), "settlement-2026-12-02.csv");
+                Golden.read(data.resolve("settlement-2026-12-02.csv")), "settlement-2026-12-02.csv", Actor.LOCAL);
 
         Path golden = Golden.goldenDir();
         Golden.check(golden.resolve("reconciliation-2026-12-01.json"), pretty(day1.report()));
@@ -70,7 +71,7 @@ public class ReconciliationGoldenTest {
         // Re-running day two changes nothing and returns the identical report.
         long tx = s.t.ledger.transactionCount();
         ReconciliationService.Run again = s.t.reconciliation.reconcile(
-                Golden.read(data.resolve("settlement-2026-12-02.csv")), "renamed.csv");
+                Golden.read(data.resolve("settlement-2026-12-02.csv")), "renamed.csv", Actor.LOCAL);
         assertThat(again.rerun()).isTrue();
         assertThat(pretty(again.report())).isEqualTo(pretty(r));
         assertThat(s.t.ledger.transactionCount()).isEqualTo(tx);
@@ -83,8 +84,8 @@ public class ReconciliationGoldenTest {
 
     /** Shared with the Postgres integration test. */
     public static void checkStatements(RegressionScenario s) throws Exception {
-        s.t.reconciliation.reconcile(s.day1().getBytes(StandardCharsets.UTF_8), "day1.csv");
-        s.t.reconciliation.reconcile(s.day2().getBytes(StandardCharsets.UTF_8), "day2.csv");
+        s.t.reconciliation.reconcile(s.day1().getBytes(StandardCharsets.UTF_8), "day1.csv", Actor.LOCAL);
+        s.t.reconciliation.reconcile(s.day2().getBytes(StandardCharsets.UTF_8), "day2.csv", Actor.LOCAL);
         new dev.akdubey.ledger.outbox.LocalEventPublisher(s.t.codec, s.t.statements, "golden")
                 .publish(s.t.outbox());
         compareStatements(s);

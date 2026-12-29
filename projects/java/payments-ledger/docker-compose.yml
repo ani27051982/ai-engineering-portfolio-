@@ -1,14 +1,22 @@
 # The full stack: Postgres (journal, balances, payments, idempotency keys, outbox, reconciliations, statements),
-# Redis (idempotency fast path), Kafka in KRaft mode, a one-shot topic setup, the API, the statements worker and
-# the web UI.
+# Redis (idempotency fast path), Kafka in KRaft mode, a one-shot topic setup, the API, the statements worker, the
+# web UI, and in front of them the sign-in gateway with Keycloak.
 #
-#   docker compose up --build      # then open http://localhost:5173
+#   docker compose up --build      # then open http://localhost:8080
+#   make demo                      # sends 200 payments through the gateway, signed in as the system demo-robot
+#
+# Sign in as ava, omar, fiona, adam, sam or nora (sign-in/sign-in.json says who may do what). Their password is
+# TEST_PASSWORD below. The passwords and keys in this file are local development values, not secrets.
+# The API and the UI have no address of their own. From this computer only: Keycloak on 8082, Postgres on 5432,
+# Redis on 6379, Kafka on 9092.
 #
 # Same image, two roles. The API serves payments, the ledger and reconciliation and runs the outbox relay. The
 # worker runs the Kafka consumer group ledger-java.merchant-statements.
 # Without Docker, `make run` keeps everything in process memory and needs none of these services.
 #
 # Author: Animesh Kumar Dubey
+name: payments-ledger-java
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -17,7 +25,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ledger-local}
       POSTGRES_DB: ledger_java
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -31,7 +39,7 @@ services:
     # Only completed idempotent responses live here, each with a 24 h TTL; Postgres stays the source of truth.
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-ttl"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -44,7 +52,7 @@ services:
     image: apache/kafka:3.9.0
     hostname: kafka
     ports:
-      - "9092:9092"   # for clients on the host (integration tests, kafka-console-consumer)
+      - "127.0.0.1:9092:9092"   # for clients on the host (integration tests, kafka-console-consumer)
     environment:
       CLUSTER_ID: "q1Sh-9_ISia_zwGINzRvyQ"   # any base64 UUID; fixed so restarts reuse the log dir
       KAFKA_NODE_ID: 1
@@ -93,8 +101,6 @@ services:
   api:
     build: .
     image: payments-ledger-java:local
-    ports:
-      - "8080:8080"
     environment: &ledger-env
       DATABASE_URL: postgresql://ledger:${POSTGRES_PASSWORD:-ledger-local}@postgres:5432/ledger_java
       REDIS_URL: redis://redis:6379/10
@@ -102,6 +108,10 @@ services:
       KAFKA_TOPIC_PREFIX: ledger-java
       LEDGER_RELAY_ENABLED: "true"
       LEDGER_KAFKA_STATEMENTSENABLED: "false"
+      # Tokens name Keycloak as the browser does; the API reads its keys over the network of Compose.
+      OIDC_ISSUER_URI: http://localhost:8082/realms/payments-ledger-java
+      OIDC_JWKS_URI: http://keycloak:8080/realms/payments-ledger-java/protocol/openid-connect/certs
+      OIDC_AUDIENCE: payments-ledger-java-api
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,18 +135,74 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s   # SIGTERM: finish the current records, commit, leave the group
 
-  # Web UI (React, served by unprivileged nginx). nginx proxies /api/* to the api service, so the browser talks
-  # to one origin and the API needs no CORS.
+  # The web pages (React, served by unprivileged nginx); the gateway shows them.
   ui:
     build: ./frontend
     image: payments-ledger-java-ui:local
-    ports:
-      - "5173:8080"
+
+  # Who may sign in, with which role. Its admin pages are on http://localhost:8082 (admin / admin).
+  keycloak:
+    image: keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm"]
     environment:
-      API_UPSTREAM: api:8080
+      KC_HOSTNAME: http://localhost:8082
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      TEST_PASSWORD: ${TEST_PASSWORD:-payments-ledger-local}
+      GATEWAY_SECRET: local-gateway-secret
+      BLUE_HERON_BOOKS_SECRET: local-merchant-secret
+      COBALT_CYCLES_SECRET: local-merchant-secret
+      DEMO_ROBOT_SECRET: local-demo-robot-secret
+    volumes:
+      - ./sign-in/realm-local.json:/opt/keycloak/data/import/payments-ledger-java.json:ro
+    ports:
+      - "127.0.0.1:8082:8080"
+    healthcheck:
+      # The image has no curl; bash can open the port itself.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # The only way in, on http://localhost:8080: signs people in, keeps their tokens out of the browser, limits each
+  # caller, and sends /api to the API and the rest to the pages.
+  gateway:
+    build: ../../../shared/sign-in-gateway
+    image: sign-in-gateway:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GATEWAY_NAME: payments-ledger-java-gateway
+      PUBLIC_URL: http://localhost:8080
+      OIDC_ISSUER_URI: http://localhost:8082/realms/payments-ledger-java
+      OIDC_INTERNAL_ISSUER_URI: http://keycloak:8080/realms/payments-ledger-java
+      OIDC_AUDIENCE: payments-ledger-java-api
+      OIDC_CLIENT_SECRET: local-gateway-secret
+      # Everybody can read this key here, so the gateway refuses it on a public address.
+      SESSION_KEYS: bG9jYWwtZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYi4=
+      REDIS_URL: redis://redis:6379/1
+      REDIS_PREFIX: payments-ledger-java
+      API_URL: http://api:8080
+      SCREENS_URL: http://ui:8080
+      # /readyz, /metrics and the rest are missing on purpose: they are for the inside.
+      API_PATHS: /api/v1/**
+      UPLOAD_PATHS: /api/v1/reconciliations
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
     depends_on:
+      keycloak:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
       api:
-        condition: service_started
+        condition: service_healthy
+      ui:
+        condition: service_healthy
 
 volumes:
   postgres-data:

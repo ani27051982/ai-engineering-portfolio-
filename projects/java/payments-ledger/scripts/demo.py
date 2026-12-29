@@ -4,6 +4,8 @@
 # reconciliation report. Standard library only. Everything it sends is synthetic.
 #
 # Usage: python3 scripts/demo.py [--url http://localhost:8080] [--payments 200] [--seed 7] [--out DIR]
+# Against docker compose: --url http://localhost:8080/api. An API with sign-in answers 401; the demo then signs in as
+# the test system demo-robot, which only the realm for one computer has (sign-in/realm-local.json).
 #
 # Author: Animesh Kumar Dubey
 
@@ -11,12 +13,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import statistics
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +34,8 @@ MERCHANTS = [
     {"id": "cobalt-cycles", "name": "Cobalt Cycles", "fee_bps": 250, "fee_fixed": 25},
     {"id": "juniper-tea", "name": "Juniper Tea House", "fee_bps": 199, "fee_fixed": 0},
 ]
+# Sent with every request once the demo has signed in.
+HEADERS: dict[str, str] = {}
 CURRENCIES = ["USD", "USD", "EUR", "GBP", "INR"]
 
 
@@ -53,7 +59,7 @@ def call(base: str, method: str, path: str, body=None, key: str | None = None,
     data = None
     if body is not None:
         data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
-    req = urllib.request.Request(base + path, data=data, method=method)
+    req = urllib.request.Request(base + path, data=data, method=method, headers=HEADERS)
     if data is not None:
         req.add_header("Content-Type", content_type)
     if key:
@@ -72,6 +78,19 @@ def call(base: str, method: str, path: str, body=None, key: str | None = None,
         stats.add("http_requests")
     replayed = (headers.get("Idempotent-Replayed") or "").lower() == "true"
     return status, replayed, (json.loads(raw) if raw else None)
+
+
+def sign_in_if_asked(base: str) -> int:
+    """The status of a question that every signed-in caller may ask."""
+    status, _, _ = call(base, "GET", "/v1/me")
+    if status != 401:
+        return status
+    realm = os.environ.get("OIDC_ISSUER_URI") or "http://localhost:8082/realms/payments-ledger-java"
+    form = {"grant_type": "client_credentials", "client_id": "demo-robot",
+            "client_secret": os.environ.get("DEMO_ROBOT_SECRET") or "local-demo-robot-secret"}
+    with OPENER.open(f"{realm}/protocol/openid-connect/token", urllib.parse.urlencode(form).encode(), timeout=10) as r:
+        HEADERS["Authorization"] = "Bearer " + json.load(r)["access_token"]
+    return call(base, "GET", "/v1/me")[0]
 
 
 def idempotent_post(base: str, path: str, body, key: str, rng: random.Random, stats: Stats,
@@ -129,9 +148,9 @@ def main() -> int:
     stats = Stats()
     started = time.perf_counter()
 
-    status, _, ready = call(base, "GET", "/readyz")
+    status = sign_in_if_asked(base)
     if status != 200:
-        print(f"service at {base} is not ready: {status} {ready}", file=sys.stderr)
+        print(f"service at {base} is not ready: {status}", file=sys.stderr)
         return 1
     _, _, before = call(base, "GET", "/v1/stats")
     events_before = statement_events(base)

@@ -16,6 +16,7 @@ WORKDIR /src
 # Dependencies first, so source edits reuse this layer.
 COPY service/pom.xml service/pom.xml
 RUN mvn -B -q -f service/pom.xml dependency:go-offline
+COPY permissions.json permissions.json
 COPY schemas/ schemas/
 COPY data/ data/
 COPY service/src service/src

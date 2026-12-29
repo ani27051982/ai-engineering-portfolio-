@@ -14,16 +14,16 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from fastapi.testclient import TestClient
 
-from ledger.api import build_runtime, create_app
+from ledger.api import build_runtime
 from ledger.config import Settings
 from ledger.db import MIGRATIONS_DIR, MigrationError, make_pool, migrate
 from ledger.demo import run_demo
 from ledger.store.memory import system_account_id
 from ledger.store.postgres import PostgresStore
 from tests.conftest import Api
-from tests.integration.conftest import seeded_pg_runtime
+from tests.integration.conftest import REALM, seeded_pg_runtime, signed_in
+from tests.realm import bearer
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres]
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "golden"
@@ -116,12 +116,33 @@ def test_text_that_postgres_cannot_store_is_a_client_error(pg_api):
     assert pg_api.post("/v1/reconciliations", content=csv, headers={"Content-Type": "text/csv"}).status_code == 400
 
 
+def test_the_database_keeps_who_did_what(pg_api):
+    merchant = pg_api.merchant()
+    paid = pg_api.payment(1_000)
+    omar = REALM.person("omar", "payments-operator")
+    pg_api.post(f"/v1/payments/{paid['id']}/capture", headers=bearer(omar))
+    history = pg_api.get(f"/v1/payments/{paid['id']}").json()["history"]
+    assert [h["by"] for h in history] == ["ivy", "ivy", "omar"]
+    with pg_api.runtime.store.pool.connection() as conn:
+        ids = conn.execute("SELECT DISTINCT actor_id FROM payment_events ORDER BY 1").fetchall()
+    assert ids == [("id-of-ivy",), ("id-of-omar",)]
+    other = {"headers": bearer(REALM.merchant("someone-else"))}
+    assert pg_api.client.get(f"/v1/payments/{paid['id']}", **other).status_code == 404
+    own = pg_api.client.get("/v1/payments", headers=bearer(REALM.merchant(merchant["id"]))).json()
+    assert [p["id"] for p in own["items"]] == [paid["id"]]
+
+
 def test_no_free_connection_is_a_quick_503(pg_url):
     settings = Settings(
-        database_url=pg_url, db_pool_max=2, db_pool_timeout_s=0.3, outbox_relay_enabled=False, replica_id="it"
+        database_url=pg_url,
+        db_pool_max=2,
+        db_pool_timeout_s=0.3,
+        outbox_relay_enabled=False,
+        replica_id="it",
+        sign_in=REALM.sign_in,
     )
     rt = build_runtime(settings, store=PostgresStore.connect(settings))
-    api = Api(TestClient(create_app(rt, start_relay=False), raise_server_exceptions=False), rt)
+    api = Api(signed_in(rt, raise_server_exceptions=False), rt)
     try:
         api.merchant()
         with rt.store.pool.connection(), rt.store.pool.connection():
@@ -176,7 +197,7 @@ def test_new_guards_do_not_get_in_the_way_of_live_payments(pg_url, tmp_path, ord
             with pool.connection() as other:  # another payment, while the first is still open
                 other.execute(f"INSERT INTO {first} SELECT * FROM {first} WHERE false")
             assert not migration.done()
-        assert len(migration.result(10)) == 2
+        assert len(migration.result(10)) == 4
     finally:
         pool.close()
 
@@ -202,6 +223,8 @@ def test_migrations_are_idempotent_and_checksummed(pg_url, tmp_path):
             "003_reconciliation_statements.sql",
             "004_journal_guards.sql",
             "005_payment_events_guard.sql",
+            "006_payment_events_actor.sql",
+            "007_reconciliations_actor.sql",
         ]
         assert migrate(pool) == []
         changed = tmp_path / "migrations"
@@ -216,7 +239,7 @@ def test_migrations_are_idempotent_and_checksummed(pg_url, tmp_path):
 def test_seeded_demo_on_postgres_matches_the_memory_goldens(pg_url):
     rt = seeded_pg_runtime(pg_url, seed=42)
     try:
-        client = TestClient(create_app(rt, start_relay=False))
+        client = signed_in(rt)
         result = run_demo(client, seed=42, payments=200)
         golden1 = json.loads((GOLDEN / "reconciliation_day1.json").read_text())
         golden2 = json.loads((GOLDEN / "reconciliation_day2.json").read_text())
@@ -225,11 +248,11 @@ def test_seeded_demo_on_postgres_matches_the_memory_goldens(pg_url):
         assert result["rerun_identical"] is True
         assert result["trial_balance"] == json.loads((GOLDEN / "trial_balance.json").read_text())
         assert rt.service.verify_balances() == []
-        # the report is served byte for byte as it was stored
+        # the report is served byte for byte as it was stored, with who uploaded the file after it
         rec = client.get(f"/v1/reconciliations/{golden2['id']}")
         with rt.store.pool.connection() as conn:
             stored = conn.execute("SELECT report FROM reconciliations WHERE id = %s", (golden2["id"],)).fetchone()[0]
-        assert rec.content == stored.encode() and rec.json() == golden2
+        assert rec.content == (stored[:-1] + ',"by":"ivy"}').encode() and json.loads(stored) == golden2
     finally:
         rt.store.close()
 

@@ -52,6 +52,7 @@ def main() -> None:
     tb = client.get("/v1/ledger/trial-balance").json()
     cash = next(x["account_id"] for x in tb["currencies"][1]["accounts"] if x["code"] == "cash:clearing")
     bodies = {
+        "me": client.get("/v1/me").json(),
         "ready": client.get("/readyz").json(),
         "payments": client.get("/v1/payments").json(),
         "payment": payment,

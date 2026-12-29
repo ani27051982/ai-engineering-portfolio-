@@ -37,6 +37,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def api(bodies: dict) -> Iterator[respx.MockRouter]:
     """A mocked ledger API answering every read with the captured bodies."""
     with respx.mock(base_url=BASE, assert_all_called=False) as mock:
+        mock.get("/v1/me").respond(json=bodies["me"])
         mock.get("/readyz").respond(json=bodies["ready"])
         mock.get("/v1/payments").respond(json=bodies["payments"])
         for p in bodies["payments"]["items"]:

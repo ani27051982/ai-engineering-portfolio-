@@ -130,7 +130,7 @@ def test_health_and_readiness(api):
 
 def test_migrations_are_numbered_and_enforce_the_invariants():
     files = discover()
-    assert [m.version for m in files] == [1, 2, 3, 4, 5]
+    assert [m.version for m in files] == [1, 2, 3, 4, 5, 6, 7]
     core = files[0].sql
     assert "CREATE CONSTRAINT TRIGGER postings_balanced" in core and "DEFERRABLE INITIALLY DEFERRED" in core
     assert "BEFORE UPDATE OR DELETE ON postings" in core

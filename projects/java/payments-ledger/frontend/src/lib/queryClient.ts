@@ -3,12 +3,19 @@
 //
 // Author: Animesh Kumar Dubey
 
-import { QueryClient } from '@tanstack/react-query';
+import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 
 import { ApiError } from '../api/client';
+import { ME } from './session';
 
 export function makeQueryClient(): QueryClient {
-  return new QueryClient({
+  /** Any request can be the one that finds out that the sign-in has ended. */
+  const onError = (error: Error) => {
+    if (error instanceof ApiError && error.status === 401) client.setQueryData(ME, 'ended');
+  };
+  const client: QueryClient = new QueryClient({
+    queryCache: new QueryCache({ onError }),
+    mutationCache: new MutationCache({ onError }),
     defaultOptions: {
       queries: {
         staleTime: 5_000,
@@ -19,4 +26,5 @@ export function makeQueryClient(): QueryClient {
       },
     },
   });
+  return client;
 }

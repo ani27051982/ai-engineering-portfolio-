@@ -1,0 +1,25 @@
+# The sign-in gateway of this project (shared/sign-in-gateway). An overlay adds PUBLIC_URL and OIDC_ISSUER_URI.
+#
+# Author: Animesh Kumar Dubey
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  GATEWAY_NAME: payments-ledger-python-gateway
+  OIDC_INTERNAL_ISSUER_URI: http://keycloak.identity/realms/payments-ledger-python
+  OIDC_AUDIENCE: payments-ledger-python-api
+  REDIS_PREFIX: payments-ledger-python
+  API_URL: http://ledger-api
+  SCREENS_URL: http://ledger-ui
+  # Streamlit's own server calls the API for the person, so nobody reaches the page without a session. It needs a live
+  # connection and file uploads (PUT), which it protects against forgery itself.
+  SCREENS_NEED_SESSION: "true"
+  SCREENS_METHODS: GET,HEAD,PUT,DELETE
+  SCREENS_OWN_FORGERY_CHECK: /_stcore/**
+  # /metrics and the rest are missing on purpose: they are for the inside.
+  API_PATHS: /api/v1/**,/api/readyz
+  UPLOAD_PATHS: /api/v1/reconciliations
+  # A large settlement file takes minutes.
+  UPLOAD_TIMEOUT_MS: "180000"
+  UPLOAD_BREAKER_TIMEOUT: 181s

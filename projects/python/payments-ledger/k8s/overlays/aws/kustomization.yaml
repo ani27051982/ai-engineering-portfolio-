@@ -5,7 +5,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK.
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../../infra/terraform/aws output -json workloads
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads
 # (role_arn, secret_name, image) before applying. The runtime secret that Terraform writes
 # holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client
 # settings; External Secrets Operator syncs it into the Secret ledger-secrets that
@@ -17,6 +17,7 @@ resources:
   - serviceaccount.yaml
   - secretstore.yaml
   - externalsecret.yaml
+  - ingress.yaml
 images:
   - name: payments-ledger-py
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/payments-ledger-py
@@ -24,10 +25,22 @@ images:
   - name: payments-ledger-py-ui
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/payments-ledger-py-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_ECR_PREFIX/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
+      # In front stands the ALB.
+      - TRUSTED_PROXIES=1
   - name: ledger-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
       # MSK with SASL/SCRAM over TLS (port 9096), the default of infra/terraform/aws. The
       # secret's KAFKA_* values take precedence over these. Other MSK listeners:
       #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL, no SASL settings
@@ -44,6 +57,14 @@ secretGenerator:
     options:
       disableNameSuffixHash: true
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
   # The Secret ledger-secrets comes from the ExternalSecret: drop the base's
   # placeholder (generated without a hash suffix first, so the Deployments
   # reference the plain name that External Secrets Operator writes).
@@ -57,18 +78,3 @@ patches:
     target:
       kind: Deployment
       name: (ledger-api|statements-consumer)
-  - path: ingress-patch.yaml
-    target:
-      kind: Ingress
-      name: payments-ledger-py
-  # The web UI's target group: its own health check and sticky sessions, since a Streamlit
-  # session lives on one replica.
-  - target:
-      kind: Service
-      name: ledger-ui
-    patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          alb.ingress.kubernetes.io/healthcheck-path: /_stcore/health
-          alb.ingress.kubernetes.io/target-group-attributes: stickiness.enabled=true,stickiness.lb_cookie.duration_seconds=3600

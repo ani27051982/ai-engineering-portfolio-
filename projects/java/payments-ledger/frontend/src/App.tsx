@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { createBrowserRouter, createMemoryRouter, Navigate, RouterProvider } from 'react-router';
 
 import { Layout } from './components/Layout';
+import { SessionGate } from './components/Session';
 import { makeQueryClient } from './lib/queryClient';
 import { LedgerPage } from './pages/LedgerPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -18,7 +19,11 @@ import { ReconciliationPage } from './pages/ReconciliationPage';
 const routes = [
   {
     path: '/',
-    element: <Layout />,
+    element: (
+      <SessionGate>
+        <Layout />
+      </SessionGate>
+    ),
     children: [
       { index: true, element: <Navigate to="/payments" replace /> },
       { path: 'payments', element: <PaymentsPage /> },

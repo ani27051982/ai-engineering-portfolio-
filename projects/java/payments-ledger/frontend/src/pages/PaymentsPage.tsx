@@ -22,6 +22,7 @@ import {
   thClass,
 } from '../components/ui';
 import { dateTime, label, parseMajor } from '../lib/format';
+import { useMay } from '../lib/session';
 import { useIdempotentAction } from '../lib/useIdempotentAction';
 
 const CURRENCIES: Currency[] = ['USD', 'EUR', 'GBP', 'INR'];
@@ -121,6 +122,7 @@ function NewPaymentForm() {
 }
 
 export function PaymentsPage() {
+  const mayCreate = useMay('payments-operator');
   const [params, setParams] = useSearchParams();
   const state = params.get('state') ?? '';
   const merchantId = params.get('merchant_id') ?? '';
@@ -139,7 +141,7 @@ export function PaymentsPage() {
 
   return (
     <div className="space-y-6">
-      <NewPaymentForm />
+      {mayCreate && <NewPaymentForm />}
       <Card
         title="Payments"
         actions={
@@ -177,7 +179,8 @@ export function PaymentsPage() {
         {payments.isError && <ErrorPanel error={payments.error} />}
         {payments.data?.length === 0 && (
           <p className="text-sm text-slate-600">
-            No payments yet. Create one above or run <code className="font-mono">make demo</code>.
+            No payments yet. {mayCreate ? 'Create one above or run' : 'Run'}{' '}
+            <code className="font-mono">make demo</code>.
           </p>
         )}
         {payments.data && payments.data.length > 0 && (

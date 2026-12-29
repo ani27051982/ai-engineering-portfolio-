@@ -1,12 +1,15 @@
-// App shell with navigation, a health badge showing which backends are in use (in memory,
+// App shell with navigation, who is signed in, a health badge showing which backends are in use (in memory,
 // Postgres, Redis, Kafka) and the page outlet.
 //
 // Author: Animesh Kumar Dubey
 
 import { useQuery } from '@tanstack/react-query';
+import { useContext } from 'react';
 import { NavLink, Outlet } from 'react-router';
 
 import { getStats } from '../api/client';
+import { MeContext } from '../lib/session';
+import { SignOutButton } from './Session';
 import { Badge } from './ui';
 
 const NAV = [
@@ -32,8 +35,14 @@ function HealthPill() {
 }
 
 export function Layout() {
+  const me = useContext(MeContext);
   return (
     <div className="min-h-screen">
+      {!me.sign_in && (
+        <p className="bg-amber-50 px-4 py-2 text-center text-sm text-amber-900">
+          Sign-in is off. This works on this computer only, and whoever uses it has every role.
+        </p>
+      )}
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <span className="flex items-center gap-2 text-lg font-semibold text-slate-900">
@@ -60,6 +69,15 @@ export function Layout() {
           <div className="ml-auto">
             <HealthPill />
           </div>
+          {me.sign_in && (
+            <div className="flex items-center gap-3">
+              <p className="text-right text-sm">
+                <span className="block font-medium text-slate-900">{me.full_name}</span>
+                <span className="block text-xs text-slate-500">{me.roles.join(', ')}</span>
+              </p>
+              <SignOutButton />
+            </div>
+          )}
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 py-6">

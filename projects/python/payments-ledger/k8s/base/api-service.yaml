@@ -1,4 +1,4 @@
-# ClusterIP Service for the ledger API (the UI and the cloud ingresses use it).
+# ClusterIP Service for the ledger API (the sign-in gateway uses it).
 #
 # Author: Animesh Kumar Dubey
 apiVersion: v1

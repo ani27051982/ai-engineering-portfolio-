@@ -29,6 +29,7 @@ import {
   thClass,
 } from '../components/ui';
 import { dateTime, label, money, parseMajor } from '../lib/format';
+import { useMay } from '../lib/session';
 import { useIdempotentAction } from '../lib/useIdempotentAction';
 
 function Amounts({ p }: { p: Payment }) {
@@ -72,6 +73,8 @@ function Actions({ p }: { p: Payment }) {
   const allowed = new Set(p.allowed_transitions);
   const canRefund = allowed.has('REFUNDED') || allowed.has('PARTIALLY_REFUNDED');
   const refundMinor = parseMajor(refundAmount);
+  const operator = useMay('payments-operator');
+  const finance = useMay('finance');
 
   function doRefund(e: SubmitEvent) {
     e.preventDefault();
@@ -94,9 +97,18 @@ function Actions({ p }: { p: Payment }) {
       </p>
     );
   }
+  if (!(operator && allowed.has('CAPTURED')) && !(finance && canRefund)) {
+    return (
+      <p className="text-sm text-slate-600">
+        {canRefund
+          ? 'Refunding needs the role finance.'
+          : 'Capturing and voiding need the role payments-operator.'}
+      </p>
+    );
+  }
   return (
     <div className="space-y-3">
-      {allowed.has('CAPTURED') && (
+      {operator && allowed.has('CAPTURED') && (
         <div className="flex flex-wrap items-center gap-2">
           <input
             aria-label="Capture amount"
@@ -123,7 +135,7 @@ function Actions({ p }: { p: Payment }) {
           )}
         </div>
       )}
-      {canRefund && (
+      {finance && canRefund && (
         <form onSubmit={doRefund} className="flex flex-wrap items-center gap-2">
           <input
             aria-label="Refund amount"
@@ -162,6 +174,7 @@ function Timeline({ p }: { p: Payment }) {
             {e.amount > 0 && <Money minor={e.amount} currency={p.currency} />}
             <span className="text-xs text-slate-500">{dateTime(e.created_at)}</span>
           </div>
+          {e.by && <p className="mt-1 text-xs text-slate-500">by {e.by}</p>}
           {e.reason && <p className="mt-1 text-xs text-slate-500">reason: {e.reason}</p>}
         </li>
       ))}

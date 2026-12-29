@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
@@ -28,7 +28,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
-from .config import Settings, postgres_sslmode
+from .auth import Actor, guard, load_permissions, own_merchant, require_every_route, token_check
+from .config import ConfigError, Settings, postgres_sslmode
 from .errors import ProblemError, not_found, unavailable, validation
 from .idempotency import HEADER, PROBLEM_JSON, REPLAYED_HEADER, IdempotencyExecutor, StoredResponse, validate_key
 from .ids import IdGenerator, utc_now
@@ -197,6 +198,7 @@ def build_runtime(
             redis=bool(settings.redis_url),
             kafka=settings.kafka_on,
             postgres_sslmode=postgres_sslmode(settings.database_url) if settings.database_url else None,
+            sign_in=settings.sign_in.issuer if settings.sign_in else "off",
             processor=STAND_IN_LABEL,
             version=__version__,
         ),
@@ -219,6 +221,14 @@ def stored_to_response(stored: StoredResponse) -> Response:
 def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) -> FastAPI:
     configure_logging()
     rt = runtime or build_runtime()
+    sign_in = rt.settings.sign_in
+    if sign_in is None and rt.store.kind == "postgres":
+        raise ConfigError(
+            "the ledger is on a real database, so sign-in must be on: set OIDC_ISSUER_URI and OIDC_AUDIENCE "
+            "(docker compose does it)"
+        )
+    permissions = load_permissions()
+    check = Depends(guard(token_check(sign_in) if sign_in else None, permissions))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # noqa: ANN202
@@ -228,7 +238,7 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
         yield
         rt.close()
 
-    app = FastAPI(title="Payments Ledger (Python)", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="Payments Ledger (Python)", version=__version__, lifespan=lifespan, dependencies=[check])
     app.state.runtime = rt
     svc = rt.service
 
@@ -260,7 +270,11 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
                 logger.info(
                     "request",
                     extra=log_fields(
-                        method=request.method, route=template, status=status, duration_ms=round(elapsed * 1000, 2)
+                        method=request.method,
+                        route=template,
+                        status=status,
+                        duration_ms=round(elapsed * 1000, 2),
+                        user=getattr(getattr(request.state, "actor", None), "name", None),
                     ),
                 )
             request_id_var.reset(token)
@@ -327,6 +341,18 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
         )
         return stored_to_response(stored)
 
+    # ---- who is signed in ----------------------------------------------------------------------
+    @app.get("/v1/me")
+    async def me(request: Request) -> dict[str, Any]:
+        actor: Actor = request.state.actor
+        return {
+            "sign_in": sign_in is not None,
+            "name": actor.name,
+            "full_name": actor.full_name,
+            "roles": sorted(actor.roles),
+            "merchant_id": actor.merchant_id,
+        }
+
     # ---- accounts ----------------------------------------------------------------------------
     @app.post("/v1/accounts")
     async def create_account(request: Request) -> Response:
@@ -365,9 +391,12 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
     async def create_payment(request: Request) -> Response:
         raw = await request.body()
         body = parse_body(PaymentCreate, raw)
+        by: Actor = request.state.actor
+        scope = svc.merchant_scope(body.merchant_id)
+        own_merchant(by, body.merchant_id)  # before the key is used, as in payment_scope
         return await mutate(
             request,
-            svc.merchant_scope(body.merchant_id),
+            scope,
             raw,
             lambda t: svc.create_payment(
                 body.merchant_id,
@@ -377,37 +406,50 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
                 body.description,
                 capture=body.capture,
                 idem=t,
+                by=by,
             ),
         )
 
     @app.get("/v1/payments")
-    def list_payments(state: str | None = None, merchant_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+    def list_payments(
+        request: Request, state: str | None = None, merchant_id: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        by: Actor = request.state.actor
+        if by.merchant_only:
+            if by.merchant_id is None or (merchant_id and not by.may_know(merchant_id)):
+                return {"items": [], "count": 0, "limit": limit}
+            merchant_id = by.merchant_id
         return svc.list_payments(state, merchant_id, limit)
 
     @app.get("/v1/payments/{payment_id}")
-    def get_payment(payment_id: str) -> dict[str, Any]:
-        return svc.get_payment(payment_id)
+    def get_payment(payment_id: str, request: Request) -> dict[str, Any]:
+        return svc.get_payment(payment_id, request.state.actor)
 
     @app.post("/v1/payments/{payment_id}/capture")
     async def capture(payment_id: str, request: Request) -> Response:
         raw = await request.body()
         body = parse_body(CaptureRequest, raw, allow_empty=True)
-        scope = await run_in_threadpool(svc.payment_scope, payment_id)
-        return await mutate(request, scope, raw, lambda t: svc.capture(payment_id, body.amount, idem=t))
+        by: Actor = request.state.actor
+        scope = await run_in_threadpool(svc.payment_scope, payment_id, by)
+        return await mutate(request, scope, raw, lambda t: svc.capture(payment_id, body.amount, idem=t, by=by))
 
     @app.post("/v1/payments/{payment_id}/void")
     async def void(payment_id: str, request: Request) -> Response:
         raw = await request.body()
         parse_body(EmptyBody, raw, allow_empty=True)
-        scope = await run_in_threadpool(svc.payment_scope, payment_id)
-        return await mutate(request, scope, raw, lambda t: svc.void(payment_id, idem=t))
+        by: Actor = request.state.actor
+        scope = await run_in_threadpool(svc.payment_scope, payment_id, by)
+        return await mutate(request, scope, raw, lambda t: svc.void(payment_id, idem=t, by=by))
 
     @app.post("/v1/payments/{payment_id}/refunds")
     async def refund(payment_id: str, request: Request) -> Response:
         raw = await request.body()
         body = parse_body(RefundRequest, raw)
-        scope = await run_in_threadpool(svc.payment_scope, payment_id)
-        return await mutate(request, scope, raw, lambda t: svc.refund(payment_id, body.amount, body.reason, idem=t))
+        by: Actor = request.state.actor
+        scope = await run_in_threadpool(svc.payment_scope, payment_id, by)
+        return await mutate(
+            request, scope, raw, lambda t: svc.refund(payment_id, body.amount, body.reason, idem=t, by=by)
+        )
 
     # ---- ledger ------------------------------------------------------------------------------
     @app.get("/v1/ledger/transactions/{tx_id}")
@@ -439,7 +481,8 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
         if len(data) > MAX_CSV_BYTES:
             raise too_large(csv_route=True)
         # The hash covers the file itself, not the multipart envelope, whose boundary changes.
-        return await mutate(request, PLATFORM_SCOPE, data, lambda t: svc.reconcile(data, idem=t))
+        by: Actor = request.state.actor
+        return await mutate(request, PLATFORM_SCOPE, data, lambda t: svc.reconcile(data, idem=t, by=by))
 
     @app.get("/v1/reconciliations/{rec_id}")
     def get_reconciliation(rec_id: str) -> dict[str, Any]:
@@ -480,6 +523,7 @@ def create_app(runtime: Runtime | None = None, start_relay: bool | None = None) 
             logger.warning("metrics gauges unavailable")
         return PlainTextResponse(rt.metrics.render(), media_type="text/plain; version=0.0.4")
 
+    require_every_route(app.routes, permissions)
     return app
 
 

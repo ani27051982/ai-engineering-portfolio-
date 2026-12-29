@@ -34,6 +34,10 @@ export default tseslint.config(
     },
   },
   {
+    files: ['e2e/**'],
+    rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
+  },
+  {
     files: ['*.config.{js,ts}'],
     languageOptions: { globals: globals.node },
   },

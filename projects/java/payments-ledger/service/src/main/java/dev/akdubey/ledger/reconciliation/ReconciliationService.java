@@ -7,6 +7,7 @@ import dev.akdubey.ledger.metrics.LedgerMetrics;
 import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentService;
 import dev.akdubey.ledger.payment.PaymentState;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.store.IdGenerator;
 import dev.akdubey.ledger.store.LedgerStore;
 import dev.akdubey.ledger.store.Transactor;
@@ -73,7 +74,7 @@ public class ReconciliationService {
     public record Run(ReconciliationReport report, boolean rerun) {
     }
 
-    public Run reconcile(byte[] file, String fileName) {
+    public Run reconcile(byte[] file, String fileName, Actor by) {
         String sha = RequestHasher.hashBytes(file);
         Optional<ReconciliationReport> earlier = byHash(sha);
         if (earlier.isPresent()) {
@@ -85,17 +86,18 @@ public class ReconciliationService {
         Run run = tx.inTransaction(() -> {
             // Two uploads of one file at once: the second waits here, then finds the first one's report.
             store.lockSettlementFile(sha);
-            return byHash(sha).map(r -> new Run(r, true)).orElseGet(() -> new Run(run(sha, fileName, rows), false));
+            return byHash(sha).map(r -> new Run(r, true)).orElseGet(() -> new Run(run(sha, fileName, rows, by), false));
         });
         ReconciliationReport report = run.report();
         if (!run.rerun()) {
             report.summary().forEach((outcome, n) -> metrics.reconciliationOutcome(outcome, n));
-            log.info("Reconciliation {} of {} ({} rows): {}", report.id(), fileName, rows.size(), report.summary());
+            log.info("Reconciliation {} of {} ({} rows) by {}: {}", report.id(), fileName, rows.size(), by.name(),
+                    report.summary());
         }
         return run;
     }
 
-    private ReconciliationReport run(String sha, String fileName, List<SettlementRow> rows) {
+    private ReconciliationReport run(String sha, String fileName, List<SettlementRow> rows, Actor by) {
         String id = ids.reconciliationId();
         Instant now = clock.instant();
         // Resolve rows to payments first, then lock those payments in id order (deadlock free).
@@ -145,7 +147,7 @@ public class ReconciliationService {
             summary.merge(r.outcome(), 1, Integer::sum);
             out.add(r);
         }
-        List<LedgerTransaction> journal = payments.settle(matched, id);
+        List<LedgerTransaction> journal = payments.settle(matched, id, by);
         Iterator<LedgerTransaction> settlements = journal.iterator();
         out.replaceAll(r -> r.outcome().equals("matched") ? r.withLedgerTransaction(settlements.next().id()) : r);
         for (Payment p : store.paymentsInState(PaymentState.CAPTURED)) {
@@ -158,7 +160,7 @@ public class ReconciliationService {
         ReconciliationReport report = new ReconciliationReport(id, sha, fileName, rows.size(), now.toString(),
                 summary, settled, out);
         store.insertReconciliation(new LedgerStore.ReconciliationRecord(id, sha, fileName, rows.size(),
-                toJson(report), now));
+                toJson(report), now, by.id(), by.name()));
         payments.applySettlements(journal);
         return report;
     }

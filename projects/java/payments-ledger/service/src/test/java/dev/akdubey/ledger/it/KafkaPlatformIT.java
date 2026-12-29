@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.akdubey.ledger.config.LedgerProperties;
 import dev.akdubey.ledger.metrics.LedgerMetrics;
+import dev.akdubey.ledger.support.TestRealm;
 import java.time.Duration;
 import java.util.List;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -50,6 +51,8 @@ class KafkaPlatformIT {
     @DynamicPropertySource
     static void platform(DynamicPropertyRegistry r) {
         IntegrationSupport.jdbcProperties(SCHEMA).forEach((k, v) -> r.add(k, () -> v));
+        r.add("OIDC_ISSUER_URI", TestRealm.shared()::issuer);
+        r.add("OIDC_AUDIENCE", () -> TestRealm.AUDIENCE);
         r.add("spring.flyway.schemas", () -> SCHEMA);
         r.add("spring.flyway.default-schema", () -> SCHEMA);
         r.add("spring.kafka.bootstrap-servers", IntegrationSupport::bootstrap);

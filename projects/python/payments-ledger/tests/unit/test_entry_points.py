@@ -13,9 +13,11 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from ledger import consumer as consumer_mod
 from ledger import demo, relay
+from ledger.api import create_app
 from ledger.config import Settings
 from ledger.events import kafka as kafka_mod
 from ledger.events.schemas import SchemaError, SchemaRegistry
@@ -23,7 +25,9 @@ from ledger.metrics import Metrics
 from ledger.relay import LocalProjectionPublisher, OutboxRelay, build_publisher
 from ledger.store import build_store
 from ledger.store.memory import MemoryStore
+from tests.conftest import make_runtime
 from tests.kafka_fakes import FakeConsumer, FakeKafkaError, FakeProducer
+from tests.realm import Realm
 
 # ---- demo --------------------------------------------------------------------------------
 
@@ -61,6 +65,29 @@ def test_demo_against_a_live_api_uses_fresh_keys(tmp_path, monkeypatch, capsys):
     assert opened == ["http://ledger:8000"]
     assert "outbox events relayed" not in text  # the live API relays by itself
     assert (tmp_path / "out" / "settlement-day1.csv").exists()
+
+
+def test_the_demo_signs_in_when_the_api_asks_for_it(monkeypatch):
+    import httpx
+
+    realm = Realm()
+    monkeypatch.setenv("OIDC_ISSUER_URI", realm.issuer)
+    asked = []
+
+    def token(url, data, auth, timeout):
+        asked.append((url, data["grant_type"], auth[0]))
+        robot = realm.person("demo-robot", "payments-operator", "finance", "admin")
+        return httpx.Response(200, json={"access_token": robot})
+
+    monkeypatch.setattr(httpx, "post", token)
+    client = TestClient(create_app(make_runtime(sign_in=realm.sign_in), start_relay=False))
+    try:
+        assert demo.sign_in_if_asked(client) is True
+        assert asked == [(f"{realm.issuer}/protocol/openid-connect/token", "client_credentials", "demo-robot")]
+        assert demo.run_demo(client, seed=42, payments=8)["trial_balance"]["balanced"] is True
+        assert demo.sign_in_if_asked(client) is False  # its token is still good
+    finally:
+        realm.close()
 
 
 @pytest.mark.parametrize("payments", [1, 2, 8])

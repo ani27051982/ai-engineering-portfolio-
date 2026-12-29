@@ -407,7 +407,7 @@ public class InMemoryLedgerStore implements LedgerStore {
             for (int i = all.size() - 1; i >= 0 && out.size() < limit; i--) {
                 ReconciliationRecord r = all.get(i);
                 out.add(new ReconciliationRecord(r.id(), r.fileSha256(), r.fileName(), r.rowsInFile(), null,
-                        r.createdAt()));
+                        r.createdAt(), r.actorId(), r.actorName()));
             }
             return out;
         });

@@ -21,7 +21,7 @@ COPY --from=build /opt/venv /opt/venv
 COPY .streamlit ./.streamlit
 COPY app.py ./
 COPY ledger_ui ./ledger_ui
-COPY pages ./pages
+COPY screens ./screens
 USER 10001:10001
 EXPOSE 8501
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \

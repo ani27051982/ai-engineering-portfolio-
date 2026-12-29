@@ -47,6 +47,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Checks the token of every request (OIDC_ISSUER_URI). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+        </dependency>
         <!-- GET /metrics in the Prometheus text format. -->
         <dependency>
             <groupId>io.micrometer</groupId>
@@ -110,6 +115,13 @@
                 <targetPath>schemas</targetPath>
                 <includes>
                     <include>*.schema.json</include>
+                </includes>
+            </resource>
+            <!-- Who may use which route; the Python ledger holds the same file. -->
+            <resource>
+                <directory>${project.basedir}/..</directory>
+                <includes>
+                    <include>permissions.json</include>
                 </includes>
             </resource>
             <!-- The sample settlement files, so the demo profile and the regression tests read the committed CSVs. -->

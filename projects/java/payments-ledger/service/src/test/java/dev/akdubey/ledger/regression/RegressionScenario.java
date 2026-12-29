@@ -1,8 +1,9 @@
 package dev.akdubey.ledger.regression;
 
 import dev.akdubey.ledger.payment.Payment;
-import dev.akdubey.ledger.support.TestLedger;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.MutableClock;
+import dev.akdubey.ledger.support.TestLedger;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -40,16 +41,16 @@ public final class RegressionScenario {
         p.put("missing-in-file", capture("juniper-tea", 150_000, "INR"));
         p.put("by-processor-ref", capture("blue-heron-books", 800, "USD"));
         p.put("duplicated", capture("cobalt-cycles", 2_000, "USD"));
-        p.put("authorized-only", t.payments.create(t.payment("juniper-tea", 1_000, "USD", "c-auth", false)));
+        p.put("authorized-only", t.payments.create(t.payment("juniper-tea", 1_000, "USD", "c-auth", false), Actor.LOCAL));
         Payment refunded = capture("blue-heron-books", 3_300, "EUR");
-        p.put("partially-refunded", t.payments.refund(refunded.id(), 300L, "one item returned"));
-        p.put("declined", t.payments.create(t.payment("cobalt-cycles", 900, "INR", "decline-test", false)));
+        p.put("partially-refunded", t.payments.refund(refunded.id(), 300L, "one item returned", Actor.LOCAL));
+        p.put("declined", t.payments.create(t.payment("cobalt-cycles", 900, "INR", "decline-test", false), Actor.LOCAL));
         t.clock.advance(Duration.ofHours(20));
     }
 
     private Payment capture(String merchant, long amount, String currency) {
         t.clock.advance(Duration.ofMinutes(7));
-        return t.payments.create(t.payment(merchant, amount, currency, "c-" + amount, true));
+        return t.payments.create(t.payment(merchant, amount, currency, "c-" + amount, true), Actor.LOCAL);
     }
 
     static String row(Payment p, long amount, String currency, String day) {

@@ -10,14 +10,13 @@ import json
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
-from ledger.api import build_runtime, create_app
+from ledger.api import build_runtime
 from ledger.consumer import StatementConsumer
 from ledger.events.kafka import ensure_topics, make_consumer, make_producer
 from ledger.store.postgres import PostgresStore
 from tests.conftest import INTEGRATION_ENV, Api
-from tests.integration.conftest import pg_settings
+from tests.integration.conftest import pg_settings, signed_in
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres, pytest.mark.kafka]
 
@@ -33,7 +32,7 @@ def kafka_api(pg_url, prefix):
     )
     ensure_topics(settings)
     rt = build_runtime(settings, store=PostgresStore.connect(settings))
-    return Api(TestClient(create_app(rt, start_relay=False)), rt), settings
+    return Api(signed_in(rt), rt), settings
 
 
 def consume_all(settings, store, expected, timeout_s=40.0):

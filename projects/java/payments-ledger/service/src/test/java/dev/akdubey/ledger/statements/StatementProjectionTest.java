@@ -13,6 +13,7 @@ import dev.akdubey.ledger.events.PaymentEventMessage;
 import dev.akdubey.ledger.outbox.LocalEventPublisher;
 import dev.akdubey.ledger.outbox.OutboxMessage;
 import dev.akdubey.ledger.outbox.OutboxPublisher;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.TestLedger;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -35,11 +36,11 @@ class StatementProjectionTest {
     void buildsDailyStatementsFromTheOutboxAndIgnoresRedeliveries() {
         TestLedger t = new TestLedger();
         t.payments.createMerchant("juniper-tea", "Juniper Tea House", 290, 30L);
-        var p = t.payments.create(t.payment("juniper-tea", 10_000, "USD", "c", true));
-        t.payments.refund(p.id(), 1_000L, "late delivery");
-        t.payments.create(t.payment("juniper-tea", 700, "USD", "decline", false));
-        var v = t.payments.create(t.payment("juniper-tea", 900, "EUR", "c", false));
-        t.payments.voidPayment(v.id());
+        var p = t.payments.create(t.payment("juniper-tea", 10_000, "USD", "c", true), Actor.LOCAL);
+        t.payments.refund(p.id(), 1_000L, "late delivery", Actor.LOCAL);
+        t.payments.create(t.payment("juniper-tea", 700, "USD", "decline", false), Actor.LOCAL);
+        var v = t.payments.create(t.payment("juniper-tea", 900, "EUR", "c", false), Actor.LOCAL);
+        t.payments.voidPayment(v.id(), Actor.LOCAL);
 
         List<OutboxMessage> outbox = t.outbox();
         LocalEventPublisher publisher = new LocalEventPublisher(t.codec, t.statements, GROUP);

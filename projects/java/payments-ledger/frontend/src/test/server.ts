@@ -20,6 +20,7 @@ import {
   stats,
   trialBalance,
 } from './fixtures';
+import { LOCAL_USER } from '../lib/session';
 
 export function problem(status: number, code: string, detail: string, extra: Problem = {}) {
   return HttpResponse.json(
@@ -37,6 +38,7 @@ function keyed(request: Request): ReturnType<typeof problem> | null {
 const byId: Record<string, Payment> = { [authorized.id]: authorized, [settled.id]: settled };
 
 export const handlers = [
+  http.get('/api/v1/me', () => HttpResponse.json(LOCAL_USER)),
   http.get('/api/v1/stats', () => HttpResponse.json(stats)),
   http.get('/api/v1/merchants', () =>
     HttpResponse.json({ items: merchants, count: merchants.length }),

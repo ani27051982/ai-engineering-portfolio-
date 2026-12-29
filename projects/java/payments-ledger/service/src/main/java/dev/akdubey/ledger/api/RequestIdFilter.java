@@ -18,7 +18,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 /**
  * Gives every request a request id (the caller's {@code X-Request-Id} if it is sane, else a new UUID), puts it in
  * the logging context as {@code request_id} and on the response, and logs one access line per API request with
- * method, path, status and duration. Probe and metrics scrapes are logged at debug only.
+ * method, path, status, duration and caller. Probe and metrics scrapes are logged at debug only.
  *
  * @author Animesh Kumar Dubey
  */
@@ -27,6 +27,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class RequestIdFilter extends OncePerRequestFilter {
 
     public static final String HEADER = "X-Request-Id";
+    /** Request attribute with the name of the caller, set once the sign-in check has passed. */
+    public static final String USER = "ledger.user";
     private static final Logger log = LoggerFactory.getLogger("http.access");
     private static final Pattern SAFE = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$");
 
@@ -48,8 +50,8 @@ public class RequestIdFilter extends OncePerRequestFilter {
             if (quiet) {
                 log.debug("{} {} -> {} in {} ms", request.getMethod(), path, response.getStatus(), ms);
             } else {
-                log.info("{} {} -> {} in {} ms idempotency_key={} replayed={}", request.getMethod(), path,
-                        response.getStatus(), ms, request.getHeader("Idempotency-Key"),
+                log.info("{} {} -> {} in {} ms user={} idempotency_key={} replayed={}", request.getMethod(), path,
+                        response.getStatus(), ms, request.getAttribute(USER), request.getHeader("Idempotency-Key"),
                         response.getHeader("Idempotent-Replayed") != null);
             }
             MDC.remove("request_id");

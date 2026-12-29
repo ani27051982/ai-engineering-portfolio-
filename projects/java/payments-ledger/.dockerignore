@@ -1,4 +1,4 @@
-# Only service/, schemas/ and data/ go into the image.
+# Only service/, schemas/, data/ and permissions.json go into the image.
 #
 # Author: Animesh Kumar Dubey
 **/target

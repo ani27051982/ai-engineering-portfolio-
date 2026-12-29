@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.akdubey.ledger.config.PlatformEnvironmentPostProcessor;
 import dev.akdubey.ledger.metrics.LedgerMetrics;
+import dev.akdubey.ledger.support.TestRealm;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -26,6 +27,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The whole service over HTTP on Postgres (DATABASE_URL) and Redis (REDIS_URL): twenty concurrent identical
@@ -51,6 +53,8 @@ class PostgresRedisApiIT {
     @DynamicPropertySource
     static void platform(DynamicPropertyRegistry r) {
         IntegrationSupport.jdbcProperties(SCHEMA).forEach((k, v) -> r.add(k, () -> v));
+        r.add("OIDC_ISSUER_URI", TestRealm.shared()::issuer);
+        r.add("OIDC_AUDIENCE", () -> TestRealm.AUDIENCE);
         r.add("spring.flyway.schemas", () -> SCHEMA);
         r.add("spring.flyway.default-schema", () -> SCHEMA);
         PlatformEnvironmentPostProcessor.redisProperties(System.getenv("REDIS_URL")).forEach((k, v) -> r.add(k,
@@ -186,7 +190,11 @@ class PostgresRedisApiIT {
         assertThat(rerun.status()).isEqualTo(200);
         assertThat(rerun.json().path("id").asString()).isEqualTo(run.json().path("id").asString());
         assertThat(rerun.json().path("summary")).isEqualTo(run.json().path("summary"));
-        assertThat(http.get("/v1/payments/" + id).json().path("state").asString()).isEqualTo("SETTLED");
+        JsonNode settled = http.get("/v1/payments/" + id).json();
+        assertThat(settled.path("state").asString()).isEqualTo("SETTLED");
+        settled.path("history").forEach(step -> assertThat(step.path("by").asString()).isEqualTo("tester"));
+        assertThat(http.get("/v1/reconciliations").json().path("items").get(0).path("by").asString())
+                .isEqualTo("tester");
 
         Http.Reply tb = http.get("/v1/ledger/trial-balance");
         assertThat(tb.json().path("balanced").asBoolean()).isTrue();

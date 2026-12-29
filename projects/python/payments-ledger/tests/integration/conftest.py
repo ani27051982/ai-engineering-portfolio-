@@ -19,6 +19,11 @@ from ledger.config import Settings
 from ledger.ids import IdGenerator, TickingClock
 from ledger.store.postgres import PostgresStore
 from tests.conftest import INTEGRATION_ENV, T0, Api
+from tests.realm import ROLES, Realm, bearer
+
+# With a real database the API insists on sign-in, so these tests sign in: as somebody with
+# every person's role, unless a test says otherwise.
+REALM = Realm()
 
 
 def _with_search_path(url: str, schema: str) -> str:
@@ -69,7 +74,19 @@ def kafka_prefix():
 
 
 def pg_settings(pg_url: str, **extra) -> Settings:
-    return Settings(database_url=pg_url, db_pool_max=24, outbox_relay_enabled=False, replica_id="it", **extra)
+    return Settings(
+        database_url=pg_url,
+        db_pool_max=24,
+        outbox_relay_enabled=False,
+        replica_id="it",
+        sign_in=REALM.sign_in,
+        **extra,
+    )
+
+
+def signed_in(runtime, **client) -> TestClient:
+    everything = REALM.person("ivy", *[role for role in ROLES if role != "merchant"])
+    return TestClient(create_app(runtime, start_relay=False), headers=bearer(everything), **client)
 
 
 @pytest.fixture
@@ -82,7 +99,7 @@ def pg_runtime(pg_url):
 
 @pytest.fixture
 def pg_api(pg_runtime) -> Api:
-    return Api(TestClient(create_app(pg_runtime, start_relay=False), raise_server_exceptions=False), pg_runtime)
+    return Api(signed_in(pg_runtime, raise_server_exceptions=False), pg_runtime)
 
 
 def seeded_pg_runtime(pg_url: str, seed: int, step_ms: int = 250, epoch=None):
@@ -98,4 +115,4 @@ def seeded_pg_runtime(pg_url: str, seed: int, step_ms: int = 250, epoch=None):
     )
 
 
-__all__ = ["T0", "seeded_pg_runtime", "pg_settings"]
+__all__ = ["T0", "seeded_pg_runtime", "pg_settings", "signed_in"]

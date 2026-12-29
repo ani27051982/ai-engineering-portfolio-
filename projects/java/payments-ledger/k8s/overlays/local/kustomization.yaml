@@ -7,8 +7,16 @@ kind: Kustomization
 #   docker build -t payments-ledger-java:local .
 #   docker build -t payments-ledger-java-ui:local frontend
 #   kind load docker-image payments-ledger-java:local payments-ledger-java-ui:local
+#   docker build -t sign-in-gateway:local ../../../shared/sign-in-gateway && kind load docker-image sign-in-gateway:local
+#
+# Keycloak comes first, in its own namespace (from the root of the repository):
+#   kubectl create namespace identity
+#   kubectl -n identity create configmap realm-payments-ledger-java --from-file=payments-ledger-java.json=projects/java/payments-ledger/sign-in/realm-local.json
+#   kubectl apply -k shared/sign-in-gateway/k8s/keycloak/overlays/local
+# Then this overlay, and one port each for the browser:
 #   kubectl apply -k k8s/overlays/local
-#   kubectl -n payments-ledger-java port-forward svc/ledger-ui 5173:8080   # http://localhost:5173
+#   kubectl -n identity port-forward svc/keycloak 8082:80
+#   kubectl -n payments-ledger-java port-forward svc/gateway 8080:80   # http://localhost:8080
 #
 # Author: Animesh Kumar Dubey
 namespace: payments-ledger-java
@@ -19,7 +27,10 @@ resources:
   - redis.yaml
   - kafka.yaml
   - kafka-topics-job.yaml
+  - network.yaml
 images:
+  - name: sign-in-gateway
+    newTag: local
   - name: payments-ledger-java
     newName: payments-ledger-java
     newTag: local
@@ -28,6 +39,11 @@ images:
     newTag: local
 # Local-only values; never real credentials.
 secretGenerator:
+  - name: gateway-secrets
+    literals:
+      - REDIS_URL=redis://redis:6379/1
+      - SESSION_KEYS=bG9jYWwtZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYi4=
+      - OIDC_CLIENT_SECRET=local-gateway-secret
   - name: payments-ledger-secrets
     literals:
       - DATABASE_URL=postgresql://ledger:ledger-local@postgres:5432/ledger_java
@@ -37,7 +53,40 @@ replicas:
     count: 1
   - name: ledger-worker
     count: 1
+configMapGenerator:
+  - name: payments-ledger-config
+    behavior: merge
+    literals:
+      - OIDC_ISSUER_URI=http://localhost:8082/realms/payments-ledger-java
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=http://localhost:8080
+      - OIDC_ISSUER_URI=http://localhost:8082/realms/payments-ledger-java
 patches:
+  # The local realm knows the gateway by a secret, in place of the cluster's signature.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/containers/0/env
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: http://localhost:8082/realms/payments-ledger-java
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
   - path: pull-policy.yaml
   - target:
       kind: ConfigMap

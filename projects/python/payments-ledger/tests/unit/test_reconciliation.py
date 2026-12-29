@@ -41,7 +41,7 @@ def test_matched_rows_settle_and_post(api, merchant):
         ("bank:settlement", "DEBIT", 10_000),
         ("cash:clearing", "CREDIT", 10_000),
     ]
-    assert api.get(f"/v1/reconciliations/{report['id']}").json() == report
+    assert api.get(f"/v1/reconciliations/{report['id']}").json() == {**report, "by": "local"}
 
 
 def test_every_outcome(api, merchant):

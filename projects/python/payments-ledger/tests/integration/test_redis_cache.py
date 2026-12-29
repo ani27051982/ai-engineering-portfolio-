@@ -6,13 +6,12 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
 
-from ledger.api import build_runtime, create_app
+from ledger.api import build_runtime
 from ledger.metrics import Metrics
 from ledger.store.postgres import PostgresStore
 from tests.conftest import INTEGRATION_ENV, Api
-from tests.integration.conftest import pg_settings
+from tests.integration.conftest import pg_settings, signed_in
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres, pytest.mark.redis]
 
@@ -22,7 +21,7 @@ BODY = {"merchant_id": "acme-books", "amount": 1_234, "currency": "EUR"}
 def make_api(pg_url, redis_url, prefix):
     settings = pg_settings(pg_url, redis_url=redis_url, redis_key_prefix=prefix)
     rt = build_runtime(settings, store=PostgresStore.connect(settings), metrics=Metrics())
-    return Api(TestClient(create_app(rt, start_relay=False), raise_server_exceptions=False), rt)
+    return Api(signed_in(rt, raise_server_exceptions=False), rt)
 
 
 def test_replay_comes_from_redis(pg_url, redis_prefix):

@@ -1,17 +1,23 @@
 # The full stack: Postgres (journal, payments, outbox, idempotency keys, statements),
 # Redis (idempotency fast path), Kafka in KRaft mode with a one-shot topic setup, a
 # migration job, two API replicas (each runs the outbox relay; an advisory lock keeps only
-# one active), the merchant statements consumer and the Ledger Console UI.
+# one active), the merchant statements consumer, the Ledger Console UI, and in front of
+# them the sign-in gateway with Keycloak.
 #
 #   docker compose up --build
-#   curl localhost:8000/readyz      # api-a
-#   curl localhost:8001/readyz      # api-b, same database
-#   open http://localhost:8501      # Ledger Console
-#   python -m ledger.demo --base-url http://localhost:8000
+#   open http://localhost:8080      # Ledger Console
+#   python -m ledger.demo --base-url http://localhost:8080/api
+#
+# Sign in as ava, omar, fiona, adam, sam or nora (sign-in/sign-in.json says who may do
+# what). Their password is TEST_PASSWORD below. The passwords and keys in this file are
+# local development values, not secrets. The API and the UI have no address of their own.
+# From this computer only: Keycloak on 8082, Postgres on 5432, Redis on 6379, Kafka on 9092.
 #
 # Without Docker, `make run` keeps a single process with the in-memory store.
 #
 # Author: Animesh Kumar Dubey
+name: payments-ledger-python
+
 x-app-env: &app-env
   DATABASE_URL: postgresql://ledger:ledger@postgres:5432/ledger_py
   DB_MIGRATE_ON_START: "false"          # the migrate job owns the schema
@@ -20,6 +26,10 @@ x-app-env: &app-env
   KAFKA_BOOTSTRAP_SERVERS: kafka:19092
   KAFKA_TOPIC_PREFIX: ledger-py
   LOG_LEVEL: INFO
+  # Tokens name Keycloak as the browser does; the API reads its keys over the network of Compose.
+  OIDC_ISSUER_URI: http://localhost:8082/realms/payments-ledger-python
+  OIDC_JWKS_URI: http://keycloak:8080/realms/payments-ledger-python/protocol/openid-connect/certs
+  OIDC_AUDIENCE: payments-ledger-python-api
 
 x-api: &api
   image: payments-ledger-py:local
@@ -41,7 +51,7 @@ services:
       POSTGRES_PASSWORD: ledger
       POSTGRES_DB: ledger_py
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -54,7 +64,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -65,7 +75,7 @@ services:
     image: apache/kafka:3.9.0
     hostname: kafka
     ports:
-      - "9092:9092"   # for clients on the host (integration tests, kafka-console-consumer)
+      - "127.0.0.1:9092:9092"   # for clients on the host (integration tests, kafka-console-consumer)
     environment:
       CLUSTER_ID: "bGVkZ2VyLXB5LTAwMDE"   # any base64 id; fixed so restarts reuse the log dir
       KAFKA_NODE_ID: 1
@@ -126,16 +136,16 @@ services:
 
   api-a:
     <<: *api
-    ports:
-      - "8000:8000"
+    networks: &both-apis
+      default:
+        aliases: [api]   # one name for both replicas; the gateway spreads its connections over them
     environment:
       <<: *app-env
       REPLICA_ID: api-a
 
   api-b:
     <<: *api
-    ports:
-      - "8001:8000"
+    networks: *both-apis
     environment:
       <<: *app-env
       REPLICA_ID: api-b
@@ -160,13 +170,83 @@ services:
     build: ./frontend
     image: payments-ledger-py-ui:local
     environment:
-      API_BASE_URL: http://api-a:8000
+      # The page's server asks the API through the gateway, with the cookies of the person in front of the page.
+      API_BASE_URL: http://gateway:8080/api
+    restart: unless-stopped
+
+  # Who may sign in, with which role. Its admin pages are on http://localhost:8082 (admin / admin).
+  keycloak:
+    image: keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HOSTNAME: http://localhost:8082
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      TEST_PASSWORD: ${TEST_PASSWORD:-payments-ledger-local}
+      GATEWAY_SECRET: local-gateway-secret
+      ACME_BOOKS_SECRET: local-merchant-secret
+      NIMBUS_CAFE_SECRET: local-merchant-secret
+      DEMO_ROBOT_SECRET: local-demo-robot-secret
+    volumes:
+      - ./sign-in/realm-local.json:/opt/keycloak/data/import/payments-ledger-python.json:ro
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8082:8080"
+    healthcheck:
+      # The image has no curl; bash can open the port itself.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # The only way in, on http://localhost:8080: signs people in, keeps their tokens out of the browser, limits each
+  # caller, and sends /api to the API and the rest to the pages.
+  gateway:
+    build: ../../../shared/sign-in-gateway
+    image: sign-in-gateway:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GATEWAY_NAME: payments-ledger-python-gateway
+      PUBLIC_URL: http://localhost:8080
+      OIDC_ISSUER_URI: http://localhost:8082/realms/payments-ledger-python
+      OIDC_INTERNAL_ISSUER_URI: http://keycloak:8080/realms/payments-ledger-python
+      OIDC_AUDIENCE: payments-ledger-python-api
+      OIDC_CLIENT_SECRET: local-gateway-secret
+      # Everybody can read this key here, so the gateway refuses it on a public address.
+      SESSION_KEYS: bG9jYWwtZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYi4=
+      REDIS_URL: redis://redis:6379/1
+      REDIS_PREFIX: payments-ledger-python
+      API_URL: http://api:8000
+      SCREENS_URL: http://ledger-ui:8501
+      # /metrics and the rest are missing on purpose: they are for the inside.
+      API_PATHS: /api/v1/**,/api/readyz
+      UPLOAD_PATHS: /api/v1/reconciliations
+      # A large settlement file takes minutes.
+      UPLOAD_TIMEOUT_MS: "180000"
+      UPLOAD_BREAKER_TIMEOUT: 181s
+      # Streamlit's own server calls the API for the person, so nobody reaches the page without a session. It needs a
+      # live connection and file uploads (PUT), which it protects against forgery itself.
+      SCREENS_NEED_SESSION: "true"
+      SCREENS_METHODS: GET,HEAD,PUT,DELETE
+      SCREENS_OWN_FORGERY_CHECK: /_stcore/**
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
     depends_on:
+      keycloak:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
       api-a:
         condition: service_healthy
-    restart: unless-stopped
+      api-b:
+        condition: service_healthy
+      ledger-ui:
+        condition: service_healthy
 
 volumes:
   pgdata:

@@ -27,7 +27,7 @@ describe('Reconciliation page', () => {
       }),
     );
     const { user } = renderApp('/reconciliation');
-    await user.click(screen.getByPlaceholderText(/^processor_ref,/));
+    await user.click(await screen.findByPlaceholderText(/^processor_ref,/));
     await user.paste(CSV);
     await user.click(screen.getByRole('button', { name: 'Reconcile' }));
     expect(await screen.findByText(/Reconciliation: HTTP 201/)).toBeInTheDocument();
@@ -51,7 +51,10 @@ describe('Reconciliation page', () => {
     );
     const { user } = renderApp('/reconciliation');
     const original = new TextEncoder().encode(`\uFEFF${CSV}`);
-    await user.upload(screen.getByLabelText('Load CSV file'), new File([original], 'day.csv'));
+    await user.upload(
+      await screen.findByLabelText('Load CSV file'),
+      new File([original], 'day.csv'),
+    );
     await expect.poll(() => screen.getByPlaceholderText(/^processor_ref,/)).toHaveValue(CSV);
     await user.click(screen.getByRole('button', { name: 'Reconcile' }));
     expect(await screen.findByText(/Reconciliation: HTTP 201/)).toBeInTheDocument();
@@ -69,7 +72,7 @@ describe('Reconciliation page', () => {
     const { user } = renderApp('/ledger');
     await screen.findByRole('button', { name: 'cash:clearing USD' });
     await user.click(screen.getByRole('link', { name: 'Reconciliation' }));
-    await user.click(screen.getByPlaceholderText(/^processor_ref,/));
+    await user.click(await screen.findByPlaceholderText(/^processor_ref,/));
     await user.paste(CSV);
     await user.click(screen.getByRole('button', { name: 'Reconcile' }));
     expect(await screen.findByText(/Reconciliation: HTTP 201/)).toBeInTheDocument();
@@ -93,7 +96,7 @@ describe('Reconciliation page', () => {
       ),
     );
     const { user } = renderApp('/reconciliation');
-    await user.click(screen.getByPlaceholderText(/^processor_ref,/));
+    await user.click(await screen.findByPlaceholderText(/^processor_ref,/));
     await user.paste(CSV);
     await user.click(screen.getByRole('button', { name: 'Reconcile' }));
     expect(
@@ -108,7 +111,7 @@ describe('Reconciliation page', () => {
       ),
     );
     const { user } = renderApp('/reconciliation');
-    await user.click(screen.getByPlaceholderText(/^processor_ref,/));
+    await user.click(await screen.findByPlaceholderText(/^processor_ref,/));
     await user.paste('processor_ref,payment_id,amount,currency,status,settled_at\nx,y,z,USD,S,T\n');
     await user.click(screen.getByRole('button', { name: 'Reconcile' }));
     const alert = await screen.findByRole('alert');

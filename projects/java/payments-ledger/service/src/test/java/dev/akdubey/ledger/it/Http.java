@@ -1,6 +1,7 @@
 package dev.akdubey.ledger.it;
 
 import dev.akdubey.ledger.config.Json;
+import dev.akdubey.ledger.support.TestRealm;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -11,7 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * A small HTTP client for the integration tests that start the service on a random port: real sockets, real
- * threads, so concurrent requests really are concurrent.
+ * threads, so concurrent requests really are concurrent. It is signed in with every role that changes something.
  *
  * @author Animesh Kumar Dubey
  */
@@ -24,6 +25,7 @@ final class Http {
     private static final ObjectMapper MAPPER = Json.newMapper();
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final String base;
+    private final String token = TestRealm.shared().person("tester", "payments-operator", "finance", "admin");
 
     Http(int port) {
         this.base = "http://localhost:" + port;
@@ -46,6 +48,7 @@ final class Http {
 
     private Reply send(HttpRequest.Builder builder) {
         try {
+            builder.header("Authorization", "Bearer " + token);
             HttpResponse<String> r = client.send(builder.timeout(Duration.ofSeconds(20)).build(),
                     HttpResponse.BodyHandlers.ofString());
             JsonNode json = r.body().isEmpty() ? null : MAPPER.readTree(r.body());

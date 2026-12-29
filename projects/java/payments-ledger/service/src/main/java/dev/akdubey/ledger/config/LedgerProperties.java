@@ -1,5 +1,8 @@
 package dev.akdubey.ledger.config;
 
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URL;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -16,7 +19,8 @@ public record LedgerProperties(
         @DefaultValue Processor processor,
         @DefaultValue Kafka kafka,
         @DefaultValue Redis redis,
-        @DefaultValue Relay relay) {
+        @DefaultValue Relay relay,
+        @DefaultValue SignIn signIn) {
 
     /**
      * @param seed when set, ids come from a seeded generator (demo and regression tests only, never production)
@@ -72,6 +76,30 @@ public record LedgerProperties(
 
     /** @param keyPrefix prefix of every Redis key this service writes */
     public record Redis(@DefaultValue("ledger-java:") String keyPrefix) {
+    }
+
+    /**
+     * The Keycloak realm whose tokens are accepted (OIDC_ISSUER_URI, OIDC_AUDIENCE, OIDC_JWKS_URI, checked by
+     * PlatformEnvironmentPostProcessor). Without an issuer, sign-in is off.
+     *
+     * @param issuer   the realm, as tokens name it
+     * @param audience the name of this API; tokens for any other project are refused
+     * @param jwksUri  where this process reads the realm's public keys: inside a cluster, Keycloak's own Service
+     */
+    public record SignIn(@DefaultValue("") String issuer, @DefaultValue("") String audience,
+                         @DefaultValue("") String jwksUri) {
+
+        public boolean isOff() {
+            return issuer.isEmpty();
+        }
+
+        public URL keysUrl() {
+            try {
+                return URI.create(jwksUri.isEmpty() ? issuer + "/protocol/openid-connect/certs" : jwksUri).toURL();
+            } catch (MalformedURLException e) {
+                throw new IllegalArgumentException("OIDC_JWKS_URI is not an address: " + jwksUri, e);
+            }
+        }
     }
 
     /** Outbox relay pacing. */

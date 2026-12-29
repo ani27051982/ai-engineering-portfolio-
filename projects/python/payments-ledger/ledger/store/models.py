@@ -75,6 +75,8 @@ class PaymentEvent:
     amount: int
     ledger_transaction_id: str | None
     occurred_at: datetime
+    actor_id: str | None = None  # who took the step; None for steps from before there was a sign-in
+    actor_name: str | None = None
 
 
 @dataclass
@@ -151,3 +153,5 @@ class Reconciliation:
     file_sha256: str
     created_at: datetime
     report: dict[str, Any]
+    actor_id: str | None = None  # who uploaded the file
+    actor_name: str | None = None

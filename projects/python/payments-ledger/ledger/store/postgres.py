@@ -633,7 +633,8 @@ class _PgUow:
     def add_payment_event(self, e: PaymentEvent) -> None:
         self.c.execute(
             "INSERT INTO payment_events (id, payment_id, sequence, event_type, from_state, to_state, amount, "
-            "ledger_transaction_id, occurred_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "ledger_transaction_id, occurred_at, actor_id, actor_name) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 e.id,
                 e.payment_id,
@@ -644,6 +645,8 @@ class _PgUow:
                 e.amount,
                 e.ledger_transaction_id,
                 e.occurred_at,
+                e.actor_id,
+                e.actor_name,
             ),
         )
 
@@ -659,6 +662,8 @@ class _PgUow:
                 r["amount"],
                 r["ledger_transaction_id"],
                 r["occurred_at"],
+                r["actor_id"],
+                r["actor_name"],
             )
             for r in self._all("SELECT * FROM payment_events WHERE payment_id = %s ORDER BY sequence", (payment_id,))
         ]
@@ -733,7 +738,10 @@ class _PgUow:
     def _rec(self, r: dict[str, Any] | None) -> Reconciliation | None:
         if r is None:
             return None
-        return Reconciliation(r["id"], r["file_sha256"].strip(), r["created_at"], json.loads(r["report"]))
+        report = json.loads(r["report"])
+        return Reconciliation(
+            r["id"], r["file_sha256"].strip(), r["created_at"], report, r["actor_id"], r["actor_name"]
+        )
 
     def reconciliation_by_hash(self, sha256: str) -> Reconciliation | None:
         return self._rec(self._one("SELECT * FROM reconciliations WHERE file_sha256 = %s", (sha256,)))
@@ -749,9 +757,10 @@ class _PgUow:
         from ..jsonutil import to_json
 
         r = self._one(
-            "INSERT INTO reconciliations (id, file_sha256, created_at, report) VALUES (%s, %s, %s, %s) "
+            "INSERT INTO reconciliations (id, file_sha256, created_at, report, actor_id, actor_name) "
+            "VALUES (%s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (file_sha256) DO NOTHING RETURNING id",
-            (rec.id, rec.file_sha256, rec.created_at, to_json(rec.report)),
+            (rec.id, rec.file_sha256, rec.created_at, to_json(rec.report), rec.actor_id, rec.actor_name),
         )
         if r is None:
             raise AlreadyExists(f"settlement file {rec.file_sha256} was already reconciled")

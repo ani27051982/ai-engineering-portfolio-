@@ -13,6 +13,7 @@ import dev.akdubey.ledger.ledger.LedgerTransaction;
 import dev.akdubey.ledger.ledger.Posting;
 import dev.akdubey.ledger.ledger.TransactionType;
 import dev.akdubey.ledger.outbox.OutboxMessage;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.support.TestLedger;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +43,7 @@ class PaymentServiceTest {
 
     @Test
     void createAuthorizesAndHoldsTheAmount() {
-        Payment p = t.payments.create(t.payment(M, 10_000, "USD", "c-1", false));
+        Payment p = t.payments.create(t.payment(M, 10_000, "USD", "c-1", false), Actor.LOCAL);
 
         assertThat(p.state()).isEqualTo(PaymentState.AUTHORIZED);
         assertThat(p.processorRef()).isEqualTo(SimulatedProcessor.processorRef(p.id()));
@@ -56,8 +57,8 @@ class PaymentServiceTest {
 
     @Test
     void captureReleasesTheHoldAndSplitsMerchantAndFee() {
-        Payment p = t.payments.create(t.payment(M, 10_000, "USD", "c-1", false));
-        Payment captured = t.payments.capture(p.id(), 8_000L);
+        Payment p = t.payments.create(t.payment(M, 10_000, "USD", "c-1", false), Actor.LOCAL);
+        Payment captured = t.payments.capture(p.id(), 8_000L, Actor.LOCAL);
 
         // fee = round_half_even(8000 * 290 / 10000) + 30 = 232 + 30
         assertThat(captured.feeAmount()).isEqualTo(262);
@@ -75,7 +76,7 @@ class PaymentServiceTest {
 
     @Test
     void captureTrueCapturesInTheSameCall() {
-        Payment p = t.payments.create(t.payment(M, 2_500, "EUR", "c-2", true));
+        Payment p = t.payments.create(t.payment(M, 2_500, "EUR", "c-2", true), Actor.LOCAL);
         assertThat(p.state()).isEqualTo(PaymentState.CAPTURED);
         assertThat(p.capturedAmount()).isEqualTo(2_500);
         assertThat(t.payments.details(p.id()).history()).hasSize(3);
@@ -83,9 +84,9 @@ class PaymentServiceTest {
 
     @Test
     void captureAboveTheAuthorizationIs422AndChangesNothing() {
-        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "c-1", false));
+        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "c-1", false), Actor.LOCAL);
         long before = t.ledger.transactionCount();
-        assertThatThrownBy(() -> t.payments.capture(p.id(), 1_001L))
+        assertThatThrownBy(() -> t.payments.capture(p.id(), 1_001L, Actor.LOCAL))
                 .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.AMOUNT_EXCEEDS_AUTHORIZED);
         assertThat(t.ledger.transactionCount()).isEqualTo(before);
         assertThat(t.payments.payment(p.id()).state()).isEqualTo(PaymentState.AUTHORIZED);
@@ -93,21 +94,21 @@ class PaymentServiceTest {
 
     @Test
     void declinedAuthorizationFailsWithoutLedgerEffect() {
-        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "decline-me", false));
+        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "decline-me", false), Actor.LOCAL);
         assertThat(p.state()).isEqualTo(PaymentState.FAILED);
         assertThat(p.failureReason()).isEqualTo("card_declined");
         assertThat(t.ledger.transactionCount()).isZero();
-        Payment big = t.payments.create(t.payment(M, 5_000_001, "USD", "c", false));
+        Payment big = t.payments.create(t.payment(M, 5_000_001, "USD", "c", false), Actor.LOCAL);
         assertThat(big.failureReason()).isEqualTo("amount_over_limit");
     }
 
     @Test
     void voidReleasesTheHold() {
-        Payment p = t.payments.create(t.payment(M, 4_000, "INR", "c", false));
-        Payment voided = t.payments.voidPayment(p.id());
+        Payment p = t.payments.create(t.payment(M, 4_000, "INR", "c", false), Actor.LOCAL);
+        Payment voided = t.payments.voidPayment(p.id(), Actor.LOCAL);
         assertThat(voided.state()).isEqualTo(PaymentState.VOIDED);
         assertThat(balance("auth:holds", CurrencyCode.INR)).isZero();
-        assertThatThrownBy(() -> t.payments.capture(p.id(), null))
+        assertThatThrownBy(() -> t.payments.capture(p.id(), null, Actor.LOCAL))
                 .isInstanceOfSatisfying(LedgerException.class, e -> {
                     assertThat(e.code()).isEqualTo(ErrorCode.ILLEGAL_STATE_TRANSITION);
                     assertThat(e.properties()).containsEntry("from_state", "VOIDED");
@@ -117,32 +118,32 @@ class PaymentServiceTest {
 
     @Test
     void refundsArePartialThenFullAndNeverExceedTheCapture() {
-        Payment p = t.payments.create(t.payment(M, 10_000, "GBP", "c", true));
-        Payment partial = t.payments.refund(p.id(), 3_000L, "damaged item");
+        Payment p = t.payments.create(t.payment(M, 10_000, "GBP", "c", true), Actor.LOCAL);
+        Payment partial = t.payments.refund(p.id(), 3_000L, "damaged item", Actor.LOCAL);
         assertThat(partial.state()).isEqualTo(PaymentState.PARTIALLY_REFUNDED);
         assertThat(partial.refundable()).isEqualTo(7_000);
-        assertThatThrownBy(() -> t.payments.refund(p.id(), 7_001L, null))
+        assertThatThrownBy(() -> t.payments.refund(p.id(), 7_001L, null, Actor.LOCAL))
                 .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.REFUND_EXCEEDS_CAPTURED);
-        Payment full = t.payments.refund(p.id(), 7_000L, null);
+        Payment full = t.payments.refund(p.id(), 7_000L, null, Actor.LOCAL);
         assertThat(full.state()).isEqualTo(PaymentState.REFUNDED);
         // Fees are not returned: the merchant owes back exactly the fee it was charged.
         assertThat(balance("merchant:" + M, CurrencyCode.GBP)).isEqualTo(-full.feeAmount());
         assertThat(balance("cash:clearing", CurrencyCode.GBP)).isZero();
-        assertThatThrownBy(() -> t.payments.refund(p.id(), 1L, null))
+        assertThatThrownBy(() -> t.payments.refund(p.id(), 1L, null, Actor.LOCAL))
                 .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.ILLEGAL_STATE_TRANSITION);
     }
 
     @Test
     void refundBeforeCaptureIsIllegal() {
-        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "c", false));
-        assertThatThrownBy(() -> t.payments.refund(p.id(), 100L, null))
+        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "c", false), Actor.LOCAL);
+        assertThatThrownBy(() -> t.payments.refund(p.id(), 100L, null, Actor.LOCAL))
                 .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.ILLEGAL_STATE_TRANSITION);
     }
 
     @Test
     void everyTransitionWritesOneSchemaValidOutboxEventKeyedByPayment() {
-        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "c", true));
-        t.payments.refund(p.id(), 1_000L, null);
+        Payment p = t.payments.create(t.payment(M, 1_000, "USD", "c", true), Actor.LOCAL);
+        t.payments.refund(p.id(), 1_000L, null, Actor.LOCAL);
         List<OutboxMessage> outbox = t.outbox();
         assertThat(outbox).extracting(OutboxMessage::eventType).containsExactly("payment.created",
                 "payment.authorized", "payment.captured", "payment.refunded");
@@ -158,11 +159,11 @@ class PaymentServiceTest {
 
     @Test
     void validatesInput() {
-        assertThatThrownBy(() -> t.payments.create(t.payment(M, 0, "USD", "c", false)))
+        assertThatThrownBy(() -> t.payments.create(t.payment(M, 0, "USD", "c", false), Actor.LOCAL))
                 .hasMessageContaining("amount must be between");
-        assertThatThrownBy(() -> t.payments.create(t.payment(M, 10, "JPY", "c", false)))
+        assertThatThrownBy(() -> t.payments.create(t.payment(M, 10, "JPY", "c", false), Actor.LOCAL))
                 .hasMessageContaining("currency must be one of");
-        assertThatThrownBy(() -> t.payments.create(t.payment("no-such-shop", 10, "USD", "c", false)))
+        assertThatThrownBy(() -> t.payments.create(t.payment("no-such-shop", 10, "USD", "c", false), Actor.LOCAL))
                 .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.UNKNOWN_MERCHANT);
         assertThatThrownBy(() -> t.payments.createMerchant("Bad Id", "x", null, null))
                 .extracting(e -> ((LedgerException) e).code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
@@ -181,11 +182,11 @@ class PaymentServiceTest {
     @Test
     void cachedBalancesAlwaysEqualTheSumOfPostings() {
         for (int i = 0; i < 30; i++) {
-            Payment p = t.payments.create(t.payment(M, 1_000 + i * 37, i % 2 == 0 ? "USD" : "EUR", "c" + i, i % 3 != 0));
+            Payment p = t.payments.create(t.payment(M, 1_000 + i * 37, i % 2 == 0 ? "USD" : "EUR", "c" + i, i % 3 != 0), Actor.LOCAL);
             if (i % 3 == 0) {
-                t.payments.voidPayment(p.id());
+                t.payments.voidPayment(p.id(), Actor.LOCAL);
             } else if (i % 5 == 0) {
-                t.payments.refund(p.id(), 100L, null);
+                t.payments.refund(p.id(), 100L, null, Actor.LOCAL);
             }
         }
         assertThat(t.ledger.verifyBalances()).isEmpty();

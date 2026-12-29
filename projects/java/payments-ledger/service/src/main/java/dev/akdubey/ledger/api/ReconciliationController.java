@@ -6,6 +6,7 @@ import dev.akdubey.ledger.idempotency.IdempotencyService;
 import dev.akdubey.ledger.idempotency.IdempotencyService.Result;
 import dev.akdubey.ledger.reconciliation.ReconciliationReport;
 import dev.akdubey.ledger.reconciliation.ReconciliationService;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.store.LedgerStore;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -36,8 +37,9 @@ import org.springframework.web.util.UriUtils;
 @RequestMapping(path = "/v1/reconciliations", produces = MediaType.APPLICATION_JSON_VALUE)
 public class ReconciliationController {
 
-    /** One line of GET /v1/reconciliations. */
-    public record RunView(String id, String fileSha256, String fileName, int rowsInFile, Instant createdAt) {
+    /** One line of GET /v1/reconciliations; {@code by} is who uploaded the file. */
+    public record RunView(String id, String fileSha256, String fileName, int rowsInFile, Instant createdAt,
+                          String by) {
     }
 
     private final ReconciliationService service;
@@ -82,8 +84,9 @@ public class ReconciliationController {
     private ResponseEntity<String> run(String key, String fileName, byte[] body, HttpServletRequest request) {
         String printable = fileName.replaceAll("\\p{Cntrl}", "");
         String name = printable.length() > 200 ? printable.substring(0, 200) : printable;
+        Actor by = Actor.current();
         return idem.bytes(Idempotent.PLATFORM_SCOPE, key, request, body, () -> {
-            ReconciliationService.Run run = service.reconcile(body, name);
+            ReconciliationService.Run run = service.reconcile(body, name, by);
             return new Result(run.rerun() ? 200 : 201, run.report());
         });
     }
@@ -97,6 +100,6 @@ public class ReconciliationController {
     public Views.ListView<RunView> list(@RequestParam(defaultValue = "20") int limit) {
         List<LedgerStore.ReconciliationRecord> runs = service.recent(Math.max(1, Math.min(limit, 100)));
         return Views.ListView.of(runs.stream().map(r -> new RunView(r.id(), r.fileSha256(), r.fileName(),
-                r.rowsInFile(), r.createdAt())).toList());
+                r.rowsInFile(), r.createdAt(), r.actorName())).toList());
     }
 }

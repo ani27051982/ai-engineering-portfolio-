@@ -9,12 +9,14 @@ status (``None`` when the API could not be reached) and the problem+json ``code`
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
 
 # A large settlement file takes minutes; every other call answers within the client's default.
 RECONCILE_TIMEOUT_S = 180.0
+FORGERY_COOKIE = "XSRF-TOKEN"
 
 
 class ApiError(Exception):
@@ -26,14 +28,34 @@ class ApiError(Exception):
         self.body = body
 
     @property
+    def signed_out(self) -> bool:
+        return self.status_code == 401
+
+    @property
     def unreachable(self) -> bool:
         return self.status_code is None and self.code != "still_running"
 
 
 class LedgerClient:
-    def __init__(self, base_url: str, *, timeout: float = 10.0, transport: httpx.BaseTransport | None = None) -> None:
+    """``person`` holds the browser's cookies of the sign-in gateway. With them the gateway
+    knows who is asking; without sign-in there are none."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        person: Mapping[str, str] | None = None,
+        timeout: float = 10.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
-        self._client = httpx.Client(base_url=self.base_url, timeout=timeout, transport=transport)
+        person = person or {}
+        headers = {}
+        if person:
+            headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in person.items())
+        if FORGERY_COOKIE in person:
+            headers["X-XSRF-TOKEN"] = person[FORGERY_COOKIE]  # the gateway wants it with every change
+        self._client = httpx.Client(base_url=self.base_url, headers=headers, timeout=timeout, transport=transport)
 
     def close(self) -> None:
         self._client.close()
@@ -61,6 +83,9 @@ class LedgerClient:
         raise ApiError(f"HTTP {response.status_code}: {detail or 'request failed'}", response.status_code, code, body)
 
     # ---- reads ------------------------------------------------------------------------------
+    def me(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/me")
+
     def ready(self) -> dict[str, Any]:
         return self._request("GET", "/readyz", ok=(200, 503))
 

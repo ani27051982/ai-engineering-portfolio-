@@ -6,10 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.akdubey.ledger.error.ErrorCode;
 import dev.akdubey.ledger.error.LedgerException;
-import dev.akdubey.ledger.idempotency.JdbcIdempotencyStore;
-import dev.akdubey.ledger.idempotency.RequestHasher;
 import dev.akdubey.ledger.idempotency.IdempotencyCache;
 import dev.akdubey.ledger.idempotency.IdempotencyService;
+import dev.akdubey.ledger.idempotency.JdbcIdempotencyStore;
+import dev.akdubey.ledger.idempotency.RequestHasher;
 import dev.akdubey.ledger.idempotency.StoredResponse;
 import dev.akdubey.ledger.ledger.AccountIds;
 import dev.akdubey.ledger.ledger.CurrencyCode;
@@ -18,6 +18,7 @@ import dev.akdubey.ledger.payment.Payment;
 import dev.akdubey.ledger.payment.PaymentState;
 import dev.akdubey.ledger.regression.ReconciliationGoldenTest;
 import dev.akdubey.ledger.regression.RegressionScenario;
+import dev.akdubey.ledger.security.Actor;
 import dev.akdubey.ledger.statements.JdbcStatementProjection;
 import dev.akdubey.ledger.store.JdbcLedgerStore;
 import dev.akdubey.ledger.store.SpringTransactor;
@@ -113,7 +114,7 @@ class PostgresLedgerIT {
     void theDatabaseRejectsAnUnbalancedTransactionAndAnyChangeToPostings() {
         TestLedger t = new TestLedger(7L, postgres());
         t.payments.createMerchant("blue-heron-books", "Blue Heron Books", 290, 30L);
-        Payment p = t.payments.create(t.payment("blue-heron-books", 10_000, "USD", "c1", true));
+        Payment p = t.payments.create(t.payment("blue-heron-books", 10_000, "USD", "c1", true), Actor.LOCAL);
         TransactionTemplate tx = new TransactionTemplate(IntegrationSupport.txManager(ds));
         String cash = AccountIds.of(AccountIds.CASH_CLEARING, CurrencyCode.USD);
         String fees = AccountIds.of(AccountIds.REVENUE_FEES, CurrencyCode.USD);
@@ -157,7 +158,9 @@ class PostgresLedgerIT {
                 List.of("payment_events", "ledger_transactions"))) {
             TestLedger t = new TestLedger(17L, postgres("3"));
             t.payments.createMerchant("cobalt-cycles", "Cobalt Cycles", 250, 25L);
-            Payment p = t.payments.create(t.payment("cobalt-cycles", 1_000, "USD", "c", false));
+            Payment p = new Payment("pay_old", "cobalt-cycles", 1_000, CurrencyCode.USD, PaymentState.CREATED, 0, 0, 0,
+                    0, 0, null, null, null, null, 0, t.clock.instant(), t.clock.instant());
+            t.store.insertPayment(p); // as the old version does, which knows nothing of the later columns
             HikariDataSource live = ds;
             String schema = schemas.getLast();
             CountDownLatch halfWritten = new CountDownLatch(1);
@@ -176,7 +179,9 @@ class PostgresLedgerIT {
                 });
                 return null;
             }));
-            assertThat(t.store.transactionIdsForPayment(p.id())).as("%s first", order.get(0)).hasSize(2);
+            assertThat(t.store.transactionIdsForPayment(p.id())).as("%s first", order.get(0)).hasSize(1);
+            assertThat(t.store.paymentEvents(p.id())).as("a step from before the sign-in")
+                    .allMatch(e -> e.actorName() == null).isNotEmpty();
             assertThatThrownBy(() -> jdbc.execute("TRUNCATE payment_events"))
                     .hasStackTraceContaining("payment_events is append-only");
             assertThatThrownBy(() -> jdbc.update("INSERT INTO ledger_transactions (id, type) VALUES ('ltx_none',"
@@ -241,7 +246,7 @@ class PostgresLedgerIT {
                     var o = t.idempotency.execute(new IdempotencyService.Request("cobalt-cycles", "burst", "POST",
                             "/v1/payments", RequestHasher.hashJson("{\"amount\":5000}")), () -> {
                         pause();
-                        Payment p = t.payments.create(t.payment("cobalt-cycles", 5_000, "EUR", "burst", false));
+                        Payment p = t.payments.create(t.payment("cobalt-cycles", 5_000, "EUR", "burst", false), Actor.LOCAL);
                         return new IdempotencyService.Result(201, Map.of("id", p.id()));
                     });
                     return o.replayed() ? "replay" : "fresh";
@@ -288,7 +293,7 @@ class PostgresLedgerIT {
 
         t.clock.advance(Duration.ofSeconds(31));
         var outcome = t.idempotency.execute(req, () -> {
-            Payment p = t.payments.create(t.payment("juniper-tea", 700, "GBP", "c1", false));
+            Payment p = t.payments.create(t.payment("juniper-tea", 700, "GBP", "c1", false), Actor.LOCAL);
             return new IdempotencyService.Result(201, Map.of("id", p.id()));
         });
         assertThat(outcome.replayed()).isFalse();
@@ -337,9 +342,9 @@ class PostgresLedgerIT {
         // In INR and GBP cash:clearing sorts before the accounts of the authorization, in the other two it does not.
         for (int i = 0; i < 200; i++) {
             String currency = i % 2 == 0 ? "GBP" : "INR";
-            Payment open = t.payments.create(t.payment("cobalt-cycles", 1_000, currency, "c", false));
-            together(List.of(() -> t.payments.create(t.payment("cobalt-cycles", 1_000, currency, "c", true)),
-                    () -> t.payments.capture(open.id(), null)));
+            Payment open = t.payments.create(t.payment("cobalt-cycles", 1_000, currency, "c", false), Actor.LOCAL);
+            together(List.of(() -> t.payments.create(t.payment("cobalt-cycles", 1_000, currency, "c", true), Actor.LOCAL),
+                    () -> t.payments.capture(open.id(), null, Actor.LOCAL)));
         }
         assertThat(t.payments.countsByState()).containsEntry(PaymentState.CAPTURED, 400L);
         assertThat(t.ledger.verifyBalances()).isEmpty();
@@ -353,9 +358,9 @@ class PostgresLedgerIT {
             List<Callable<Integer>> files = new ArrayList<>();
             for (List<String> order : List.of(List.of("USD", "EUR"), List.of("EUR", "USD"))) {
                 StringBuilder csv = new StringBuilder(CSV);
-                order.forEach(c -> csv.append(row(t.payments.create(t.payment("cobalt-cycles", 700, c, "c", true)))));
+                order.forEach(c -> csv.append(row(t.payments.create(t.payment("cobalt-cycles", 700, c, "c", true), Actor.LOCAL))));
                 byte[] file = csv.toString().getBytes(StandardCharsets.UTF_8);
-                files.add(() -> t.reconciliation.reconcile(file, "f.csv").report().summary().get("matched"));
+                files.add(() -> t.reconciliation.reconcile(file, "f.csv", Actor.LOCAL).report().summary().get("matched"));
             }
             assertThat(together(files)).containsExactly(2, 2);
         }
@@ -368,7 +373,7 @@ class PostgresLedgerIT {
         t.payments.createMerchant("cobalt-cycles", "Cobalt Cycles", 250, 25L);
         StringBuilder csv = new StringBuilder(CSV);
         for (int i = 0; i < 20; i++) {
-            csv.append(row(t.payments.create(t.payment("cobalt-cycles", 900, "EUR", "c", true))));
+            csv.append(row(t.payments.create(t.payment("cobalt-cycles", 900, "EUR", "c", true), Actor.LOCAL)));
         }
         byte[] file = csv.toString().getBytes(StandardCharsets.UTF_8);
         List<Callable<String>> uploads = new ArrayList<>();
@@ -377,7 +382,7 @@ class PostgresLedgerIT {
             uploads.add(() -> {
                 var o = t.idempotency.execute(new IdempotencyService.Request("_platform", key, "POST",
                         "/v1/reconciliations", RequestHasher.hashBytes(file)), () -> {
-                    var run = t.reconciliation.reconcile(file, "same.csv");
+                    var run = t.reconciliation.reconcile(file, "same.csv", Actor.LOCAL);
                     return new IdempotencyService.Result(run.rerun() ? 200 : 201, Map.of("id", run.report().id()));
                 });
                 return o.response().status() + " " + o.response().body();
@@ -407,7 +412,7 @@ class PostgresLedgerIT {
                 throw new IllegalStateException(e);
             }
             return new IdempotencyService.Result(201, Map.of("id", t.payments.create(
-                    t.payment("juniper-tea", 700, "GBP", "c1", false)).id()));
+                    t.payment("juniper-tea", 700, "GBP", "c1", false), Actor.LOCAL).id()));
         }).response().body(), () -> {
             Thread.sleep(2_500); // two and a half lock timeouts
             try {

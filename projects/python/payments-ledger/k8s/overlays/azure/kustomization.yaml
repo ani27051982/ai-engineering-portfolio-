@@ -6,7 +6,7 @@ kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on
 # 6380) and Event Hubs through its Kafka endpoint (9093).
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
 namespace: payments-ledger-py
 resources:
@@ -15,7 +15,7 @@ resources:
   - serviceaccount.yaml
   - secretstore.yaml
   - externalsecret.yaml
-  - ingress.yaml
+  - gateway.yaml
 images:
   - name: payments-ledger-py
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/payments-ledger-py
@@ -23,10 +23,22 @@ images:
   - name: payments-ledger-py-ui
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/payments-ledger-py-ui
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
+      # In front stands the application routing gateway.
+      - TRUSTED_PROXIES=1
   - name: ledger-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
       # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
       # connection string (from the secret). Each topic is an event hub: create
       # ledger-py.payment-events.v1 (6 partitions) and ledger-py.payment-events.v1.dlt (1)
@@ -42,6 +54,14 @@ secretGenerator:
     options:
       disableNameSuffixHash: true
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/payments-ledger-python
   # The Secret ledger-secrets comes from the ExternalSecret: drop the base's
   # placeholder (generated without a hash suffix first, so the Deployments
   # reference the plain name that External Secrets Operator writes).
@@ -55,10 +75,6 @@ patches:
     target:
       kind: Deployment
       name: (ledger-api|statements-consumer)
-  - path: ingress-patch.yaml
-    target:
-      kind: Ingress
-      name: payments-ledger-py
   # Workload identity webhook: inject the federated token into the pods that run under
   # the project's ServiceAccount.
   - target:

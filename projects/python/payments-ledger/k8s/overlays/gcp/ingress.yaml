@@ -1,9 +1,30 @@
-# GKE ManagedCertificate and BackendConfigs (health checks, UI session affinity).
-# The API and the console have no login of their own, so both backends sit behind a Cloud
-# Armor policy that admits only your office or VPN ranges; put your own access control in
-# front before widening it.
+# GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything goes to the sign-in
+# gateway, which signs people in and sends /api to the ledger API and the rest to the Ledger Console, so they share one
+# origin and need no CORS. A Cloud Armor policy also admits only your office or VPN ranges; widen it when you open
+# the project, here and for Keycloak.
+# GKE acts on the kubernetes.io/ingress.class annotation and ignores spec.ingressClassName.
 #
 # Author: Animesh Kumar Dubey
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: payments-ledger-py
+  annotations:
+    kubernetes.io/ingress.class: "gce"
+    networking.gke.io/managed-certificates: payments-ledger-py
+spec:
+  rules:
+    - host: REPLACE_WITH_HOSTNAME
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  name: http
+---
 apiVersion: networking.gke.io/v1
 kind: ManagedCertificate
 metadata:
@@ -14,28 +35,13 @@ spec:
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
-  name: ledger-api
+  name: gateway
 spec:
   securityPolicy:
     name: REPLACE_WITH_CLOUD_ARMOR_POLICY
-  timeoutSec: 300   # a large settlement file runs for minutes; the default is 30 s
-  healthCheck:
-    type: HTTP
-    requestPath: /healthz
-    port: 8000
----
-apiVersion: cloud.google.com/v1
-kind: BackendConfig
-metadata:
-  name: ledger-ui
-spec:
-  securityPolicy:
-    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
+  # The default of 30 s would cut off a large settlement file and the live connection of the page.
   timeoutSec: 3600
-  sessionAffinity:
-    affinityType: GENERATED_COOKIE
-    affinityCookieTtlSec: 3600
   healthCheck:
     type: HTTP
-    requestPath: /_stcore/health
-    port: 8501
+    requestPath: /auth/healthz
+    port: 8080

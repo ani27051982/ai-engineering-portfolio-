@@ -22,6 +22,7 @@ import {
   thClass,
 } from '../components/ui';
 import { dateTime, label } from '../lib/format';
+import { useMay } from '../lib/session';
 import { useIdempotentAction } from '../lib/useIdempotentAction';
 
 const HEADER = 'processor_ref,payment_id,amount,currency,status,settled_at';
@@ -200,6 +201,7 @@ function RunsCard() {
             <span>{r.file_name}</span>
             <span className="text-xs text-slate-500">
               {r.rows_in_file} rows · {dateTime(r.created_at)}
+              {r.by && ` · by ${r.by}`}
             </span>
           </li>
         ))}
@@ -210,6 +212,7 @@ function RunsCard() {
 
 export function ReconciliationPage() {
   const { id } = useParams();
+  const mayUpload = useMay('finance');
   const report = useQuery({
     queryKey: ['reconciliation', id],
     queryFn: () => getReconciliation(id ?? ''),
@@ -217,7 +220,13 @@ export function ReconciliationPage() {
   });
   return (
     <div className="space-y-6">
-      <UploadCard />
+      {mayUpload ? (
+        <UploadCard />
+      ) : (
+        <p className="text-sm text-slate-600">
+          Uploading a settlement file needs the role finance. You can read every report.
+        </p>
+      )}
       {id && report.isPending && <Spinner label="Loading report" />}
       {report.isError && <ErrorPanel error={report.error} />}
       {report.data && <Report report={report.data} />}
