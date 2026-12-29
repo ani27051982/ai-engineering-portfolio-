@@ -8,6 +8,8 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    # The controller's default of 1m would refuse documents near the API's 1 MiB of text.
+    nginx.ingress.kubernetes.io/proxy-body-size: "4m"
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

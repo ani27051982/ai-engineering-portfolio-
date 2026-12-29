@@ -50,12 +50,11 @@ export function chatReducer(turns: Turn[], action: ChatAction): Turn[] {
     case 'clear':
       return [];
     case 'fail':
-      return update(turns, action.id, (t) => ({
-        ...t,
-        status: 'error',
-        error: action.error,
-        totalMs: action.at - t.startedAt,
-      }));
+      return update(turns, action.id, (t) =>
+        t.status === 'streaming'
+          ? { ...t, status: 'error', error: action.error, totalMs: action.at - t.startedAt }
+          : t,
+      );
     case 'cancel':
       return update(turns, action.id, (t) =>
         t.status === 'streaming'

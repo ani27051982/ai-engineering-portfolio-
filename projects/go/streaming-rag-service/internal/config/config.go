@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -47,7 +48,10 @@ type Kafka struct {
 	RetryBackoff       time.Duration
 	RetryBackoffMax    time.Duration
 	PublishTimeout     time.Duration
-	CreateTopics       bool
+	// Compression is lz4, gzip or none; Azure Event Hubs accepts only the last two.
+	Compression  string
+	DLTRetention time.Duration
+	CreateTopics bool
 }
 
 // Enabled reports whether a broker list is configured.
@@ -107,6 +111,7 @@ type Config struct {
 	AnthropicAPIKey    string
 	AnthropicBaseURL   string
 	AnthropicModel     string
+	AnthropicEffort    string // auto, off, low, medium, high, xhigh or max
 	HTTPTimeout        time.Duration
 	StandinTokenDelay  time.Duration
 
@@ -174,7 +179,7 @@ func (r *reader) float(key string, def, lo, hi float64) float64 {
 		return def
 	}
 	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-	if err != nil || f < lo || f > hi {
+	if err != nil || math.IsNaN(f) || f < lo || f > hi {
 		r.errs = append(r.errs, fmt.Errorf("%s=%q: want a number from %g to %g", key, v, lo, hi))
 		return def
 	}
@@ -202,6 +207,17 @@ func (r *reader) duration(key string, def time.Duration) time.Duration {
 	d, err := time.ParseDuration(v)
 	if err != nil || d < 0 {
 		r.errs = append(r.errs, fmt.Errorf("%s=%q: want a duration such as 500ms or 10s", key, v))
+		return def
+	}
+	return d
+}
+
+// positive is a duration for which 0 would mean "at once" in one place and "never"
+// in another.
+func (r *reader) positive(key string, def time.Duration) time.Duration {
+	d := r.duration(key, def)
+	if d == 0 {
+		r.errs = append(r.errs, fmt.Errorf("%s=%q: want a duration above 0", key, strings.TrimSpace(r.get(key))))
 		return def
 	}
 	return d
@@ -256,7 +272,8 @@ func Load(get func(string) string) (Config, error) {
 		AnthropicAPIKey:    r.get("ANTHROPIC_API_KEY"),
 		AnthropicBaseURL:   r.str("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
 		AnthropicModel:     r.str("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
-		HTTPTimeout:        r.duration("HTTP_TIMEOUT", 60*time.Second),
+		AnthropicEffort:    r.oneOf("ANTHROPIC_EFFORT", "auto", "auto", "off", "low", "medium", "high", "xhigh", "max"),
+		HTTPTimeout:        r.positive("HTTP_TIMEOUT", 60*time.Second),
 		StandinTokenDelay:  r.duration("STANDIN_TOKEN_DELAY", 0),
 
 		ChunkMaxTokens:     r.integer("CHUNK_MAX_TOKENS", 180, 16, 8000),
@@ -279,7 +296,7 @@ func Load(get func(string) string) (Config, error) {
 
 		CacheEnabled:    r.boolean("CACHE_ENABLED", true),
 		CacheSimilarity: r.float("CACHE_SIMILARITY", 0.95, 0.5, 1),
-		CacheTTL:        r.duration("CACHE_TTL", 10*time.Minute),
+		CacheTTL:        r.positive("CACHE_TTL", 10*time.Minute),
 		CacheMaxEntries: r.integer("CACHE_MAX_ENTRIES", 200, 1, 100000),
 
 		RateLimitRPS:   r.float("RATE_LIMIT_RPS", 5, 0.01, 100000),
@@ -302,7 +319,9 @@ func Load(get func(string) string) (Config, error) {
 		MaxAttempts:        r.integer("KAFKA_MAX_ATTEMPTS", 4, 1, 100),
 		RetryBackoff:       r.duration("KAFKA_RETRY_BACKOFF", 250*time.Millisecond),
 		RetryBackoffMax:    r.duration("KAFKA_RETRY_BACKOFF_MAX", 5*time.Second),
-		PublishTimeout:     r.duration("KAFKA_PUBLISH_TIMEOUT", 10*time.Second),
+		PublishTimeout:     r.positive("KAFKA_PUBLISH_TIMEOUT", 10*time.Second),
+		Compression:        r.oneOf("KAFKA_COMPRESSION", "lz4", "lz4", "gzip", "none"),
+		DLTRetention:       r.positive("KAFKA_DLT_RETENTION", 28*24*time.Hour),
 		CreateTopics:       r.boolean("KAFKA_CREATE_TOPICS", false),
 	}
 

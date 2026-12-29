@@ -77,7 +77,7 @@ func (o *OpenAI) Stream(ctx context.Context, req Request, onDelta func(string) e
 	defer resp.Body.Close()
 
 	var usage Usage
-	refused := false
+	refused, truncated := false, false
 	done := false
 	err = ReadSSE(resp.Body, func(ev Event) error {
 		if ev.Data == "[DONE]" {
@@ -106,6 +106,9 @@ func (o *OpenAI) Stream(ctx context.Context, req Request, onDelta func(string) e
 			if ch.FinishReason != nil && *ch.FinishReason == "content_filter" {
 				refused = true
 			}
+			if ch.FinishReason != nil && *ch.FinishReason == "length" {
+				truncated = true
+			}
 		}
 		return nil
 	})
@@ -117,6 +120,9 @@ func (o *OpenAI) Stream(ctx context.Context, req Request, onDelta func(string) e
 	}
 	if !done {
 		return usage, errors.New("openai: stream ended without [DONE]")
+	}
+	if truncated {
+		return usage, ErrTruncated
 	}
 	return usage, nil
 }

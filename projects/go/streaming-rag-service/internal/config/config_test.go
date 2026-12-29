@@ -169,3 +169,23 @@ func TestAllProblemsAreReportedTogether(t *testing.T) {
 		}
 	}
 }
+
+func TestNumbersAndDurationsThatWouldSwitchSomethingOff(t *testing.T) {
+	for key, val := range map[string]string{
+		"MIN_SUPPORT": "NaN", "CACHE_SIMILARITY": "nan", "RATE_LIMIT_RPS": "Inf",
+		"HTTP_TIMEOUT": "0", "CACHE_TTL": "0s", "KAFKA_PUBLISH_TIMEOUT": "0", "KAFKA_DLT_RETENTION": "0",
+		"KAFKA_COMPRESSION": "snappy", "ANTHROPIC_EFFORT": "huge",
+	} {
+		if _, err := Load(env(map[string]string{key: val})); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("%s=%s: %v", key, val, err)
+		}
+	}
+	c, err := Load(env(map[string]string{"KAFKA_COMPRESSION": "GZIP", "KAFKA_DLT_RETENTION": "168h", "ANTHROPIC_EFFORT": "off"}))
+	if err != nil || c.Kafka.Compression != "gzip" || c.Kafka.DLTRetention != 168*time.Hour || c.AnthropicEffort != "off" {
+		t.Fatalf("%+v %v", c.Kafka, err)
+	}
+	c, _ = Load(env(nil))
+	if c.Kafka.Compression != "lz4" || c.Kafka.DLTRetention != 672*time.Hour || c.AnthropicEffort != "auto" {
+		t.Fatalf("defaults: %+v effort %s", c.Kafka, c.AnthropicEffort)
+	}
+}

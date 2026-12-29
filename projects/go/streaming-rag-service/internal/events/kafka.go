@@ -25,6 +25,18 @@ import (
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/config"
 )
 
+// compression maps KAFKA_COMPRESSION to codecs. Azure Event Hubs rejects every
+// codec but gzip.
+func compression(name string) []kgo.CompressionCodec {
+	switch name {
+	case "gzip":
+		return []kgo.CompressionCodec{kgo.GzipCompression(), kgo.NoCompression()}
+	case "none":
+		return []kgo.CompressionCodec{kgo.NoCompression()}
+	}
+	return []kgo.CompressionCodec{kgo.Lz4Compression(), kgo.NoCompression()}
+}
+
 // ClientOpts translates the Kafka configuration (brokers, TLS, SASL) into
 // franz-go options. Producers built from them are idempotent with acks=all,
 // franz-go's defaults, which are kept explicitly here.
@@ -36,7 +48,7 @@ func ClientOpts(k config.Kafka, clientSuffix string) ([]kgo.Opt, error) {
 		kgo.SeedBrokers(k.Brokers...),
 		kgo.ClientID(k.ClientID + "-" + clientSuffix),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.ProducerBatchCompression(kgo.Lz4Compression(), kgo.NoCompression()),
+		kgo.ProducerBatchCompression(compression(k.Compression)...),
 		kgo.RecordDeliveryTimeout(k.PublishTimeout),
 	}
 	if k.TLS() {
@@ -81,6 +93,8 @@ func ClientOpts(k config.Kafka, clientSuffix string) ([]kgo.Opt, error) {
 // KafkaProducer is a Producer on a franz-go client.
 type KafkaProducer struct {
 	Client *kgo.Client
+	// Timeout is the longest Produce waits for an acknowledgement.
+	Timeout time.Duration
 }
 
 // NewKafkaProducer creates an idempotent producer.
@@ -93,7 +107,7 @@ func NewKafkaProducer(k config.Kafka, clientSuffix string) (*KafkaProducer, erro
 	if err != nil {
 		return nil, err
 	}
-	return &KafkaProducer{Client: cl}, nil
+	return &KafkaProducer{Client: cl, Timeout: k.PublishTimeout}, nil
 }
 
 func toKgo(r Record) *kgo.Record {
@@ -113,13 +127,38 @@ func fromKgo(kr *kgo.Record) Record {
 	return r
 }
 
-// Produce implements Producer; it waits for the broker's acknowledgement.
+// Produce implements Producer; it waits for the broker's acknowledgement, for
+// Timeout at most. The client itself keeps waiting for a broker that took the
+// request and never answered, because failing the record could break the idempotent
+// sequence, so the caller's wait ends here; the record may still arrive later.
 func (p *KafkaProducer) Produce(ctx context.Context, r Record) (Record, error) {
-	res, err := p.Client.ProduceSync(ctx, toKgo(r)).First()
-	if err != nil {
-		return r, err
+	type result struct {
+		rec *kgo.Record
+		err error
 	}
-	return fromKgo(res), nil
+	done := make(chan result, 1)
+	go func() {
+		rec, err := p.Client.ProduceSync(ctx, toKgo(r)).First()
+		done <- result{rec, err}
+	}()
+	var expired <-chan time.Time
+	if p.Timeout > 0 {
+		// a second more than the client's own limit, whose error says more
+		t := time.NewTimer(p.Timeout + time.Second)
+		defer t.Stop()
+		expired = t.C
+	}
+	select {
+	case res := <-done:
+		if res.err != nil {
+			return r, res.err
+		}
+		return fromKgo(res.rec), nil
+	case <-ctx.Done():
+		return r, ctx.Err()
+	case <-expired:
+		return r, fmt.Errorf("kafka: no acknowledgement within %s", p.Timeout)
+	}
 }
 
 // Close flushes and closes the client.
@@ -157,6 +196,10 @@ func NewKafkaConsumer(k config.Kafka, group, topic string, extra ...kgo.Opt) (*K
 	return &KafkaConsumer{Client: cl}, nil
 }
 
+// maxPollRecords keeps a batch short: rebalances are blocked until it is done, and
+// the client may have thousands of these small records buffered.
+const maxPollRecords = 50
+
 // Poll implements Consumer.
 func (c *KafkaConsumer) Poll(ctx context.Context) ([]Record, error) {
 	timeout := c.PollTimeout
@@ -165,7 +208,7 @@ func (c *KafkaConsumer) Poll(ctx context.Context) ([]Record, error) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	fetches := c.Client.PollFetches(pctx)
+	fetches := c.Client.PollRecords(pctx, maxPollRecords)
 	if fetches.IsClientClosed() {
 		return nil, ErrClosed
 	}
@@ -213,13 +256,17 @@ type TopicSpec struct {
 
 // Topics returns the service's topics: submissions and results with the
 // configured partitions and 7 days retention, the dead-letter topic with one
-// partition and 28 days.
+// partition and KAFKA_DLT_RETENTION (28 days unless set).
 func Topics(k config.Kafka) []TopicSpec {
 	week := 7 * 24 * time.Hour
+	dlt := k.DLTRetention
+	if dlt <= 0 {
+		dlt = 4 * week
+	}
 	return []TopicSpec{
 		{Name: k.SubmittedTopic(), Partitions: int32(k.Partitions), Retention: week},
 		{Name: k.IndexedTopic(), Partitions: int32(k.Partitions), Retention: week},
-		{Name: k.DLTTopic(), Partitions: 1, Retention: 4 * week},
+		{Name: k.DLTTopic(), Partitions: 1, Retention: dlt},
 	}
 }
 

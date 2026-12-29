@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/textproc"
 )
@@ -96,6 +97,28 @@ func TestSplitHardCutsAGiantWord(t *testing.T) {
 		if p.Tokens > 100 {
 			t.Fatalf("piece of %d tokens", p.Tokens)
 		}
+	}
+}
+
+func TestNoChunkLiesInsideAnother(t *testing.T) {
+	short := "This is a short sentence of ten words or so here. "
+	long := strings.Repeat("word ", 125) + "end."
+	s := Splitter{MaxTokens: 180, OverlapTokens: 30}
+	ps := s.Split(short + short + long + " " + short + short + short + long)
+	for i := 1; i < len(ps); i++ {
+		if ps[i].Start >= ps[i-1].Start && ps[i].End <= ps[i-1].End {
+			t.Errorf("chunk %d (%d-%d) is contained in chunk %d (%d-%d)", i, ps[i].Start, ps[i].End, i-1, ps[i-1].Start, ps[i-1].End)
+		}
+	}
+	if len(ps) < 3 {
+		t.Fatalf("%d chunks", len(ps))
+	}
+}
+
+func TestAHugeHeadingIsShortened(t *testing.T) {
+	ps := Splitter{MaxTokens: 60, OverlapTokens: 10}.Split("# " + strings.Repeat("ä", 50000) + "\n\nBody.")
+	if len(ps) != 1 || utf8.RuneCountInString(ps[0].HeadingPath[0]) != maxHeadingRunes+3 {
+		t.Fatalf("%d chunks, heading of %d bytes", len(ps), len(ps[0].HeadingPath[0]))
 	}
 }
 

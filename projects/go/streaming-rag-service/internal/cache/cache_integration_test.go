@@ -38,7 +38,7 @@ func TestRedisTrimsAndExpires(t *testing.T) {
 	}
 	// a corrupt entry is skipped, not fatal
 	c.LPush(ctx, key, "{not json")
-	if _, _, ok, err := r.Lookup(ctx, "acme", 4, "fp", vec(5, 1), 0.99); err != nil || !ok {
+	if _, _, ok, err := r.Lookup(ctx, "acme", 4, "fp", vec(5, 1), 0.99, anyQuestion); err != nil || !ok {
 		t.Fatalf("lookup with a corrupt entry: %v %v", ok, err)
 	}
 }

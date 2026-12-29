@@ -6,12 +6,14 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +32,9 @@ type IndexOutcome struct {
 type Indexer interface {
 	IndexDocument(ctx context.Context, tenant, docID, contentHash string) (IndexOutcome, error)
 	MarkFailed(ctx context.Context, tenant, docID, contentHash, reason string) error
+	// Unavailable reports whether err comes from an outage of the store or the
+	// embedder rather than from the document.
+	Unavailable(ctx context.Context, err error) bool
 }
 
 // ErrPermanent marks an indexing error that a retry cannot fix (the document is
@@ -42,6 +47,7 @@ const (
 	OutcomeAlreadyIndexed = "already_indexed"
 	OutcomeStale          = "stale"
 	OutcomeRetry          = "retry"
+	OutcomeWaiting        = "waiting"
 	OutcomeDeadLettered   = "dead_lettered"
 	OutcomePoison         = "poison"
 )
@@ -54,6 +60,10 @@ const (
 // document.indexed (or the dead letter) and waits for the acknowledgement; and
 // only then commits the record's offset. A crash at any point before the commit
 // redelivers the record, and the content hash makes the redelivery a no-op.
+//
+// While the store or the embedder is down it waits, up to MaxBackoff between
+// tries, without using up attempts: an outage is not the document's fault, and
+// dead-lettering would lose every document submitted before it.
 type Worker struct {
 	Consumer  Consumer
 	Producer  Producer
@@ -67,12 +77,30 @@ type Worker struct {
 	MaxAttempts  int
 	Backoff      time.Duration
 	MaxBackoff   time.Duration
+	// AttemptTimeout bounds one indexing attempt. The heartbeat goes on for that
+	// long, so a big document is not mistaken for a stuck worker. Default 10m.
+	AttemptTimeout time.Duration
 	// Count is called once per outcome (metrics hook); may be nil.
 	Count func(outcome string)
-	// Heartbeat is called on every poll loop pass (liveness file); may be nil.
+	// Heartbeat is called on every poll loop pass, before every record, attempt and
+	// wait, and every few seconds during an attempt (liveness); may be nil. It must
+	// be safe for concurrent use.
 	Heartbeat func()
 	// sleep is replaceable in tests.
-	sleep func(context.Context, time.Duration) error
+	sleep     func(context.Context, time.Duration) error
+	beatEvery time.Duration // likewise; beatInterval unless set
+	// caughtUp is the unix time (ns) up to which submissions have been handled.
+	caughtUp atomic.Int64
+}
+
+// CaughtUp is the time up to which this worker has handled the submissions of its
+// partitions: now while it is idle, the age of its records while it works through a
+// backlog or waits for an outage to end, and zero before the first poll.
+func (w *Worker) CaughtUp() time.Time {
+	if ns := w.caughtUp.Load(); ns != 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
 }
 
 func (w *Worker) count(outcome string) {
@@ -87,12 +115,62 @@ func (w *Worker) wait(ctx context.Context, d time.Duration) error {
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
+	alive := time.NewTicker(cmp.Or(w.beatEvery, beatInterval)) // KAFKA_RETRY_BACKOFF_MAX can exceed the age at which /healthz gives up
+	defer alive.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		case <-alive.C:
+			w.beat()
+		}
 	}
+}
+
+func (w *Worker) beat() {
+	if w.Heartbeat != nil {
+		w.Heartbeat()
+	}
+}
+
+// beatInterval is well below the age at which the worker's /healthz gives up.
+const beatInterval = 5 * time.Second
+
+// index runs one bounded attempt and keeps the heartbeat going until it returns
+// or its time is up; an indexer that ignores its context then looks stuck.
+func (w *Worker) index(ctx context.Context, sub Submitted) (IndexOutcome, error) {
+	timeout := w.AttemptTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	w.beat()
+	go func() {
+		t := time.NewTicker(beatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				w.beat()
+			}
+		}
+	}()
+	return w.Indexer.IndexDocument(ctx, sub.TenantID, sub.DocID, sub.ContentHash)
+}
+
+// backoff is the wait after the n-th failure in a row (n from 1), doubling from
+// Backoff up to MaxBackoff.
+func (w *Worker) backoff(n int) time.Duration {
+	d := w.Backoff
+	for i := 1; i < n && d < w.MaxBackoff; i++ {
+		d *= 2
+	}
+	return min(d, w.MaxBackoff)
 }
 
 // Run polls until ctx is cancelled (returns nil) or a record cannot be
@@ -100,15 +178,19 @@ func (w *Worker) wait(ctx context.Context, d time.Duration) error {
 // record is redelivered to a fresh process).
 func (w *Worker) Run(ctx context.Context) error {
 	for {
-		if w.Heartbeat != nil {
-			w.Heartbeat()
-		}
+		w.beat()
 		recs, err := w.Consumer.Poll(ctx)
 		if ctx.Err() != nil || errors.Is(err, ErrClosed) {
 			return nil
 		}
 		if err != nil {
 			w.Log.Warn("poll error", "err", err)
+			if len(recs) == 0 && w.wait(ctx, max(w.Backoff, 100*time.Millisecond)) != nil {
+				return nil
+			}
+		}
+		if err == nil && len(recs) == 0 {
+			w.caughtUp.Store(time.Now().UnixNano())
 		}
 		for _, r := range recs {
 			if err := w.Handle(ctx, r); err != nil {
@@ -117,6 +199,7 @@ func (w *Worker) Run(ctx context.Context) error {
 				}
 				return err
 			}
+			w.caughtUp.Store(r.Timestamp.UnixNano())
 		}
 		w.Consumer.AllowRebalance()
 	}
@@ -165,16 +248,34 @@ func (w *Worker) Handle(ctx context.Context, r Record) error {
 
 	start := time.Now()
 	var out IndexOutcome
-	attempts := 0
+	attempts, waits := 0, 0
 	for {
 		attempts++
-		out, err = w.Indexer.IndexDocument(ctx, sub.TenantID, sub.DocID, sub.ContentHash)
-		if err == nil || errors.Is(err, ErrPermanent) || attempts >= max(w.MaxAttempts, 1) || ctx.Err() != nil {
+		out, err = w.index(ctx, sub)
+		if err == nil || errors.Is(err, ErrPermanent) || ctx.Err() != nil {
+			break
+		}
+		if w.Indexer.Unavailable(ctx, err) {
+			attempts-- // does not count: the document may be fine
+			waits++
+			w.count(OutcomeWaiting)
+			// a floor, so that a zero backoff cannot spin on a dead database
+			delay := max(w.backoff(waits), 100*time.Millisecond)
+			log.Warn("store or embedder unavailable, waiting", "waits", waits, "backoff", delay, "err", err)
+			w.beat()
+			if werr := w.wait(ctx, delay); werr != nil {
+				return werr
+			}
+			continue
+		}
+		waits = 0
+		if attempts >= max(w.MaxAttempts, 1) {
 			break
 		}
 		w.count(OutcomeRetry)
-		delay := min(w.Backoff<<(attempts-1), w.MaxBackoff)
+		delay := w.backoff(attempts)
 		log.Warn("indexing failed, retrying", "attempt", attempts, "backoff", delay, "err", err)
+		w.beat()
 		if werr := w.wait(ctx, delay); werr != nil {
 			return werr
 		}
@@ -183,11 +284,14 @@ func (w *Worker) Handle(ctx context.Context, r Record) error {
 		return ctx.Err()
 	}
 	if err != nil {
-		reason := "max-attempts"
+		// The tenant sees a permanent error, which is about the document. Anything
+		// else may name hosts or quote a provider, so only the log and the
+		// dead letter have its text.
+		reason, shown := "max-attempts", fmt.Sprintf("indexing failed after %d attempts", attempts)
 		if errors.Is(err, ErrPermanent) {
-			reason = "non-retriable"
+			reason, shown = "non-retriable", err.Error()
 		}
-		if mErr := w.Indexer.MarkFailed(ctx, sub.TenantID, sub.DocID, sub.ContentHash, err.Error()); mErr != nil {
+		if mErr := w.Indexer.MarkFailed(ctx, sub.TenantID, sub.DocID, sub.ContentHash, shown); mErr != nil {
 			log.Warn("could not mark document failed", "err", mErr)
 		}
 		w.count(OutcomeDeadLettered)
@@ -230,6 +334,8 @@ func (w *Worker) Handle(ctx context.Context, r Record) error {
 }
 
 func (w *Worker) commit(ctx context.Context, r Record, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	if err := w.Consumer.Commit(ctx, r); err != nil {
 		// a failed commit (for example during a rebalance) only means the record
 		// is delivered again, which the content hash makes harmless

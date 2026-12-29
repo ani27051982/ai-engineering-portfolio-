@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
@@ -83,9 +84,26 @@ func TestClientOptsCAFile(t *testing.T) {
 	}
 }
 
+func TestClientOptsCompression(t *testing.T) {
+	// Azure Event Hubs accepts gzip or nothing.
+	for name, want := range map[string]kgo.CompressionCodec{"": kgo.Lz4Compression(), "lz4": kgo.Lz4Compression(), "gzip": kgo.GzipCompression(), "none": kgo.NoCompression()} {
+		cl := clientWith(t, config.Kafka{Brokers: []string{"b:9092"}, SecurityProtocol: config.Plaintext, Compression: name})
+		if got := cl.OptValue(kgo.ProducerBatchCompression).([]kgo.CompressionCodec); got[0] != want {
+			t.Errorf("KAFKA_COMPRESSION=%s: %v", name, got)
+		}
+	}
+}
+
 func TestTopics(t *testing.T) {
 	ts := Topics(config.Kafka{TopicPrefix: "rag.", Partitions: 6})
 	if len(ts) != 3 || ts[0].Name != "rag.document.submitted" || ts[0].Partitions != 6 || ts[2].Name != "rag.document.submitted.dlt" || ts[2].Partitions != 1 {
 		t.Fatalf("%+v", ts)
+	}
+	if ts[2].Retention != 28*24*time.Hour {
+		t.Fatalf("DLT retention %s", ts[2].Retention)
+	}
+	// Event Hubs keeps at most 7 days in its standard tier.
+	if ts := Topics(config.Kafka{DLTRetention: 7 * 24 * time.Hour}); ts[2].Retention != 7*24*time.Hour {
+		t.Fatalf("KAFKA_DLT_RETENTION ignored: %s", ts[2].Retention)
 	}
 }

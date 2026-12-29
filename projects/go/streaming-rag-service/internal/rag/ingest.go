@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,7 @@ import (
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/domain"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/embed"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/events"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/httpx"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/llm"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/metrics"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/retrieve"
@@ -97,6 +99,29 @@ func invalid(format string, args ...any) error {
 	return &ValidationError{Msg: fmt.Sprintf(format, args...)}
 }
 
+// plainText reports whether every string can be stored: PostgreSQL has no NUL
+// character in text or jsonb, although JSON and UTF-8 allow it.
+func plainText(ss ...string) bool {
+	for _, s := range ss {
+		if !utf8.ValidString(s) || strings.Contains(s, "\x00") {
+			return false
+		}
+	}
+	return true
+}
+
+func validateFilter(f domain.Filter) error {
+	for k, v := range f.Metadata {
+		if !plainText(k, v) {
+			return invalid("filter must be valid UTF-8 without NUL characters")
+		}
+	}
+	if !plainText(f.DocIDs...) {
+		return invalid("filter must be valid UTF-8 without NUL characters")
+	}
+	return nil
+}
+
 // ErrUnavailable means a dependency (the event bus) did not accept the work.
 var ErrUnavailable = errors.New("service unavailable")
 
@@ -129,14 +154,17 @@ func (in *DocumentInput) Validate() error {
 		return invalid("text is required")
 	case len(in.Text) > MaxDocumentBytes:
 		return invalid("text is larger than %d bytes", MaxDocumentBytes)
-	case !utf8.ValidString(in.Text):
-		return invalid("text is not valid UTF-8")
+	case !plainText(in.Text, in.Title, in.Source):
+		return invalid("title, text and source must be valid UTF-8 without NUL characters")
 	case len(in.Metadata) > MaxMetadataKeys:
 		return invalid("metadata has more than %d keys", MaxMetadataKeys)
 	}
 	for k, v := range in.Metadata {
 		if k == "" || utf8.RuneCountInString(k) > MaxMetadataRunes || utf8.RuneCountInString(v) > MaxMetadataRunes {
 			return invalid("metadata keys must be non-empty and keys and values at most %d characters", MaxMetadataRunes)
+		}
+		if !plainText(k, v) {
+			return invalid("metadata must be valid UTF-8 without NUL characters")
 		}
 	}
 	if in.ID == "" {
@@ -173,6 +201,11 @@ func (s *Service) Submit(ctx context.Context, tenant string, in DocumentInput, r
 	if err := in.Validate(); err != nil {
 		return SubmitResult{}, err
 	}
+	// Checked before anything is stored: a refused submission must not replace the
+	// body of a document that is indexed.
+	if len(s.Splitter.Split(in.Text)) == 0 {
+		return SubmitResult{}, invalid("text has no content to index, only headings")
+	}
 	doc := domain.Document{
 		TenantID: tenant, ID: in.ID, Title: in.Title, Source: in.Source, Body: in.Text,
 		Metadata: in.Metadata, ContentHash: domain.ContentHash(in.Title, in.Text, in.Metadata),
@@ -194,18 +227,23 @@ func (s *Service) Submit(ctx context.Context, tenant string, in DocumentInput, r
 	if mode == "kafka" {
 		ref, err := s.publish(ctx, doc, requestID)
 		if err != nil {
-			reason := "event bus unavailable: " + err.Error()
-			if mErr := s.Store.MarkFailed(context.WithoutCancel(ctx), tenant, doc.ID, doc.ContentHash, reason); mErr != nil {
-				s.Log.Warn("mark failed", "err", mErr)
+			// The cause can name brokers, so it goes to the log and not to the tenant.
+			s.Log.Error("publish failed", "tenant", tenant, "doc", doc.ID, "request_id", requestID, "err", err)
+			if mErr := s.MarkFailed(context.WithoutCancel(ctx), tenant, doc.ID, doc.ContentHash, "event bus unavailable"); mErr != nil {
+				s.Log.Warn("mark failed; the worker republishes the document later", "err", mErr)
 			}
-			return res, fmt.Errorf("%w: the document was stored but not queued: %v", ErrUnavailable, err)
+			return res, fmt.Errorf("%w: the document was stored but not queued, submit it again", ErrUnavailable)
 		}
 		res.Queued, res.Event = true, ref
 		return res, nil
 	}
 	out, err := s.IndexDocument(ctx, tenant, doc.ID, doc.ContentHash)
 	if err != nil {
-		if mErr := s.Store.MarkFailed(context.WithoutCancel(ctx), tenant, doc.ID, doc.ContentHash, err.Error()); mErr != nil && !errors.Is(mErr, domain.ErrStale) {
+		reason := "indexing failed"
+		if errors.Is(err, events.ErrPermanent) {
+			reason = err.Error()
+		}
+		if mErr := s.MarkFailed(context.WithoutCancel(ctx), tenant, doc.ID, doc.ContentHash, reason); mErr != nil && !errors.Is(mErr, domain.ErrStale) {
 			s.Log.Warn("mark failed", "err", mErr)
 		}
 		if errors.Is(err, events.ErrPermanent) {
@@ -219,6 +257,32 @@ func (s *Service) Submit(ctx context.Context, tenant string, in DocumentInput, r
 		res.Document = d
 	}
 	return res, nil
+}
+
+// RepublishQueued publishes document.submitted again for documents that have been
+// queued for at least age: the process died, or lost the store and the event bus
+// at once, between storing the document and publishing its event. The worker calls
+// it now and then. A document that is only waiting its turn gets a second event,
+// which the content hash makes harmless.
+func (s *Service) RepublishQueued(ctx context.Context, age time.Duration) (int, error) {
+	const batch = 100
+	total := 0
+	for {
+		docs, err := s.Store.ClaimQueued(ctx, age, batch)
+		if err != nil {
+			return total, fmt.Errorf("claim queued documents: %w", err)
+		}
+		for _, d := range docs {
+			if _, err := s.publish(ctx, d, ""); err != nil {
+				return total, fmt.Errorf("republish %s/%s: %w", d.TenantID, d.ID, err)
+			}
+			s.Log.Warn("republished a document that stayed queued", "tenant", d.TenantID, "doc", d.ID)
+			total++
+		}
+		if len(docs) < batch {
+			return total, nil
+		}
+	}
 }
 
 func (s *Service) publish(ctx context.Context, doc domain.Document, requestID string) (*EventRef, error) {
@@ -274,7 +338,7 @@ func (s *Service) IndexDocument(ctx context.Context, tenant, docID, contentHash 
 	vecs, err := embed.Batch(ctx, s.Embedder, texts, s.Opts.EmbedBatchSize, s.Opts.EmbedWorkers)
 	s.observe("embed", time.Since(t))
 	if err != nil {
-		return events.IndexOutcome{}, fmt.Errorf("embed %s: %w", docID, err)
+		return events.IndexOutcome{}, fmt.Errorf("%w %s: %w", errEmbed, docID, err)
 	}
 	for i := range chunks {
 		chunks[i].Embedding = vecs[i]
@@ -292,8 +356,32 @@ func (s *Service) IndexDocument(ctx context.Context, tenant, docID, contentHash 
 	return events.IndexOutcome{Revision: res.Revision, Chunks: res.Chunks, Embedder: s.Embedder.Name()}, nil
 }
 
-// MarkFailed implements events.Indexer.
+// errEmbed marks an error of the embedder, as opposed to the store.
+var errEmbed = errors.New("embed")
+
+// Unavailable implements events.Indexer. An error counts as an outage when it says
+// so itself or when the store, or the embedder for an embedding error, does not
+// answer a trivial call either. If they do answer, the document is the cause.
+func (s *Service) Unavailable(ctx context.Context, err error) bool {
+	if errors.Is(err, store.ErrUnavailable) || httpx.IsAPIError(err, http.StatusTooManyRequests) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if s.Store.Ping(ctx) != nil {
+		return true
+	}
+	if errors.Is(err, errEmbed) {
+		_, err := s.Embedder.Embed(ctx, []string{"ping"})
+		return err != nil
+	}
+	return false
+}
+
+// MarkFailed implements events.Indexer. The reason may quote a cut off response, so
+// it is made storable first.
 func (s *Service) MarkFailed(ctx context.Context, tenant, docID, contentHash, reason string) error {
+	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "?"), "\x00", "?")
 	return s.Store.MarkFailed(ctx, tenant, docID, contentHash, reason)
 }
 

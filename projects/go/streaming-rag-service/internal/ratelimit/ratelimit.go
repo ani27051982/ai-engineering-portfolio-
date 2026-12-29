@@ -126,8 +126,13 @@ type Redis struct {
 // Kind implements Limiter.
 func (r *Redis) Kind() string { return "redis" }
 
+// opTimeout bounds one decision; the API lets the request through after it.
+const opTimeout = 300 * time.Millisecond
+
 // Allow implements Limiter. EVALSHA with a fallback to EVAL (go-redis Script.Run).
 func (r *Redis) Allow(ctx context.Context, tenant string, cost int) (Decision, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	res, err := script.Run(ctx, r.Client, []string{r.Prefix + "rl:" + tenant},
 		r.P.Burst, strconv.FormatFloat(r.P.Rate, 'f', -1, 64), cost).Slice()
 	if err != nil {

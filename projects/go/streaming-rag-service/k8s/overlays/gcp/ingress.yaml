@@ -6,9 +6,10 @@ kind: Ingress
 metadata:
   name: rag-api
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: rag-api
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:

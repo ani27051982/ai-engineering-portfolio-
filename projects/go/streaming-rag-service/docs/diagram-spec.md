@@ -23,7 +23,7 @@ for stores, a double-bordered box for each Kafka topic.
 |-----|-------|
 | Submit | validate, content hash (SHA-256)<br>identical content: no-op<br>sync: index now; kafka: row queued, 202 |
 | `rag.document.submitted` | key = tenant/doc_id, 3 partitions<br>JSON Schema v1, idempotent producer, acks=all |
-| Indexing worker (group `rag-indexer`) | validate, index, publish, then commit<br>4 attempts with exponential backoff<br>stale and already-indexed records skipped |
+| Indexing worker (group `rag-indexer`) | validate, index, publish, then commit<br>4 attempts with exponential backoff; waits out an outage of the store<br>stale and already-indexed records skipped |
 | `rag.document.indexed`, `rag.document.submitted.dlt` | indexed: key = tenant/doc_id, 3 partitions<br>DLT: 1 partition, 28 days<br>headers: dlt-reason, error type, attempts, original offset |
 | IndexDocument | heading-aware chunks (180 tokens, overlap 30)<br>batched embeddings, worker pool<br>replace chunks, bump corpus revision |
 
@@ -31,7 +31,7 @@ for stores, a double-bordered box for each Kafka topic.
 
 | Box | Lines |
 |-----|-------|
-| Semantic cache | key: tenant + corpus revision<br>cosine >= 0.95 and same request fingerprint<br>hit replays the answer as a stream |
+| Semantic cache | key: tenant + corpus revision<br>cosine >= 0.95, same request fingerprint, same question<br>hit replays the answer as a stream |
 | Query rewrite (optional) | off, glossary stand-in or LLM<br>retrieval query only, validated |
 | Hybrid retrieval | keyword (BM25 or ts_rank_cd) + vector<br>40 candidates each, weighted RRF (k 60)<br>optional MMR (lambda 0.7), metadata filters |
 | Prompt | sources quoted in `<source>` elements<br>token budget 2000<br>untrusted sources marked or dropped |
@@ -58,6 +58,7 @@ for stores, a double-bordered box for each Kafka topic.
 ## Arrows
 
 - HTTP API -> Rate limiter: "every write and answer request"
+- Rate limiter -> Redis: "token buckets"
 - HTTP API -> Submit: "POST /v1/documents"
 - ragsvc CLI -> Submit: "ingest"
 - Submit -> IndexDocument: "INGEST_MODE=sync"

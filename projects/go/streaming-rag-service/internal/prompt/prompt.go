@@ -63,7 +63,8 @@ func Build(question string, hits []domain.Hit, opts Options) Prompt {
 	b.WriteString("Sources:\n\n")
 	used := 0
 	for _, h := range hits {
-		findings := guard.ScanInjection(h.Chunk.Text)
+		// Title and headings come from the same document and go into the prompt too.
+		findings := guard.ScanInjection(h.Chunk.Title + "\n\n" + h.Chunk.Heading() + "\n\n" + h.Chunk.Text)
 		if len(findings) > 0 && opts.DropInjected {
 			p.DroppedForInjection++
 			continue

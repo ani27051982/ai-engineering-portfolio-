@@ -68,7 +68,8 @@ spec:
             httpGet: {path: /healthz, port: metrics}
             periodSeconds: 2
             failureThreshold: 30
-          # /healthz fails when the poll loop has not turned for 60s (a stuck consumer).
+          # /healthz fails after 60s without a heartbeat (a stuck consumer). A worker that
+          # waits for Postgres or the embedder keeps its heartbeat: a restart would not help.
           livenessProbe:
             httpGet: {path: /healthz, port: metrics}
             periodSeconds: 20

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -69,6 +70,9 @@ func roundSig(s *domain.Signal) *domain.Signal {
 }
 
 func round(f float64, digits int) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0 // neither has a JSON form
+	}
 	p := 1.0
 	for range digits {
 		p *= 10
@@ -124,6 +128,12 @@ func (s *Service) Search(ctx context.Context, tenant string, req SearchRequest) 
 	q := strings.TrimSpace(req.Query)
 	if q == "" || utf8.RuneCountInString(q) > MaxQuestionRunes {
 		return SearchResponse{}, invalid("query must have 1 to %d characters", MaxQuestionRunes)
+	}
+	if !plainText(q) {
+		return SearchResponse{}, invalid("query must be valid UTF-8 without NUL characters")
+	}
+	if err := validateFilter(req.Filter); err != nil {
+		return SearchResponse{}, err
 	}
 	mode, mmr, k, err := s.resolve(req.Mode, req.MMR, req.K)
 	if err != nil {
@@ -183,10 +193,11 @@ type Citation struct {
 
 // AskResponse is the full answer (POST /v1/ask, and the cache payload).
 type AskResponse struct {
-	Question        string           `json:"question"`
-	RetrievalQuery  string           `json:"retrieval_query"`
-	Answer          string           `json:"answer"`
-	Refused         bool             `json:"refused"`
+	Question       string `json:"question"`
+	RetrievalQuery string `json:"retrieval_query"`
+	Answer         string `json:"answer"`
+	Refused        bool   `json:"refused"`
+	// Reason says why the question was refused, or why an answer is incomplete.
 	Reason          string           `json:"reason,omitempty"`
 	Support         float64          `json:"support"`
 	Mode            string           `json:"mode"`
@@ -250,10 +261,15 @@ type DoneEvent struct {
 	Timings         map[string]int `json:"timings_us"`
 }
 
-// fingerprint covers every request field that changes the answer besides the question.
-func (s *Service) fingerprint(mode retrieve.Mode, mmr bool, k int, rewrite bool, f domain.Filter) string {
+// fingerprint covers what changes the answer besides the question and the
+// revision: the request's settings, the service's own (a replica restarted with a
+// higher MIN_SUPPORT must not repeat answers given under the old one), the models,
+// and the store the revision belongs to (two stores can share one Redis).
+func (s *Service) fingerprint(storeID string, mode retrieve.Mode, mmr bool, k int, rewrite bool, f domain.Filter) string {
 	fj, _ := json.Marshal(f) // a Filter always marshals; map keys are sorted
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%t|%d|%t|%s|%s|%s", mode, mmr, k, rewrite, fj, s.Generator.Name(), s.Embedder.Name())))
+	o := s.Opts
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%t|%d|%t|%s|%s|%s|%g|%d|%d|%d|%t", storeID, mode, mmr, k, rewrite, fj,
+		s.Generator.Name(), s.Embedder.Name(), o.MinSupport, o.SupportTopN, o.ContextBudget, o.MaxAnswerTokens, o.DropInjected)))
 	return hex.EncodeToString(h[:12])
 }
 
@@ -269,6 +285,12 @@ func (s *Service) Ask(ctx context.Context, tenant string, req AskRequest, emit f
 	question := strings.TrimSpace(req.Question)
 	if question == "" || utf8.RuneCountInString(question) > MaxQuestionRunes {
 		return AskResponse{}, invalid("question must have 1 to %d characters", MaxQuestionRunes)
+	}
+	if !plainText(question) {
+		return AskResponse{}, invalid("question must be valid UTF-8 without NUL characters")
+	}
+	if err := validateFilter(req.Filter); err != nil {
+		return AskResponse{}, err
 	}
 	mode, mmr, k, err := s.resolve(req.Mode, req.MMR, req.K)
 	if err != nil {
@@ -302,9 +324,18 @@ func (s *Service) Ask(ctx context.Context, tenant string, req AskRequest, emit f
 	s.observe("embed", timings["embed"])
 
 	// 2. Semantic cache.
-	fp := s.fingerprint(mode, mmr, k, useRewrite, req.Filter)
-	if s.Cache != nil && !req.NoCache {
-		hit, sim, ok, err := s.Cache.Lookup(ctx, tenant, rev, fp, qvec, s.Opts.CacheSimilarity)
+	answers, fp := s.Cache, ""
+	if answers != nil {
+		id, err := s.Store.ID(ctx)
+		if err != nil {
+			s.countCache("error")
+			s.Log.Warn("no store id; answering without the cache", "err", err)
+			answers = nil
+		}
+		fp = s.fingerprint(id, mode, mmr, k, useRewrite, req.Filter)
+	}
+	if answers != nil && !req.NoCache {
+		hit, sim, ok, err := answers.Lookup(ctx, tenant, rev, fp, qvec, s.Opts.CacheSimilarity, s.sameQuestion(question))
 		switch {
 		case err != nil:
 			s.countCache("error")
@@ -414,18 +445,26 @@ func (s *Service) Ask(ctx context.Context, tenant string, req AskRequest, emit f
 		s.Metrics.Tokens.WithLabelValues(s.Generator.Name(), "input").Add(float64(usage.InputTokens))
 		s.Metrics.Tokens.WithLabelValues(s.Generator.Name(), "output").Add(float64(usage.OutputTokens))
 	}
-	if genErr != nil && !errors.Is(genErr, llm.ErrRefused) {
+	refused, truncated := errors.Is(genErr, llm.ErrRefused), errors.Is(genErr, llm.ErrTruncated)
+	if genErr != nil && !refused && !truncated {
 		return resp, fmt.Errorf("generate: %w", genErr)
 	}
-	if err := gate.Close(); err != nil {
+	closeGate := gate.Close
+	if refused || truncated {
+		closeGate = gate.CloseCut // the last sentence may be half of one
+	}
+	if err := closeGate(); err != nil {
 		return resp, err
 	}
 	resp.Dropped = append(resp.Dropped, gate.Dropped...)
 	if s.Metrics != nil {
 		s.Metrics.DroppedSentences.Add(float64(len(gate.Dropped)))
 	}
-	if errors.Is(genErr, llm.ErrRefused) && len(gate.Kept) == 0 {
+	if refused && len(gate.Kept) == 0 {
 		return s.refuse(resp, "the model declined to answer", timings, start, emit)
+	}
+	if truncated && len(gate.Kept) == 0 {
+		return s.refuse(resp, "the answer was cut off by the token limit before one cited sentence was complete", timings, start, emit)
 	}
 	if len(gate.Kept) == 0 {
 		reason := "no answer sentence cited a retrieved source"
@@ -433,6 +472,12 @@ func (s *Service) Ask(ctx context.Context, tenant string, req AskRequest, emit f
 			reason = "the generator found no answer in the sources"
 		}
 		return s.refuse(resp, reason, timings, start, emit)
+	}
+	switch {
+	case truncated:
+		resp.Reason = "the answer was cut off by the token limit"
+	case refused:
+		resp.Reason = "the model stopped before the end of its answer"
 	}
 	resp.Answer = gate.Answer()
 	resp.Citations = citationsFor(gate.Kept, p.Sources)
@@ -445,15 +490,15 @@ func (s *Service) Ask(ctx context.Context, tenant string, req AskRequest, emit f
 		s.Metrics.Answers.WithLabelValues("answered", "").Inc()
 	}
 
-	// 8. Cache the answer for this revision.
-	if s.Cache != nil {
+	// 8. Cache the answer for this revision, unless the model stopped in the middle.
+	if answers != nil && genErr == nil {
 		if payload, err := json.Marshal(resp); err == nil {
-			if err := s.Cache.Store(ctx, tenant, cache.Entry{Question: question, Vector: qvec, Fingerprint: fp, Revision: rev, Payload: payload}); err != nil {
+			if err := answers.Store(ctx, tenant, cache.Entry{Question: question, Vector: qvec, Fingerprint: fp, Revision: rev, Payload: payload}); err != nil {
 				s.Log.Warn("cache store failed", "err", err)
 			}
 		}
 	}
-	return resp, emit(Event{EventDone, DoneEvent{Generator: resp.Generator, Usage: usage, Timings: resp.Timings}})
+	return resp, emit(Event{EventDone, DoneEvent{Reason: resp.Reason, Generator: resp.Generator, Usage: usage, Timings: resp.Timings}})
 }
 
 func (s *Service) countCache(result string) {
@@ -488,6 +533,8 @@ func refusalLabel(reason string) string {
 		return "low_support"
 	case strings.HasPrefix(reason, "no chunk"):
 		return "no_hits"
+	case strings.Contains(reason, "cut off"):
+		return "truncated"
 	case strings.Contains(reason, "declined"):
 		return "model_declined"
 	case strings.Contains(reason, "found no answer"):

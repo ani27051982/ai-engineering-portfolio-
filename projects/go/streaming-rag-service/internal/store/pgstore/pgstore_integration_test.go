@@ -13,8 +13,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -202,6 +204,148 @@ func TestLargeKRaisesEfSearch(t *testing.T) {
 	hits, err := s.VectorSearch(ctx, "acme", vec[0], 55, domain.Filter{})
 	if err != nil || len(hits) != 55 {
 		t.Fatalf("got %d hits: %v", len(hits), err)
+	}
+}
+
+// fill inserts n chunks of a tenant with random unit vectors, all in one document.
+func fill(t *testing.T, s *pgstore.Store, tenant string, n int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, _, err := s.PutDocument(ctx, storetest.Doc(tenant, "bulk", "Bulk", "body", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, `INSERT INTO chunks (tenant_id, doc_id, ord, title, content, start_offset, end_offset, token_estimate, embedding)
+		SELECT $1, 'bulk', i, 'Bulk', 'text ' || i, 0, 1, 1,
+			(SELECT array_agg(random() - 0.5) FROM generate_series(1, 384) AS d WHERE d > 0 * i)::vector
+		FROM generate_series(1, $2::int) AS i`, tenant, n); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVectorSearchUsesTheHNSWIndexAndStillFindsSmallTenants(t *testing.T) {
+	ctx := context.Background()
+	schema := newSchema(t)
+	s := openStore(t, schema)
+	defer s.Close()
+	fill(t, s, "large", 3000)
+	fill(t, s, "small", 60)
+	if _, err := s.Pool().Exec(ctx, "ANALYZE chunks"); err != nil {
+		t.Fatal(err)
+	}
+	scans := func() int64 {
+		var n int64
+		// a session of its own reports its counters when it ends; ask the server to
+		// report those of the pool's sessions at once
+		if _, err := s.Pool().Exec(ctx, "SELECT pg_stat_force_next_flush()"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Pool().QueryRow(ctx, `SELECT idx_scan FROM pg_stat_user_indexes
+			WHERE schemaname = $1 AND indexrelname = 'chunks_embedding_hnsw_idx'`, schema).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	vec, err := s.Chunk(ctx, "large", "bulk", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := scans()
+	hits, err := s.VectorSearch(ctx, "large", vec.Embedding, 40, domain.Filter{})
+	if err != nil || len(hits) != 40 || hits[0].Chunk.Ord != 1 {
+		t.Fatalf("large tenant: %d hits, %v", len(hits), err)
+	}
+	for i := 1; i < len(hits); i++ {
+		if hits[i].Score > hits[i-1].Score {
+			t.Fatalf("hits out of order at %d", i)
+		}
+	}
+	if after := scans(); after == before {
+		t.Fatalf("the search did not use the HNSW index (%d scans)", after)
+	}
+	// Among the nearest rows of all tenants there are hardly any of a small one. The
+	// planner knows that here; with sorts ruled out it takes the index anyway, as it
+	// does by itself for a tenant of middling size. Iterative scans (pgvector 0.8 and
+	// later) go on past ef_search but end too, at hnsw.max_scan_tuples.
+	u, sep := databaseURL(t), "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	u += sep + "enable_sort=off&hnsw.iterative_scan=off"
+	forced, err := pgstore.Open(ctx, u, pgstore.Options{Schema: schema, MaxConns: 2, EfSearch: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forced.Close()
+	for i, st := range []*pgstore.Store{s, forced} {
+		if hits, err := st.VectorSearch(ctx, "small", vec.Embedding, 40, domain.Filter{}); err != nil || len(hits) != 40 {
+			t.Fatalf("store %d: %d hits for the small tenant, want 40 (%v)", i, len(hits), err)
+		}
+		nobody := domain.Filter{Metadata: map[string]string{"team": "nobody"}}
+		if hits, err := st.VectorSearch(ctx, "large", vec.Embedding, 40, nobody); err != nil || len(hits) != 0 {
+			t.Fatalf("store %d: %d hits for a filter that matches nothing (%v)", i, len(hits), err)
+		}
+	}
+}
+
+func TestStoreIDIsSharedByReplicas(t *testing.T) {
+	ctx := context.Background()
+	schema := newSchema(t)
+	a, b := openStore(t, schema), openStore(t, schema)
+	defer a.Close()
+	defer b.Close()
+	ids := make([]string, 8)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ids[i], _ = []*pgstore.Store{a, b}[i%2].ID(ctx)
+		}()
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id == "" || id != ids[0] {
+			t.Fatalf("ids differ: %v", ids)
+		}
+	}
+}
+
+func TestCallsAreBounded(t *testing.T) {
+	ctx := context.Background()
+	schema := newSchema(t)
+	s := openStore(t, schema)
+	defer s.Close()
+	d := storetest.Doc("acme", "d", "D", "## A\n\nBody.", nil)
+	if _, _, err := s.PutDocument(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	slow, err := pgstore.Open(ctx, databaseURL(t), pgstore.Options{Schema: schema, MaxConns: 2, Timeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	// Another session holds the row, as a host that vanished in a transaction would.
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM documents WHERE doc_id = 'd' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- slow.MarkFailed(ctx, "acme", "d", d.ContentHash, "x") }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want a deadline error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a store call without an end")
+	}
+	// Claims skip rows that somebody else holds.
+	if got, err := slow.ClaimQueued(ctx, 0, 10); err != nil || len(got) != 0 {
+		t.Fatalf("claimed a locked row: %v %v", got, err)
 	}
 }
 

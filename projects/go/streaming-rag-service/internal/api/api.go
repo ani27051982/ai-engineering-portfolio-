@@ -17,6 +17,7 @@ import (
 	"math"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ type Server struct {
 	APIKeys map[string]string
 	// Ready lists dependency checks for /readyz by name.
 	Ready map[string]func(context.Context) error
+	// Optional names the checks whose failure is reported but keeps the service
+	// ready, because it goes on answering without them.
+	Optional []string
 	// AskTimeout bounds one answer, streaming included.
 	AskTimeout time.Duration
 	// Info is reported by /readyz.
@@ -160,6 +164,9 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 					panic(v)
 				}
 				s.Log.Error("panic", "value", fmt.Sprint(v), "stack", string(debug.Stack()), "request_id", RequestIDFrom(r.Context()))
+				if rec, ok := w.(*statusRecorder); ok && rec.wrote {
+					return // part of a response is out; a second one inside it helps nobody
+				}
 				writeError(w, http.StatusInternalServerError, "internal error")
 			}
 		}()
@@ -279,25 +286,41 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	checks := map[string]string{}
-	status := http.StatusOK
+	status, word := http.StatusOK, "ready"
+	// All at once, so that a dependency that hangs does not use up the others' time.
+	type result struct {
+		name string
+		err  error
+	}
+	results := make(chan result, len(s.Ready))
 	for name, check := range s.Ready {
-		if err := check(ctx); err != nil {
-			checks[name] = "error: " + err.Error()
-			status = http.StatusServiceUnavailable
-		} else {
-			checks[name] = "ok"
+		go func() { results <- result{name, check(ctx)} }()
+	}
+	for range s.Ready {
+		res := <-results
+		if res.err == nil {
+			checks[res.name] = "ok"
+			continue
+		}
+		// The route needs no key, and the error can name hosts, users and databases.
+		checks[res.name] = "error"
+		s.Log.Warn("readiness check failed", "check", res.name, "err", res.err)
+		if !slices.Contains(s.Optional, res.name) {
+			status, word = http.StatusServiceUnavailable, "not ready"
+		} else if status == http.StatusOK {
+			word = "degraded"
 		}
 	}
-	body := map[string]any{"status": "ready", "checks": checks, "info": s.Info}
-	if status != http.StatusOK {
-		body["status"] = "not ready"
-	}
-	writeJSON(w, status, body)
+	writeJSON(w, status, map[string]any{"status": word, "checks": checks, "info": s.Info})
 }
+
+// maxDocumentBody leaves room for JSON escapes: a line break or quote takes 2 bytes
+// for 1, and clients that escape everything beyond ASCII take 6 for 2.
+const maxDocumentBody = 3*rag.MaxDocumentBytes + 64*1024
 
 func (s *Server) postDocument(w http.ResponseWriter, r *http.Request) {
 	var in rag.DocumentInput
-	if err := decode(w, r, rag.MaxDocumentBytes+64*1024, &in); err != nil {
+	if err := decode(w, r, maxDocumentBody, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -363,7 +386,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	res, err := s.Svc.Search(r.Context(), TenantFrom(r.Context()), req)
+	ctx, cancel := s.askContext(r)
+	defer cancel()
+	res, err := s.Svc.Search(ctx, TenantFrom(r.Context()), req)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -411,6 +436,17 @@ func (s *Server) askStream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.askContext(r)
 	defer cancel()
 	sse := &sseWriter{w: w, rc: http.NewResponseController(w)}
+	fail := func() {
+		_ = sse.send(rag.Event{Type: "error", Data: errorBody{Error: "the answer could not be completed", RequestID: RequestIDFrom(r.Context())}})
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			if sse.started {
+				fail()
+			}
+			panic(v) // the recoverer logs it
+		}
+	}()
 	_, err := s.Svc.Ask(ctx, TenantFrom(r.Context()), req, sse.send)
 	if err == nil {
 		return
@@ -423,7 +459,7 @@ func (s *Server) askStream(w http.ResponseWriter, r *http.Request) {
 		return // the client went away
 	}
 	s.Log.Error("stream failed", "err", err, "request_id", RequestIDFrom(r.Context()))
-	_ = sse.send(rag.Event{Type: "error", Data: errorBody{Error: "the answer could not be completed", RequestID: RequestIDFrom(r.Context())}})
+	fail()
 }
 
 type sseWriter struct {

@@ -5,6 +5,7 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,8 +23,23 @@ type Anthropic struct {
 	BaseURL string
 	APIKey  string
 	Model   string
-	Poster  httpx.Poster
+	// Effort is output_config.effort (low to max). "" and "auto" mean low for the
+	// models that take it and nothing for the others; "off" leaves it out.
+	Effort string
+	Poster httpx.Poster
 }
+
+// takesEffort reports whether a model has the effort setting. The older ones answer
+// 400 to it, so a deployment that names one must keep working with the default.
+// They do not think unless asked to either.
+func takesEffort(model string) bool {
+	return !strings.Contains(model, "claude-haiku-4") && !strings.Contains(model, "claude-sonnet-4-5")
+}
+
+// thinkingAllowance is added to the answer's token limit. Current models think
+// before they answer unless told otherwise, and those tokens count toward
+// max_tokens: with the answer's 400 alone a reply can end before its first word.
+const thinkingAllowance = 4096
 
 // Name implements Generator.
 func (a *Anthropic) Name() string { return "anthropic:" + a.Model }
@@ -37,6 +53,11 @@ type anthropicRequest struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	} `json:"messages"`
+	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string `json:"effort"`
 }
 
 type anthropicEvent struct {
@@ -67,6 +88,16 @@ func (a *Anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 	body := anthropicRequest{Model: a.Model, System: req.System, MaxTokens: req.MaxTokens, Stream: true}
 	if body.MaxTokens <= 0 {
 		body.MaxTokens = 1024
+	}
+	effort := cmp.Or(a.Effort, "auto")
+	if takesEffort(a.Model) {
+		body.MaxTokens += thinkingAllowance
+		if effort == "auto" {
+			effort = "low"
+		}
+	}
+	if effort != "auto" && effort != "off" {
+		body.OutputConfig = &anthropicOutputConfig{Effort: effort}
 	}
 	body.Messages = append(body.Messages, struct {
 		Role    string `json:"role"`
@@ -121,6 +152,9 @@ func (a *Anthropic) Stream(ctx context.Context, req Request, onDelta func(string
 	}
 	if !stopped {
 		return usage, errors.New("anthropic: stream ended without message_stop")
+	}
+	if stopReason == "max_tokens" || stopReason == "model_context_window_exceeded" {
+		return usage, ErrTruncated
 	}
 	return usage, nil
 }

@@ -72,7 +72,7 @@ func cmdServe(ctx context.Context, args []string, _, stderr io.Writer) error {
 
 	srv := &api.Server{
 		Svc: a.Svc, Limiter: a.Limiter, Metrics: a.Metrics, Log: log, APIKeys: cfg.APIKeys,
-		Ready: a.ReadyChecks(), AskTimeout: cfg.HTTPTimeout, Info: a.Info(),
+		Ready: a.ReadyChecks(), Optional: app.OptionalChecks, AskTimeout: cfg.HTTPTimeout, Info: a.Info(),
 	}
 	hs := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -127,7 +127,7 @@ func cmdServe(ctx context.Context, args []string, _, stderr io.Writer) error {
 }
 
 // runWorker consumes document.submitted until ctx ends. beat receives the unix
-// time of every poll loop, for liveness.
+// time of every heartbeat, for liveness.
 func runWorker(ctx context.Context, a *app.App, beat *atomic.Int64) error {
 	return a.RunWorker(ctx, func() { beat.Store(time.Now().Unix()) })
 }
@@ -135,7 +135,7 @@ func runWorker(ctx context.Context, a *app.App, beat *atomic.Int64) error {
 func cmdWorker(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs := newFlags("worker", stderr)
 	addr := fs.String("addr", envOr("RAG_WORKER_ADDR", ":9090"), "address for /healthz and /metrics")
-	maxStale := fs.Duration("max-heartbeat-age", 60*time.Second, "report unhealthy when the poll loop is stuck this long")
+	maxStale := fs.Duration("max-heartbeat-age", 60*time.Second, "report unhealthy when the worker is stuck this long")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func cmdWorker(ctx context.Context, args []string, _, stderr io.Writer) error {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		age := time.Since(time.Unix(beat.Load(), 0))
 		if age > *maxStale {
-			http.Error(w, fmt.Sprintf("poll loop stalled for %s", age.Round(time.Second)), http.StatusServiceUnavailable)
+			http.Error(w, fmt.Sprintf("worker stalled for %s", age.Round(time.Second)), http.StatusServiceUnavailable)
 			return
 		}
 		fmt.Fprintln(w, "ok")

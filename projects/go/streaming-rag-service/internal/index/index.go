@@ -109,14 +109,15 @@ type Flat struct {
 // NewFlat wraps vectors (assumed unit length, as every Embedder returns).
 func NewFlat(vecs [][]float32) *Flat { return &Flat{vecs: vecs} }
 
-// Search returns the k most similar positions to q among those keep allows.
+// Search returns the k most similar positions to q among those keep allows. A zero
+// vector (text of stopwords only) has no direction, so it matches nothing.
 func (f *Flat) Search(q []float32, k int, keep func(pos int) bool) []Scored {
-	if k <= 0 {
+	if k <= 0 || embed.IsZero(q) {
 		return nil
 	}
 	h := &minHeap{}
 	for pos, v := range f.vecs {
-		if keep != nil && !keep(pos) {
+		if keep != nil && !keep(pos) || embed.IsZero(v) {
 			continue
 		}
 		s := embed.Cosine(q, v)

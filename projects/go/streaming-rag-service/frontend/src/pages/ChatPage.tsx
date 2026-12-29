@@ -95,8 +95,16 @@ export function ChatPage() {
       else dispatch({ type: 'fail', id, error: describeError(err), at: performance.now() });
       return;
     }
-    // A stream that ends without "done" (connection dropped) must not spin forever.
-    dispatch({ type: 'cancel', id, at: performance.now() });
+    // Ignored for a finished turn. A stream that ends without "done" lost its connection
+    // or its API pod; it must neither spin forever nor look as if the user had stopped it.
+    if (controller.signal.aborted) dispatch({ type: 'cancel', id, at: performance.now() });
+    else
+      dispatch({
+        type: 'fail',
+        id,
+        error: 'The connection was lost before the answer was complete.',
+        at: performance.now(),
+      });
   }
 
   function onSubmit(e: SubmitEvent) {
@@ -307,6 +315,8 @@ function TurnView({
   const r = turn.retrieval;
   const d = turn.done;
   const dropped = turn.citations?.dropped_sentences ?? [];
+  // MIN_SUPPORT is a setting of the server, so its decision counts and not a number here.
+  const lowSupport = d?.refused && d.reason?.startsWith('support');
   return (
     <article className="space-y-3">
       <div className="flex justify-end">
@@ -335,7 +345,7 @@ function TurnView({
           )}
           {r && (
             <Badge
-              tone={r.support >= 0.45 ? 'green' : 'amber'}
+              tone={lowSupport ? 'amber' : 'green'}
               title="idf-weighted share of the question's terms found in a retrieved chunk"
             >
               support {r.support.toFixed(2)}
@@ -352,18 +362,21 @@ function TurnView({
           {turn.status === 'cancelled' && <Badge>stopped</Badge>}
         </div>
 
-        {turn.status === 'error' ? (
+        {turn.status === 'error' && (
           <ErrorState message={turn.error ?? 'The answer could not be completed.'} />
-        ) : turn.answer ? (
+        )}
+        {turn.answer ? (
           <AnswerText text={turn.answer} onCite={onCite} activeSource={active} />
-        ) : turn.status === 'streaming' ? (
+        ) : turn.status === 'error' ? null : turn.status === 'streaming' ? (
           <p className="text-sm text-slate-500">{r ? 'Generating...' : 'Retrieving sources...'}</p>
         ) : (
           <p className="text-sm text-slate-500">No answer.</p>
         )}
 
-        {d?.refused && d.reason && (
-          <p className="mt-2 text-xs text-amber-800">Reason: {d.reason}</p>
+        {d?.reason && (
+          <p className="mt-2 text-xs text-amber-800">
+            {d.refused ? 'Reason' : 'Incomplete answer'}: {d.reason}
+          </p>
         )}
 
         {(d ?? turn.totalMs !== undefined) && (

@@ -49,6 +49,18 @@ func (s Splitter) Validate() error {
 
 var headingRE = regexp.MustCompile(`^(#{1,6})[ \t]+(.+?)[ \t#]*$`)
 
+// maxHeadingRunes bounds a heading in the path. The path is repeated in every chunk
+// of the section, so a "heading" of half a megabyte would be stored and embedded
+// hundreds of times.
+const maxHeadingRunes = 200
+
+func shorten(heading string) string {
+	if utf8.RuneCountInString(heading) <= maxHeadingRunes {
+		return heading
+	}
+	return string([]rune(heading)[:maxHeadingRunes]) + "..."
+}
+
 type section struct {
 	path       []string
 	start, end int
@@ -86,7 +98,7 @@ func sections(body string) []section {
 				for len(stack) < level-1 {
 					stack = append(stack, "")
 				}
-				stack = append(stack, strings.TrimSpace(m[2]))
+				stack = append(stack, shorten(strings.TrimSpace(m[2])))
 				path := make([]string, 0, len(stack))
 				for _, h := range stack {
 					if h != "" {
@@ -179,7 +191,8 @@ func breakAfter(body string, atoms []span, k int) bool {
 // merge packs consecutive atoms into chunks of at most MaxTokens. A full chunk
 // ends at the last line or paragraph break inside it when that keeps at least
 // half the budget, rather than mid-paragraph. Up to OverlapTokens worth of
-// trailing atoms are repeated at the start of the next chunk.
+// trailing atoms are repeated at the start of the next chunk, if the next atom
+// still fits after them.
 func (s Splitter) merge(body string, atoms []span) []span {
 	var out []span
 	i := 0
@@ -207,6 +220,11 @@ func (s Splitter) merge(body string, atoms []span) []span {
 		if s.OverlapTokens > 0 {
 			for k := j; k > i; k-- {
 				if textproc.EstimateTokens(body[atoms[k].start:atoms[j].end]) > s.OverlapTokens {
+					break
+				}
+				// an overlap that leaves no room for the next atom would be a chunk of
+				// its own, contained in this one
+				if textproc.EstimateTokens(body[atoms[k].start:atoms[j+1].end]) > s.MaxTokens {
 					break
 				}
 				next = k

@@ -74,7 +74,8 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
             failureThreshold: 30
-          # Ready only while Postgres, Redis and Kafka answer (/readyz runs every check).
+          # Ready while Postgres answers. /readyz also reports Redis and Kafka, but questions
+          # are answered without them, so their outage must not take the pod out.
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10

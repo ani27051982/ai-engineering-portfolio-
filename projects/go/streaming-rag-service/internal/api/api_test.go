@@ -7,6 +7,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -157,6 +158,8 @@ func TestBadRequests(t *testing.T) {
 		{"POST", "/v1/documents", `{"title":"t","text":"x"} {}`, ""},
 		{"POST", "/v1/documents", `not json`, ""},
 		{"POST", "/v1/documents", `{"title":"t","text":"x"}`, "text/plain"},
+		{"POST", "/v1/documents", `{"title":"t","text":"a\u0000b"}`, ""},
+		{"POST", "/v1/search", `{"query":"q","filter":{"metadata":{"k":"\u0000"}}}`, ""},
 		{"POST", "/v1/ask", `{"question":""}`, ""},
 		{"POST", "/v1/ask", `{"question":"q","k":99}`, ""},
 		{"POST", "/v1/search", `{"query":"q","mode":"nope"}`, ""},
@@ -312,6 +315,50 @@ func TestAskStreamErrorAfterStartIsAnEvent(t *testing.T) {
 	}
 }
 
+// panickingGen streams one good sentence, then panics.
+type panickingGen struct{}
+
+func (panickingGen) Name() string { return "panicking" }
+func (panickingGen) Stream(_ context.Context, _ llm.Request, onDelta func(string) error) (llm.Usage, error) {
+	if err := onDelta("Flights are booked 14 days ahead [1]. "); err != nil {
+		return llm.Usage{}, err
+	}
+	panic("boom")
+}
+
+func TestAPanicInAStreamEndsItWithAnErrorEvent(t *testing.T) {
+	s := newServer(t)
+	h := s.Handler()
+	do(t, h, "POST", "/v1/documents", keyAcme, doc)
+	s.Svc.Generator = panickingGen{}
+	rec := do(t, h, "POST", "/v1/ask/stream", keyAcme, `{"question":"How many days before departure must flights be booked?"}`)
+	if !strings.HasSuffix(rec.Body.String(), "\n\n") || strings.Contains(rec.Body.String(), `"internal error"`) {
+		t.Fatalf("plain JSON inside the event stream:\n%s", rec.Body)
+	}
+	evs := readSSE(t, rec.Body)
+	if last := evs[len(evs)-1]; last.event != "error" || !strings.Contains(last.data, "could not be completed") {
+		t.Fatalf("last event %+v", last)
+	}
+}
+
+func TestDocumentsUpToTheTextLimitAreAccepted(t *testing.T) {
+	h := newServer(t).Handler()
+	// Go escapes the line breaks (2 bytes for 1); other clients escape every
+	// character beyond ASCII (6 bytes for 2).
+	for name, text := range map[string]string{
+		"line breaks": strings.Repeat(`a\n`, 500_000), "escaped letters": strings.Repeat(`\u0436`, 500_000),
+	} {
+		rec := do(t, h, "POST", "/v1/documents", keyAcme, `{"title":"Large","text":"`+text+`"}`)
+		if rec.Code != 201 {
+			t.Errorf("%s: 1,000,000 bytes of text: %d %.200s", name, rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, h, "POST", "/v1/documents", keyAcme, `{"title":"Large","text":"`+strings.Repeat("a", rag.MaxDocumentBytes+1)+`"}`)
+	if rec.Code != 400 {
+		t.Errorf("text above the limit: %d", rec.Code)
+	}
+}
+
 func TestRateLimit(t *testing.T) {
 	s := newServer(t)
 	now := time.Unix(1_700_000_000, 0)
@@ -362,11 +409,29 @@ func TestRateLimiterFailureFailsOpen(t *testing.T) {
 
 func TestReadinessRequestIDsAndPanics(t *testing.T) {
 	s := newServer(t)
-	s.Ready["kafka"] = func(context.Context) error { return errors.New("no brokers") }
+	s.Ready["kafka"] = func(context.Context) error { return errors.New("no brokers at 10.0.0.7") }
+	s.Optional = []string{"redis", "kafka"}
 	h := s.Handler()
+	// Questions are answered without the event bus, so the pod stays in the Service.
 	rec := do(t, h, "GET", "/readyz", "", "")
-	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "no brokers") || !strings.Contains(rec.Body.String(), `"store":"ok"`) {
-		t.Fatalf("readyz: %d %s", rec.Code, rec.Body)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"status":"degraded"`) || !strings.Contains(rec.Body.String(), `"kafka":"error"`) || !strings.Contains(rec.Body.String(), `"store":"ok"`) {
+		t.Fatalf("readyz without kafka: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "10.0.0.7") {
+		t.Fatalf("readyz shows the error to anyone: %s", rec.Body)
+	}
+	// Nothing works without the store. A dependency that hangs must not hide that,
+	// nor fail the store's check by using up its time.
+	s.Ready["redis"] = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	rec = do(t, h, "GET", "/readyz", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"store":"ok"`) {
+		t.Fatalf("readyz with a hanging redis: %d %s", rec.Code, rec.Body)
+	}
+	delete(s.Ready, "redis")
+	s.Ready["store"] = func(ctx context.Context) error { return cmp.Or(ctx.Err(), errors.New("no database")) }
+	rec = do(t, h, "GET", "/readyz", "", "")
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"status":"not ready"`) {
+		t.Fatalf("readyz without the store: %d %s", rec.Code, rec.Body)
 	}
 	rec = do(t, h, "GET", "/healthz", "", "", "X-Request-ID", "abc-123")
 	if rec.Header().Get("X-Request-ID") != "abc-123" {

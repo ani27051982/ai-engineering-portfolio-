@@ -24,6 +24,7 @@ type Gate struct {
 	buf       string
 	starts    []int // start offset in buf of every delta
 	processed int   // bytes of buf already released or dropped
+	cut       bool  // the stream stopped early
 	Kept      []Sentence
 	Dropped   []Sentence
 }
@@ -40,6 +41,24 @@ func (g *Gate) Write(delta string) error {
 
 // Close releases or drops the final, possibly unterminated sentence.
 func (g *Gate) Close() error { return g.drain(true) }
+
+// CloseCut is Close for a stream that stopped early (token limit, refusal in the
+// middle): a last sentence without its end is dropped even if it has a citation.
+func (g *Gate) CloseCut() error {
+	g.cut = true
+	return g.drain(true)
+}
+
+// ended reports whether a sentence has its closing punctuation, before or after
+// its citations. A period right after a digit at the very end may be the point of a
+// number that was cut in half ("1." of "1.5"), so it does not count.
+func ended(text string) bool {
+	if n := len(text); n > 1 && text[n-1] == '.' && text[n-2] >= '0' && text[n-2] <= '9' {
+		return false
+	}
+	text = strings.TrimSpace(citationRE.ReplaceAllString(text, ""))
+	return strings.HasSuffix(text, ".") || strings.HasSuffix(text, "!") || strings.HasSuffix(text, "?")
+}
 
 // Answer is the released text: the kept sentences joined by spaces.
 func (g *Gate) Answer() string {
@@ -67,6 +86,10 @@ func (g *Gate) drain(final bool) error {
 	}
 	for i := 0; i < complete; i++ {
 		s, e := g.processed+spans[i].Start, g.processed+spans[i].End
+		if g.cut && i == len(spans)-1 && !ended(g.buf[s:e]) {
+			g.Dropped = append(g.Dropped, Sentence{Text: g.buf[s:e], Citations: Citations(g.buf[s:e]), Issue: "cut off"})
+			continue
+		}
 		if err := g.judge(s, e); err != nil {
 			return err
 		}

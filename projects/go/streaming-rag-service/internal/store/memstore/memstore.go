@@ -9,6 +9,8 @@ package memstore
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +29,7 @@ import (
 
 // Store is a concurrency safe in-memory store.Store.
 type Store struct {
+	id       string
 	mu       sync.RWMutex
 	tenants  map[string]*tenant
 	embedder string
@@ -53,13 +56,20 @@ type tenantIndex struct {
 
 var _ store.Store = (*Store)(nil)
 
-// New returns an empty store.
+// New returns an empty store. Its id is random and not part of the snapshot: two
+// processes that load the same snapshot can take different content to the same
+// revision number.
 func New() *Store {
-	return &Store{tenants: map[string]*tenant{}, Now: time.Now, K1: 1.2, B: 0.75}
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return &Store{id: "memory-" + hex.EncodeToString(b[:]), tenants: map[string]*tenant{}, Now: time.Now, K1: 1.2, B: 0.75}
 }
 
 // Kind implements store.Store.
 func (s *Store) Kind() string { return "memory" }
+
+// ID implements store.Store.
+func (s *Store) ID(context.Context) (string, error) { return s.id, nil }
 
 func (s *Store) tenant(id string) *tenant {
 	t := s.tenants[id]
@@ -78,6 +88,9 @@ func (s *Store) PutDocument(_ context.Context, doc domain.Document) (store.PutOu
 	now := s.Now().UTC()
 	old, ok := t.docs[doc.ID]
 	if ok && old.ContentHash == doc.ContentHash && old.Status == domain.StatusIndexed {
+		if old.Source != doc.Source {
+			old.Source, old.UpdatedAt = doc.Source, now
+		}
 		return store.Unchanged, copyDoc(old), nil
 	}
 	d := doc
@@ -199,10 +212,41 @@ func (s *Store) MarkFailed(_ context.Context, tenantID, docID, contentHash, reas
 	if d.ContentHash != contentHash {
 		return domain.ErrStale
 	}
+	if d.Status == domain.StatusIndexed {
+		return nil // another submission or delivery of the same content succeeded
+	}
 	d.Status = domain.StatusFailed
 	d.Error = reason
 	d.UpdatedAt = s.Now().UTC()
 	return nil
+}
+
+// ClaimQueued implements store.Store.
+func (s *Store) ClaimQueued(_ context.Context, age time.Duration, limit int) ([]domain.Document, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now().UTC()
+	var due []*domain.Document
+	for _, t := range s.tenants {
+		for _, d := range t.docs {
+			if d.Status == domain.StatusQueued && now.Sub(d.UpdatedAt) >= age {
+				due = append(due, d)
+			}
+		}
+	}
+	slices.SortFunc(due, func(a, b *domain.Document) int {
+		return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.TenantID, b.TenantID), cmp.Compare(a.ID, b.ID))
+	})
+	if len(due) > limit {
+		due = due[:limit]
+	}
+	out := make([]domain.Document, len(due))
+	for i, d := range due {
+		d.UpdatedAt = now
+		out[i] = copyDoc(d)
+		out[i].Body = ""
+	}
+	return out, nil
 }
 
 // Revision implements store.Store.

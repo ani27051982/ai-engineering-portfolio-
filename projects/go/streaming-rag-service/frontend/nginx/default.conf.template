@@ -33,9 +33,10 @@ server {
     }
 
     # The API, same origin, so the browser needs no CORS. The trailing slash on
-    # proxy_pass strips the /api prefix: /api/v1/ask -> /v1/ask.
-    location /api/ {
-        proxy_pass http://${API_UPSTREAM}/;
+    # proxy_pass strips the /api prefix: /api/v1/ask -> /v1/ask. Every /v1 route needs an
+    # API key. The API's /metrics has none, so only the two paths the UI uses are open.
+    location /api/v1/ {
+        proxy_pass http://${API_UPSTREAM}/v1/;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
@@ -45,7 +46,19 @@ server {
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 300s;
-        client_max_body_size 2m;
+        client_max_body_size 4m;  # 1 MiB of text, up to three times that as escaped JSON
+    }
+
+    # The Overview page: check names and their state, without addresses or error texts.
+    location = /api/readyz {
+        proxy_pass http://${API_UPSTREAM}/readyz;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_read_timeout 10s;
+    }
+
+    location /api/ {
+        return 404;
     }
 
     # Hashed build output never changes under the same name.

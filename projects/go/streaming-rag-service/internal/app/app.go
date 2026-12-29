@@ -6,6 +6,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -141,7 +142,8 @@ func NewGenerator(cfg config.Config) llm.Generator {
 	case "openai":
 		return &llm.OpenAI{BaseURL: cfg.OpenAIBaseURL, APIKey: cfg.OpenAIAPIKey, Model: cfg.OpenAIModel, Poster: poster}
 	case "anthropic":
-		return &llm.Anthropic{BaseURL: cfg.AnthropicBaseURL, APIKey: cfg.AnthropicAPIKey, Model: cfg.AnthropicModel, Poster: poster}
+		return &llm.Anthropic{BaseURL: cfg.AnthropicBaseURL, APIKey: cfg.AnthropicAPIKey, Model: cfg.AnthropicModel,
+			Effort: cfg.AnthropicEffort, Poster: poster}
 	default:
 		return &llm.Extractive{TokenDelay: cfg.StandinTokenDelay}
 	}
@@ -161,7 +163,9 @@ func NewRewriter(cfg config.Config, gen llm.Generator) (rewrite.Rewriter, error)
 	return nil, nil
 }
 
-// OpenRedis connects when REDIS_URL is set; nil otherwise.
+// OpenRedis connects when REDIS_URL is set; nil otherwise. Redis is optional for
+// every request, so its timeouts are short (the library waits for seconds and tries
+// again four times); values in the URL win.
 func OpenRedis(ctx context.Context, cfg config.Config, log *slog.Logger) (redis.UniversalClient, error) {
 	if cfg.RedisURL == "" {
 		return nil, nil
@@ -171,6 +175,12 @@ func OpenRedis(ctx context.Context, cfg config.Config, log *slog.Logger) (redis.
 		return nil, fmt.Errorf("REDIS_URL: %w", err)
 	}
 	opts.ClientName = "ragsvc"
+	opts.ContextTimeoutEnabled = true
+	opts.DialTimeout = cmp.Or(opts.DialTimeout, time.Second)
+	opts.DialerRetries = cmp.Or(opts.DialerRetries, 1)
+	opts.ReadTimeout = cmp.Or(opts.ReadTimeout, 500*time.Millisecond)
+	opts.WriteTimeout = cmp.Or(opts.WriteTimeout, 500*time.Millisecond)
+	opts.MaxRetries = cmp.Or(opts.MaxRetries, 1)
 	if cfg.RedisCACert != "" && opts.TLSConfig != nil {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM([]byte(cfg.RedisCACert)) {
@@ -182,7 +192,7 @@ func OpenRedis(ctx context.Context, cfg config.Config, log *slog.Logger) (redis.
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if err := rc.Ping(pctx).Err(); err != nil {
-		// Not fatal: readiness reports it and the limiter fails open.
+		// Not fatal: readiness reports it, and the limiter and the cache fail open.
 		log.Warn("redis not reachable at startup", "err", err)
 	}
 	return rc, nil
@@ -261,11 +271,27 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, opts Options)
 		a.Producer, a.Kafka = p, p.Client
 		a.closers = append(a.closers, p.Close)
 		if cfg.Kafka.CreateTopics {
-			tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err := events.EnsureTopics(tctx, p.Client, int16(cfg.Kafka.ReplicationFactor), events.Topics(cfg.Kafka))
-			cancel()
-			if err != nil {
-				return nil, fmt.Errorf("create topics: %w", err)
+			create := func(ctx context.Context) error {
+				tctx, cancel := context.WithTimeout(ctx, topicsTimeout)
+				defer cancel()
+				return events.EnsureTopics(tctx, p.Client, int16(cfg.Kafka.ReplicationFactor), events.Topics(cfg.Kafka))
+			}
+			if err := create(ctx); err != nil {
+				if opts.Producer {
+					return nil, fmt.Errorf("create topics: %w", err) // the worker is nothing without them
+				}
+				// The API still answers questions; submissions get 503 until this works.
+				log.Error("topics not created; trying again in the background", "err", err)
+				a.background(ctx, func(ctx context.Context) {
+					every(ctx, topicsRetry, func() bool {
+						if err := create(ctx); err != nil {
+							log.Error("topics not created", "err", err)
+							return true
+						}
+						log.Info("topics created")
+						return false
+					})
+				})
 			}
 		}
 	}
@@ -302,6 +328,42 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, opts Options)
 	ok = true
 	return a, nil
 }
+
+// Limits of creating the topics at startup (variables for the tests).
+var (
+	topicsTimeout = 30 * time.Second
+	topicsRetry   = 30 * time.Second
+)
+
+// background runs fn until it returns or the app is closed.
+func (a *App) background(ctx context.Context, fn func(context.Context)) {
+	// the caller's context may cover only the startup
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() { defer close(done); fn(ctx) }()
+	a.closers = append(a.closers, func() { cancel(); <-done })
+}
+
+// every calls fn after each interval until it returns false or ctx ends.
+func every(ctx context.Context, interval time.Duration, fn func() bool) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !fn() {
+				return
+			}
+		}
+	}
+}
+
+// OptionalChecks are the ready checks the API can answer questions without: the
+// cache and the rate limiter fail open without Redis, and only submissions in Kafka
+// mode need the event bus.
+var OptionalChecks = []string{"redis", "kafka"}
 
 // ReadyChecks are the dependency checks for /readyz.
 func (a *App) ReadyChecks() map[string]func(context.Context) error {
@@ -350,9 +412,29 @@ func RedactURL(u string) string {
 	return u
 }
 
+// Documents that are still queued after requeueAge get a new event; the worker
+// looks for them every requeueEvery. The age is well above a normal wait.
+const (
+	requeueAge   = 15 * time.Minute
+	requeueEvery = time.Minute
+)
+
+// requeue publishes the events of long queued documents again, unless the worker is
+// behind by more than requeueAge (an outage, a backlog): then the events of old
+// queued documents still wait in the topic, and adding them all once more every
+// requeueAge would only make the backlog longer.
+func (a *App) requeue(ctx context.Context, caughtUp time.Time) {
+	if time.Since(caughtUp) > requeueAge {
+		return
+	}
+	if _, err := a.Svc.RepublishQueued(ctx, requeueAge); err != nil && ctx.Err() == nil {
+		a.Log.Warn("could not republish queued documents", "err", err)
+	}
+}
+
 // RunWorker consumes document.submitted with the configured consumer group and
-// indexes every document until ctx ends. heartbeat (may be nil) is called on
-// every poll loop pass.
+// indexes every document until ctx ends. heartbeat (may be nil) is called by the
+// poll loop and while a document is being indexed.
 func (a *App) RunWorker(ctx context.Context, heartbeat func()) error {
 	k := a.Cfg.Kafka
 	if a.Producer == nil {
@@ -370,6 +452,16 @@ func (a *App) RunWorker(ctx context.Context, heartbeat func()) error {
 		Count:     func(o string) { a.Metrics.WorkerRecords.WithLabelValues(o).Inc() },
 		Heartbeat: heartbeat,
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		every(ctx, requeueEvery, func() bool {
+			a.requeue(ctx, w.CaughtUp())
+			return true
+		})
+	}()
+	defer func() { cancel(); <-swept }()
 	a.Log.Info("worker started", "group", k.ConsumerGroup, "topic", k.SubmittedTopic(), "brokers", strings.Join(k.Brokers, ","))
 	return w.Run(ctx)
 }

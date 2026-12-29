@@ -2,7 +2,8 @@
 
 // Package pgstore is the PostgreSQL + pgvector Store. Keyword search runs as
 // Postgres full-text search (tsvector, ts_rank_cd); vector search is a pgvector
-// nearest neighbour query served by an HNSW index with cosine distance. Writes are
+// nearest neighbour query that the HNSW index can serve, with an exact rerun when
+// the index returns too few rows of the tenant. Writes are
 // single transactions: a document's chunks, its status and the tenant's revision
 // change together or not at all.
 package pgstore
@@ -12,8 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +26,7 @@ import (
 	"github.com/pgvector/pgvector-go"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/domain"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/embed"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/store"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/textproc"
 )
@@ -34,12 +40,21 @@ type Options struct {
 	// EfSearch sets hnsw.ef_search per connection; it is raised per query when
 	// more rows than that are requested.
 	EfSearch int
+	// Timeout bounds every call, so a database host that vanished without closing
+	// its connections cannot hold a request or the worker. 0 means DefaultTimeout.
+	Timeout time.Duration
 }
+
+// DefaultTimeout is the limit of one store call; writing a document's chunks gets
+// four times as long.
+const DefaultTimeout = 30 * time.Second
 
 // Store is a store.Store backed by PostgreSQL.
 type Store struct {
 	pool     *pgxpool.Pool
 	efSearch int
+	timeout  time.Duration
+	id       atomic.Pointer[string]
 }
 
 var _ store.Store = (*Store)(nil)
@@ -64,8 +79,14 @@ func PoolConfig(url string, opts Options) (*pgxpool.Config, error) {
 		cfg.ConnConfig.RuntimeParams["hnsw.ef_search"] = strconv.Itoa(opts.EfSearch)
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "ragsvc"
+	if cfg.ConnConfig.ConnectTimeout <= 0 || cfg.ConnConfig.ConnectTimeout > maxConnectTimeout {
+		cfg.ConnConfig.ConnectTimeout = maxConnectTimeout
+	}
 	return cfg, nil
 }
+
+// maxConnectTimeout bounds one connection attempt (pgx would wait two minutes).
+const maxConnectTimeout = 10 * time.Second
 
 // Open connects and pings.
 func Open(ctx context.Context, url string, opts Options) (*Store, error) {
@@ -85,7 +106,30 @@ func Open(ctx context.Context, url string, opts Options) (*Store, error) {
 	if ef <= 0 {
 		ef = 40 // pgvector's default
 	}
-	return &Store{pool: pool, efSearch: ef}, nil
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	return &Store{pool: pool, efSearch: ef, timeout: timeout}, nil
+}
+
+func (s *Store) bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, s.timeout)
+}
+
+// unavailable wraps err with store.ErrUnavailable when its SQLSTATE says that the
+// server, not the statement, is the problem.
+func unavailable(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "57P01", "57P03", // shutting down, starting up
+			"53100", "53300", // disk full, too many connections
+			"25006": // read only (a demoted primary)
+			return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
+		}
+	}
+	return err
 }
 
 // Pool exposes the pool (migrations, tests).
@@ -93,6 +137,25 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // Kind implements store.Store.
 func (s *Store) Kind() string { return "postgres" }
+
+// ID implements store.Store: a random id in index_meta, written by the first caller.
+func (s *Store) ID(ctx context.Context) (string, error) {
+	if id := s.id.Load(); id != nil {
+		return *id, nil
+	}
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	if _, err := s.pool.Exec(ctx, `INSERT INTO index_meta (key, value) VALUES ('store_id', gen_random_uuid()::text)
+		ON CONFLICT (key) DO NOTHING`); err != nil {
+		return "", err
+	}
+	var id string
+	if err := s.pool.QueryRow(ctx, `SELECT value FROM index_meta WHERE key = 'store_id'`).Scan(&id); err != nil {
+		return "", err
+	}
+	s.id.Store(&id)
+	return id, nil
+}
 
 // Ping implements store.Store.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
@@ -133,6 +196,8 @@ func metaJSON(m map[string]string) []byte {
 
 // PutDocument implements store.Store.
 func (s *Store) PutDocument(ctx context.Context, doc domain.Document) (store.PutOutcome, domain.Document, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	var outcome store.PutOutcome
 	var out domain.Document
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -159,6 +224,10 @@ func (s *Store) PutDocument(ctx context.Context, doc domain.Document) (store.Put
 			case err != nil:
 				return err
 			case hash == doc.ContentHash && status == domain.StatusIndexed:
+				if _, err := tx.Exec(ctx, `UPDATE documents SET source = $3, updated_at = now()
+					WHERE tenant_id = $1 AND doc_id = $2 AND source <> $3`, doc.TenantID, doc.ID, doc.Source); err != nil {
+					return err
+				}
 				d, err := scanDoc(tx.QueryRow(ctx, `SELECT `+docCols+` FROM documents WHERE tenant_id = $1 AND doc_id = $2`,
 					doc.TenantID, doc.ID))
 				outcome, out = store.Unchanged, d
@@ -179,11 +248,16 @@ func (s *Store) PutDocument(ctx context.Context, doc domain.Document) (store.Put
 
 // GetDocument implements store.Store.
 func (s *Store) GetDocument(ctx context.Context, tenant, id string) (domain.Document, error) {
-	return scanDoc(s.pool.QueryRow(ctx, `SELECT `+docCols+` FROM documents WHERE tenant_id = $1 AND doc_id = $2`, tenant, id))
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	d, err := scanDoc(s.pool.QueryRow(ctx, `SELECT `+docCols+` FROM documents WHERE tenant_id = $1 AND doc_id = $2`, tenant, id))
+	return d, unavailable(err)
 }
 
 // ListDocuments implements store.Store; bodies are omitted.
 func (s *Store) ListDocuments(ctx context.Context, tenant string) ([]domain.Document, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	rows, err := s.pool.Query(ctx, `SELECT `+strings.Replace(docCols, "body,", "'' AS body,", 1)+
 		` FROM documents WHERE tenant_id = $1 ORDER BY doc_id`, tenant)
 	if err != nil {
@@ -203,6 +277,8 @@ func (s *Store) ListDocuments(ctx context.Context, tenant string) ([]domain.Docu
 
 // DeleteDocument implements store.Store.
 func (s *Store) DeleteDocument(ctx context.Context, tenant, id string) (int64, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	var rev int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM documents WHERE tenant_id = $1 AND doc_id = $2`, tenant, id)
@@ -228,6 +304,8 @@ func bumpRevision(ctx context.Context, tx pgx.Tx, tenant string) (int64, error) 
 
 // ReplaceChunks implements store.Store.
 func (s *Store) ReplaceChunks(ctx context.Context, tenant, docID, contentHash, embedder string, chunks []domain.Chunk) (store.IndexResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*s.timeout)
+	defer cancel()
 	var res store.IndexResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var hash, title string
@@ -274,7 +352,7 @@ func (s *Store) ReplaceChunks(ctx context.Context, tenant, docID, contentHash, e
 		res = store.IndexResult{Revision: rev, Chunks: len(chunks)}
 		return err
 	})
-	return res, err
+	return res, unavailable(err)
 }
 
 func dimensionErr(err error) error {
@@ -294,22 +372,56 @@ func nonNil(s []string) []string {
 
 // MarkFailed implements store.Store.
 func (s *Store) MarkFailed(ctx context.Context, tenant, docID, contentHash, reason string) error {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	tag, err := s.pool.Exec(ctx, `UPDATE documents SET status = 'failed', error = $4, updated_at = now()
-		WHERE tenant_id = $1 AND doc_id = $2 AND content_hash = $3`, tenant, docID, contentHash, reason)
+		WHERE tenant_id = $1 AND doc_id = $2 AND content_hash = $3 AND status <> 'indexed'`, tenant, docID, contentHash, reason)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		if _, err := s.GetDocument(ctx, tenant, docID); err != nil {
+		d, err := s.GetDocument(ctx, tenant, docID)
+		if err != nil {
 			return err
 		}
-		return domain.ErrStale
+		if d.ContentHash != contentHash {
+			return domain.ErrStale
+		}
+		// already indexed: another submission or delivery of the same content succeeded
 	}
 	return nil
 }
 
+// ClaimQueued implements store.Store. SKIP LOCKED keeps several workers from
+// waiting for, or claiming, the same rows.
+func (s *Store) ClaimQueued(ctx context.Context, age time.Duration, limit int) ([]domain.Document, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `WITH due AS (
+			SELECT tenant_id AS t, doc_id AS d FROM documents
+			WHERE status = 'queued' AND updated_at <= now() - make_interval(secs => $1)
+			ORDER BY updated_at, tenant_id, doc_id LIMIT $2 FOR UPDATE SKIP LOCKED)
+		UPDATE documents SET updated_at = now() FROM due WHERE tenant_id = t AND doc_id = d
+		RETURNING `+strings.Replace(docCols, "body,", "'' AS body,", 1), age.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Document
+	for rows.Next() {
+		d, err := scanDoc(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // Revision implements store.Store.
 func (s *Store) Revision(ctx context.Context, tenant string) (int64, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	var rev int64
 	err := s.pool.QueryRow(ctx, `SELECT revision FROM tenants WHERE tenant_id = $1`, tenant).Scan(&rev)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -320,6 +432,8 @@ func (s *Store) Revision(ctx context.Context, tenant string) (int64, error) {
 
 // Stats implements store.Store.
 func (s *Store) Stats(ctx context.Context, tenant string) (store.Stats, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	st := store.Stats{ByStatus: map[string]int{}}
 	rows, err := s.pool.Query(ctx, `SELECT status, count(*), coalesce(sum(chunk_count) FILTER (WHERE status = 'indexed'), 0)
 		FROM documents WHERE tenant_id = $1 GROUP BY status`, tenant)
@@ -389,8 +503,8 @@ func filterSQL(f domain.Filter, args []any) (string, []any) {
 	return b.String(), args
 }
 
-// OrTSQuery builds a to_tsquery input that ORs the query's words. Only
-// [a-z0-9] survives, so no tsquery operator can be injected; stopwords are
+// OrTSQuery builds a to_tsquery input that ORs the query's words. Only letters
+// and digits survive, so no tsquery operator can be injected; stopwords are
 // dropped here and Postgres stems with its English dictionary.
 func OrTSQuery(query string) string {
 	seen := map[string]bool{}
@@ -400,7 +514,7 @@ func OrTSQuery(query string) string {
 			continue
 		}
 		clean := strings.Map(func(r rune) rune {
-			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
 				return r
 			}
 			return -1
@@ -421,6 +535,8 @@ func (s *Store) KeywordSearch(ctx context.Context, tenant, query string, k int, 
 	if tsq == "" || k <= 0 {
 		return nil, nil
 	}
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	cond, args := filterSQL(f, []any{tenant, tsq})
 	args = append(args, k)
 	sql := `SELECT ` + chunkCols + `, ts_rank_cd(tsv, q, 1) AS score
@@ -430,31 +546,52 @@ func (s *Store) KeywordSearch(ctx context.Context, tenant, query string, k int, 
 	return s.searchRows(ctx, tenant, sql, args, false)
 }
 
-// VectorSearch implements store.Store. The ORDER BY on the distance operator is
-// what lets the planner use the HNSW index.
+// VectorSearch implements store.Store. PostgreSQL uses the HNSW index only for an
+// ORDER BY on the distance operator alone, so ties are broken in an outer query.
+// The index is shared by all tenants and the tenant and filter conditions apply to
+// the hnsw.ef_search rows it yields, so it can return fewer than k rows although
+// the tenant has more: then the tenant's rows are searched exactly.
 func (s *Store) VectorSearch(ctx context.Context, tenant string, vec []float32, k int, f domain.Filter) ([]domain.Hit, error) {
-	if k <= 0 {
-		return nil, nil
+	if k <= 0 || embed.IsZero(vec) {
+		return nil, nil // a zero vector has no cosine distance (pgvector answers NaN)
 	}
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	cond, args := filterSQL(f, []any{tenant, pgvector.NewVector(vec).String()})
 	args = append(args, k)
-	sql := `SELECT ` + chunkCols + `, 1 - (embedding <=> $2::vector) AS score
-		FROM chunks WHERE tenant_id = $1` + cond + `
-		ORDER BY embedding <=> $2::vector, doc_id, ord LIMIT $` + strconv.Itoa(len(args))
+	var hits []domain.Hit
+	var err error
 	if k > s.efSearch {
 		// ef_search bounds how many rows the index scan can return
-		var hits []domain.Hit
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `SELECT set_config('hnsw.ef_search', $1, true)`, strconv.Itoa(k)); err != nil {
+		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT set_config('hnsw.ef_search', $1, true)`, strconv.Itoa(min(k, 1000))); err != nil {
 				return err
 			}
 			var err error
-			hits, err = searchRows(ctx, tx, tenant, sql, args, true)
+			hits, err = searchRows(ctx, tx, tenant, vectorSQL(cond, len(args), false), args, true)
 			return err
 		})
+	} else {
+		hits, err = s.searchRows(ctx, tenant, vectorSQL(cond, len(args), false), args, true)
+	}
+	if err != nil || len(hits) == k {
 		return hits, err
 	}
-	return s.searchRows(ctx, tenant, sql, args, true)
+	return s.searchRows(ctx, tenant, vectorSQL(cond, len(args), true), args, true)
+}
+
+// vectorSQL is the nearest neighbour query; $limit is the number of its last
+// argument. The exact form orders by the tie-break too, which rules the index out.
+func vectorSQL(cond string, limit int, exact bool) string {
+	order := ""
+	if exact {
+		order = ", doc_id, ord"
+	}
+	return `SELECT doc_id, ord, title, heading_path, content, start_offset, end_offset, token_estimate, metadata, vec, 1 - distance AS score
+		FROM (SELECT ` + chunkCols + ` AS vec, embedding <=> $2::vector AS distance
+			FROM chunks WHERE tenant_id = $1` + cond + `
+			ORDER BY embedding <=> $2::vector` + order + ` LIMIT $` + strconv.Itoa(limit) + `) AS nearest
+		ORDER BY distance, doc_id, ord`
 }
 
 type querier interface {
@@ -478,6 +615,9 @@ func searchRows(ctx context.Context, q querier, tenant, sql string, args []any, 
 		if err != nil {
 			return nil, err
 		}
+		if math.IsNaN(score) {
+			continue // a chunk of stopwords only: its vector is zero
+		}
 		sig := &domain.Signal{Rank: len(hits) + 1, Score: score}
 		h := domain.Hit{Chunk: c, Score: score}
 		if vector {
@@ -493,6 +633,8 @@ func searchRows(ctx context.Context, q querier, tenant, sql string, args []any, 
 // TermStats implements store.Store, counting document frequencies in SQL over the
 // terms column (GIN indexed), which holds the same tokens as the in-memory BM25.
 func (s *Store) TermStats(ctx context.Context, tenant string, terms []string) (store.TermStats, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	ts := store.TermStats{DF: map[string]int{}}
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM chunks WHERE tenant_id = $1`, tenant).Scan(&ts.N); err != nil {
 		return ts, err
@@ -519,6 +661,8 @@ func (s *Store) TermStats(ctx context.Context, tenant string, terms []string) (s
 
 // Chunk implements store.Store.
 func (s *Store) Chunk(ctx context.Context, tenant, docID string, ord int) (domain.Chunk, error) {
+	ctx, cancel := s.bound(ctx)
+	defer cancel()
 	return scanChunk(tenant, s.pool.QueryRow(ctx, `SELECT `+chunkCols+` FROM chunks
 		WHERE tenant_id = $1 AND doc_id = $2 AND ord = $3`, tenant, docID, ord))
 }

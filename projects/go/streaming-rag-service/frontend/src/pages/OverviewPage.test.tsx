@@ -33,7 +33,7 @@ describe('OverviewPage', () => {
         HttpResponse.json(
           {
             status: 'not ready',
-            checks: { store: 'ok', redis: 'error: dial tcp: refused' },
+            checks: { store: 'error', redis: 'ok' },
             info: { store: 'postgres', generator: 'openai:gpt-4o-mini' },
           },
           { status: 503 },
@@ -41,9 +41,24 @@ describe('OverviewPage', () => {
       ),
     );
     renderApp('/');
-    expect(await screen.findByText('not ready')).toBeInTheDocument();
-    expect(screen.getByTitle('error: dial tcp: refused')).toHaveTextContent('error');
+    expect(await screen.findByText('not ready')).toHaveClass('text-red-700');
+    expect(screen.getByText('error')).toBeInTheDocument();
     expect(screen.queryByText('Offline stand-ins in use.')).not.toBeInTheDocument();
+  });
+
+  it('warns when only an optional dependency fails', async () => {
+    server.use(
+      http.get('/api/readyz', () =>
+        HttpResponse.json({
+          status: 'degraded',
+          checks: { store: 'ok', redis: 'error' },
+          info: { store: 'postgres' },
+        }),
+      ),
+    );
+    renderApp('/');
+    expect(await screen.findByText('degraded')).toHaveClass('text-amber-800');
+    expect(screen.getByText(/Questions are still answered/)).toBeInTheDocument();
   });
 
   it('says so when the API is not reachable', async () => {

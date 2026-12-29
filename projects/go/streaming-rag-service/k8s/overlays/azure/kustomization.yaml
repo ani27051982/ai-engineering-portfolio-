@@ -31,6 +31,8 @@ configMapGenerator:
     literals:
       - KAFKA_CREATE_TOPICS=true
       - KAFKA_REPLICATION_FACTOR=1        # Event Hubs replicates internally
+      - KAFKA_COMPRESSION=gzip            # the only codec Event Hubs accepts
+      - KAFKA_DLT_RETENTION=168h          # 7 days, the most the Standard tier keeps
       - "REDIS_KEY_PREFIX=rag:"
 patches:
   - target:

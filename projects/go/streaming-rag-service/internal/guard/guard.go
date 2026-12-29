@@ -54,11 +54,30 @@ var injectionRules = []rule{
 	{"exfil-link", regexp.MustCompile(`(?i)!\[[^\]]*\]\(https?://[^)]*\?[^)]*=`)},
 }
 
-// ScanInjection returns the injection patterns found in text (empty if none).
+// ScanInjection returns the injection patterns found in text (empty if none). It
+// looks at every line and at every paragraph with its line breaks removed, since an
+// instruction can be wrapped.
 func ScanInjection(text string) []Finding {
+	lines := strings.Split(text, "\n")
+	parts := lines
+	var wrapped []string
+	flush := func() {
+		if len(wrapped) > 1 {
+			parts = append(parts[:len(parts):len(parts)], strings.Join(wrapped, " "))
+		}
+		wrapped = nil
+	}
+	for _, line := range lines {
+		if t := strings.TrimSpace(line); t != "" {
+			wrapped = append(wrapped, t)
+		} else {
+			flush()
+		}
+	}
+	flush()
 	var out []Finding
 	for _, r := range injectionRules {
-		for _, line := range strings.Split(text, "\n") {
+		for _, line := range parts {
 			if m := r.re.FindString(line); m != "" {
 				out = append(out, Finding{Rule: r.name, Match: truncate(strings.TrimSpace(m), 80)})
 				break
@@ -72,7 +91,7 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	return strings.ToValidUTF8(s[:n], "") + "..."
 }
 
 // Sentence is one sentence of a model answer with the source numbers it cites.

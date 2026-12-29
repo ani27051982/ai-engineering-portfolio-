@@ -9,6 +9,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,7 +17,10 @@ import (
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/config"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/embed"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/events"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/llm"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/rag"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/store/memstore"
 )
 
 func TestRedactURL(t *testing.T) {
@@ -120,5 +124,118 @@ func TestProviderFactories(t *testing.T) {
 	cfg.GlossaryFile = filepath.Join(t.TempDir(), "missing.json")
 	if _, err := NewRewriter(cfg, anthropic); err == nil {
 		t.Fatal("a missing glossary file must be an error")
+	}
+}
+
+// silentListener accepts connections and never answers, like a host behind a
+// network that drops packets.
+func silentListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestASilentRedisDoesNotHoldRequests(t *testing.T) {
+	cfg, err := config.Load(getter{"REDIS_URL": "redis://" + silentListener(t) + "/0"}.get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	a, err := New(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Svc.Submit(ctx, "demo", rag.DocumentInput{ID: "d", Title: "Travel", Text: "The nightly hotel limit is 180 euros."}, ""); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := a.Limiter.Allow(ctx, "demo", 1); err == nil {
+		t.Fatal("a silent Redis answered")
+	}
+	resp, err := a.Svc.Ask(ctx, "demo", rag.AskRequest{Question: "What is the nightly hotel limit?"}, nil)
+	if err != nil || resp.Refused {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("a question took %s", d)
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := a.ReadyChecks()["redis"](pctx); err == nil || pctx.Err() != nil {
+		t.Fatalf("redis check: %v", err)
+	}
+}
+
+func TestTheAPIStartsWithoutKafkaAndTheWorkerDoesNot(t *testing.T) {
+	old := topicsTimeout
+	topicsTimeout = 100 * time.Millisecond
+	defer func() { topicsTimeout = old }()
+	cfg, err := config.Load(getter{"KAFKA_BOOTSTRAP_SERVERS": silentListener(t), "INGEST_MODE": "kafka", "KAFKA_CREATE_TOPICS": "true"}.get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a, err := New(context.Background(), cfg, log, Options{})
+	if err != nil {
+		t.Fatalf("the API needs Kafka to start: %v", err)
+	}
+	a.Close() // ends the background attempts
+	if w, err := New(context.Background(), cfg, log, Options{Producer: true}); err == nil {
+		w.Close()
+		t.Fatal("the worker started without its topics")
+	}
+}
+
+func TestEveryStopsWhenAsked(t *testing.T) {
+	n := 0
+	every(context.Background(), time.Millisecond, func() bool { n++; return n < 3 })
+	if n != 3 {
+		t.Fatalf("%d calls", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	every(ctx, time.Hour, func() bool { t.Fatal("called after the end"); return false })
+}
+
+func TestQueuedDocumentsAreNotPublishedAgainDuringABacklog(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Load(getter{}.get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	bus := events.NewMemoryBus()
+	a.Svc.Publisher, a.Svc.Topic, a.Svc.Opts.IngestMode = bus.Producer(), "submitted", "kafka"
+	mem := a.Store.(*memstore.Store)
+	mem.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+	if _, err := a.Svc.Submit(ctx, "demo", rag.DocumentInput{ID: "d", Title: "Travel", Text: "The nightly hotel limit is 180 euros."}, ""); err != nil {
+		t.Fatal(err)
+	}
+	mem.Now = time.Now
+	for _, behind := range []time.Time{{}, time.Now().Add(-20 * time.Minute)} {
+		if a.requeue(ctx, behind); len(bus.Records("submitted")) != 1 {
+			t.Fatalf("a worker that has got to %v made its backlog longer", behind)
+		}
+	}
+	if a.requeue(ctx, time.Now()); len(bus.Records("submitted")) != 2 {
+		t.Fatal("an idle worker did not publish the lost event again")
 	}
 }

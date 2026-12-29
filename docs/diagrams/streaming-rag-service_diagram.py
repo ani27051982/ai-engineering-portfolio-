@@ -20,7 +20,7 @@ X4=[(40,420),(470,850),(900,1280),(1330,1760)]
 g.band("Web UI (frontend/): React app served by unprivileged nginx; one origin, so the API needs no CORS",140,328,1)
 Y0,Y1=172,313
 box(40,Y0,620,Y1,"Knowledge Chat",["React 19, Vite, TanStack Query: chat with","streamed tokens and clickable citations,","documents, retrieval explorer, overview"],'blue',w=4)
-box(680,Y0,1180,Y1,"nginx (UI container)",["serves the build with SPA fallback and","a strict CSP; proxies /api/ to the API","(API_UPSTREAM) with buffering off"],'gray')
+box(680,Y0,1180,Y1,"nginx (UI container)",["serves the build with SPA fallback and","a strict CSP; proxies /api/v1/ to the API","(API_UPSTREAM) with buffering off"],'gray')
 box(1240,Y0,1760,Y1,"Stream reader",["fetch + an incremental SSE parser","(EventSource cannot POST); Stop","aborts and cancels the model call"],'gray')
 g.arrow([(620,238),(678,238)],"/api",(626,206))
 g.arrow([(1180,238),(1238,238)],"SSE",(1192,206))
@@ -40,7 +40,7 @@ g.band("Ingestion",676,892,1)
 Y0,Y1=724,877
 box(X[0][0],Y0,X[0][1],Y1,"Submit",["validate, SHA-256 hash;","same content: no-op;","kafka mode: 202"],'teal',step=1)
 box(X[1][0],Y0,X[1][1],Y1,"document.submitted",["key = tenant/doc_id,","3 partitions, schema","v1, acks=all"],'purp',topic=True)
-box(X[2][0],Y0,X[2][1],Y1,"Indexing worker",["group rag-indexer: index,","publish, then commit;","4 attempts, backoff"],'purp',w=4,step=2)
+box(X[2][0],Y0,X[2][1],Y1,"Indexing worker",["group rag-indexer: index,","publish, then commit;","waits out outages"],'purp',w=4,step=2)
 box(X[3][0],Y0,X[3][1],Y1,"IndexDocument",["heading-aware chunks","(180 tokens, overlap 30),","batched embeddings"],'teal',w=4,step=3)
 box(X[4][0],Y0,X[4][1],Y1,"indexed and .dlt",["rag.document.indexed;","submitted.dlt: 1 part.,","28 days, error headers"],'purp',topic=True)
 for i in range(3): g.arrow([(X[i][1],800),(X[i+1][0]-2,800)])
@@ -48,7 +48,7 @@ for i in range(3): g.arrow([(X[i][1],800),(X[i+1][0]-2,800)])
 # ---- band 3: answer pipeline -------------------------------------------------------------
 g.band("Answer pipeline",936,1144,0)
 Y0,Y1=976,1129
-box(X[0][0],Y0,X[0][1],Y1,"Semantic cache",["tenant + revision;","cosine >= 0.95; a hit","replays as a stream"],'blue',step=4)
+box(X[0][0],Y0,X[0][1],Y1,"Semantic cache",["tenant + revision;","cosine >= 0.95 and the","same question: replay"],'blue',step=4)
 box(X[1][0],Y0,X[1][1],Y1,"Query rewrite",["optional: glossary","stand-in or LLM;","retrieval query only"],'blue')
 box(X[2][0],Y0,X[2][1],Y1,"Hybrid retrieval",["BM25 or ts_rank_cd +","vector, 40 each, RRF","(k 60), optional MMR"],'blue',w=4,step=5)
 box(X[3][0],Y0,X[3][1],Y1,"Prompt",["sources in <source>","elements; budget 2000","tokens"],'blue')
@@ -79,22 +79,24 @@ box(X4[3][0],Y0,X4[3][1],Y1,"PostgreSQL + pgvector",["tenants, documents, chunks
 g.foot(1632,"UI: React over HTTPS /api  •  1 submit  •  2 worker  •  3 index  •  4 cache  •  5 retrieval  •  6 generator  •  7 scan  •  8 support  •  9 citations",
        "POST /v1/ask and /v1/ask/stream enter at the semantic cache (left edge); the support gate refuses before the model; the evaluation runs this pipeline",
        "Offline stand-ins, 35 documents: hybrid R@5 0.977, MRR@10 0.942 (0.977 and 0.891 on pgvector)",
-       "40 of 43 answerable questions answered, 8 of 8 unanswerable refused, citation validity 1.000. 149 offline and 22 integration tests, 39 UI tests.")
+       "40 of 43 answerable questions answered, 8 of 8 unanswerable refused, citation validity 1.000. 184 offline and 26 integration tests, 44 UI tests.")
 # cross-band arrows, drawn after every band so no band covers them or their labels
 g.arrow([(930,313),(930,364),(230,364),(230,414)],"HTTPS /api",(942,340))
 # Kubernetes runs the UI, the API and the worker (k8s/base)
 g.arrow([(40,1520),(10,1520),(10,338),(760,338),(760,315)],"runs",(24,342),dash=True)
 g.arrow([(10,500),(38,500)],dash=True)
-g.arrow([(10,660),(860,660),(860,722)],"runs",(700,636),dash=True)
+g.arrow([(10,660),(860,660),(860,722)],"runs",(560,636),dash=True)
 g.arrow([(1000,724),(1000,702),(1620,702),(1620,722)],"publish, then commit",(1200,678))
 g.arrow([(150,589),(150,722)],"documents",(162,632))
 g.arrow([(1090,589),(1090,614),(320,614),(320,722)],"ingest",(1022,592))
 # the evaluation asks every question through the same service, without the cache
 g.arrow([(1545,589),(1545,632),(1098,632),(1098,938),(1000,938),(1000,974)],"every question, cache bypassed",(1240,608))
-g.arrow([(198,877),(198,904),(1278,904),(1278,879)],"INGEST_MODE=sync",(560,908))
+g.arrow([(198,877),(198,904),(1278,904),(1278,879)],"INGEST_MODE=sync",(500,908))
 g.arrow([(1620,1129),(1620,1284),(1438,1284)],"tokens",(1632,1200))
 g.arrow([(860,1129),(860,1160),(198,1160),(198,1206)],"top k sources",(420,1164))
 g.arrow([(356,1104),(378,1104),(378,1390),(600,1390),(600,1442)],"LRANGE, LPUSH",(388,1396))
+# every API replica shares the tenant's bucket
+g.arrow([(738,589),(738,1442)],"token buckets",(750,1396))
 g.arrow([(1040,1129),(1040,1160),(1098,1160),(1098,1442)],"keyword + vector",(1110,1396))
 g.arrow([(1098,1390),(1500,1390),(1500,1442)])
 g.arrow([(1400,877),(1400,904),(1458,904),(1458,1442)],"chunks, revision + 1",(1470,908))

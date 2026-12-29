@@ -111,6 +111,17 @@ func Normalize(v []float32) []float32 {
 	return v
 }
 
+// IsZero reports whether every component of v is 0, as in the hashing stand-in's
+// vector of a text that has only stopwords.
+func IsZero(v []float32) bool {
+	for _, x := range v {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Cosine returns the cosine similarity of a and b (0 when either is zero or the
 // lengths differ).
 func Cosine(a, b []float32) float64 {

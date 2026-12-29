@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -183,6 +184,72 @@ func TestProduceConsumeCommitRoundTrip(t *testing.T) {
 	}
 }
 
+// freezer dials the real broker; once frozen, its answers no longer arrive.
+type freezer struct {
+	mu     sync.Mutex
+	frozen bool
+}
+
+type freezableConn struct {
+	net.Conn
+	f *freezer
+}
+
+func (c freezableConn) Read(b []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(b)
+		c.f.mu.Lock()
+		frozen := c.f.frozen
+		c.f.mu.Unlock()
+		if err != nil || !frozen {
+			return n, err
+		}
+	}
+}
+
+func (f *freezer) dial(ctx context.Context, network, host string) (net.Conn, error) {
+	c, err := (&net.Dialer{}).DialContext(ctx, network, host)
+	return freezableConn{c, f}, err
+}
+
+// The client never fails a record that a broker may have written, so a broker that
+// took the request and went silent would hold the caller (an HTTP request) for good.
+func TestProduceGivesUpOnABrokerThatWentSilent(t *testing.T) {
+	k := testenv.Kafka(t)
+	k.PublishTimeout = time.Second
+	opts, err := events.ClientOpts(k, "it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &freezer{}
+	cl, err := kgo.NewClient(append(opts, kgo.Dialer(f.dial))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &events.KafkaProducer{Client: cl, Timeout: k.PublishTimeout}
+	t.Cleanup(p.Close)
+	rec := events.Record{Topic: k.IndexedTopic(), Key: []byte("k"), Value: []byte("v")}
+	if _, err := p.Produce(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.frozen = true
+	f.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Produce(context.Background(), rec)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("produced to a silent broker")
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("Produce still waits 8 s after a KAFKA_PUBLISH_TIMEOUT of 1 s")
+	}
+}
+
 func TestUncommittedRecordsAreRedelivered(t *testing.T) {
 	k := testenv.Kafka(t)
 	p := producer(t, k)
@@ -224,6 +291,8 @@ func (f *fakeIndexer) IndexDocument(_ context.Context, _, docID, _ string) (even
 	f.indexed = append(f.indexed, docID)
 	return events.IndexOutcome{Revision: int64(len(f.indexed)), Chunks: 2, Embedder: "fake"}, nil
 }
+
+func (f *fakeIndexer) Unavailable(context.Context, error) bool { return false }
 
 func (f *fakeIndexer) MarkFailed(_ context.Context, _, docID, _, _ string) error {
 	f.mu.Lock()

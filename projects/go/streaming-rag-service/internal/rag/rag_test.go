@@ -201,7 +201,7 @@ func TestSubmitKafkaPublishFailureMarksFailed(t *testing.T) {
 		t.Fatalf("got %v, want ErrUnavailable", err)
 	}
 	d, _ := s.Store.GetDocument(context.Background(), tenant, "travel")
-	if d.Status != domain.StatusFailed || !strings.Contains(d.Error, "broker down") {
+	if d.Status != domain.StatusFailed || d.Error != "event bus unavailable" || strings.Contains(err.Error(), "broker down") {
 		t.Fatalf("document %q %q", d.Status, d.Error)
 	}
 	// Without a publisher the error is the same kind.
@@ -436,11 +436,11 @@ func TestMarkFailedAndValidationErrors(t *testing.T) {
 	if err := s.MarkFailed(ctx, tenant, "missing", "h", "boom"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing document: %v", err)
 	}
-	res := submit(t, s, DocumentInput{ID: "doc-1", Title: "Leave", Text: "Employees get 25 days of annual leave."})
+	doc := storeOnly(t, s, DocumentInput{ID: "doc-1", Title: "Leave", Text: "Employees get 25 days of annual leave."})
 	if err := s.MarkFailed(ctx, tenant, "doc-1", "other-hash", "boom"); !errors.Is(err, domain.ErrStale) {
 		t.Fatalf("stale hash: %v", err)
 	}
-	if err := s.MarkFailed(ctx, tenant, "doc-1", res.Document.ContentHash, "embedder down"); err != nil {
+	if err := s.MarkFailed(ctx, tenant, "doc-1", doc.ContentHash, "embedder down"); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := s.Store.GetDocument(ctx, tenant, "doc-1"); err != nil || d.Status != domain.StatusFailed || d.Error != "embedder down" {

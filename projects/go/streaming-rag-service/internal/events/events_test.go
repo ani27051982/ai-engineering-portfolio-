@@ -122,6 +122,11 @@ type fakeIndexer struct {
 	out     IndexOutcome
 	calls   int
 	failed  []string
+	outage  error // the error that Unavailable takes for an outage
+}
+
+func (f *fakeIndexer) Unavailable(_ context.Context, err error) bool {
+	return f.outage != nil && errors.Is(err, f.outage)
 }
 
 func (f *fakeIndexer) IndexDocument(_ context.Context, tenant, doc, hash string) (IndexOutcome, error) {

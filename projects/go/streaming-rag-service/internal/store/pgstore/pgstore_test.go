@@ -6,18 +6,23 @@
 package pgstore
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/domain"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/store"
 )
 
 func TestOrTSQueryCannotInjectOperators(t *testing.T) {
 	cases := map[string]string{
 		"How many approvals does a tier 1 change need?": "many | approvals | tier | 1 | change | need",
 		"rollback & (canary | !prod) <-> deploy:*":      "rollback | canary | prod | deploy",
-		"The the THE": "",
-		"SLO SLO slo": "slo",
+		"The the THE":          "",
+		"SLO SLO slo":          "slo",
+		"Büro in München & 東京": "büro | münchen | 東京",
 	}
 	for in, want := range cases {
 		got := OrTSQuery(in)
@@ -64,5 +69,24 @@ func TestFilterSQLNumbersPlaceholders(t *testing.T) {
 	}
 	if sql, args := filterSQL(domain.Filter{}, nil); sql != "" || len(args) != 0 {
 		t.Fatal("empty filter")
+	}
+}
+
+func TestUnavailableNamesServerProblemsOnly(t *testing.T) {
+	for code, want := range map[string]bool{
+		"57P01": true, "57P03": true, "53300": true, "53100": true, "25006": true,
+		"22021": false, "23503": false, "40P01": false, "54000": false,
+	} {
+		err := unavailable(&pgconn.PgError{Code: code})
+		if errors.Is(err, store.ErrUnavailable) != want {
+			t.Errorf("SQLSTATE %s: %v", code, err)
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) {
+			t.Errorf("SQLSTATE %s: the cause is lost", code)
+		}
+	}
+	if unavailable(nil) != nil {
+		t.Error("nil became an error")
 	}
 }

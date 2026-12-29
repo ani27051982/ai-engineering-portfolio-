@@ -48,6 +48,10 @@ type Generator interface {
 // stop reason of "refusal"); the service turns it into a refusal answer.
 var ErrRefused = errors.New("llm: the model declined to answer")
 
+// ErrTruncated is returned after the text when the model hit the token limit (or
+// the context window), so the last sentence may be incomplete.
+var ErrTruncated = errors.New("llm: the answer was cut off by the token limit")
+
 // Collect runs a generator to completion and returns the whole text.
 func Collect(ctx context.Context, g Generator, req Request) (string, Usage, error) {
 	var b strings.Builder

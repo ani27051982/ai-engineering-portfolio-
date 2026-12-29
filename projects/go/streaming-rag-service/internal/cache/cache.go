@@ -3,7 +3,9 @@
 // Package cache is the semantic answer cache. An entry stores the question's
 // embedding and the finished answer for one tenant and one corpus revision; a
 // later question is a hit when its embedding's cosine similarity to a stored one
-// reaches the threshold and its request fingerprint (k, mode, filters) is equal.
+// reaches the threshold, its request fingerprint (k, mode, filters) is equal and
+// the caller agrees that both ask the same thing: "reimbursed" and "not
+// reimbursed" are close in every embedding.
 // Every ingest bumps the revision, and entries are keyed by revision, so an
 // answer is never served from a corpus that has changed since.
 package cache
@@ -35,20 +37,21 @@ type Entry struct {
 
 // Cache is implemented in memory and in Redis.
 type Cache interface {
-	// Lookup returns the most similar entry at or above threshold.
-	Lookup(ctx context.Context, tenant string, revision int64, fingerprint string, vec []float32, threshold float64) (Entry, float64, bool, error)
+	// Lookup returns the most similar entry at or above threshold whose question
+	// same accepts.
+	Lookup(ctx context.Context, tenant string, revision int64, fingerprint string, vec []float32, threshold float64, same func(question string) bool) (Entry, float64, bool, error)
 	Store(ctx context.Context, tenant string, e Entry) error
 	Kind() string
 }
 
-func best(entries []Entry, fingerprint string, vec []float32, threshold float64) (Entry, float64, bool) {
+func best(entries []Entry, fingerprint string, vec []float32, threshold float64, same func(string) bool) (Entry, float64, bool) {
 	var hit Entry
 	bestSim := -1.0
 	for _, e := range entries {
 		if e.Fingerprint != fingerprint {
 			continue
 		}
-		if sim := embed.Cosine(vec, e.Vector); sim >= threshold && sim > bestSim {
+		if sim := embed.Cosine(vec, e.Vector); sim >= threshold && sim > bestSim && same(e.Question) {
 			hit, bestSim = e, sim
 		}
 	}
@@ -63,32 +66,33 @@ type Memory struct {
 	Now        func() time.Time
 
 	mu      sync.Mutex
-	entries map[string][]Entry
+	entries map[string]map[int64][]Entry // tenant -> revision
 }
 
 // NewMemory returns an empty memory cache.
 func NewMemory(maxEntries int, ttl time.Duration) *Memory {
-	return &Memory{MaxEntries: maxEntries, TTL: ttl, Now: time.Now, entries: map[string][]Entry{}}
+	return &Memory{MaxEntries: maxEntries, TTL: ttl, Now: time.Now, entries: map[string]map[int64][]Entry{}}
 }
 
 // Kind implements Cache.
 func (m *Memory) Kind() string { return "memory" }
 
-func memKey(tenant string, rev int64) string { return fmt.Sprintf("%s/%d", tenant, rev) }
-
 // Lookup implements Cache.
-func (m *Memory) Lookup(_ context.Context, tenant string, rev int64, fp string, vec []float32, threshold float64) (Entry, float64, bool, error) {
+func (m *Memory) Lookup(_ context.Context, tenant string, rev int64, fp string, vec []float32, threshold float64, same func(string) bool) (Entry, float64, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key := memKey(tenant, rev)
-	live := m.entries[key][:0]
-	for _, e := range m.entries[key] {
+	list, found := m.entries[tenant][rev]
+	if !found {
+		return Entry{}, -1, false, nil
+	}
+	live := list[:0]
+	for _, e := range list {
 		if m.TTL <= 0 || m.Now().Sub(e.CreatedAt) < m.TTL {
 			live = append(live, e)
 		}
 	}
-	m.entries[key] = live
-	e, sim, ok := best(live, fp, vec, threshold)
+	m.entries[tenant][rev] = live
+	e, sim, ok := best(live, fp, vec, threshold, same)
 	return e, sim, ok, nil
 }
 
@@ -99,15 +103,23 @@ func (m *Memory) Store(_ context.Context, tenant string, e Entry) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = m.Now()
 	}
-	for r := e.Revision - 1; r >= 0 && r >= e.Revision-16; r-- {
-		delete(m.entries, memKey(tenant, r))
+	revs := m.entries[tenant]
+	if revs == nil {
+		revs = map[int64][]Entry{}
+		m.entries[tenant] = revs
 	}
-	key := memKey(tenant, e.Revision)
-	list := append([]Entry{e}, m.entries[key]...)
+	for r := range revs {
+		if r < e.Revision {
+			delete(revs, r)
+		} else if r > e.Revision {
+			return nil // the corpus changed while this answer was written
+		}
+	}
+	list := append([]Entry{e}, revs[e.Revision]...)
 	if m.MaxEntries > 0 && len(list) > m.MaxEntries {
 		list = list[:m.MaxEntries]
 	}
-	m.entries[key] = list
+	revs[e.Revision] = list
 	return nil
 }
 
@@ -120,6 +132,10 @@ type Redis struct {
 	MaxEntries int
 	TTL        time.Duration
 }
+
+// opTimeout bounds one cache operation: a Redis that accepts connections and does
+// not answer must cost less than the answer it could save.
+const opTimeout = 500 * time.Millisecond
 
 // Kind implements Cache.
 func (r *Redis) Kind() string { return "redis" }
@@ -156,7 +172,9 @@ func DecodeVector(s string) ([]float32, error) {
 }
 
 // Lookup implements Cache.
-func (r *Redis) Lookup(ctx context.Context, tenant string, rev int64, fp string, vec []float32, threshold float64) (Entry, float64, bool, error) {
+func (r *Redis) Lookup(ctx context.Context, tenant string, rev int64, fp string, vec []float32, threshold float64, same func(string) bool) (Entry, float64, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	raw, err := r.Client.LRange(ctx, r.key(tenant, rev), 0, int64(max(r.MaxEntries, 1))-1).Result()
 	if err != nil {
 		return Entry{}, 0, false, err
@@ -174,7 +192,7 @@ func (r *Redis) Lookup(ctx context.Context, tenant string, rev int64, fp string,
 		re.Entry.Vector = v
 		entries = append(entries, re.Entry)
 	}
-	e, sim, ok := best(entries, fp, vec, threshold)
+	e, sim, ok := best(entries, fp, vec, threshold, same)
 	return e, sim, ok, nil
 }
 
@@ -187,6 +205,8 @@ func (r *Redis) Store(ctx context.Context, tenant string, e Entry) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	key := r.key(tenant, e.Revision)
 	_, err = r.Client.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		p.LPush(ctx, key, data)

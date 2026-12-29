@@ -8,9 +8,16 @@ package store
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/domain"
 )
+
+// ErrUnavailable marks an error of the store itself (it is starting, shutting
+// down, full, read only or out of connections), which no property of the document
+// causes: the same call succeeds once the store is back.
+var ErrUnavailable = errors.New("store unavailable")
 
 // PutOutcome says what PutDocument did.
 type PutOutcome string
@@ -22,7 +29,8 @@ const (
 	// Updated: new content (or a retry of content that was never indexed),
 	// waiting to be indexed. The previous chunks stay searchable until then.
 	Updated PutOutcome = "updated"
-	// Unchanged: the same content is already indexed; nothing to do.
+	// Unchanged: the same content is already indexed; nothing to index. A different
+	// source is still stored, as it is not part of the content hash.
 	Unchanged PutOutcome = "unchanged"
 )
 
@@ -55,6 +63,9 @@ type Stats struct {
 type Store interface {
 	// Kind is "memory" or "postgres".
 	Kind() string
+	// ID identifies this store's content history. Revisions of two stores with
+	// different ids are unrelated, so nothing cached for one is valid for the other.
+	ID(ctx context.Context) (string, error)
 
 	// PutDocument stores a document's content (status queued unless Unchanged)
 	// and reports whether it needs indexing. Idempotent by content hash.
@@ -69,8 +80,13 @@ type Store interface {
 	// the document's content hash is no longer contentHash, and ErrNotFound if
 	// the document is gone.
 	ReplaceChunks(ctx context.Context, tenant, docID, contentHash, embedder string, chunks []domain.Chunk) (IndexResult, error)
-	// MarkFailed records an indexing failure for the given content hash.
+	// MarkFailed records an indexing failure for the given content hash. A document
+	// that is already indexed with that content stays indexed.
 	MarkFailed(ctx context.Context, tenant, docID, contentHash, reason string) error
+	// ClaimQueued returns up to limit documents (without bodies) of any tenant that
+	// have been queued for at least age, oldest first, and restarts their age, so
+	// two callers never get the same document within one age.
+	ClaimQueued(ctx context.Context, age time.Duration, limit int) ([]domain.Document, error)
 
 	// Revision is the tenant's corpus revision; every index or delete bumps it.
 	Revision(ctx context.Context, tenant string) (int64, error)

@@ -23,10 +23,10 @@ resources:
   - ingress.yaml
 images:
   - name: streaming-rag-service
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/streaming-rag-service
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/streaming-rag-service
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: streaming-rag-service-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/streaming-rag-service-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/streaming-rag-service-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: rag-config

@@ -88,6 +88,7 @@ func TestOpenAIStream(t *testing.T) {
 func TestOpenAIStreamFailures(t *testing.T) {
 	cases := map[string][]string{
 		"refusal":   {`data: {"choices":[{"delta":{"refusal":"I can't help with that."}}]}`, `data: [DONE]`},
+		"length":    {`data: {"choices":[{"delta":{"content":"half a"},"finish_reason":"length"}]}`, `data: [DONE]`},
 		"truncated": {`data: {"choices":[{"delta":{"content":"partial"}}]}`},
 		"error":     {`data: {"error":{"message":"overloaded"}}`},
 		"garbage":   {`data: {not json`},
@@ -101,6 +102,9 @@ func TestOpenAIStreamFailures(t *testing.T) {
 		}
 		if name == "refusal" && !errors.Is(err, ErrRefused) {
 			t.Errorf("refusal: %v", err)
+		}
+		if name == "length" && !errors.Is(err, ErrTruncated) {
+			t.Errorf("length: %v", err)
 		}
 	}
 }
@@ -116,6 +120,7 @@ func TestAnthropicStream(t *testing.T) {
 			`event: message_start`+"\n"+`data: {"type":"message_start","message":{"usage":{"input_tokens":200,"output_tokens":1}}}`,
 			`event: content_block_start`+"\n"+`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 			`event: ping`+"\n"+`data: {"type":"ping"}`,
+			`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}`,
 			`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Leave is "}}`,
 			`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"28 days [1]."}}`,
 			`event: content_block_stop`+"\n"+`data: {"type":"content_block_stop","index":0}`,
@@ -123,7 +128,7 @@ func TestAnthropicStream(t *testing.T) {
 			`event: message_stop`+"\n"+`data: {"type":"message_stop"}`)
 	}))
 	defer srv.Close()
-	g := &Anthropic{BaseURL: srv.URL, APIKey: "ak", Model: "claude-sonnet-5-5"}
+	g := &Anthropic{BaseURL: srv.URL, APIKey: "ak", Model: "claude-sonnet-5-5", Effort: "low"}
 	text, u, err := collect(t, g)
 	if err != nil || text != "Leave is 28 days [1]." {
 		t.Fatalf("text %q err %v", text, err)
@@ -131,11 +136,35 @@ func TestAnthropicStream(t *testing.T) {
 	if u.InputTokens != 200 || u.OutputTokens != 7 {
 		t.Fatalf("usage %+v", u)
 	}
-	if req["system"] != "sys" || req["max_tokens"] != float64(50) || req["stream"] != true || req["model"] != "claude-sonnet-5-5" {
+	if req["system"] != "sys" || req["max_tokens"] != float64(50+thinkingAllowance) || req["stream"] != true || req["model"] != "claude-sonnet-5-5" {
 		t.Fatalf("request %v", req)
 	}
 	if _, has := req["temperature"]; has {
 		t.Fatal("temperature must not be sent")
+	}
+	if oc, _ := req["output_config"].(map[string]any); oc["effort"] != "low" {
+		t.Fatalf("output_config %v", req["output_config"])
+	}
+	// Models that take no effort setting reject the field.
+	g.Effort, req = "off", nil
+	if _, _, err := collect(t, g); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := req["output_config"]; has {
+		t.Fatal("output_config sent although the effort is off")
+	}
+	// Without a setting: low, and nothing new for a model that a deployment has used
+	// since before the setting existed.
+	for model, effort := range map[string]any{"claude-sonnet-5-5": "low", "claude-opus-4-5": "low", "claude-haiku-5-5": "low",
+		"claude-haiku-4-5": nil, "claude-sonnet-4-5-20250929": nil} {
+		g.Effort, g.Model, req = "auto", model, nil
+		if _, _, err := collect(t, g); err != nil {
+			t.Fatal(err)
+		}
+		oc, _ := req["output_config"].(map[string]any)
+		if oc["effort"] != effort || (req["max_tokens"] == float64(50)) != (effort == nil) {
+			t.Errorf("%s: output_config %v max_tokens %v", model, oc, req["max_tokens"])
+		}
 	}
 }
 
@@ -143,6 +172,8 @@ func TestAnthropicStreamFailures(t *testing.T) {
 	cases := map[string][]string{
 		"refusal": {`data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}`,
 			`data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}`,
+			`data: {"type":"message_stop"}`},
+		"max_tokens": {`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":50}}`,
 			`data: {"type":"message_stop"}`},
 		"error":     {`event: error` + "\n" + `data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`},
 		"truncated": {`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"half"}}`},
@@ -155,6 +186,8 @@ func TestAnthropicStreamFailures(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		} else if name == "refusal" && !errors.Is(err, ErrRefused) {
 			t.Errorf("refusal: %v", err)
+		} else if name == "max_tokens" && !errors.Is(err, ErrTruncated) {
+			t.Errorf("max_tokens: %v", err)
 		} else if name == "error" && !strings.Contains(err.Error(), "overloaded_error") {
 			t.Errorf("error: %v", err)
 		}

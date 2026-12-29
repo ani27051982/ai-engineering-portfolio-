@@ -6,7 +6,8 @@
 export type RetrievalMode = 'hybrid' | 'keyword' | 'vector';
 
 export interface Readiness {
-  status: 'ready' | 'not ready';
+  /** degraded: an optional dependency (redis, kafka) is down, questions are still answered. */
+  status: 'ready' | 'degraded' | 'not ready';
   checks: Record<string, string>;
   info: {
     store?: string;
@@ -161,6 +162,7 @@ export interface CitationsEvent {
 
 export interface DoneEvent {
   refused: boolean;
+  /** Why the question was refused or, with refused false, why the answer is incomplete. */
   reason?: string;
   cached: boolean;
   cache_similarity?: number;

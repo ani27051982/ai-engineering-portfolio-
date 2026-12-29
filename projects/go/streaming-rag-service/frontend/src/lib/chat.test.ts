@@ -54,6 +54,18 @@ describe('chatReducer', () => {
     expect(s[0]).toMatchObject({ status: 'error', error: 'the answer could not be completed' });
   });
 
+  it('fails only a turn that is still streaming', () => {
+    const fail = { type: 'fail', id: 't1', error: 'lost', at: 130 } as const;
+    const finished = chatReducer(start(), {
+      type: 'event',
+      id: 't1',
+      event: { type: 'done', data: done },
+      at: 120,
+    });
+    expect(chatReducer(finished, fail)[0]?.status).toBe('done');
+    expect(chatReducer(start(), fail)[0]).toMatchObject({ status: 'error', error: 'lost' });
+  });
+
   it('cancels only a turn that is still streaming', () => {
     let s = start();
     s = chatReducer(s, { type: 'event', id: 't1', event: { type: 'done', data: done }, at: 120 });

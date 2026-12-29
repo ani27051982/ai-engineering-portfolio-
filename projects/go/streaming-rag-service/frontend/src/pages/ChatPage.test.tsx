@@ -158,6 +158,69 @@ describe('ChatPage', () => {
     expect(await screen.findByText('the answer could not be completed')).toBeInTheDocument();
   });
 
+  it('says so when the stream ends before the answer is complete', async () => {
+    server.use(
+      http.post('/api/v1/ask/stream', () =>
+        sseResponse(
+          sseBody([
+            ['retrieval', retrieval],
+            ['token', { text: 'Changes ' }],
+          ]),
+        ),
+      ),
+    );
+    const { user } = renderApp('/chat');
+    await user.type(screen.getByLabelText('Question'), 'approvals?{Enter}');
+    expect(
+      await screen.findByText('The connection was lost before the answer was complete.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('stopped')).not.toBeInTheDocument();
+    // What was released before stays readable.
+    expect(screen.getByText('Changes')).toBeInTheDocument();
+  });
+
+  it('marks low support by what the server decided, not by a fixed number', async () => {
+    let reason: string | undefined = 'support 0.500 is below MIN_SUPPORT 0.60';
+    server.use(
+      http.post('/api/v1/ask/stream', () =>
+        sseResponse(
+          sseBody([
+            ['retrieval', { ...retrieval, support: reason ? 0.5 : 0.3 }],
+            ['done', { ...done, refused: !!reason, reason }],
+          ]),
+        ),
+      ),
+    );
+    const { user } = renderApp('/chat');
+    await user.type(screen.getByLabelText('Question'), 'approvals?{Enter}');
+    expect(await screen.findByText('refused')).toBeInTheDocument();
+    expect(screen.getByText('support 0.50')).toHaveClass('text-amber-800');
+
+    reason = undefined; // a server with MIN_SUPPORT 0.2
+    await user.type(screen.getByLabelText('Question'), 'approvals?{Enter}');
+    expect(await screen.findByText('support 0.30')).toHaveClass('text-emerald-700');
+  });
+
+  it('says that an answer was cut off by the token limit', async () => {
+    const reason = 'the answer was cut off by the token limit';
+    server.use(
+      http.post('/api/v1/ask/stream', () =>
+        sseResponse(
+          sseBody([
+            ['retrieval', retrieval],
+            ...answerTokens(),
+            ['citations', citations],
+            ['done', { ...done, reason }],
+          ]),
+        ),
+      ),
+    );
+    const { user } = renderApp('/chat');
+    await user.type(screen.getByLabelText('Question'), 'How many approvals?{Enter}');
+    expect(await screen.findByText(`Incomplete answer: ${reason}`)).toBeInTheDocument();
+    expect(screen.queryByText('refused')).not.toBeInTheDocument();
+  });
+
   it('clears the conversation', async () => {
     const { user } = renderApp('/chat');
     await user.type(screen.getByLabelText('Question'), 'approvals?{Enter}');

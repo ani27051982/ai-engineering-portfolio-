@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/chunk"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/streaming-rag-service/internal/domain"
@@ -236,6 +237,100 @@ func Run(t *testing.T, newStore Factory) {
 		}
 	})
 
+	t.Run("IndexedContentStaysIndexed", func(t *testing.T) {
+		s := open(t)
+		d := Doc("acme", "oncall", "On-call", oncall, nil)
+		d.Source = "old"
+		Index(t, s, d)
+		// A publish that timed out although the broker took the event, or the slower
+		// of two equal submissions, reports a failure after the content is indexed.
+		if err := s.MarkFailed(ctx, "acme", "oncall", d.ContentHash, "event bus unavailable"); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := s.GetDocument(ctx, "acme", "oncall"); got.Status != domain.StatusIndexed || got.Error != "" {
+			t.Fatalf("an indexed document was marked %q (%s)", got.Status, got.Error)
+		}
+		if err := s.MarkFailed(ctx, "acme", "oncall", "other-hash", "boom"); !errors.Is(err, domain.ErrStale) {
+			t.Fatalf("stale mark: %v", err)
+		}
+		// The source is not part of the content, but it must not be ignored either.
+		d.Source = "new"
+		out, got, err := s.PutDocument(ctx, d)
+		if err != nil || out != store.Unchanged || got.Source != "new" || got.Status != domain.StatusIndexed {
+			t.Fatalf("put with another source: %v %+v %v", out, got, err)
+		}
+		if got, _ := s.GetDocument(ctx, "acme", "oncall"); got.Source != "new" || got.ChunkCount == 0 {
+			t.Fatalf("stored source %q", got.Source)
+		}
+	})
+
+	t.Run("ClaimQueued", func(t *testing.T) {
+		s := open(t)
+		Index(t, s, Doc("acme", "indexed", "Indexed", oncall, nil))
+		for _, d := range []domain.Document{Doc("acme", "q1", "One", oncall, nil), Doc("globex", "q2", "Two", travel, nil), Doc("acme", "q3", "Three", webhooks, nil)} {
+			if _, _, err := s.PutDocument(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := s.ClaimQueued(ctx, time.Hour, 10); err != nil || len(got) != 0 {
+			t.Fatalf("fresh documents claimed: %v %v", got, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		first, err := s.ClaimQueued(ctx, 10*time.Millisecond, 2)
+		if err != nil || len(first) != 2 || first[0].Body != "" || first[0].ContentHash == "" {
+			t.Fatalf("first claim: %+v %v", first, err)
+		}
+		// The claimed ones start a new age, so only the third is still due.
+		rest, err := s.ClaimQueued(ctx, 10*time.Millisecond, 10)
+		if err != nil || len(rest) > 3 {
+			t.Fatalf("second claim: %+v %v", rest, err)
+		}
+		seen := map[string]bool{}
+		for _, d := range append(first, rest...) {
+			seen[d.TenantID+"/"+d.ID] = true
+		}
+		if len(seen) != 3 || seen["acme/indexed"] {
+			t.Fatalf("claimed %v", seen)
+		}
+		if again, _ := s.ClaimQueued(ctx, time.Minute, 10); len(again) != 0 {
+			t.Fatalf("claimed twice within one age: %v", again)
+		}
+	})
+
+	t.Run("IDsTellStoresApart", func(t *testing.T) {
+		a, b := open(t), open(t)
+		ida, err := a.ID(ctx)
+		if err != nil || ida == "" {
+			t.Fatalf("id %q %v", ida, err)
+		}
+		if again, _ := a.ID(ctx); again != ida {
+			t.Fatalf("id changed from %s to %s", ida, again)
+		}
+		if idb, _ := b.ID(ctx); idb == ida {
+			t.Fatal("two stores share an id")
+		}
+	})
+
+	t.Run("ZeroVectorMatchesNothing", func(t *testing.T) {
+		s := open(t)
+		seed(t, s, "acme")
+		Index(t, s, Doc("acme", "empty", "What is it", "Who are they and why?", nil)) // stopwords only
+		zero, _ := Embedder.Embed(ctx, []string{"what is it"})
+		if hits, err := s.VectorSearch(ctx, "acme", zero[0], 5, domain.Filter{}); err != nil || len(hits) != 0 {
+			t.Fatalf("a query without a direction matched %d chunks (%v)", len(hits), err)
+		}
+		vec, _ := Embedder.Embed(ctx, []string{"hotel costs"})
+		hits, err := s.VectorSearch(ctx, "acme", vec[0], 50, domain.Filter{})
+		if err != nil || len(hits) == 0 {
+			t.Fatal(err)
+		}
+		for _, h := range hits {
+			if h.Chunk.DocID == "empty" || h.Score != h.Score {
+				t.Fatalf("a chunk without a direction was returned: %s %v", h.Chunk.ID(), h.Score)
+			}
+		}
+	})
+
 	t.Run("TenantsAreIsolated", func(t *testing.T) {
 		s := open(t)
 		seed(t, s, "acme")
@@ -301,6 +396,10 @@ func Run(t *testing.T, newStore Factory) {
 			if h.Chunk.DocID != "webhooks" {
 				t.Fatalf("doc filter let through %s", h.Chunk.DocID)
 			}
+		}
+		Index(t, s, Doc("acme", "offices", "Offices", "Das Büro in München öffnet um neun.", nil))
+		if got, err := s.KeywordSearch(ctx, "acme", "Öffnet München?", 5, domain.Filter{}); err != nil || len(got) != 1 || got[0].Chunk.DocID != "offices" {
+			t.Fatalf("words with letters beyond a to z: %v %v", got, err)
 		}
 		if none, _ := s.KeywordSearch(ctx, "acme", "the and of", 5, domain.Filter{}); len(none) != 0 {
 			t.Fatalf("stopword-only query matched %v", none)

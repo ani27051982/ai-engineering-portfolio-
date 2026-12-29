@@ -76,3 +76,27 @@ func TestGateDropsUnterminatedUncitedTail(t *testing.T) {
 		t.Fatalf("answer %q dropped %v", g.Answer(), g.Dropped)
 	}
 }
+
+func TestCloseCutDropsHalfASentence(t *testing.T) {
+	for _, c := range []struct{ text, answer, dropped string }{
+		{"Fact one [1]. The limit [1] does not apply to", "Fact one [1].", "The limit [1] does not apply to"},
+		{"Fact one [1]. Fact two. [1]", "Fact one [1]. Fact two. [1]", ""},
+		{"Fact one [1].", "Fact one [1].", ""},
+		{"Fact one [1]. By policy [1] the limit is 1.", "Fact one [1].", "By policy [1] the limit is 1."}, // of 1.5
+	} {
+		g := &Gate{NSources: 1}
+		if err := g.Write(c.text); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.CloseCut(); err != nil {
+			t.Fatal(err)
+		}
+		dropped := ""
+		if len(g.Dropped) == 1 && g.Dropped[0].Issue == "cut off" {
+			dropped = g.Dropped[0].Text
+		}
+		if g.Answer() != c.answer || dropped != c.dropped {
+			t.Errorf("%q: answer %q dropped %+v", c.text, g.Answer(), g.Dropped)
+		}
+	}
+}

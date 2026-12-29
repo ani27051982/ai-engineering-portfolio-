@@ -12,6 +12,8 @@ import { StandInNotice } from '../components/StandInNotice';
 import { Badge, Card, ErrorState, PageHeader, Spinner, Stat } from '../components/ui';
 import { useApiKey } from '../lib/apiKey';
 
+const STATUS_TONE = { ready: 'green', degraded: 'amber', 'not ready': 'red' } as const;
+
 const INFO_LABELS: [key: string, label: string][] = [
   ['store', 'Store'],
   ['retrieval', 'Default retrieval'],
@@ -92,11 +94,7 @@ export function OverviewPage() {
         <Card
           title="Service"
           actions={
-            ready.data && (
-              <Badge tone={ready.data.status === 'ready' ? 'green' : 'red'}>
-                {ready.data.status}
-              </Badge>
-            )
+            ready.data && <Badge tone={STATUS_TONE[ready.data.status]}>{ready.data.status}</Badge>
           }
         >
           {ready.isPending ? (
@@ -134,6 +132,12 @@ export function OverviewPage() {
                     </li>
                   ))}
                 </ul>
+                {ready.data.status === 'degraded' && (
+                  <p className="mt-2 text-xs text-amber-800">
+                    Questions are still answered. Without Redis there is no answer cache or rate
+                    limit; without Kafka documents cannot be submitted.
+                  </p>
+                )}
               </div>
             </div>
           )}
