@@ -24,10 +24,14 @@ const onError = (error: Error) => {
   if (error instanceof ApiError && error.status === 401) queryClient.setQueryData(keys.me, 'ended');
 };
 
+/** Asking again helps when nobody answered or the server failed, not when the answer was no. */
+const askAgain = (failures: number, error: Error) =>
+  failures < 1 && !(error instanceof ApiError && error.status >= 400 && error.status < 500);
+
 const queryClient: QueryClient = new QueryClient({
   queryCache: new QueryCache({ onError }),
   mutationCache: new MutationCache({ onError }),
-  defaultOptions: { queries: { retry: 1, staleTime: 2_000, refetchOnWindowFocus: true } },
+  defaultOptions: { queries: { retry: askAgain, staleTime: 2_000, refetchOnWindowFocus: true } },
 });
 
 const router = createBrowserRouter([
