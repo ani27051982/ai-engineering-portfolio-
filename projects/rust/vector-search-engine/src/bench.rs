@@ -330,7 +330,7 @@ pub async fn pgvector_compare(
     let name = format!("bench-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let params = HnswParams { m: cfg.m, ef_construction: cfg.ef_construction, ef_search: 64, seed: cfg.seed };
     let spec = CollectionSpec { name: name.clone(), dimension: cfg.dim, metric: cfg.metric, params, embedder: None };
-    store.create_collection(&spec).await.map_err(|e| e.to_string())?;
+    let id = store.create_collection(&spec).await.map_err(|e| e.to_string())?.id;
     let result = async {
         let started = Instant::now();
         for (b, chunk) in base.chunks(1000).enumerate() {
@@ -346,7 +346,7 @@ pub async fn pgvector_compare(
                     chunks: vec![ChunkWrite { chunk_index: 0, heading: None, text: None, embedding: v.clone() }],
                 })
                 .collect();
-            store.write(&name, &WriteBatch { upserts, deletes: vec![] }).await.map_err(|e| e.to_string())?;
+            store.write(&name, id, &WriteBatch { upserts, deletes: vec![] }).await.map_err(|e| e.to_string())?;
         }
         let load_seconds = started.elapsed().as_secs_f64();
         let mut flat = crate::index::FlatIndex::new(cfg.dim, cfg.metric);

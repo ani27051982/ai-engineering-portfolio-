@@ -8,22 +8,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rdkafka::Message;
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, StreamConsumer};
 use rdkafka::error::KafkaError;
-use rdkafka::message::{Header, Headers, OwnedHeaders};
+use rdkafka::message::{BorrowedMessage, Header, Headers, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::types::RDKafkaErrorCode;
 use rdkafka::util::Timeout;
+use rdkafka::{Message, Offset};
 use tokio::sync::watch;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use crate::config::KafkaSettings;
 use crate::engine::Engine;
-use crate::events::ingest::{self, IngestOutcome, RecordOrigin, RetryPolicy};
+use crate::events::ingest::{self, DeadLetter, IngestOutcome, RecordOrigin, RetryPolicy};
 use crate::events::{CollectionChanged, EventSink};
 
 /// Client configuration with the connection and security properties.
@@ -35,16 +35,38 @@ pub fn client_config(settings: &KafkaSettings) -> ClientConfig {
     cfg
 }
 
+/// Sets each default unless `KAFKA_EXTRA_PROPERTIES` names the property.
+fn with_defaults(settings: &KafkaSettings, defaults: &[(&str, &str)]) -> ClientConfig {
+    let mut cfg = client_config(settings);
+    for (k, v) in defaults {
+        if cfg.get(k).is_none() {
+            cfg.set(*k, *v);
+        }
+    }
+    cfg
+}
+
+/// Properties of [`producer`]. Compression can be changed with `KAFKA_EXTRA_PROPERTIES`
+/// (Azure Event Hubs takes only gzip or none). The size limit lies above the broker's usual
+/// one, so that every record a consumer could read can also be dead-lettered.
+fn producer_config(settings: &KafkaSettings) -> ClientConfig {
+    let mut cfg = with_defaults(
+        settings,
+        &[
+            ("compression.type", "lz4"),
+            ("linger.ms", "5"),
+            ("message.timeout.ms", "30000"),
+            ("message.max.bytes", "10000000"),
+        ],
+    );
+    cfg.set("enable.idempotence", "true").set("acks", "all");
+    cfg
+}
+
 /// An idempotent producer: `enable.idempotence=true` implies `acks=all` and at most
 /// five in-flight requests, so retries neither duplicate nor reorder records.
 pub fn producer(settings: &KafkaSettings) -> Result<FutureProducer, KafkaError> {
-    client_config(settings)
-        .set("enable.idempotence", "true")
-        .set("acks", "all")
-        .set("compression.type", "lz4")
-        .set("linger.ms", "5")
-        .set("message.timeout.ms", "30000")
-        .create()
+    producer_config(settings).create()
 }
 
 /// Publishes `collection.changed` to Kafka, keyed by collection so every change of a
@@ -124,16 +146,22 @@ pub async fn ensure_topics(settings: &KafkaSettings, topics: &[TopicSpec], timeo
     let admin: AdminClient<DefaultClientContext> = client_config(settings).create().map_err(|e| e.to_string())?;
     let new: Vec<NewTopic<'_>> =
         topics.iter().map(|t| NewTopic::new(&t.name, t.partitions, TopicReplication::Fixed(t.replication))).collect();
-    let opts = AdminOptions::new().operation_timeout(Some(Timeout::After(timeout)));
+    let opts = AdminOptions::new()
+        .operation_timeout(Some(Timeout::After(timeout)))
+        .request_timeout(Some(Timeout::After(timeout)));
+    let mut names: Vec<(String, usize)> = topics.iter().map(|t| (t.name.clone(), t.partitions as usize)).collect();
     for result in admin.create_topics(&new, &opts).await.map_err(|e| e.to_string())? {
         match result {
             Ok(name) => info!(topic = %name, "topic created"),
-            Err((name, RDKafkaErrorCode::TopicAlreadyExists)) => debug!(topic = %name, "topic exists"),
+            Err((name, RDKafkaErrorCode::TopicAlreadyExists)) => {
+                debug!(topic = %name, "topic exists");
+                // However many partitions it has: whoever created it decided that.
+                names.iter_mut().filter(|(n, _)| *n == name).for_each(|(_, partitions)| *partitions = 1);
+            }
             Err((name, code)) => return Err(format!("creating topic {name}: {code}")),
         }
     }
     let cfg = client_config(settings);
-    let names: Vec<(String, usize)> = topics.iter().map(|t| (t.name.clone(), t.partitions as usize)).collect();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let consumer: BaseConsumer = cfg.create().map_err(|e| e.to_string())?;
         let deadline = std::time::Instant::now() + timeout;
@@ -202,31 +230,93 @@ pub struct IngestStats {
     pub dead_lettered: u64,
 }
 
+/// Payload bytes kept of a record that is too large for the dead-letter topic.
+const CUT_PAYLOAD: usize = 100_000;
+
+fn too_large(e: &KafkaError) -> bool {
+    use RDKafkaErrorCode::{InvalidMessageSize, MessageSizeTooLarge};
+    e.rdkafka_error_code().is_some_and(|c| c == MessageSizeTooLarge || c == InvalidMessageSize)
+}
+
+/// Writes a failed record to the dead-letter topic: key, payload and headers as they were,
+/// plus the `dlt-` headers. With those a record at the broker's size limit no longer fits;
+/// it then goes without its own headers and with the start of its payload, and can be
+/// read in full at its original offset.
+async fn dead_letter(
+    dlt: &FutureProducer,
+    topic: &str,
+    msg: &BorrowedMessage<'_>,
+    dl: &DeadLetter,
+    group: &str,
+) -> Result<(), KafkaError> {
+    let origin = RecordOrigin {
+        topic: msg.topic().to_string(),
+        partition: msg.partition(),
+        offset: msg.offset(),
+        group: group.to_string(),
+    };
+    let failed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let own = ingest::dlt_headers(dl, &origin, &failed_at);
+    let mut headers = OwnedHeaders::new();
+    if let Some(original) = msg.headers() {
+        for h in original.iter() {
+            headers = headers.insert(Header { key: h.key, value: h.value });
+        }
+    }
+    let send = async |headers: OwnedHeaders, key: Option<&[u8]>, payload: Option<&[u8]>| {
+        let headers = own.iter().fold(headers, |all, (k, v)| all.insert(Header { key: k, value: Some(v.as_bytes()) }));
+        let mut record: FutureRecord<'_, [u8], [u8]> = FutureRecord::to(topic).headers(headers);
+        record.key = key;
+        record.payload = payload;
+        dlt.send(record, Timeout::After(Duration::from_secs(30))).await.map(|_| ()).map_err(|(e, _)| e)
+    };
+    match send(headers, msg.key(), msg.payload()).await {
+        Err(e) if too_large(&e) => {
+            let size = msg.payload_len().to_string();
+            let cut = OwnedHeaders::new().insert(Header { key: "dlt-payload-cut-from-bytes", value: Some(&size) });
+            let start = |b: &'_ [u8]| b.len().min(CUT_PAYLOAD);
+            send(cut, msg.key().map(|k| &k[..start(k)]), msg.payload().map(|p| &p[..start(p)])).await
+        }
+        sent => sent,
+    }
+}
+
 /// Reads `vectors.upsert`, applies each record to the engine (store first, then the
 /// index), sends records that cannot be applied to the dead-letter topic, and commits
 /// each offset only after the write or the dead letter succeeded. Records of one
-/// partition are handled in order. Returns when `shutdown` turns true.
+/// partition are handled in order. While the store, the model provider or the dead-letter
+/// topic is away the consumer goes back to the record and tries it again after a wait, for as
+/// long as it takes. Returns when `shutdown` turns true, or with an error when the
+/// consumer has to be started again.
 pub async fn run_ingest(
     engine: Arc<Engine>,
     settings: KafkaSettings,
     opts: IngestOptions,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<IngestStats, String> {
-    let consumer: StreamConsumer = client_config(&settings)
-        .set("group.id", &opts.group)
-        .set("enable.auto.commit", "false")
-        .set("enable.auto.offset.store", "false")
-        .set("auto.offset.reset", &opts.auto_offset_reset)
-        .set("session.timeout.ms", "10000")
-        .set("max.poll.interval.ms", "300000")
-        .create()
-        .map_err(|e| e.to_string())?;
+    let consumer: StreamConsumer = with_defaults(
+        &settings,
+        &[
+            ("session.timeout.ms", "10000"),
+            // longer than the five attempts at one record can take (see `ingest`)
+            ("max.poll.interval.ms", "900000"),
+            ("topic.metadata.refresh.interval.ms", "30000"),
+        ],
+    )
+    .set("group.id", &opts.group)
+    .set("enable.auto.commit", "false")
+    .set("enable.auto.offset.store", "false")
+    .set("auto.offset.reset", &opts.auto_offset_reset)
+    .create()
+    .map_err(|e| e.to_string())?;
     consumer.subscribe(&[&opts.topic]).map_err(|e| e.to_string())?;
     let dlt = producer(&settings).map_err(|e| e.to_string())?;
     let metrics = engine.metrics().clone();
     let mut stats = IngestStats::default();
+    let mut waits = 0;
+    let mut doubts = ingest::Doubts::default();
     info!(topic = %opts.topic, group = %opts.group, "ingestion consumer started");
-    loop {
+    while !*shutdown.borrow() {
         let msg = tokio::select! {
             _ = shutdown.changed() => break,
             m = consumer.recv() => m,
@@ -240,7 +330,7 @@ pub async fn run_ingest(
             }
         };
         let outcome = ingest::handle_record(&engine, msg.key(), msg.payload(), opts.retry).await;
-        match outcome {
+        let unavailable = match doubts.settle(msg.partition(), msg.offset(), outcome) {
             IngestOutcome::Applied { response, attempts } => {
                 let label =
                     if response.upserted.is_empty() && response.deleted.is_empty() { "unchanged" } else { "applied" };
@@ -250,44 +340,40 @@ pub async fn run_ingest(
                 }
                 stats.applied += 1;
                 debug!(collection = %response.collection, version = response.version, "ingested");
+                None
             }
-            IngestOutcome::DeadLetter(dl) => {
-                let origin = RecordOrigin {
-                    topic: msg.topic().to_string(),
-                    partition: msg.partition(),
-                    offset: msg.offset(),
-                    group: opts.group.clone(),
-                };
-                let failed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                let mut headers = OwnedHeaders::new();
-                if let Some(original) = msg.headers() {
-                    for h in original.iter() {
-                        headers = headers.insert(Header { key: h.key, value: h.value });
-                    }
+            IngestOutcome::DeadLetter(dl) => match dead_letter(&dlt, &opts.dlt_topic, &msg, &dl, &opts.group).await {
+                Ok(()) => {
+                    let label = if dl.reason == "poison" { "poison" } else { "dead_lettered" };
+                    metrics.ingest_records.with_label_values(&[label]).inc();
+                    stats.dead_lettered += 1;
+                    warn!(reason = dl.reason, error = %dl.message, partition = msg.partition(), offset = msg.offset(),
+                          "record sent to the dead-letter topic");
+                    None
                 }
-                for (k, v) in ingest::dlt_headers(&dl, &origin, &failed_at) {
-                    headers = headers.insert(Header { key: k, value: Some(v.as_bytes()) });
-                }
-                let mut record: FutureRecord<'_, [u8], [u8]> = FutureRecord::to(&opts.dlt_topic).headers(headers);
-                if let Some(k) = msg.key() {
-                    record = record.key(k);
-                }
-                if let Some(p) = msg.payload() {
-                    record = record.payload(p);
-                }
-                // Do not commit unless the dead letter is durable; on failure the record
-                // is read again after a restart or rebalance.
-                if let Err((e, _)) = dlt.send(record, Timeout::After(Duration::from_secs(30))).await {
-                    error!(error = %e, offset = msg.offset(), "dead letter failed; not committing");
-                    return Err(format!("dead-letter produce failed: {e}"));
-                }
-                let label = if dl.reason == "poison" { "poison" } else { "dead_lettered" };
-                metrics.ingest_records.with_label_values(&[label]).inc();
-                stats.dead_lettered += 1;
-                warn!(reason = dl.reason, error = %dl.message, partition = msg.partition(), offset = msg.offset(),
-                      "record sent to the dead-letter topic");
+                // The offset is not committed unless the dead letter is durable.
+                Err(e) => Some(format!("the dead-letter topic did not take the record: {e}")),
+            },
+            IngestOutcome::Unavailable { message, .. } => Some(message),
+        };
+        if let Some(reason) = unavailable {
+            waits += 1;
+            let wait = opts.retry.delay(waits);
+            metrics.ingest_records.with_label_values(&["waiting"]).inc();
+            warn!(error = %reason, partition = msg.partition(), offset = msg.offset(), waits,
+                  "ingestion waits; the record will be handled again");
+            // Going back, instead of waiting in place, keeps the consumer polling and in its
+            // group. Without going back the next commit would skip the record.
+            consumer
+                .seek(msg.topic(), msg.partition(), Offset::Offset(msg.offset()), Duration::from_secs(10))
+                .map_err(|e| format!("could not go back to offset {}: {e}", msg.offset()))?;
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                () = tokio::time::sleep(wait) => {}
             }
+            continue;
         }
+        waits = 0;
         if let Err(e) = consumer.commit_message(&msg, CommitMode::Sync) {
             warn!(error = %e, "offset commit failed; the record may be applied again (writes are idempotent)");
         }
@@ -305,7 +391,7 @@ pub async fn run_sync(
     group: String,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let consumer: StreamConsumer = client_config(&settings)
+    let consumer: StreamConsumer = with_defaults(&settings, &[("topic.metadata.refresh.interval.ms", "30000")])
         .set("group.id", &group)
         .set("enable.auto.commit", "true")
         .set("auto.offset.reset", "latest")
@@ -313,7 +399,7 @@ pub async fn run_sync(
         .map_err(|e| e.to_string())?;
     consumer.subscribe(&[&settings.changed_topic()]).map_err(|e| e.to_string())?;
     info!(group = %group, "sync consumer started");
-    loop {
+    while !*shutdown.borrow() {
         let msg = tokio::select! {
             _ = shutdown.changed() => break,
             m = consumer.recv() => m,
@@ -375,6 +461,19 @@ mod tests {
         assert!(KafkaEvents::new(&s).is_ok());
         let bad = settings(&[("KAFKA_EXTRA_PROPERTIES", "no.such.property=1")]);
         assert!(producer(&bad).is_err());
+    }
+
+    #[test]
+    fn extra_properties_replace_defaults_but_not_the_delivery_guarantees() {
+        let get = |s: &KafkaSettings, k: &str| producer_config(s).get(k).map(str::to_string);
+        let s = settings(&[]);
+        assert_eq!(get(&s, "compression.type").as_deref(), Some("lz4"));
+        assert!(get(&s, "message.max.bytes").unwrap().parse::<u32>().unwrap() > 1_048_588);
+        let s = settings(&[("KAFKA_EXTRA_PROPERTIES", "compression.type=gzip;acks=1;enable.idempotence=false")]);
+        assert_eq!(get(&s, "compression.type").as_deref(), Some("gzip"));
+        assert_eq!(get(&s, "acks").as_deref(), Some("all"));
+        assert_eq!(get(&s, "enable.idempotence").as_deref(), Some("true"));
+        assert!(producer(&s).is_ok(), "gzip is compiled in");
     }
 
     #[test]

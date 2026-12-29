@@ -12,6 +12,7 @@
 //! * Deletes are tombstones: the node stays in the graph as a stepping stone but never
 //!   appears in results and is not chosen as a new neighbour. [`Hnsw::rebuild`] builds a
 //!   fresh graph from the live nodes, which the engine runs when tombstones pile up.
+//! * A graph search that finds fewer than `k` live nodes is answered by an exact scan.
 //! * Filtered search estimates the filter's selectivity on a sample, widens `ef` by its
 //!   inverse, and falls back to an exact scan of the matching vectors when few match or
 //!   when the widened graph search would compute more distances than the scan
@@ -144,7 +145,8 @@ pub struct SearchStats {
     pub strategy: Strategy,
     /// Beam width actually used (after widening for filters and tombstones).
     pub ef: usize,
-    /// Distance evaluations performed.
+    /// Distance evaluations on the bottom layer or in the scan (the few of the greedy
+    /// descent through the upper layers are not counted).
     pub distance_computations: usize,
     /// Estimated share of live vectors that pass the filter (1.0 without a filter).
     pub selectivity: f64,
@@ -406,6 +408,9 @@ impl Hnsw {
             return Err(IndexError::InvalidParams("index is full".into()));
         }
         self.delete(id);
+        if self.is_empty() {
+            self.drop_tombstones();
+        }
         let mut q = vector.to_vec();
         self.metric.prepare(&mut q);
 
@@ -435,23 +440,15 @@ impl Hnsw {
             }
             let mut eps = vec![ep];
             for layer in (0..=level.min(self.max_level)).rev() {
+                let ef = self.params.ef_construction;
                 visited.prepare(self.ids.len());
-                let mut computations = 0;
-                let found = {
-                    let deleted = &self.deleted;
-                    self.search_layer(
-                        &q,
-                        &eps,
-                        self.params.ef_construction,
-                        layer,
-                        &|n| !deleted[n as usize] && n != node,
-                        &mut visited,
-                        &mut computations,
-                    )
-                };
+                let live = |n: u32| !self.deleted[n as usize] && n != node;
+                let mut found = self.search_layer(&q, &eps, ef, layer, &live, &mut visited, &mut 0);
                 if found.is_empty() {
-                    // Every reachable node is a tombstone; keep descending from the entry.
-                    continue;
+                    // Every node reachable on this layer is a tombstone. Link to those: a
+                    // node without links could never be found again.
+                    visited.prepare(self.ids.len());
+                    found = self.search_layer(&q, &eps, ef, layer, &|n| n != node, &mut visited, &mut 0);
                 }
                 let neighbours = self.select_neighbours(&found, self.params.m);
                 self.links[node as usize][layer] = neighbours.iter().map(|&(_, n)| n).collect();
@@ -469,7 +466,23 @@ impl Hnsw {
         Ok(())
     }
 
-    /// Adds `node` to `nb`'s links on `layer`, shrinking with the heuristic when full.
+    /// Empties a graph in which every node is a tombstone. New nodes link to live nodes
+    /// only, so the first one after such a state must become the entry point.
+    fn drop_tombstones(&mut self) {
+        self.vectors.clear();
+        self.ids.clear();
+        self.metadata.clear();
+        self.levels.clear();
+        self.links.clear();
+        self.deleted.clear();
+        self.deleted_count = 0;
+        self.entry = None;
+        self.max_level = 0;
+    }
+
+    /// Adds `node` to `nb`'s links on `layer`, shrinking with the heuristic when full. A
+    /// tombstone never keeps a new node out: around a document that is replaced again and
+    /// again its old versions would fill every list, and nothing would lead to the new one.
     fn link_back(&mut self, nb: u32, node: u32, layer: usize) {
         let max = self.max_links(layer);
         let current = &self.links[nb as usize][layer];
@@ -480,13 +493,23 @@ impl Hnsw {
         let mut candidates: Vec<(f32, u32)> =
             current.iter().chain(std::iter::once(&node)).map(|&c| (self.dist_nodes(nb, c), c)).collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let kept = self.select_neighbours(&candidates, max);
+        let mut kept = self.select_neighbours(&candidates, max);
+        if kept.iter().all(|&(_, n)| n != node) {
+            // The new node takes the place of the closest tombstone, whose role it can play.
+            let to_node = |&(_, n): &(f32, u32)| self.dist_nodes(node, n);
+            let tombstones = (0..kept.len()).filter(|&i| self.deleted[kept[i].1 as usize]);
+            if let Some(i) = tombstones.min_by(|&a, &b| to_node(&kept[a]).total_cmp(&to_node(&kept[b]))) {
+                kept[i].1 = node;
+            }
+        }
         self.links[nb as usize][layer] = kept.into_iter().map(|(_, n)| n).collect();
     }
 
     /// The paper's neighbour selection heuristic: walk candidates from the closest and
     /// keep one only if it is closer to the base than to every neighbour kept so far,
-    /// which spreads links over directions; then fill up with the pruned ones.
+    /// which spreads links over directions; then fill up with the pruned ones. A neighbour
+    /// that is a copy of the base (every other node is equally far from both) stands in
+    /// nobody's way: otherwise copies would link to copies only and become an island.
     /// `candidates` must be sorted by distance to the base, ascending.
     fn select_neighbours(&self, candidates: &[(f32, u32)], m: usize) -> Vec<(f32, u32)> {
         if candidates.len() <= m {
@@ -498,7 +521,11 @@ impl Hnsw {
             if selected.len() >= m {
                 break;
             }
-            if selected.iter().all(|&(_, s)| self.dist_nodes(c, s) > d) {
+            let spread = |&(ds, s): &(f32, u32)| {
+                let to_selected = self.dist_nodes(c, s);
+                to_selected > d || (to_selected == d && ds < d)
+            };
+            if selected.iter().all(spread) {
                 selected.push((d, c));
             } else {
                 pruned.push((d, c));
@@ -665,6 +692,13 @@ impl Hnsw {
                 |n: u32| !self.deleted[n as usize] && req.filter.is_none_or(|f| f.matches(&self.metadata[n as usize]));
             self.search_layer(&q, &[ep], ef, 0, &accept, &mut visited, &mut computations)
         });
+        if hits.len() < k.min(live) {
+            // Links are directed and pruned, so a live node can become unreachable. Too few
+            // hits mean that, or a filter that matches less than estimated: scan instead.
+            let mut out = self.scan(&q, k, req.filter, selectivity, ef);
+            out.stats.distance_computations += computations;
+            return Ok(out);
+        }
         Ok(SearchOutcome {
             hits: hits.into_iter().take(k).map(|(d, n)| self.hit(d, n)).collect(),
             stats: SearchStats { strategy: Strategy::Hnsw, ef, distance_computations: computations, selectivity },
@@ -833,6 +867,22 @@ mod tests {
     }
 
     #[test]
+    fn copies_of_a_vector_do_not_become_an_island() {
+        // As boilerplate texts do: 30 vectors with 60 copies each.
+        let distinct = random_vectors(30, 16, 5);
+        for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+            let vectors: Vec<Vec<f32>> = (0..1800).map(|i| distinct[i % 30].clone()).collect();
+            let h = build(&vectors, metric, HnswParams { ef_construction: 100, ..HnswParams::default() });
+            for v in &distinct {
+                let best = h.exact_search(v, 1, None).unwrap()[0].distance;
+                let req = SearchRequest { vector: v, k: 1, ef: None, filter: None };
+                let hit = h.search(&req).unwrap().hits[0].distance;
+                assert!((hit - best).abs() < 1e-3, "{metric}: found {hit}, the nearest is at {best}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_bad_params_and_vectors() {
         assert!(Hnsw::new(0, Metric::Cosine, HnswParams::default()).is_err());
         assert!(Hnsw::new(4, Metric::Cosine, HnswParams { m: 1, ..Default::default() }).is_err());
@@ -949,6 +999,141 @@ mod tests {
         let out = h.search(&SearchRequest { vector: &[0.0, 0.0], k: 2, ef: None, filter: None }).unwrap();
         assert_eq!(out.hits.len(), 2);
         h.check_invariants().unwrap();
+    }
+
+    fn ids(h: &Hnsw, q: &[f32], k: usize) -> Vec<String> {
+        let out = h.search(&SearchRequest { vector: q, k, ef: None, filter: None }).unwrap();
+        out.hits.into_iter().map(|h| h.id).collect()
+    }
+
+    #[test]
+    fn replacing_the_only_vector_keeps_it_searchable() {
+        let mut h = Hnsw::new(3, Metric::L2, HnswParams::default()).unwrap();
+        for i in 0..5 {
+            h.insert("a", &[i as f32, 0.0, 0.0], Metadata::new()).unwrap();
+            h.check_invariants().unwrap();
+            assert_eq!(ids(&h, &[0.0, 0.0, 0.0], 5), ["a"], "after insert {i}");
+        }
+        assert_eq!((h.len(), h.node_count()), (1, 1));
+        let before = h.mutations();
+        h.delete("a");
+        h.insert("b", &[1.0, 1.0, 1.0], Metadata::new()).unwrap();
+        assert_eq!(h.mutations(), before + 2, "a background rebuild must see the change");
+        assert_eq!(ids(&h, &[0.0, 0.0, 0.0], 5), ["b"]);
+    }
+
+    #[test]
+    fn replacing_every_vector_keeps_the_graph_connected() {
+        let old = random_vectors(300, 8, 31);
+        let new = random_vectors(300, 8, 32);
+        // All at once (as one request does), and one after the other.
+        for at_once in [true, false] {
+            let mut h = build(&old, Metric::Cosine, HnswParams::default());
+            if at_once {
+                for i in 0..300 {
+                    h.delete(&format!("v{i}"));
+                }
+            }
+            for (i, v) in new.iter().enumerate() {
+                h.insert(&format!("v{i}"), v, Metadata::new()).unwrap();
+            }
+            h.check_invariants().unwrap();
+            let out = h.search(&SearchRequest { vector: &new[7], k: 10, ef: None, filter: None }).unwrap();
+            assert_eq!(out.stats.strategy, Strategy::Hnsw, "at_once={at_once}");
+            assert!(recall(&h, &new[..50], 10, 100, None) >= 0.95, "at_once={at_once}");
+        }
+    }
+
+    #[test]
+    fn a_live_node_among_tombstones_does_not_hide_new_ones() {
+        // One live vector stays, everything it is linked to is deleted.
+        let vs = random_vectors(400, 8, 33);
+        let mut h = build(&vs, Metric::L2, HnswParams { m: 4, ef_construction: 16, ef_search: 16, seed: 9 });
+        for i in 1..400 {
+            h.delete(&format!("v{i}"));
+        }
+        for (i, v) in random_vectors(40, 8, 34).iter().enumerate() {
+            h.insert(&format!("n{i}"), v, Metadata::new()).unwrap();
+            assert_eq!(ids(&h, v, 1), [format!("n{i}")]);
+            assert_eq!(ids(&h, v, 100).len(), i + 2, "every live vector is found");
+        }
+        h.check_invariants().unwrap();
+    }
+
+    /// Live nodes that no path of links on the bottom layer leads to from the entry point.
+    fn unreachable(h: &Hnsw) -> usize {
+        let mut seen = vec![false; h.node_count()];
+        let mut stack: Vec<u32> = h.entry.into_iter().collect();
+        while let Some(n) = stack.pop() {
+            if !std::mem::replace(&mut seen[n as usize], true) {
+                stack.extend(&h.links[n as usize][0]);
+            }
+        }
+        (0..h.node_count()).filter(|&n| !h.deleted[n] && !seen[n]).count()
+    }
+
+    #[test]
+    fn replacing_documents_in_place_keeps_them_reachable() {
+        // New metadata, same vector: the old versions pile up at the same point.
+        let vs = random_vectors(300, 8, 36);
+        let mut h = build(&vs, Metric::Cosine, HnswParams { m: 8, ef_construction: 64, ef_search: 32, seed: 3 });
+        for round in 0..60 {
+            for (i, v) in vs.iter().enumerate().take(5) {
+                h.insert(&format!("v{i}"), v, Metadata::new()).unwrap();
+                let out = h.search(&SearchRequest { vector: v, k: 1, ef: None, filter: None }).unwrap();
+                assert_eq!(out.hits[0].id, format!("v{i}"), "round {round}");
+            }
+        }
+        h.check_invariants().unwrap();
+        assert_eq!(unreachable(&h), 0);
+    }
+
+    #[test]
+    fn random_replacements_and_deletes_leave_every_vector_reachable() {
+        let mut r = SplitMix64::new(77);
+        let mut h = Hnsw::new(8, Metric::L2, HnswParams { m: 8, ef_construction: 64, ef_search: 64, seed: 5 }).unwrap();
+        let vs = random_vectors(4000, 8, 37);
+        for (step, v) in vs.iter().enumerate() {
+            let id = format!("v{}", r.next_u64() % 300);
+            if r.below(4) == 0 {
+                h.delete(&id);
+            } else {
+                h.insert(&id, v, Metadata::new()).unwrap();
+            }
+            if step % 500 == 499 {
+                h.check_invariants().unwrap();
+                assert_eq!(unreachable(&h), 0, "step {step}: {} live of {}", h.len(), h.node_count());
+            }
+        }
+        assert!(recall(&h, &vs[..50], 10, 64, None) >= 0.95);
+    }
+
+    #[test]
+    fn an_unreachable_node_is_still_found_by_the_scan() {
+        let vs = random_vectors(20, 4, 35);
+        let mut h = build(&vs, Metric::L2, HnswParams::default());
+        // What the graph looked like after a full replacement before this was fixed.
+        h.links.iter_mut().flatten().for_each(Vec::clear);
+        let out = h.search(&SearchRequest { vector: &vs[3], k: 5, ef: None, filter: None }).unwrap();
+        assert_eq!(out.hits, h.exact_search(&vs[3], 5, None).unwrap());
+        assert_eq!(out.stats.strategy, Strategy::BruteForce);
+    }
+
+    #[test]
+    fn huge_values_give_finite_scores() {
+        let mut c = Hnsw::new(3, Metric::Cosine, HnswParams::default()).unwrap();
+        c.insert("big", &[1e20, 0.0, 0.0], Metadata::new()).unwrap();
+        let out = c.search(&SearchRequest { vector: &[1.0, 0.0, 0.0], k: 1, ef: None, filter: None }).unwrap();
+        assert!((out.hits[0].score - 1.0).abs() < 1e-6, "{:?}", out.hits);
+        // Rows stored before such vectors were refused must not turn into JSON nulls.
+        for metric in [Metric::L2, Metric::Dot] {
+            assert!(!metric.accepts(&[1e30, 0.0, 0.0]) && metric.accepts(&[1e15, 0.0, 0.0]));
+            let mut h = Hnsw::new(3, metric, HnswParams::default()).unwrap();
+            h.insert("big", &[1e30, -1e30, 0.0], Metadata::new()).unwrap();
+            let q = [1e30, 1e30, 0.0];
+            let out = h.search(&SearchRequest { vector: &q, k: 1, ef: None, filter: None }).unwrap();
+            assert!(out.hits[0].score.is_finite() && out.hits[0].distance.is_finite(), "{metric} {:?}", out.hits);
+        }
     }
 
     #[test]

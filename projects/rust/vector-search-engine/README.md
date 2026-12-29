@@ -17,7 +17,7 @@ A vector database and retrieval augmented generation (RAG) service written in Ru
 
 Around the index sits an HTTP service (axum 0.8, tokio): collections are created, listed and deleted, and take either raw vectors or text documents that are chunked and embedded on write. Search takes a vector or text with `k`, a metadata filter and `ef`. `POST /v1/collections/{name}/ask` retrieves numbered sources, asks a model for an answer that cites them as `[n]`, keeps only the sentences whose citations point at a retrieved source, and refuses when the retrieved text does not support the question; `/ask/stream` sends the same answer as server-sent events. Requests need an API key and are rate limited per key. The model adapters call OpenAI (embeddings and chat) and Anthropic (messages) with reqwest; deterministic offline stand-ins (a hashing embedder and an extractive answerer) are the defaults, so everything in this README runs without an API key.
 
-PostgreSQL with pgvector is the system of record: collections, documents and chunks (with a `vector` column) and the newest index snapshot per collection, behind numbered migrations. Each service replica holds the HNSW indexes in memory, loads them from the snapshot at start (or rebuilds them from the chunks when the snapshot is stale) and learns about other replicas' writes from Kafka. With no `DATABASE_URL` everything runs in memory. Kafka carries an ingestion topic with a consumer that commits after the write, retries with backoff and dead-letters with error headers, and a change-event topic written by an idempotent producer. Redis caches search and ask results under the collection's version and holds a Lua token bucket per API key. The `vse` command line serves, migrates, ingests a 31-document corpus about a fictional cloud provider, asks, evaluates retrieval and citations, and benchmarks the index. A Dockerfile, a compose file for the whole stack and kustomize manifests (kind plus AWS, Azure and GCP overlays) are included.
+PostgreSQL with pgvector is the system of record: collections, documents and chunks (with a `vector` column) and the newest index snapshot per collection, behind numbered migrations. Each service replica holds the HNSW indexes in memory, loads them from the snapshot at start (or rebuilds them from the chunks when the snapshot is stale) and learns about other replicas' writes from Kafka. With no `DATABASE_URL` everything runs in memory. Kafka carries an ingestion topic with a consumer that commits after the write, waits while the store or the model provider is away and dead-letters bad records with error headers, and a change-event topic written by an idempotent producer. Redis caches search and ask results under the collection's version and holds a Lua token bucket per API key. The `vse` command line serves, migrates, ingests a 31-document corpus about a fictional cloud provider, asks, evaluates retrieval and citations, and benchmarks the index. A Dockerfile, a compose file for the whole stack and kustomize manifests (kind plus AWS, Azure and GCP overlays) are included.
 
 Vector Console (`frontend/`, React and TypeScript) is the web UI: it lists, creates and drops collections, shows each index's size, tombstones and HNSW parameters, adds documents or vectors, runs searches by text or vector with `k`, `ef` and a metadata filter, showing scores, distances and the server's search statistics, and streams cited answers from `/ask/stream`. See [Web UI](#web-ui).
 
@@ -77,16 +77,16 @@ flowchart LR
 
 </details>
 
-The write order is the core of the design. A write takes the collection's lock in this process, then commits the documents and chunks to Postgres in one transaction that also increments the collection's `version` (`SELECT ... FOR UPDATE`), then applies the change to the in-memory index, then publishes one `collection.changed` event for the batch. Postgres decides the order of writes; the index and every cache follow its version. A replica that sees an event for `version = local + 1` reloads just the named documents from Postgres; a gap or a missed event triggers a reload of the collection, and a background check every 30 seconds compares every collection's version with the store, so a lost event delays a replica but does not leave it wrong.
+The write order is the core of the design. A write takes the collection's lock in this process, then commits the documents and chunks to Postgres in one transaction that also increments the collection's `version` (`SELECT ... FOR UPDATE`), then applies the change to the in-memory index, then publishes one `collection.changed` event for the batch. Postgres decides the order of writes; the index and every cache follow its version. A replica that sees an event for `version = local + 1` reloads just the named documents from Postgres. When versions were skipped, whether by a lost event, by a write of its own that came after another replica's, or by a request that was cut off after its commit, it compares the content hash of every document with the store's and takes over what differs. A background check every 30 seconds compares every collection's id and version with the store, so a lost event delays a replica but does not leave it wrong.
 
 ## Quick start
 
-Requirements: Rust 1.85 or newer (edition 2024). librdkafka is built from source by the `rdkafka` crate, which needs `cmake`, a C++ compiler and `perl`.
+Requirements: Rust 1.85 or newer to build (edition 2024); the tests need a newer one, CI uses the current stable. librdkafka is built from source by the `rdkafka` crate, which needs `cmake`, a C++ compiler and `perl`.
 
 ```bash
 make build                     # cargo build --release; target dir defaults to ~/cargo-target/vse
 make ask                       # in memory: loads the bundled corpus, answers one question
-make run                       # serves http://127.0.0.1:8080 in memory mode, no key required
+make run                       # serves http://127.0.0.1:8080 in memory mode, no key required (one that is sent is ignored)
 sh examples/requests.sh        # in another shell: collections, documents, search, ask, SSE, vectors
 make ui-install && make ui-dev # Vector Console on http://localhost:5173, /api proxied to :8080
 ```
@@ -111,23 +111,23 @@ To use real models, set `EMBEDDINGS_PROVIDER=openai` and/or `LLM_PROVIDER=openai
 
 ## API
 
-Every `/v1` route requires `Authorization: Bearer <key>` or `X-API-Key: <key>` unless `VSE_ALLOW_ANONYMOUS=true`. Errors are JSON: `{"error": {"code": "...", "message": "..."}}`.
+Every `/v1` route requires `Authorization: Bearer <key>` or `X-API-Key: <key>` unless `VSE_ALLOW_ANONYMOUS=true`; when keys are set as well, a wrong key is still refused. Errors are JSON: `{"error": {"code": "...", "message": "..."}}`.
 
 | Method and path | Body or effect |
 |---|---|
-| `POST /v1/collections` | `{"name", "dimension"?, "metric"?: "cosine"\|"dot"\|"l2", "m"?, "ef_construction"?, "ef_search"?}`; without `dimension` the collection takes text and uses the configured embedder |
+| `POST /v1/collections` | `{"name", "dimension"?, "metric"?: "cosine"\|"dot"\|"l2", "m"?, "ef_construction"?, "ef_search"?}`; without `dimension` the collection takes text and uses the configured embedder, with one it takes vectors only |
 | `GET /v1/collections`, `GET /v1/collections/{name}` | name, dimension, metric, HNSW parameters, version, documents, vectors, tombstones, memory |
 | `DELETE /v1/collections/{name}` | drops the collection, its rows and snapshot |
 | `POST /v1/collections/{name}/documents` | `{"documents": [{"id", "text", "title"?, "metadata"?}]}`: chunk, embed, upsert; unchanged documents are skipped by content hash |
-| `POST /v1/collections/{name}/vectors` | `{"vectors": [{"id", "vector", "metadata"?, "text"?, "title"?}]}` |
+| `POST /v1/collections/{name}/vectors` | `{"vectors": [{"id", "vector", "metadata"?, "text"?, "title"?}]}`; vectors so long that `dot` or `l2` distances overflow are refused |
 | `DELETE /v1/collections/{name}/documents/{id}`, `POST .../delete` | delete one, or `{"ids": [...]}` |
 | `POST /v1/collections/{name}/search` | `{"vector"? \| "text"?, "k"?, "ef"?, "filter"?, "include_text"?}`; returns hits and stats (strategy, ef, distance computations, selectivity) |
 | `POST /v1/collections/{name}/ask` | `{"question", "k"?, "filter"?, "min_support"?, "ef"?}`; returns the answer, `refused`, `support`, citations and sources |
 | `POST /v1/collections/{name}/ask/stream` | the same as `text/event-stream`: `retrieval`, one `sentence` per checked sentence, `done` |
-| `POST /v1/collections/{name}/snapshot`, `.../compact` | save a snapshot now; rebuild the graph without tombstones |
+| `POST /v1/collections/{name}/snapshot`, `.../compact` | save a snapshot now; rebuild the graph without tombstones (goes on when the request times out) |
 | `GET /healthz`, `/readyz`, `/metrics` | liveness; readiness (store reachable; Redis reported, not required); Prometheus text |
 
-Filters are JSON over document metadata: `{"eq": {"key": "team", "value": "storage"}}`, `in`, `range` (`gte`, `gt`, `lte`, `lt`), `exists`, `and`, `or`, `not`, at most 8 levels and 64 clauses. Responses to rate-limited requests are `429` with `Retry-After`; every authorised response carries `X-RateLimit-Remaining`.
+Filters are JSON over document metadata: `{"eq": {"key": "team", "value": "storage"}}`, `in`, `range` (`gte`, `gt`, `lte`, `lt`), `exists`, `and`, `or`, `not`, at most 8 levels and 64 clauses. A request carries up to 1,000 documents (1 MB of text each) or 10,000 vectors and at most `MAX_BODY_BYTES`; text, titles and metadata must not contain NUL (`\u0000`), which Postgres cannot store. Responses to rate-limited requests are `429` with `Retry-After`; every authorised response carries `X-RateLimit-Remaining`.
 
 ## CLI
 
@@ -161,22 +161,24 @@ The engine's benchmark (`vse bench`) and evaluation (`vse eval`) are CLI command
 
 EventSource cannot send a POST body or headers, so the stream is read with `fetch` and a small incremental SSE parser (`src/api/sse.ts`, unit tested with frames split mid-line and multi-byte characters split across chunks). Every screen has loading, empty and error states; when the API is down or refuses a request, the UI shows the API's own message.
 
-In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy from `/api/` to `API_UPSTREAM` with response buffering off so streamed sentences are not held back. `docker compose up --build` serves it on http://localhost:3001. No screenshots are included: there was no browser on the machine this was built on.
+In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy from `/api/` to `API_UPSTREAM` (all but `/metrics`) with response buffering off so streamed sentences are not held back. `docker compose up --build` serves it on http://localhost:3001. No screenshots are included: there was no browser on the machine this was built on.
 
 ## Design decisions
 
 ### The index
 
-- **Graph construction.** Each node draws its top layer from `floor(-ln(U) / ln(M))` with a seeded SplitMix64 generator, so a build is reproducible from the seed and the insert order. Layer 0 allows `2M` links, higher layers `M`. Neighbours are chosen with the paper's heuristic (a candidate is kept only if it is closer to the new node than to every neighbour already kept), and pruned candidates fill the remaining slots. When a neighbour's link list overflows, it is shrunk with the same heuristic.
+- **Graph construction.** Each node draws its top layer from `floor(-ln(U) / ln(M))` with a seeded SplitMix64 generator, so a build is reproducible from the seed and the insert order. Layer 0 allows `2M` links, higher layers `M`. Neighbours are chosen with the paper's heuristic (a candidate is kept only if it is closer to the new node than to every neighbour already kept), and pruned candidates fill the remaining slots. When a neighbour's link list overflows, it is shrunk with the same heuristic; a new node that would drop out takes the place of the nearest tombstone in the list, if there is one, because otherwise the old versions of a document that is updated often would fill the lists around it. A copy of a node does not count against the candidates behind it, so that up to `ef_construction` identical vectors (boilerplate texts) stay linked to the rest of the graph.
 - **Metrics.** Cosine normalises vectors on insert and query and uses the dot product; dot uses the negated dot product as the distance; L2 uses the squared distance internally and reports the distance. Scores are "higher is better" for every metric.
 - **Concurrency.** The index is not internally synchronised. The engine keeps one `parking_lot::RwLock` per collection: searches share the read lock, writes take the write lock only for the in-memory apply (embedding and the Postgres write happen before it).
-- **Deletes and rebuilds.** A delete marks a tombstone. The node keeps routing searches but never appears in results and is never chosen as a new neighbour. When tombstones exceed 25 percent of nodes (and at least 64), the engine rebuilds the graph from the live nodes under a read lock and swaps it in if no write happened meanwhile.
-- **Filtered search.** The selectivity of a filter is estimated on a sample of 512 nodes. `ef` is widened by the inverse of the expected share of matching live nodes (up to 2,048). The index scans the matching vectors exactly when fewer than 512 are expected to match, or when the widened graph search (about `ef * M` distances) would cost more than the scan. The benchmark below shows why: at 1 percent selectivity the forced graph search was 8 times slower than the scan.
-- **Snapshots.** A binary format with a magic number, a format version, the parameters and the generator state (so inserts after a load draw the same layers), every node's id, tombstone flag, vector, metadata and links, and a CRC-32 over everything before it. Loading checks the checksum, every length and the graph's invariants. The engine loads a snapshot only when its version equals the collection's version and its ids match the chunks table; otherwise it rebuilds and saves a fresh one.
+- **Deletes and rebuilds.** A delete marks a tombstone. The node keeps routing searches but never appears in results, and new nodes link to it only when they can reach nothing else. When the last live node goes, the next insert starts an empty graph. When tombstones reach 25 percent of the nodes (and at least 64), after a write here or on another replica, the engine rebuilds the graph from the live nodes under a read lock and swaps it in. Searches go on meanwhile, writes to the collection wait. The request that set the rebuild off waits 2 seconds for it and then answers; the rebuild goes on without it.
+- **Filtered search.** The selectivity of a filter is estimated on a sample of 512 nodes. `ef` is widened by the inverse of the expected share of matching live nodes (up to 2,048). The index scans the matching vectors exactly when fewer than 512 are expected to match, or when the widened graph search (about `ef * M` distances) would cost more than the scan. The benchmark below shows why: at 1 percent selectivity the forced graph search was 8 times slower than the scan. A graph search that finds fewer than `k` vectors, because the filter matched less than estimated or a node lost its last link, is answered by the scan as well.
+- **Snapshots.** A binary format with a magic number, a format version, a SHA-256 digest of the documents behind the graph (ids, content hashes, chunk counts), the parameters and the generator state (so inserts after a load draw the same layers), every node's id, tombstone flag, vector, metadata and links, and a CRC-32 over everything before it. Loading checks the checksum, every length and the graph's invariants. The engine loads a snapshot only when its version equals the collection's version and its ids and digest match the stored documents; otherwise it rebuilds and saves a fresh one. Snapshots of format 1, which could hold missing or outdated vectors, are always rebuilt: the first start after the update takes about as long as building the graphs does (see [Results](#results)).
 
 ### Writes and replicas
 
-- Writes are serialised per collection inside a process and by `SELECT ... FOR UPDATE` on the collection row across processes. A batch that changes nothing (all documents unchanged, deletes of unknown ids) does not increment the version, so it does not invalidate caches or wake replicas.
+- Writes are serialised per collection inside a process and by `SELECT ... FOR UPDATE` on the collection row across processes. Whether a document is unchanged is decided by the store, under that row lock, because a replica's memory can be behind. A batch that changes nothing (all documents unchanged, deletes of unknown ids) does not increment the version, so it does not invalidate caches or wake replicas.
+- A write carries the id of the collection it was checked against, so it cannot land in a new collection that has taken the name of a deleted one. A collection that another replica has just created is looked up in the store when a request or a Kafka record names it; requests that arrive while it is being loaded share that load.
+- A write that has waited 60 seconds for a collection that is being loaded, rebuilt or caught up is answered with `503` and the code `busy`; a Kafka record waits as in an outage.
 - Change events carry the collection, the kind of change, the document ids and the new version. One event is published per batch, so a batch that both upserts and deletes cannot be applied halfway by a replica.
 - A snapshot of every changed collection is saved every 60 seconds and at shutdown, so a restart usually loads instead of rebuilding.
 
@@ -185,12 +187,12 @@ In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as
 - The prompt numbers the retrieved chunks and asks for `[n]` after every sentence, or the fixed refusal text. The reply is never trusted: it is split into sentences, every `[n]` is checked against the sources, and sentences with no citation or an invalid one are dropped. If nothing is left, the answer becomes a refusal. The evaluation reports the share of generated sentences kept.
 - Before generation, a support gate scores how well the best retrieved passage covers the question: the idf-weighted share of distinct question terms it contains, leaving out question-form words ("how long", "how many"). Terms that never occur in the collection carry the largest weight, so a question about something absent scores low even when its common words match. Below `MIN_SUPPORT` (0.5) the service refuses without calling the model.
 - The SSE variant generates and checks the whole answer before streaming it sentence by sentence, so a client never shows a sentence that is later withdrawn.
-- The Anthropic adapter sends no sampling parameters, reads `stop_reason == "refusal"` as a refusal, and treats empty content as an error. Provider errors are classified as retryable (429, 5xx, timeouts) or not; a failed generation is never cached.
+- The Anthropic adapter sends no sampling parameters, reads `stop_reason == "refusal"` as a refusal, and treats empty content as an error. Current models think before they answer and `max_tokens` covers both, so the adapter asks for `ANSWER_MAX_TOKENS` plus 8,000. Provider errors are classified as retryable (429, 5xx, timeouts) or not; a failed generation is never cached.
 
 ### Caching and limits (Redis)
 
-- Search and ask results are cached under `vse:{search|ask}:{collection}:v{version}:{sha256 of the request}` with a TTL (300 s by default). A write increments the version, so stale entries are never read and expire on their own; nothing needs to be deleted.
-- The rate limit is a token bucket in a Lua script (`EVALSHA`, atomic per key, refill computed from the Redis server time). When Redis is unreachable, each process falls back to a local bucket with the same settings and calls to Redis time out after 500 ms, so a Redis outage slows nothing down and is reported by `/readyz` without failing it.
+- Search and ask results are cached under `vse:{search|ask}:{collection}:v{version}:{collection id and creation time}:{sha256 of the request}` with a TTL (300 s by default). A write increments the version, and a collection created again under an old name has another id, so stale entries are never read and expire on their own; nothing needs to be deleted. `/ask` and `/ask/stream` share their entries.
+- The rate limit is a token bucket in a Lua script (`EVALSHA`, atomic per key, refill computed from the Redis server time). When Redis is unreachable, each process falls back to a local bucket with the same settings. The service also starts without Redis and connects in the background. An outage is reported by `/readyz` without failing it. Refused connections cost nothing noticeable; a Redis that hangs costs up to 500 ms per call, so up to 1.5 s for a search (limit, cache read, cache write).
 
 ## Kafka design
 
@@ -198,12 +200,14 @@ In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as
 |---|---|---|---|---|
 | `vse.vectors.upsert` | `<collection>/<id>` | 3 | any client (`vse ingest --via kafka`, `examples/kafka-produce.sh`) | `vse-ingest` group, one consumer per replica |
 | `vse.vectors.upsert.dlt` | original key | 1 | the ingest consumer | operators (no consumer in this project) |
-| `vse.collection.changed` | collection name | 3 | the engine after every committed write (idempotent, `acks=all`, lz4) | `vse-sync-<instance>` group per replica, newest offsets only |
+| `vse.collection.changed` | collection name | 3 | the engine after every committed write (idempotent, `acks=all`, lz4 unless `KAFKA_EXTRA_PROPERTIES` says otherwise) | `vse-sync-<instance>` group per replica, newest offsets only |
 
 - **Schemas.** Messages are JSON, validated against `schemas/vectors.upsert.v1.json` (an upsert carries `text` or `vector`, never both; a delete carries neither) and `schemas/collection.changed.v1.json`. The record key must equal `<collection>/<id>` of the payload, so all writes to one document land in one partition and stay in order.
 - **Commit after write.** Auto commit is off. The consumer commits a record's offset only after the write is in Postgres (or after the record is on the dead-letter topic). A crash between the two redelivers the record, and the content hash turns the repeat into a no-op.
-- **Retries and dead letters.** Transient errors (store or model unavailable) are retried 5 times with exponential backoff from 200 ms up to 5 s. A record that is not JSON, fails the schema or has a mismatched key (`poison`), one the engine rejects (`rejected`, for example a wrong dimension) and one that runs out of retries (`retries_exhausted`) goes to the dead-letter topic with its original key, value and headers plus `dlt-reason`, `dlt-error-type`, `dlt-error-message` (up to 1,000 bytes), `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group` and `dlt-failed-at`. If the dead-letter write itself fails, the offset is not committed.
-- **Topics** are created through the admin API at start (`KAFKA_CREATE_TOPICS=true`, the default), which waits until every partition has a leader; compose and the kind overlay create them with a job instead.
+- **Outages.** Each record gets 5 attempts with waits of 0.2, 0.4, 0.8 and 1.6 s. When they fail because Postgres or the model provider is away, refuses the login or limits the rate, nothing is wrong with the record: the consumer goes back to its offset and tries again after a wait of at most 5 s, for as long as it takes, while it keeps polling and stays in its group. `vse_ingest_records_total{outcome="waiting"}` counts these rounds. When the provider refuses only this record (429, or 401 to 404 and 408) and answers a trial call, the text may simply be above its limit; after 100 such rounds, 5 to 15 minutes, the record is dead-lettered.
+- **Dead letters.** A record that is not JSON, fails the schema or has a mismatched key (`poison`), one the engine or the database rejects (`rejected`, for example a wrong dimension or an unknown collection) and one that keeps failing while the store and the provider answer (`retries_exhausted`) goes to the dead-letter topic with its original key, value and headers plus `dlt-reason`, `dlt-error-type`, `dlt-error-message` (up to 1,000 bytes), `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group` and `dlt-failed-at`. A record too large for the dead-letter topic with these headers goes there without its own headers and with the first 100,000 bytes of its value; `dlt-payload-cut-from-bytes` tells its size, and the original offset where to find it. If the dead-letter write itself fails, the offset is not committed and the record is tried again.
+- **Restarts.** A consumer that ends with an error is started again after 1 to 30 s (`vse_consumer_restarts_total`). The service starts while Kafka is away and creates the topics once it answers.
+- **Topics** that do not exist are created through the admin API at start (`KAFKA_CREATE_TOPICS=true`, the default), and the consumers start after the first attempt; compose and the kind overlay create them with a job instead.
 - **Security.** `KAFKA_SECURITY_PROTOCOL` (PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL), `KAFKA_SASL_MECHANISM` (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, OAUTHBEARER), `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` (the system store is probed when unset) and `KAFKA_EXTRA_PROPERTIES` for any other librdkafka property. Invalid combinations fail at start.
 
 ## Data model
@@ -220,7 +224,7 @@ index_snapshots  collection_id primary key, version, format_version, node_count,
 schema_migrations version, name, checksum (SHA-256 of the file), applied_at
 ```
 
-Migrations live in `migrations/` as numbered SQL files compiled into the binary. `vse migrate` (or `MIGRATE_ON_START=true`) applies the missing ones in one transaction each under an advisory lock, creates `DB_SCHEMA` first when it is set, and refuses to start if an applied file has changed. The `vector` extension is created in `public` so that every schema sees the type. A bare vector is stored as a document with one chunk; a text document is split into chunks of up to 120 words on sentence boundaries, with one sentence of overlap.
+Migrations live in `migrations/` as numbered SQL files compiled into the binary. `vse migrate` (or `MIGRATE_ON_START=true`) applies the missing ones in one transaction each under an advisory lock, creates `DB_SCHEMA` first when it is set, and refuses to start if an applied file has changed. The `vector` extension is created in `public` so that every schema sees the type. A bare vector is stored as a document with one chunk; a text document is split into chunks of up to 120 words on sentence boundaries, with one sentence of overlap where it fits (a single longer sentence is a chunk of its own). Line breaks inside a paragraph only wrap it; blank lines, list items and table rows end a sentence.
 
 ## Results
 
@@ -312,16 +316,16 @@ k8s/base                 Deployment vse-api (2 replicas, migrate init container,
 k8s/overlays/local       kind: Postgres, Redis and Kafka in the namespace, topic Job, dev secrets from a
                          secretGenerator, images :local with IfNotPresent, corpus seeded on start
 k8s/overlays/aws         EKS: IRSA role annotation, ALB ingress (alb.ingress.kubernetes.io/*), ExternalSecret
-                         from Secrets Manager, ECR image, RDS (sslmode=require), ElastiCache rediss://,
+                         from Secrets Manager, ECR image, RDS (sslmode=require, checked against the
+                         CA bundle in the ConfigMap rds-ca), ElastiCache rediss://,
                          MSK SASL/SCRAM on 9096 (TLS-only 9094 documented)
 k8s/overlays/azure       AKS: workload identity (client-id annotation, pod label), web app routing ingress,
                          ExternalSecret from Key Vault, ACR image, Flexible Server (sslmode=require),
                          Azure Cache for Redis rediss://...:6380, Event Hubs <ns>.servicebus.windows.net:9093
-                         with SASL_SSL PLAIN
+                         with SASL_SSL PLAIN and gzip, the only compression it accepts
 k8s/overlays/gcp         GKE: Workload Identity (iam.gke.io/gcp-service-account), gce ingress with a
                          ManagedCertificate and BackendConfig, ExternalSecret from Secret Manager,
-                         Artifact Registry image, Cloud SQL by private IP (Auth Proxy sidecar patch included,
-                         commented out), Memorystore with REDIS_CA_CERT, Managed Kafka
+                         Artifact Registry image, Cloud SQL through the Auth Proxy (sidecar), Memorystore with REDIS_CA_CERT, Managed Kafka
                          bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092
 ```
 
@@ -338,8 +342,9 @@ kubectl -n vector-search-engine port-forward svc/vse-ui 3000:80   # Vector Conso
 
 In the cloud overlays the ingress sends `/v1` to `vse-api` and everything else to `vse-ui`, whose own health check is nginx's `/healthz` (an ALB Service annotation on AWS, a second BackendConfig on GCP). Each UI image is set next to the API image in the overlay's `images:` list.
 
-The cloud overlays expect the infrastructure from `../../../infra/terraform/` (one directory per cloud) and use its names: namespace and service account `vector-search-engine`, database `vector_search_engine`, and the runtime secret it writes to each cloud's secret store (`DATABASE_URL`, `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`; the service reads `KAFKA_BOOTSTRAP_SERVERS` when `KAFKA_BROKERS` is unset). Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`. Three points to check:
+The cloud overlays expect the infrastructure from `../../../infra/terraform/` (one directory per cloud) and use its names: namespace and service account `vector-search-engine`, database `vector_search_engine`, and the runtime secret it writes to each cloud's secret store (`DATABASE_URL`, `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`; the service reads `KAFKA_BOOTSTRAP_SERVERS` when `KAFKA_BROKERS` is unset). Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`. Four points to check:
 
+- **Database certificates:** `sslmode=require` always verifies the certificate, against the public roots and the file in `DATABASE_CA_FILE`. RDS uses its own CA: create the ConfigMap `rds-ca` from the RDS global bundle (command in `k8s/overlays/aws/kustomization.yaml`). On GCP the URL has to point at the Auth Proxy on `127.0.0.1` with `sslmode=disable`; the proxy encrypts the connection (see `k8s/overlays/gcp/kustomization.yaml`). Azure's certificates come from public roots.
 - **AWS:** MSK with SASL/SCRAM on 9096 is the Terraform default and works as is. TLS-only on 9094 is a configuration change; IAM on 9098 needs the MSK IAM signer, which this client does not ship.
 - **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. The service creates its topics (event hubs) through the admin API, which needs the Manage right on the SAS rule (the Terraform default).
 - **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which librdkafka cannot satisfy without a Google token provider. The overlay overrides it with SASL_SSL PLAIN and a service account key from the Secret `vse-kafka-sasl`, which Managed Kafka accepts.
@@ -362,48 +367,49 @@ Every overlay renders with `kubectl kustomize` (base 12 objects, local 22, aws 1
 | `LLM_PROVIDER`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `MODEL_TIMEOUT_SECS` | `extractive`, `gpt-4o-mini`, `claude-sonnet-5-5`, 60 | answer generator |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` | unset, provider defaults | credentials and endpoints |
 | `HNSW_M`, `HNSW_EF_CONSTRUCTION`, `HNSW_EF_SEARCH` | 16, 200, 64 | defaults for new collections |
-| `MIN_SUPPORT`, `ANSWER_K`, `ANSWER_MAX_TOKENS` | 0.5, 5, 600 | answer gate and generation |
+| `MIN_SUPPORT`, `ANSWER_K`, `ANSWER_MAX_TOKENS` | 0.5, 5, 600 | answer gate and generation (the limit is for the answer, without a model's thinking) |
 | `CHUNK_MAX_WORDS`, `CHUNK_OVERLAP_SENTENCES` | 120, 1 | chunking |
 | `COMPACTION_TOMBSTONE_RATIO`, `COMPACTION_MIN_TOMBSTONES` | 0.25, 64 | when to rebuild a graph |
 | `CACHE_TTL_SECS`, `SNAPSHOT_INTERVAL_SECS`, `RECONCILE_INTERVAL_SECS` | 300, 60, 30 | background work |
 | `INSTANCE_ID` (or `POD_NAME`, `HOSTNAME`) | random | replica id in events and the sync group |
 | `SEED_COLLECTION` | unset | load the bundled corpus into this collection when it is empty |
 | `LOG_FORMAT`, `RUST_LOG` | `json`, `info` | logs |
-| `MAX_BODY_BYTES`, `REQUEST_TIMEOUT_SECS` | 16 MiB, 120 | HTTP limits |
+| `MAX_BODY_BYTES`, `REQUEST_TIMEOUT_SECS` | 16 MiB, 120 | HTTP limits; the console's nginx and the Azure ingress allow 16 MiB as well |
 
 Configuration is validated at start: URLs, the Kafka protocol and mechanism and their required credentials, key lengths, ranges of numeric settings, schema and prefix names. The summary logged at start redacts passwords.
 
 ## Testing
 
-Measured in this repository on 2026-12-16:
+Measured in this repository on 2026-12-29:
 
 ```bash
-# offline: no services, about 10 seconds of test time
+# offline: no services, about 30 seconds of test time
 cargo test --locked
-# 129 passed: 121 unit and API tests in the library, 8 adapter tests (tests/adapters.rs)
+# 180 passed: 166 unit and API tests in the library, 8 adapter tests (tests/adapters.rs),
+# 6 tests of the vse binary (tests/cli.rs)
 
 # integration: PostgreSQL with pgvector, Redis and Kafka on localhost
 TEST_DATABASE_URL=postgresql://user:password@localhost:5432/vectorsearch \
 TEST_REDIS_URL=redis://localhost:6379/9 TEST_KAFKA_BROKERS=localhost:9092 \
 cargo test --locked --features integration
-# 20 integration tests passed (postgres 9, redis 5, kafka 4, full stack 2), plus the 129 above;
-# about 50 seconds including the build
+# 29 integration tests passed (postgres 12, redis 7, kafka 6, full stack 2, the vse binary 2),
+# plus the 180 above; about a minute of test time
 
 # smoke run, as in CI
 vse bench --quick && vse ingest && vse ask "How long are automatic snapshots kept?" && vse eval
 
 # web UI (Node 22)
 cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
-# 39 Vitest tests passed in 10 files; production build 396 kB of JavaScript (121 kB gzipped), 21 kB of CSS
+# 46 Vitest tests passed in 12 files; production build 396 kB of JavaScript (121 kB gzipped), 21 kB of CSS
 ```
 
-The web UI's tests render the whole app in jsdom with the API mocked by MSW, using response bodies recorded from `vse serve` (memory mode, seeded corpus): readiness and totals, a store that is down, the API key prompt and anonymous mode, the collection list, creating a vector collection with custom HNSW parameters, a name conflict, index statistics, upserting a document with metadata, the vector length check, compaction and deletion, text and vector searches with builder and JSON filters (the exact request bodies are asserted), an SSE answer streamed in chunks split mid-line, a refusal, and an error before the stream starts; plus the SSE parser, the API client, the filter builder and the formatters. The Vite dev proxy was also checked against a running `vse serve` (readiness and a streamed answer through `/api`).
+The web UI's tests render the whole app in jsdom with the API mocked by MSW, using response bodies recorded from `vse serve` (memory mode, seeded corpus): readiness and totals, a store that is down, the API key prompt and anonymous mode, the collection list, creating a vector collection with custom HNSW parameters, a name conflict, index statistics, upserting a document with metadata, the vector length check, compaction and deletion, text and vector searches with builder and JSON filters (the exact request bodies are asserted), an SSE answer streamed in chunks split mid-line, a refusal, an error before the stream starts, a stream that breaks off, and results that disappear when another collection is chosen; plus the SSE parser, the API client, the filter builder and the formatters. The Vite dev proxy was also checked against a running `vse serve` (readiness and a streamed answer through `/api`).
 
-The offline tests cover the HNSW index (exact match first for every metric, recall@10 >= 0.95 on 2,000 random Gaussian vectors of dimension 32 with M = 16 and ef_search = 100, recall rising with ef, tombstones, upserts, rebuilds, filtered search and the cost model, reproducible builds, the layer distribution, memory accounting), snapshots (round trip, corruption and truncation detection), filters, the brute-force index, chunking and tokenising, the support gate, the citation checker, configuration validation, cache keys and the local rate limiter, the ingest decoder, retry and dead-letter headers, the engine over the in-memory store (versions, no-op writes, unchanged documents, compaction, snapshot loading, remote change events, reconciliation, caching rules), the HTTP API (auth, rate limit, errors, every route, SSE) and the OpenAI and Anthropic adapters against a mock HTTP server (wiremock): request shape, batching, ordering, refusals and error classification.
+The offline tests cover the HNSW index (exact match first for every metric, recall@10 >= 0.95 on 2,000 random Gaussian vectors of dimension 32 with M = 16 and ef_search = 100, recall rising with ef, tombstones, upserts, documents replaced again and again (every live node stays reachable), many copies of one vector, rebuilds, filtered search and the cost model, reproducible builds, the layer distribution, memory accounting), snapshots (round trip, corruption and truncation detection, the content digest), filters, the brute-force index, chunking and tokenising, the support gate, the citation checker, configuration validation, cache keys and the local rate limiter, the ingest decoder, retries, outages and dead-letter headers, the engine over the in-memory store (versions, no-op writes, unchanged documents, compaction, snapshot loading, remote change events, reconciliation, two replicas writing one collection, requests cut off after their commit or during a compaction, collections deleted and created again, busy collections, caching rules), the HTTP API (auth, rate limit, errors, every route, SSE) and the OpenAI and Anthropic adapters against a mock HTTP server (wiremock): request shape, batching, ordering, refusals and error classification. `tests/cli.rs` runs the `vse` binary: every subcommand, `serve` with SIGTERM, and `serve` while Redis and Kafka are away.
 
-The integration tests run against real services, each in its own Postgres schema, Redis key prefix and Kafka topics and groups, which are removed afterwards: idempotent migrations and schema creation, concurrent writers and version order, snapshot storage, pgvector exact search equal to the in-memory exact search for all three metrics, rebuild then snapshot load, reconciliation, the evaluation on Postgres; Redis TTLs, the token bucket, caches keyed by version, a rate limit shared by two replicas and the fallback when Redis is unreachable; topic creation with leaders, schema-valid change events, ingestion with dead-lettering and committed offsets, two replicas converging through change events; and the HTTP API on Postgres, Redis and Kafka together, with Kafka ingestion surviving a restart.
+The integration tests run against real services, each in its own Postgres schema, Redis key prefix and Kafka topics and groups, which are removed afterwards: idempotent migrations and schema creation, concurrent writers and version order, two replicas that lose none of each other's writes, data Postgres refuses, snapshot storage, a snapshot of the previous format, pgvector exact search equal to the in-memory exact search for all three metrics, rebuild then snapshot load, reconciliation, the evaluation on Postgres; Redis TTLs, the token bucket, caches keyed by version and collection, streamed answers from the cache, a rate limit shared by two replicas, and the fallback while Redis is unreachable until it comes back; topic creation with leaders, schema-valid change events, ingestion with dead-lettering and committed offsets, an outage of the store, bad records at the broker's size limit, two replicas converging through change events; and the HTTP API on Postgres, Redis and Kafka together, with Kafka ingestion surviving a restart.
 
-The CI workflow (`.github/workflows/rust-vector-search-engine.yml`) has four jobs: `test` (rustfmt, clippy with `-D warnings` on all targets, offline tests, release build, `vse bench --quick`, ingest and ask in memory mode, eval), `integration` (service containers `pgvector/pgvector:pg16`, `redis:7-alpine`, `apache/kafka:3.9.0`; the integration tests, then migrate, ask and eval against Postgres) `frontend` (npm ci, ESLint, Prettier, typecheck, Vitest, production build of Vector Console) and `container` (docker build of the API and the UI images, a non-root and CLI check of the API image, `docker compose config --quiet`, `kubectl kustomize` for the base and every overlay). Every step except the Docker image builds and runs was reproduced locally from a clean copy of the project.
+The CI workflow (`.github/workflows/rust-vector-search-engine.yml`) has five jobs: `test` (rustfmt, clippy with `-D warnings` on all targets, offline tests, release build, `vse bench --quick`, ingest and ask in memory mode, eval), `integration` (service containers `pgvector/pgvector:pg16`, `redis:7-alpine`, `apache/kafka:3.9.0`; the integration tests with a 90 percent line coverage gate, then migrate, ask and eval against Postgres), `frontend` (npm ci, ESLint, Prettier, typecheck, Vitest with the same coverage gate, production build of Vector Console), `container` (docker build of the API and the UI images, a non-root and CLI check of the API image, `docker compose config --quiet`, `kubectl kustomize` for the base and every overlay) and `coverage` (the coverage badges). Every step except the Docker image builds was reproduced locally.
 
 ## Limitations and next steps
 
@@ -411,9 +417,10 @@ The CI workflow (`.github/workflows/rust-vector-search-engine.yml`) has four job
 - **Redis is not cluster-aware.** The cache and the token bucket use one Redis endpoint and one logical database. Redis Cluster (hash slots for the Lua script's keys, failover handling) and coordination of rate limits across regions are not covered.
 - **Filter evaluation** walks JSON metadata for every candidate. At low selectivity the exact scan the policy picks is about 3.5 times slower than an unfiltered scan, mostly spent in the filter. A columnar or bitmap representation of indexed metadata fields would make filtered scans close to the cost of the distances.
 - **Writes are applied one batch at a time** under the collection lock, and the index is updated in place; there is no write-ahead log of its own (Postgres is the log) and no background segment merging. Bulk loads of millions of vectors would want parallel graph construction.
+- **Several replicas that write one large collection at the same time** pay for it: whenever versions of the other replica lie between two writes, the writer compares the id and content hash of every document with the store (about 60 ms in Postgres for 200,000 documents, plus the transfer), once per write and under the collection lock. Send bulk loads in large batches, or run ingestion on one replica (`KAFKA_INGEST_ENABLED=false` on the others). A log of changed ids per version would remove the comparison.
 - **Kafka authentication** supports PLAIN, SCRAM and TLS. AWS MSK IAM (9098) and Google OAUTHBEARER need token providers that are not implemented.
 - **Stand-in quality.** The hashing embedder and the extractive answerer make the evaluation reproducible and offline, but they measure the pipeline, not model quality. The support gate is lexical and refuses paraphrased questions (5 of 40 here); with a real embedder, a semantic support score would be the next step. Real model APIs were only exercised against a mock server.
-- **Not verified here:** the Docker image builds and runs, API and web UI, and so the nginx configuration of the UI image (no Docker daemon was available; the same commands run in the CI `container` job), deployment of any overlay to a cluster, TLS connections to managed Postgres, Redis and Kafka, and calls to the real OpenAI and Anthropic APIs.
+- **Not verified here:** the Docker image builds (they run in the CI `container` job; the UI's nginx configuration was tried in the nginx image), deployment of any overlay to a cluster, connections to managed Postgres, Redis and Kafka (TLS to Postgres was tried with a private CA on this machine), and calls to the real OpenAI and Anthropic APIs.
 
 ## Project structure
 
@@ -434,7 +441,7 @@ benches/hnsw.rs     criterion benchmarks
 migrations/         numbered SQL migrations
 schemas/            JSON Schemas of the Kafka messages
 data/corpus/        31 Markdown documents about the fictional "Larkspur Cloud"; data/eval/questions.jsonl
-tests/              adapter tests (offline) and integration tests (--features integration)
+tests/              adapter and command line tests (offline), integration tests (--features integration)
 k8s/                kustomize base and overlays
 examples/           curl walkthrough, request bodies, Kafka messages and producer script, .env.example
 docs/diagram-spec.md  specification of the architecture diagram

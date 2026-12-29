@@ -6,9 +6,10 @@ kind: Ingress
 metadata:
   name: vse-api
   annotations:
+    # GKE's own controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: vse-api
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:

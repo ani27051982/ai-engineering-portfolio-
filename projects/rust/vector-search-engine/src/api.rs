@@ -27,8 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, MatchedPath, Path, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, FromRequest, MatchedPath, Path, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -47,6 +47,7 @@ use tracing::warn;
 
 use crate::cache::{Decision, LocalLimiter, RedisCache, key_id};
 use crate::engine::{AskRequest, CreateCollection, Engine, EngineError, SearchQuery, TextDocument, VectorRecord};
+use crate::store::StoreError;
 
 /// An API error rendered as `{"error": {"code": ..., "message": ...}}`.
 #[derive(Debug)]
@@ -69,8 +70,10 @@ impl From<EngineError> for ApiError {
             EngineError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             EngineError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             EngineError::Invalid(_) | EngineError::Index(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+            EngineError::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             EngineError::Model(m) if m.is_retryable() => (StatusCode::SERVICE_UNAVAILABLE, "model_unavailable"),
             EngineError::Model(_) => (StatusCode::BAD_GATEWAY, "model_error"),
+            EngineError::Store(StoreError::Rejected(_)) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
             EngineError::Store(s) if s.is_transient() => (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"),
             EngineError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "store_error"),
         };
@@ -162,7 +165,8 @@ pub struct Auth {
 
 impl Auth {
     /// Accepts `keys`; with `allow_anonymous`, requests without a key are accepted too
-    /// (and share one rate limit bucket).
+    /// (and share one rate limit bucket). When there are no keys at all, a key that is
+    /// sent anyway cannot be wrong and is ignored.
     pub fn new(keys: &[String], allow_anonymous: bool) -> Self {
         Self { digests: keys.iter().map(|k| Sha256::digest(k.as_bytes()).into()).collect(), allow_anonymous }
     }
@@ -179,6 +183,7 @@ impl Auth {
     /// The rate limit identity of an accepted request, or why it is refused.
     pub fn check(&self, headers: &HeaderMap) -> Result<String, ApiError> {
         match Self::presented(headers) {
+            Some(_) if self.allow_anonymous && self.digests.is_empty() => Ok("anonymous".to_string()),
             Some(key) => {
                 let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
                 if self.digests.contains(&digest) {
@@ -233,6 +238,8 @@ pub fn router(state: AppState, limits: HttpLimits) -> Router {
         .route("/collections/{name}/ask/stream", post(ask_stream))
         .route("/collections/{name}/snapshot", post(snapshot))
         .route("/collections/{name}/compact", post(compact))
+        // axum's own limit of 2 MB for JSON bodies would undercut `max_body_bytes`
+        .layer(DefaultBodyLimit::disable())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth_and_limit));
     let request_id = HeaderName::from_static("x-request-id");
     Router::new()
@@ -274,11 +281,21 @@ async fn auth_and_limit(State(st): State<AppState>, req: Request, next: Next) ->
 async fn record_metrics(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let route =
         req.extensions().get::<MatchedPath>().map(|p| p.as_str().to_string()).unwrap_or_else(|| "unmatched".into());
-    let method = req.method().to_string();
+    // A client can send any word as the method; each would become a time series for ever.
+    let method = match req.method() {
+        m @ (&Method::GET
+        | &Method::HEAD
+        | &Method::POST
+        | &Method::PUT
+        | &Method::PATCH
+        | &Method::DELETE
+        | &Method::OPTIONS) => m.to_string(),
+        _ => "OTHER".to_string(),
+    };
     let started = Instant::now();
     let resp = next.run(req).await;
     let m = st.engine.metrics();
-    m.http_requests.with_label_values(&[&route, &method, resp.status().as_str()]).inc();
+    m.http_requests.with_label_values(&[route.as_str(), method.as_str(), resp.status().as_str()]).inc();
     m.http_latency.with_label_values(&[&route]).observe(started.elapsed().as_secs_f64());
     resp
 }
@@ -324,7 +341,7 @@ async fn create_collection(
 }
 
 async fn get_collection(State(st): State<AppState>, Path(name): Path<String>) -> Result<Response, ApiError> {
-    Ok(Json(st.engine.collection(&name)?.info()).into_response())
+    Ok(Json(st.engine.open_collection(&name).await?.info()).into_response())
 }
 
 async fn delete_collection(State(st): State<AppState>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
@@ -423,18 +440,31 @@ async fn ask_stream(
     Path(name): Path<String>,
     ApiJson(q): ApiJson<AskRequest>,
 ) -> Result<Response, ApiError> {
-    let prepared = st.engine.prepare_answer(&name, &q).await?;
+    // `Ok` holds a finished answer from the cache, `Err` what is left to generate from.
+    let start = match st.engine.cached_answer(&name, &q).await? {
+        Some(answer) => Ok(answer),
+        None => Err(st.engine.prepare_answer(&name, &q).await?),
+    };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
     let engine = st.engine.clone();
     tokio::spawn(async move {
-        let retrieval = json!({
-            "sources": prepared.sources, "support": prepared.support, "min_support": prepared.min_support,
-            "version": prepared.version,
-        });
+        let (sources, support, min_support, version) = match &start {
+            Ok(a) => (&a.sources, a.support, a.min_support, a.version),
+            Err(p) => (&p.sources, p.support, p.min_support, p.version),
+        };
+        let retrieval = json!({"sources": sources, "support": support, "min_support": min_support, "version": version});
         if tx.send(Ok(sse_event("retrieval", &retrieval))).await.is_err() {
             return;
         }
-        let resp = engine.finish_answer(prepared).await;
+        let resp = match start {
+            Ok(answer) => answer,
+            Err(prepared) => {
+                let generation = prepared.generation.clone();
+                let answer = engine.finish_answer(prepared).await;
+                engine.cache_answer(&name, &generation, &q, &answer).await;
+                answer
+            }
+        };
         if !resp.refused {
             for s in resp.sentences.iter().filter(|s| s.valid) {
                 let marks: String = s.citations.iter().map(|n| format!("[{n}]")).collect();

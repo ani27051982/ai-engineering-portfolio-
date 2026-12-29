@@ -4,11 +4,13 @@
 //! `vectors.upsert` record, the retry policy, applying a record with retries, and the
 //! dead-letter headers. [`crate::events::kafka`] wires it to a consumer.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
-use crate::engine::{Engine, EngineError, WriteResponse};
+use crate::engine::{Engine, EngineError, FailureCause, WriteResponse};
 use crate::events::{VectorUpsertMessage, validate_upsert};
+use crate::store::StoreError;
 
 /// Exponential backoff for transient failures (store or model unavailable).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,13 +90,46 @@ pub enum IngestOutcome {
     },
     /// Must go to the dead-letter topic before the offset is committed.
     DeadLetter(DeadLetter),
+    /// The store or the model provider is away: nothing is wrong with the record, so it
+    /// must be handled again later and its offset not be committed.
+    Unavailable {
+        /// The last error.
+        message: String,
+        /// Set when the record itself may be the cause: what to dead-letter it with if this
+        /// goes on (see [`Doubts`]).
+        suspect: Option<DeadLetter>,
+    },
+}
+
+/// Rounds of five attempts after which a record that the model provider keeps refusing, while
+/// it answers other requests, is dead-lettered: 5 to 15 minutes, far more than a rate limit
+/// that is counted by the minute.
+const MAX_DOUBTS: u32 = 100;
+
+/// Counts, for the record each partition waits on, the rounds in which it was the suspect, so
+/// that a text above the provider's limit cannot block its partition for ever.
+#[derive(Debug, Default)]
+pub struct Doubts(HashMap<i32, (i64, u32)>);
+
+impl Doubts {
+    /// Passes an outcome on, or turns it into a dead letter when the record had its chances.
+    pub fn settle(&mut self, partition: i32, offset: i64, outcome: IngestOutcome) -> IngestOutcome {
+        let IngestOutcome::Unavailable { message, suspect: Some(dl) } = outcome else { return outcome };
+        let entry = self.0.entry(partition).or_default();
+        *entry = if entry.0 == offset { (offset, entry.1 + 1) } else { (offset, 1) };
+        if entry.1 < MAX_DOUBTS {
+            return IngestOutcome::Unavailable { message, suspect: Some(dl) };
+        }
+        self.0.remove(&partition);
+        IngestOutcome::DeadLetter(dl)
+    }
 }
 
 /// Why a record was dead-lettered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeadLetter {
     /// `poison` (undecodable), `rejected` (valid but refused by the engine) or
-    /// `retries_exhausted`.
+    /// `retries_exhausted` (kept failing while the store and the model provider answered).
     pub reason: &'static str,
     /// Error kind.
     pub error_type: String,
@@ -131,6 +166,17 @@ where
     }
 }
 
+/// Longest time one attempt may take. Five of them, with the waits between them, stay
+/// below the consumer's `max.poll.interval.ms`.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(150);
+
+async fn attempt(engine: &Engine, msg: &VectorUpsertMessage) -> Result<WriteResponse, EngineError> {
+    tokio::time::timeout(ATTEMPT_TIMEOUT, engine.apply_ingest(msg)).await.unwrap_or_else(|_| {
+        let text = format!("the write did not finish within {} s", ATTEMPT_TIMEOUT.as_secs());
+        Err(StoreError::Database(text).into())
+    })
+}
+
 /// Decodes a record and applies it to the engine with retries.
 pub async fn handle_record(
     engine: &Engine,
@@ -149,15 +195,23 @@ pub async fn handle_record(
             });
         }
     };
-    let (result, attempts) = retry(policy, || engine.apply_ingest(&msg), tokio::time::sleep).await;
+    let (result, attempts) = retry(policy, || attempt(engine, &msg), tokio::time::sleep).await;
     match result {
         Ok(response) => IngestOutcome::Applied { response, attempts },
-        Err(e) => IngestOutcome::DeadLetter(DeadLetter {
-            reason: if e.is_retryable() { "retries_exhausted" } else { "rejected" },
-            error_type: e.kind().to_string(),
-            message: e.to_string(),
-            attempts,
-        }),
+        Err(e) => {
+            let message = e.to_string();
+            let dead_letter = DeadLetter {
+                reason: if e.is_retryable() { "retries_exhausted" } else { "rejected" },
+                error_type: e.kind().to_string(),
+                message: message.clone(),
+                attempts,
+            };
+            match engine.cause_of(&e).await {
+                FailureCause::Outage => IngestOutcome::Unavailable { message, suspect: None },
+                FailureCause::Unclear => IngestOutcome::Unavailable { message, suspect: Some(dead_letter) },
+                FailureCause::Write => IngestOutcome::DeadLetter(dead_letter),
+            }
+        }
     }
 }
 
@@ -200,9 +254,162 @@ pub fn dlt_headers(dl: &DeadLetter, origin: &RecordOrigin, failed_at: &str) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embed::{Embedder, HashingEmbedder};
+    use crate::engine::{CreateCollection, EngineSettings};
+    use crate::events::NoopEvents;
+    use crate::llm::ExtractiveAnswerer;
+    use crate::metrics::Metrics;
     use crate::models::ModelError;
-    use crate::store::StoreError;
+    use crate::store::MemoryStore;
     use std::cell::Cell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const FAST: RetryPolicy =
+        RetryPolicy { max_attempts: 5, base_delay: Duration::from_millis(1), max_delay: Duration::from_millis(1) };
+
+    /// Fails with a status for the next `left` calls; then every text but "broken" works.
+    struct FlakyEmbedder(HashingEmbedder, u16, AtomicU32);
+
+    #[async_trait::async_trait]
+    impl Embedder for FlakyEmbedder {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn dim(&self) -> usize {
+            self.0.dim()
+        }
+        async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+            let left = self.2.load(Ordering::SeqCst);
+            self.2.store(left.saturating_sub(1), Ordering::SeqCst);
+            if left > 0 || texts.iter().any(|t| t.contains("broken")) {
+                return Err(ModelError::Status { status: self.1, message: "no".into() });
+            }
+            self.0.embed(texts).await
+        }
+    }
+
+    async fn engine_with(status: u16, failures: u32) -> (Engine, Arc<MemoryStore>) {
+        let store = Arc::new(MemoryStore::new());
+        let engine = Engine::new(
+            store.clone(),
+            Arc::new(FlakyEmbedder(HashingEmbedder::new(32), status, AtomicU32::new(failures))),
+            Arc::new(ExtractiveAnswerer),
+            Arc::new(NoopEvents),
+            None,
+            Metrics::new(),
+            EngineSettings::default(),
+        );
+        engine.create_collection(CreateCollection { name: "kb".into(), ..Default::default() }).await.unwrap();
+        (engine, store)
+    }
+
+    async fn handle(engine: &Engine, text: &str) -> IngestOutcome {
+        let payload = serde_json::json!({"op": "upsert", "collection": "kb", "id": "a", "text": text}).to_string();
+        handle_record(engine, Some(b"kb/a"), Some(payload.as_bytes()), FAST).await
+    }
+
+    /// Handles the record again after every outage, as the consumer does.
+    async fn handle_until_settled(engine: &Engine, text: &str) -> (IngestOutcome, u32) {
+        for round in 0.. {
+            match handle(engine, text).await {
+                IngestOutcome::Unavailable { .. } if round < 50 => {}
+                settled => return (settled, round),
+            }
+        }
+        unreachable!()
+    }
+
+    #[tokio::test]
+    async fn a_store_outage_never_dead_letters_a_good_record() {
+        let (engine, store) = engine_with(500, 0).await;
+        store.fail_next_writes(20);
+        let (outcome, waits) = handle_until_settled(&engine, "Good text.").await;
+        assert!(matches!(outcome, IngestOutcome::Applied { .. }), "{outcome:?}");
+        assert_eq!(waits, 4, "20 failures are four times five attempts");
+        assert_eq!(engine.collection("kb").unwrap().info().documents, 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_outage_or_rate_limit_never_dead_letters_a_good_record() {
+        for status in [401, 429, 503] {
+            let (engine, _) = engine_with(status, 14).await;
+            let (outcome, waits) = handle_until_settled(&engine, "Good text.").await;
+            assert!(matches!(outcome, IngestOutcome::Applied { .. }), "{status} {outcome:?}");
+            assert!(waits >= 2, "{status}: {waits}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_record_that_keeps_failing_alone_does_not_block_its_partition() {
+        let reason = |o: IngestOutcome| match o {
+            IngestOutcome::DeadLetter(d) => (d.reason, d.attempts),
+            other => panic!("{other:?}"),
+        };
+        // The provider answers other texts, the store answers a ping.
+        let (engine, store) = engine_with(500, 0).await;
+        assert_eq!(reason(handle(&engine, "broken text").await), ("retries_exhausted", 5));
+        store.fail_next_writes_with(5, StoreError::Database);
+        assert_eq!(reason(handle(&engine, "Good text.").await), ("retries_exhausted", 5));
+        // Data the store refuses for good is not retried.
+        store.fail_next_writes_with(1, StoreError::Rejected);
+        assert_eq!(reason(handle(&engine, "Good text.").await), ("rejected", 1));
+        assert_eq!(reason(handle(&engine, "a\0b").await), ("rejected", 1));
+        let (engine, _) = engine_with(400, 0).await;
+        assert_eq!(reason(handle(&engine, "broken text").await), ("rejected", 1));
+    }
+
+    /// Accepts short inputs only, as a provider whose limit per minute is below one document.
+    struct LimitedEmbedder(HashingEmbedder);
+
+    #[async_trait::async_trait]
+    impl Embedder for LimitedEmbedder {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn dim(&self) -> usize {
+            self.0.dim()
+        }
+        async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+            if texts.iter().any(|t| t.contains("long")) {
+                return Err(ModelError::Status { status: 429, message: "requested 90000, limit 40000".into() });
+            }
+            self.0.embed(texts).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_above_the_providers_limit_waits_long_but_not_for_ever() {
+        let engine = Engine::new(
+            Arc::new(MemoryStore::new()),
+            Arc::new(LimitedEmbedder(HashingEmbedder::new(32))),
+            Arc::new(ExtractiveAnswerer),
+            Arc::new(NoopEvents),
+            None,
+            Metrics::new(),
+            EngineSettings::default(),
+        );
+        engine.create_collection(CreateCollection { name: "kb".into(), ..Default::default() }).await.unwrap();
+        let mut doubts = Doubts::default();
+        for round in 1..MAX_DOUBTS {
+            let outcome = doubts.settle(0, 7, handle(&engine, "A long text.").await);
+            assert!(matches!(outcome, IngestOutcome::Unavailable { .. }), "round {round}: {outcome:?}");
+        }
+        // Outages and other partitions neither count nor start the count again.
+        let away = IngestOutcome::Unavailable { message: "away".into(), suspect: None };
+        assert!(matches!(doubts.settle(0, 7, away), IngestOutcome::Unavailable { .. }));
+        let other = doubts.settle(1, 7, handle(&engine, "A long text.").await);
+        assert!(matches!(other, IngestOutcome::Unavailable { .. }));
+        match doubts.settle(0, 7, handle(&engine, "A long text.").await) {
+            IngestOutcome::DeadLetter(d) => {
+                assert_eq!((d.reason, d.error_type.as_str()), ("retries_exhausted", "model"))
+            }
+            other => panic!("{other:?}"),
+        }
+        // The next record starts from the beginning.
+        let next = doubts.settle(0, 8, handle(&engine, "A long text.").await);
+        assert!(matches!(next, IngestOutcome::Unavailable { .. }));
+    }
 
     #[test]
     fn backoff_doubles_and_caps() {

@@ -56,33 +56,73 @@ pub fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Splits text into sentences. A sentence ends at `.`, `!` or `?` followed by
-/// whitespace, and every line break that starts a list item or a new paragraph also
-/// ends one. Abbreviations like "e.g." are not handled specially.
+/// Words after which text without a full stop ends at the next line break. Wrapped prose
+/// ends its sentences sooner; tables and logs never do and must not become one sentence.
+const MAX_WRAPPED_WORDS: usize = 80;
+
+/// The text after the marker, if a line starts a list item (`- x`, `* x`, `+ x`, `3. x`, `3) x`).
+fn list_item(line: &str) -> Option<&str> {
+    let after = match line.strip_prefix(['-', '*', '+']) {
+        Some(rest) => rest,
+        None => {
+            let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            if rest.len() == line.len() {
+                return None;
+            }
+            rest.strip_prefix(['.', ')'])?
+        }
+    };
+    after.starts_with(char::is_whitespace).then(|| after.trim_start())
+}
+
+/// Splits text into sentences. A sentence ends at `.`, `!` or `?` followed by whitespace,
+/// at a blank line, before a list item or a table row, and after a list item unless the next
+/// line is indented. Other line breaks only wrap the text. Abbreviations like "e.g." are
+/// not handled specially.
 pub fn split_sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        let line = line.trim_start_matches(['-', '*', '+']).trim_start();
-        if line.is_empty() {
-            continue;
-        }
-        let chars: Vec<char> = line.chars().collect();
-        let mut current = String::new();
-        for (i, &c) in chars.iter().enumerate() {
-            current.push(c);
-            let ends = matches!(c, '.' | '!' | '?')
-                && chars.get(i + 1).is_none_or(|n| n.is_whitespace())
-                && current.trim().chars().count() > 3;
-            if ends {
-                out.push(current.trim().to_string());
-                current.clear();
-            }
-        }
+    let mut current = String::new();
+    let mut in_item = false;
+    let mut in_row = false;
+    fn finish(current: &mut String, out: &mut Vec<String>) {
         if !current.trim().is_empty() {
             out.push(current.trim().to_string());
         }
+        current.clear();
     }
+    for raw in text.lines() {
+        let line = raw.trim();
+        let item = list_item(line);
+        let row = line.starts_with('|');
+        let wrapped = item.is_none()
+            && !row
+            && !in_row
+            && !line.is_empty()
+            && (!in_item || raw.starts_with([' ', '\t']))
+            && current.split_whitespace().count() < MAX_WRAPPED_WORDS;
+        if wrapped {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+        } else {
+            finish(&mut current, &mut out);
+            in_item = item.is_some();
+        }
+        in_row = row;
+        // A numbered item keeps its number, a bullet is only decoration.
+        let line = item.filter(|_| line.starts_with(['-', '*', '+'])).unwrap_or(line);
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            current.push(c);
+            let ends = matches!(c, '.' | '!' | '?')
+                && chars.peek().is_none_or(|n| n.is_whitespace())
+                && current.trim().chars().count() > 3;
+            if ends {
+                finish(&mut current, &mut out);
+            }
+        }
+    }
+    finish(&mut current, &mut out);
     out
 }
 
@@ -102,7 +142,7 @@ pub struct TextChunk {
 pub struct ChunkParams {
     /// Maximum words per chunk (a single longer sentence becomes its own chunk).
     pub max_words: usize,
-    /// Sentences repeated at the start of the next chunk of the same section.
+    /// Sentences repeated at the start of the next chunk of the same section, if they fit.
     pub overlap_sentences: usize,
 }
 
@@ -142,6 +182,11 @@ pub fn chunk_text(text: &str, params: ChunkParams) -> Vec<TextChunk> {
                 current = current.split_off(current.len() - keep);
                 words = current.iter().map(|x| x.split_whitespace().count()).sum();
                 fresh = 0;
+                if words + w > max_words {
+                    // No room for the overlap: the limit counts more.
+                    current.clear();
+                    words = 0;
+                }
             }
             words += w;
             fresh += 1;
@@ -189,6 +234,29 @@ mod tests {
     fn sentences_split_on_punctuation_and_list_items() {
         let s = split_sentences("First one. Second one? Yes!\n- item one\n- item two\nVersion 1.2 is out.");
         assert_eq!(s, vec!["First one.", "Second one?", "Yes!", "item one", "item two", "Version 1.2 is out."]);
+    }
+
+    #[test]
+    fn wrapped_lines_are_one_sentence() {
+        let s = split_sentences("Snapshots are kept unless the policy is off,\nin which case they are deleted [1].");
+        assert_eq!(s, ["Snapshots are kept unless the policy is off, in which case they are deleted [1]."]);
+        let s = split_sentences("One line\r\nand its end. Two\n\nA paragraph\n1. first\n2) second\n   goes on\nPlain.");
+        assert_eq!(s, ["One line and its end.", "Two", "A paragraph", "1. first", "2) second goes on", "Plain."]);
+        // Only a marker followed by a space is a marker.
+        assert_eq!(split_sentences("**Bold** text at\n-5 degrees"), ["**Bold** text at -5 degrees"]);
+        assert_eq!(
+            split_sentences("| a | b |\n|---|---|\n| 1 | 2 |\nText."),
+            ["| a | b |", "|---|---|", "| 1 | 2 |", "Text."]
+        );
+    }
+
+    #[test]
+    fn text_without_full_stops_does_not_become_one_huge_sentence() {
+        let log = "2026-01-01 host up and running fine\n".repeat(500);
+        let sentences = split_sentences(&log);
+        assert!(sentences.iter().all(|s| s.split_whitespace().count() < 90), "{}", sentences.len());
+        let chunks = chunk_text(&log, ChunkParams::default());
+        assert!(chunks.iter().all(|c| c.text.split_whitespace().count() <= 120));
     }
 
     #[test]

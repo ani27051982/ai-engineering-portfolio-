@@ -40,7 +40,7 @@ Y0,Y1=700,853
 box(X[0][0],Y0,X[0][1],Y1,"Filtered search",["selectivity estimated","from a sample; wider ef,","cost-based exact scan"],'blue')
 box(X[1][0],Y0,X[1][1],Y1,"HNSW index",["own code; M, ef_search;","cosine, dot, L2; RwLock","reads, tombstones, rebuild"],'blue',w=4)
 box(X[2][0],Y0,X[2][1],Y1,"Write path",["per-collection lock;","chunk, hash, skip if","unchanged; store, then index"],'blue',w=4)
-box(X[3][0],Y0,X[3][1],Y1,"Snapshots",["versioned binary, CRC32;","loaded if version matches,","else rebuilt from chunks"],'blue')
+box(X[3][0],Y0,X[3][1],Y1,"Snapshots",["versioned binary, CRC32;","loaded if version, content","match, else rebuilt"],'blue')
 box(X[4][0],Y0,X[4][1],Y1,"Brute force",["exact top-k: ground","truth for recall tests,","eval and bench"],'gray')
 g.arrow([(X[2][0],758),(X[1][1]+2,758)])
 g.arrow([(X[1][0],776),(X[0][1]+2,776)])
@@ -50,7 +50,7 @@ g.band("Stores and caches",940,1140,0)
 Y0,Y1=972,1125
 box(40,Y0,356,Y1,"Redis (DB 9)",["prefix vse:; search and","ask results, key has the","collection version; buckets"],'red')
 box(760,Y0,1436,Y1,"PostgreSQL + pgvector",["collections, documents, chunks (vector column),","index_snapshots, schema_migrations; the version","is bumped inside the write transaction"],'green',w=4)
-box(1480,Y0,1760,Y1,"In-memory store",["when DATABASE_URL is","unset; same Store trait,","same tests"],'green')
+box(1480,Y0,1760,Y1,"In-memory store",["when DATABASE_URL is","unset; same Store trait,","same rules"],'green')
 
 # ---- band 4: query and answer path -------------------------------------------------------
 g.band("Query and answer path",1180,1452,1)
@@ -66,7 +66,7 @@ for i in range(1,4): g.arrow([(X[i][1],1340),(X[i+1][0]-2,1340)])
 g.band("Kafka",1496,1696,0)
 Y0,Y1=1528,1681
 box(X[0][0],Y0,X[0][1],Y1,"vse.vectors.upsert",["key collection/id,","3 partitions; JSON","Schema v1, text or vector"],'purp',topic=True)
-box(X[1][0],Y0,X[1][1],Y1,"Ingest consumer",["group vse-ingest; commit","after the store write;","5 attempts with backoff"],'purp',w=4)
+box(X[1][0],Y0,X[1][1],Y1,"Ingest consumer",["group vse-ingest; commit","after the store write;","waits out store outages"],'purp',w=4)
 box(X[2][0],Y0,X[2][1],Y1,"Dead-letter topic",["vse.vectors.upsert.dlt,","1 partition; headers: reason,","error, attempts, offset"],'purp',topic=True)
 box(X[3][0],Y0,X[3][1],Y1,"Change events",["vse.collection.changed,","key collection, 3 part.;","idempotent, acks=all"],'purp',topic=True)
 box(X[4][0],Y0,X[4][1],Y1,"Replica sync",["group per instance; skips","own and old events;","reloads into HNSW"],'purp',w=4)
@@ -75,10 +75,10 @@ for i in (0,1,3): g.arrow([(X[i][1],1604),(X[i+1][0]-2,1604)])
 g.foot(1716,"UI: React over HTTPS /api  •  store first (one transaction, version + 1), then index  •  snapshots saved every 60 s and at shutdown, loaded at start",
        "Each write batch publishes one change event; replica sync on the other replicas reloads those documents into HNSW. Generate and the write path call the adapters.",
        "50,000 vectors, dim 128, M 16, ef_construction 200: recall@10 0.976 at ef_search 64, p50 99 us (exact scan p50 1,078 us)",
-       "Bundled corpus, offline stand-ins: recall@5 1.000; 35 of 40 answerable answered, 7 of 8 unanswerable refused. 134 offline, 22 integration and 43 UI tests.")
+       "Bundled corpus, offline stand-ins: recall@5 1.000; 35 of 40 answerable answered, 7 of 8 unanswerable refused. 180 offline, 29 integration and 46 UI tests.")
 
 # ---- cross-band arrows, drawn after every band so no band covers them or their labels ----
-g.arrow([(930,313),(930,344),(660,344),(660,406)],"HTTPS /api",(942,324))
+g.arrow([(930,313),(930,344),(660,344),(660,406)],"HTTP",(942,324))
 # bench and eval are CLI commands; both take their ground truth from the exact search
 g.arrow([(1160,408),(1160,352),(1500,352),(1500,315)],"bench, eval",(1172,357))
 g.arrow([(1230,581),(1230,618),(1620,618),(1620,698)],"bench, eval: exact top-k",(1270,594))

@@ -1,6 +1,7 @@
-# Optional: Cloud SQL Auth Proxy as a native sidecar (restartable init container), using
-# the pod's Workload Identity. Enable it in kustomization.yaml. It is inserted before the
-# migrate init container, so the migrations reach the database.
+# Cloud SQL Auth Proxy as a native sidecar (restartable init container: it starts before and
+# stops after the application), using the pod's Workload Identity, whose service account
+# needs roles/cloudsql.client. It checks the server and encrypts the connection. It is
+# inserted before the migrate init container, which waits until the proxy listens.
 - op: add
   path: /spec/template/spec/initContainers/0
   value:
@@ -11,7 +12,13 @@
       - --private-ip
       - --port=5432
       - --structured-logs
+      - --health-check          # /startup on port 9090, for the probe below
+      - --http-address=0.0.0.0
       - <project-id>:<region>:REPLACE_WITH_INSTANCE_NAME
+    startupProbe:
+      httpGet: {path: /startup, port: 9090}
+      periodSeconds: 1
+      failureThreshold: 60
     resources:
       requests: {cpu: 50m, memory: 64Mi}
       limits: {cpu: 500m, memory: 256Mi}

@@ -6,10 +6,11 @@ kind: Kustomization
 #   terraform -chdir=../../../infra/terraform/gcp output -json workloads
 # (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
 #
-# Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with
-# sslmode=require. To use the Cloud SQL Auth Proxy instead, enable the
-# cloud-sql-proxy.yaml patch below and point DATABASE_URL at 127.0.0.1:5432 with
-# sslmode=disable (the proxy encrypts the connection).
+# Cloud SQL: its certificate is not signed by a public CA and does not name the private IP,
+# so the connection goes through the Cloud SQL Auth Proxy (cloud-sql-proxy.yaml). Terraform's
+# DATABASE_URL points at the private IP; put this one into the operator-managed secret, whose
+# keys win over Terraform's (see externalsecret.yaml):
+#   DATABASE_URL=postgresql://vector_search_engine_app:<password>@127.0.0.1:5432/vector_search_engine?sslmode=disable
 #
 # Memorystore: REDIS_URL is rediss://...:6378; REDIS_CA_CERT in the same secret holds
 # the instance's server CA, which the client trusts instead of the public roots.
@@ -68,7 +69,7 @@ patches:
         value:
           cloud.google.com/neg: '{"ingress": true}'
           cloud.google.com/backend-config: '{"default": "vse-ui"}'
-  # - path: cloud-sql-proxy.yaml
-  #   target:
-  #     kind: Deployment
-  #     name: vse-api
+  - path: cloud-sql-proxy.yaml
+    target:
+      kind: Deployment
+      name: vse-api

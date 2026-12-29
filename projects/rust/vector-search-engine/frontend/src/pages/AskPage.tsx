@@ -45,14 +45,17 @@ export function AskPage() {
   async function ask(req: AskRequest) {
     const ctrl = new AbortController();
     abort.current = ctrl;
+    // Changes the shown run, unless another question or collection has replaced it.
+    const update = (change: (r: Run) => Run) => {
+      if (abort.current === ctrl) setRun((r) => r && change(r));
+    };
     setRun({ sentences: [], streaming: true });
     try {
       await askStream(
         collection,
         req,
         (ev) => {
-          setRun((r) => {
-            if (!r) return r;
+          update((r) => {
             switch (ev.type) {
               case 'retrieval':
                 return { ...r, retrieval: ev.data };
@@ -70,13 +73,23 @@ export function AskPage() {
         },
         ctrl.signal,
       );
-      setRun((r) => r && { ...r, streaming: false });
+      update((r) => ({
+        ...r,
+        streaming: false,
+        error:
+          r.error ?? (r.done ? undefined : 'The connection ended before the answer was complete.'),
+      }));
     } catch (err) {
       const stopped = ctrl.signal.aborted;
-      setRun(
-        (r) => r && { ...r, streaming: false, error: stopped ? 'Stopped.' : describeError(err) },
-      );
+      update((r) => ({ ...r, streaming: false, error: stopped ? 'Stopped.' : describeError(err) }));
     }
+  }
+
+  function chooseCollection(name: string) {
+    abort.current?.abort();
+    abort.current = null;
+    setRun(null); // it belongs to the collection chosen before
+    setParams({ collection: name });
   }
 
   function onSubmit(e: SubmitEvent) {
@@ -113,11 +126,7 @@ export function AskPage() {
         <Card title="Question">
           <form onSubmit={onSubmit} className="space-y-4" aria-label="Ask">
             <Field label="Collection" htmlFor="collection" hint="Text collections only.">
-              <CollectionPicker
-                value={collection}
-                onChange={(n) => setParams({ collection: n })}
-                textOnly
-              />
+              <CollectionPicker value={collection} onChange={chooseCollection} textOnly />
             </Field>
             <Field label="Question" htmlFor="question">
               <textarea

@@ -48,6 +48,12 @@ impl Metric {
         }
     }
 
+    /// Whether distances between vectors as long as `v` fit in an `f32`. Cosine takes any
+    /// finite vector, because it is normalised first.
+    pub fn accepts(self, v: &[f32]) -> bool {
+        self == Metric::Cosine || squared_norm(v) <= f64::from(f32::MAX) / 4.0
+    }
+
     /// Internal distance between two prepared vectors; smaller is closer.
     #[inline]
     pub fn distance(self, a: &[f32], b: &[f32]) -> f32 {
@@ -61,6 +67,7 @@ impl Metric {
     /// Converts an internal distance to the similarity reported to callers (higher is
     /// better): cosine similarity, inner product, or the negated Euclidean distance.
     pub fn score(self, distance: f32) -> f32 {
+        let distance = finite(distance);
         match self {
             Metric::Cosine => 1.0 - distance,
             Metric::Dot => -distance,
@@ -71,6 +78,7 @@ impl Metric {
     /// Converts an internal distance to the distance reported to callers (lower is
     /// better): cosine distance, negated inner product, or Euclidean distance.
     pub fn reported_distance(self, distance: f32) -> f32 {
+        let distance = finite(distance);
         match self {
             Metric::L2 => distance.max(0.0).sqrt(),
             _ => distance,
@@ -145,12 +153,22 @@ pub fn squared_l2(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
-/// L2 normalises a vector in place; a zero vector is left unchanged.
+/// JSON has no infinity or NaN; distances that overflow are reported as the largest `f32`.
+fn finite(distance: f32) -> f32 {
+    if distance.is_nan() { f32::MAX } else { distance.clamp(-f32::MAX, f32::MAX) }
+}
+
+fn squared_norm(v: &[f32]) -> f64 {
+    v.iter().map(|x| f64::from(*x) * f64::from(*x)).sum()
+}
+
+/// L2 normalises a vector in place; a zero vector is left unchanged. The norm is computed
+/// in `f64`, so components near the limits of `f32` neither overflow nor vanish.
 pub fn normalize(v: &mut [f32]) {
-    let norm = dot(v, v).sqrt();
+    let norm = squared_norm(v).sqrt();
     if norm > 0.0 {
         for x in v.iter_mut() {
-            *x /= norm;
+            *x = (f64::from(*x) / norm) as f32;
         }
     }
 }

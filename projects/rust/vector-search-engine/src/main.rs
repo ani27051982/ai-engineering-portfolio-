@@ -323,6 +323,12 @@ async fn ingest(cfg: Config, a: IngestArgs) -> anyhow::Result<()> {
     match a.via {
         Via::Direct => {
             let built = app::build(&cfg, true).await?;
+            if let Some(k) = &cfg.kafka {
+                // Only the change events need them; the write itself goes to the store.
+                if let Err(e) = app::create_topics(k).await {
+                    eprintln!("warning: {e}; other replicas will notice this write with their next check");
+                }
+            }
             built.engine.load().await?;
             ensure_collection(&built.engine, &a.collection).await?;
             let r = built.engine.upsert_documents(&a.collection, docs).await?;
@@ -369,6 +375,7 @@ async fn ingest(cfg: Config, a: IngestArgs) -> anyhow::Result<()> {
         }
         Via::Kafka => {
             let k = cfg.kafka.as_ref().context("KAFKA_BROKERS is not set")?;
+            app::create_topics(k).await?;
             if cfg.database_url.is_some() {
                 let built = app::build(&cfg, true).await?;
                 built.engine.load().await?;

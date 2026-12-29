@@ -8,10 +8,15 @@
 //! held), take the collection's write mutex, write the batch to the store in one
 //! transaction (which bumps the collection version), apply it to the index under the
 //! index write lock, publish `collection.changed`, and compact the graph if tombstones
-//! passed the threshold. Searches only take the index read lock, so they run in
+//! passed the threshold.
+//!
+//! A collection's local version only says `v` when its index holds every write up to `v`.
+//! When the store answers a write with a version that is not the next one, other replicas
+//! wrote in between; the index then takes over what differs from the store instead of
+//! just its own batch. Searches only take the index read lock, so they run in
 //! parallel with each other and wait only while a write is being applied.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -20,11 +25,13 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tracing::{debug, info, warn};
+use tokio::sync::OwnedMutexGuard;
+use tracing::{debug, error, info, warn};
 
 use crate::cache::{RedisCache, request_hash};
 use crate::embed::Embedder;
 use crate::events::{ChangeKind, CollectionChanged, EventSink, IngestOp, VectorUpsertMessage};
+use crate::index::snapshot::{ContentDigest, content_digest};
 use crate::index::{Filter, Hnsw, HnswParams, IndexError, Metadata, Metric, SearchRequest, SearchStats, snapshot};
 use crate::llm::{GenerationRequest, Generator, SourcePassage};
 use crate::metrics::Metrics;
@@ -35,6 +42,22 @@ use crate::store::{
     valid_collection_name, valid_doc_id,
 };
 use crate::text::{ChunkParams, chunk_text, markdown_title, tokenize};
+
+/// Longest wait of a write for the broker's acknowledgement of its change event.
+const PUBLISH_WAIT: Duration = Duration::from_secs(2);
+/// With more changed documents than this (and a quarter of the collection) a replica that
+/// is behind builds a new index beside the old one instead of changing it in place.
+const MAX_CATCH_UP: usize = 1000;
+/// Documents taken over from the store at a time: searches run in between, and what is done
+/// stays done if the rest fails.
+const CATCH_UP_BATCH: usize = 500;
+/// Longest wait of a request for a collection's write lock, or for a collection that has to
+/// be loaded first. A rebuild can take longer; the periodic reconcile then finishes it.
+const BUSY_WAIT: Duration = Duration::from_secs(60);
+/// Longest time a write that is stored spends on taking over other replicas' changes.
+const WRITE_CATCH_UP_WAIT: Duration = Duration::from_secs(30);
+/// Longest wait of a write for the compaction it set off, which goes on in the background.
+const COMPACTION_WAIT: Duration = Duration::from_secs(2);
 
 /// Errors from engine operations; the API maps them to status codes.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +71,9 @@ pub enum EngineError {
     /// Bad input.
     #[error("{0}")]
     Invalid(String),
+    /// The collection is being loaded or rebuilt; the same request will work later.
+    #[error("collection {0:?} is busy (index being loaded or rebuilt); try again later")]
+    Busy(String),
     /// Store failure.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -63,6 +89,7 @@ impl EngineError {
     /// Whether retrying the same operation later might succeed.
     pub fn is_retryable(&self) -> bool {
         match self {
+            EngineError::Busy(_) => true,
             EngineError::Store(e) => e.is_transient(),
             EngineError::Model(e) => e.is_retryable(),
             _ => false,
@@ -75,6 +102,7 @@ impl EngineError {
             EngineError::NotFound(_) => "not_found",
             EngineError::Conflict(_) => "conflict",
             EngineError::Invalid(_) => "invalid",
+            EngineError::Busy(_) => "busy",
             EngineError::Store(_) => "store",
             EngineError::Model(_) => "model",
             EngineError::Index(_) => "index",
@@ -86,6 +114,18 @@ impl From<StoreError> for Box<EngineError> {
     fn from(e: StoreError) -> Self {
         Box::new(EngineError::Store(e))
     }
+}
+
+/// What a failed write says about its cause (see [`Engine::cause_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureCause {
+    /// A service that every write needs is away or misconfigured; the write is fine.
+    Outage,
+    /// The model provider refuses this write for now (rate limit, access) but answers a
+    /// trial call: a limit that will pass, or a text too large for it.
+    Unclear,
+    /// The write itself.
+    Write,
 }
 
 /// Engine tuning.
@@ -189,17 +229,18 @@ impl CollectionState {
 
     /// Adds chunks (all of one document, or several documents) that carry embeddings.
     /// When `in_index` is true the vectors are already in the graph (loaded snapshot).
-    fn add_chunks(&mut self, chunks: &[StoredChunk], in_index: bool) -> Result<(), EngineError> {
+    /// Writes are validated before they are stored; should a stored chunk still not fit the
+    /// index it is logged and left out, so that one row cannot keep a service from starting.
+    fn add_chunks(&mut self, chunks: &[StoredChunk], in_index: bool) {
         for ch in chunks {
             let key = chunk_key(&ch.doc_id, ch.chunk_index);
             if !in_index {
-                let v = ch
-                    .embedding
-                    .as_ref()
-                    .ok_or_else(|| EngineError::Invalid(format!("chunk {key} has no embedding")))?;
                 let mut meta = ch.metadata.clone();
                 meta.insert("doc_id".into(), Value::String(ch.doc_id.clone()));
-                self.index.insert(&key, v, meta)?;
+                if let Err(e) = self.index.insert(&key, ch.embedding.as_deref().unwrap_or_default(), meta) {
+                    error!(chunk = %key, error = %e, "a stored chunk does not fit the index; it is left out");
+                    continue;
+                }
             }
             if let Some(text) = &ch.text {
                 self.text_chunks += 1;
@@ -222,7 +263,10 @@ impl CollectionState {
                 },
             );
         }
-        Ok(())
+    }
+
+    fn content_digest(&self) -> ContentDigest {
+        content_digest(self.docs.iter().map(|(id, d)| (id.as_str(), d.sha.as_str(), d.chunks)))
     }
 }
 
@@ -232,7 +276,7 @@ pub struct Collection {
     state: RwLock<CollectionState>,
     version: AtomicU64,
     snapshot_version: AtomicU64,
-    write_lock: tokio::sync::Mutex<()>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for Collection {
@@ -242,6 +286,22 @@ impl std::fmt::Debug for Collection {
 }
 
 impl Collection {
+    fn new(row: CollectionRow, state: CollectionState, snapshot_version: u64) -> Arc<Self> {
+        Arc::new(Self {
+            version: AtomicU64::new(row.version),
+            snapshot_version: AtomicU64::new(snapshot_version),
+            row,
+            state: RwLock::new(state),
+            write_lock: Arc::default(),
+        })
+    }
+
+    /// Tells a collection from an earlier one with the same name in cache keys. The memory
+    /// store counts ids from 1 in every process, hence the creation time.
+    fn generation(&self) -> String {
+        format!("{}-{:x}", self.row.id, self.row.created_at.timestamp_micros())
+    }
+
     /// The collection's specification.
     pub fn spec(&self) -> &CollectionSpec {
         &self.row.spec
@@ -250,6 +310,14 @@ impl Collection {
     /// Current version as applied to this process's index.
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::SeqCst)
+    }
+
+    fn update_gauges(&self, metrics: &Metrics) {
+        let st = self.state.read();
+        let name = &self.row.spec.name;
+        metrics.index_vectors.with_label_values(&[name]).set(st.index.len() as i64);
+        metrics.index_tombstones.with_label_values(&[name]).set(st.index.deleted_count() as i64);
+        metrics.collection_version.with_label_values(&[name]).set(self.version() as i64);
     }
 
     /// Size and shape of the index.
@@ -568,6 +636,8 @@ pub struct PreparedAnswer {
     pub refusal: Option<String>,
     /// Version.
     pub version: u64,
+    /// Which collection of this name the passages came from (see [`Engine::cache_answer`]).
+    pub generation: String,
 }
 
 /// What [`Engine::load`] found.
@@ -593,6 +663,9 @@ pub struct Engine {
     metrics: Metrics,
     settings: EngineSettings,
     collections: RwLock<HashMap<String, Arc<Collection>>>,
+    /// One turn per collection that is being loaded, so that requests for it wait for one
+    /// load instead of each starting its own.
+    loading: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -617,7 +690,17 @@ impl Engine {
         metrics: Metrics,
         settings: EngineSettings,
     ) -> Self {
-        Self { store, embedder, generator, events, cache, metrics, settings, collections: RwLock::new(HashMap::new()) }
+        Self {
+            store,
+            embedder,
+            generator,
+            events,
+            cache,
+            metrics,
+            settings,
+            collections: RwLock::default(),
+            loading: parking_lot::Mutex::default(),
+        }
     }
 
     /// The metrics registry.
@@ -672,11 +755,7 @@ impl Engine {
     }
 
     fn update_gauges(&self, c: &Collection) {
-        let st = c.state.read();
-        let name = &c.row.spec.name;
-        self.metrics.index_vectors.with_label_values(&[name]).set(st.index.len() as i64);
-        self.metrics.index_tombstones.with_label_values(&[name]).set(st.index.deleted_count() as i64);
-        self.metrics.collection_version.with_label_values(&[name]).set(c.version() as i64);
+        c.update_gauges(&self.metrics);
     }
 
     /// Loads every collection from the store: from its snapshot when the snapshot's
@@ -708,52 +787,192 @@ impl Engine {
     }
 
     async fn load_collection(&self, row: CollectionRow) -> Result<(Arc<Collection>, bool), EngineError> {
-        let name = row.spec.name.clone();
-        let snapshot = self.store.load_snapshot(&name).await?;
+        let (state, from_snapshot) = self.load_state(&row).await?;
+        let snapshot_version = if from_snapshot { row.version } else { 0 };
+        let c = Collection::new(row, state, snapshot_version);
+        if !from_snapshot {
+            if let Err(e) = self.save_snapshot(&c).await {
+                warn!(collection = %c.row.spec.name, error = %e, "could not save the snapshot after a rebuild");
+            }
+        }
+        Ok((c, from_snapshot))
+    }
+
+    /// Reads a collection's documents and gets their graph from the snapshot, or builds it.
+    /// The version in `row` was read first, so the state holds every write up to it.
+    async fn load_state(&self, row: &CollectionRow) -> Result<(CollectionState, bool), EngineError> {
+        let name = &row.spec.name;
+        let snapshot = self.store.load_snapshot(name).await?;
         if let Some(snap) = snapshot.filter(|s| s.version == row.version) {
             match snapshot::from_bytes(&snap.data) {
                 Ok(index) => {
-                    let chunks = self.store.load_chunks(&name, false).await?;
+                    let chunks = self.store.load_chunks(name, false).await?;
                     let expected: HashSet<String> =
                         chunks.iter().map(|c| chunk_key(&c.doc_id, c.chunk_index)).collect();
-                    let actual: HashSet<String> = index.live_ids().map(str::to_string).collect();
-                    if expected == actual && index.dim() == row.spec.dimension {
-                        let mut state = CollectionState::new(index);
-                        state.add_chunks(&chunks, true)?;
-                        let c = Collection {
-                            version: AtomicU64::new(row.version),
-                            snapshot_version: AtomicU64::new(row.version),
-                            row,
-                            state: RwLock::new(state),
-                            write_lock: tokio::sync::Mutex::new(()),
-                        };
-                        return Ok((Arc::new(c), true));
+                    let same_ids = expected.len() == index.len() && index.live_ids().all(|id| expected.contains(id));
+                    let same_spec = index.dim() == row.spec.dimension && index.metric() == row.spec.metric;
+                    let mut state = CollectionState::new(index);
+                    state.add_chunks(&chunks, true);
+                    // The ids alone would let a graph with an old vector of a replaced document pass.
+                    let same_content = snapshot::stored_digest(&snap.data) == Some(state.content_digest());
+                    if same_ids && same_spec && same_content {
+                        return Ok((state, true));
                     }
                     warn!(collection = %name, "snapshot does not match the stored chunks; rebuilding");
                 }
-                Err(e) => warn!(collection = %name, error = %e, "snapshot unreadable; rebuilding"),
+                Err(e) => warn!(collection = %name, error = %e, "snapshot not usable; rebuilding"),
             }
         }
-        let chunks = self.store.load_chunks(&name, true).await?;
+        let chunks = self.store.load_chunks(name, true).await?;
         let spec = row.spec.clone();
+        // A blocking task goes on when the request that waits for it is cut off; this one
+        // stops then, or builds would pile up.
+        let caller = Arc::new(());
+        let waiting = Arc::downgrade(&caller);
         let state = tokio::task::spawn_blocking(move || -> Result<CollectionState, EngineError> {
             let mut state = CollectionState::new(Hnsw::new(spec.dimension, spec.metric, spec.params)?);
-            state.add_chunks(&chunks, false)?;
+            for part in chunks.chunks(256) {
+                if waiting.strong_count() == 0 {
+                    return Err(EngineError::Busy(spec.name));
+                }
+                state.add_chunks(part, false);
+            }
             Ok(state)
         })
         .await
         .map_err(|e| EngineError::Invalid(format!("index build task failed: {e}")))??;
-        let c = Arc::new(Collection {
-            version: AtomicU64::new(row.version),
-            snapshot_version: AtomicU64::new(0),
-            row,
-            state: RwLock::new(state),
-            write_lock: tokio::sync::Mutex::new(()),
-        });
-        if let Err(e) = self.save_snapshot(&c).await {
-            warn!(collection = %name, error = %e, "could not save the snapshot after a rebuild");
+        drop(caller);
+        Ok((state, false))
+    }
+
+    /// The loaded collection, or the one another replica (or the CLI) created and this
+    /// process has not heard of yet.
+    pub async fn open_collection(&self, name: &str) -> Result<Arc<Collection>, EngineError> {
+        let loaded = self.collection(name);
+        if loaded.is_ok() || !valid_collection_name(name) {
+            return loaded;
         }
-        Ok((c, false))
+        tokio::time::timeout(BUSY_WAIT, self.sync_collection(name))
+            .await
+            .map_err(|_| EngineError::Busy(name.to_string()))??;
+        self.collection(name)
+    }
+
+    /// Makes a collection visible unless the same or a newer one with its name is already.
+    fn install(&self, c: &Arc<Collection>) {
+        {
+            let mut all = self.collections.write();
+            if all.get(&c.row.spec.name).is_some_and(|old| old.row.id >= c.row.id) {
+                return;
+            }
+            all.insert(c.row.spec.name.clone(), c.clone());
+        }
+        self.update_gauges(c);
+    }
+
+    /// Drops a collection from memory, but not a newer one with the same name.
+    fn forget(&self, c: &Collection) {
+        let name = c.row.spec.name.as_str();
+        let mut all = self.collections.write();
+        if all.get(name).is_some_and(|now| now.row.id == c.row.id) {
+            all.remove(name);
+            for g in [&self.metrics.index_vectors, &self.metrics.index_tombstones, &self.metrics.collection_version] {
+                let _ = g.remove_label_values(&[name]);
+            }
+        }
+    }
+
+    /// Brings one collection to the store's state: loads it, drops it, replaces one that was
+    /// deleted and created again, or catches up. Returns whether anything changed.
+    async fn sync_collection(&self, name: &str) -> Result<bool, EngineError> {
+        // Memory is read before the store: what the store then does not have is really gone.
+        let local = self.collection(name).ok();
+        match (self.store.get_collection(name).await?, local) {
+            (None, None) => Ok(false),
+            (None, Some(c)) => {
+                self.forget(&c);
+                Ok(true)
+            }
+            (Some(row), Some(c)) if c.row.id == row.id => {
+                if c.version() == row.version {
+                    return Ok(false);
+                }
+                let lock = c.write_lock.clone().lock_owned().await;
+                let changed = self.catch_up(&c, false).await?;
+                self.maybe_compact(&c, lock).await;
+                Ok(changed)
+            }
+            (Some(_), _) => {
+                let turn = self.loading.lock().entry(name.to_string()).or_default().clone();
+                let _turn = turn.lock().await;
+                // Whoever had the turn before may have loaded it.
+                let Some(row) = self.store.get_collection(name).await? else { return Ok(false) };
+                if self.collection(name).is_ok_and(|c| c.row.id == row.id) {
+                    return Ok(true);
+                }
+                let loaded = self.load_collection(row).await;
+                self.loading.lock().remove(name);
+                let (c, _) = loaded?;
+                self.install(&c);
+                // Deleted while it was loading: nobody else would drop it again.
+                if self.store.get_collection(name).await?.is_none_or(|now| now.id != c.row.id) {
+                    self.forget(&c);
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// Takes over what differs between the index and the store. The caller holds the
+    /// collection's write lock. The collection object stays the same, so a write that waits
+    /// for the lock applies to the index that searches use. Equal versions mean that there is
+    /// nothing to do, unless `compare` is set. Returns whether anything changed.
+    async fn catch_up(&self, c: &Arc<Collection>, compare: bool) -> Result<bool, EngineError> {
+        let name = &c.row.spec.name;
+        let Some(row) = self.store.get_collection(name).await?.filter(|r| r.id == c.row.id) else {
+            self.forget(c);
+            return Ok(true);
+        };
+        if row.version == c.version() && !compare {
+            return Ok(false);
+        }
+        // Documents are compared by content hash, which finds every difference however the
+        // versions came about and reads vectors only for documents that changed.
+        let stored = self.store.document_hashes(name, None).await?;
+        let (changed, gone) = {
+            let st = c.state.read();
+            let changed: Vec<String> = stored
+                .iter()
+                .filter(|(id, sha)| st.docs.get(*id).is_none_or(|d| d.sha != **sha))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let gone: Vec<String> = st.docs.keys().filter(|id| !stored.contains_key(*id)).cloned().collect();
+            (changed, gone)
+        };
+        if changed.len() > MAX_CATCH_UP && changed.len() > stored.len() / 4 {
+            let (state, _) = self.load_state(&row).await?;
+            let mut st = c.state.write();
+            *st = state;
+            c.version.store(row.version, Ordering::SeqCst);
+        } else {
+            for part in changed.chunks(CATCH_UP_BATCH) {
+                let chunks = self.store.load_documents(name, part).await?;
+                self.apply(c, part.iter(), &chunks, c.version());
+            }
+            self.apply(c, gone.iter(), &[], row.version);
+        }
+        self.update_gauges(c);
+        Ok(true)
+    }
+
+    /// Replaces documents in the index and sets the version the index then reflects.
+    fn apply<'a>(&self, c: &Collection, remove: impl Iterator<Item = &'a String>, add: &[StoredChunk], version: u64) {
+        let mut st = c.state.write();
+        for id in remove {
+            st.remove_doc(id);
+        }
+        st.add_chunks(add, false);
+        c.version.store(version, Ordering::SeqCst);
     }
 
     /// Serialises a collection's graph and stores it with the version it reflects.
@@ -761,18 +980,19 @@ impl Engine {
         let c2 = Arc::clone(c);
         let (bytes, version, nodes, live) = tokio::task::spawn_blocking(move || {
             let st = c2.state.read();
-            (snapshot::to_bytes(&st.index), c2.version(), st.index.node_count(), st.index.len())
+            let bytes = snapshot::to_bytes(&st.index, &st.content_digest());
+            (bytes, c2.version(), st.index.node_count(), st.index.len())
         })
         .await
         .map_err(|e| EngineError::Invalid(format!("snapshot task failed: {e}")))?;
-        self.store.save_snapshot(&c.row.spec.name, version, nodes, live, &bytes).await?;
+        self.store.save_snapshot(c.row.id, version, nodes, live, &bytes).await?;
         c.snapshot_version.store(version, Ordering::SeqCst);
         Ok(bytes.len())
     }
 
     /// Saves a snapshot of one collection now; returns its size in bytes and version.
     pub async fn snapshot(&self, name: &str) -> Result<(usize, u64), EngineError> {
-        let c = self.collection(name)?;
+        let c = self.open_collection(name).await?;
         let _w = c.write_lock.lock().await;
         let size = self.save_snapshot(&c).await?;
         Ok((size, c.version()))
@@ -808,7 +1028,10 @@ impl Engine {
             origin: self.settings.instance_id.clone(),
             occurred_at: Self::now(),
         };
-        match self.events.publish(&ev).await {
+        // The caller waits for the broker only shortly and holds the collection's write lock:
+        // the event is queued at once and goes out later if the broker comes back in time.
+        let sent = tokio::time::timeout(PUBLISH_WAIT, self.events.publish(&ev)).await;
+        match sent.unwrap_or_else(|_| Err(format!("no acknowledgement within {} s", PUBLISH_WAIT.as_secs()))) {
             Ok(()) => self.metrics.events_published.with_label_values(&["ok"]).inc(),
             Err(e) => {
                 // The write is committed; other replicas catch up through reconciliation.
@@ -835,7 +1058,6 @@ impl Engine {
         };
         params.validate()?;
         let (dimension, embedder) = match req.dimension {
-            Some(d) if d == self.embedder.dim() => (d, Some(self.embedder.name().to_string())),
             Some(d) => (d, None),
             None => (self.embedder.dim(), Some(self.embedder.name().to_string())),
         };
@@ -850,29 +1072,22 @@ impl Engine {
             }
             Err(e) => return Err(e.into()),
         };
-        let c = Arc::new(Collection {
-            version: AtomicU64::new(row.version),
-            snapshot_version: AtomicU64::new(0),
-            state: RwLock::new(CollectionState::new(Hnsw::new(dimension, metric, params)?)),
-            row,
-            write_lock: tokio::sync::Mutex::new(()),
-        });
+        let c = Collection::new(row, CollectionState::new(Hnsw::new(dimension, metric, params)?), 0);
         let info = c.info();
-        self.collections.write().insert(req.name.clone(), c.clone());
-        self.update_gauges(&c);
+        self.install(&c);
         self.publish(&req.name, ChangeKind::Created, vec![], info.version).await;
         Ok(info)
     }
 
     /// Deletes a collection.
     pub async fn delete_collection(&self, name: &str) -> Result<(), EngineError> {
-        let existed = self.store.delete_collection(name).await?;
-        let removed = self.collections.write().remove(name).is_some();
-        if !existed && !removed {
+        let loaded = self.collection(name).ok();
+        let existed = valid_collection_name(name) && self.store.delete_collection(name).await?;
+        if !existed && loaded.is_none() {
             return Err(EngineError::NotFound(format!("collection {name:?} not found")));
         }
-        for g in [&self.metrics.index_vectors, &self.metrics.index_tombstones, &self.metrics.collection_version] {
-            let _ = g.remove_label_values(&[name]);
+        if let Some(c) = loaded {
+            self.forget(&c);
         }
         self.publish(name, ChangeKind::Deleted, vec![], 0).await;
         Ok(())
@@ -882,13 +1097,68 @@ impl Engine {
         if valid_doc_id(id) {
             Ok(())
         } else {
-            Err(EngineError::Invalid(format!("invalid id {id:?}: 1 to 256 characters, no '#' or control characters")))
+            Err(EngineError::Invalid(format!("invalid id {id:?}: 1 to 256 bytes, no '#' or control characters")))
         }
+    }
+
+    /// Postgres stores no NUL character in text or JSON; the memory store refuses it too.
+    fn check_no_nul(id: &str, texts: [Option<&str>; 2], metadata: &Metadata) -> Result<(), EngineError> {
+        fn in_json(v: &Value) -> bool {
+            match v {
+                Value::String(s) => s.contains('\0'),
+                Value::Array(a) => a.iter().any(in_json),
+                Value::Object(m) => in_object(m),
+                _ => false,
+            }
+        }
+        fn in_object(m: &Metadata) -> bool {
+            m.iter().any(|(k, v)| k.contains('\0') || in_json(v))
+        }
+        if texts.into_iter().flatten().any(|t| t.contains('\0')) || in_object(metadata) {
+            return Err(EngineError::Invalid(format!(
+                "{id:?}: text, title and metadata must not contain NUL (\\u0000)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Splits documents into those to write and the ids of those the store holds with the
+    /// same content. Memory says which ones are worth asking about, only the store decides:
+    /// another replica may have changed or deleted a document this one still has.
+    async fn split_unchanged<T>(
+        &self,
+        c: &Collection,
+        docs: Vec<T>,
+        id_and_sha: impl Fn(&T) -> (&str, &str),
+    ) -> Result<(Vec<T>, Vec<String>), EngineError> {
+        let candidates: Vec<String> = {
+            let st = c.state.read();
+            docs.iter()
+                .map(&id_and_sha)
+                .filter(|(id, sha)| st.docs.get(*id).is_some_and(|d| d.sha == *sha))
+                .map(|(id, _)| id.to_string())
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Ok((docs, vec![]));
+        }
+        let stored = self.store.document_hashes(&c.row.spec.name, Some(&candidates)).await?;
+        let mut unchanged = Vec::new();
+        let mut write = Vec::with_capacity(docs.len());
+        for d in docs {
+            let (id, sha) = id_and_sha(&d);
+            if stored.get(id).is_some_and(|s| s == sha) {
+                unchanged.push(id.to_string());
+            } else {
+                write.push(d);
+            }
+        }
+        Ok((write, unchanged))
     }
 
     /// Upserts text documents: chunk, embed with the collection's embedder, store, index.
     pub async fn upsert_documents(&self, name: &str, docs: Vec<TextDocument>) -> Result<WriteResponse, EngineError> {
-        let c = self.collection(name)?;
+        let c = self.open_collection(name).await?;
         match &c.row.spec.embedder {
             Some(e) if e == self.embedder.name() => {}
             Some(e) => {
@@ -908,28 +1178,23 @@ impl Engine {
             return Err(EngineError::Invalid("send between 1 and 1000 documents".into()));
         }
         let mut seen = HashSet::new();
-        let mut planned = Vec::new();
-        let mut unchanged = Vec::new();
-        {
-            let st = c.state.read();
-            for d in docs {
-                Self::check_doc_id(&d.id)?;
-                if !seen.insert(d.id.clone()) {
-                    return Err(EngineError::Invalid(format!("document {:?} appears twice in the request", d.id)));
-                }
-                if d.text.trim().is_empty() || d.text.len() > 1_000_000 {
-                    return Err(EngineError::Invalid(format!("document {:?}: text must be 1 byte to 1 MB", d.id)));
-                }
-                let title = d.title.clone().or_else(|| markdown_title(&d.text));
-                let sha = content_hash(&json!({"kind": "text", "title": title, "text": d.text,
-                                               "metadata": d.metadata, "embedder": self.embedder.name()}));
-                if st.docs.get(&d.id).is_some_and(|existing| existing.sha == sha) {
-                    unchanged.push(d.id);
-                    continue;
-                }
-                planned.push((d, title, sha));
+        let mut planned = Vec::with_capacity(docs.len());
+        for d in docs {
+            Self::check_doc_id(&d.id)?;
+            Self::check_no_nul(&d.id, [Some(&d.text), d.title.as_deref()], &d.metadata)?;
+            if !seen.insert(d.id.clone()) {
+                return Err(EngineError::Invalid(format!("document {:?} appears twice in the request", d.id)));
             }
+            if d.text.trim().is_empty() || d.text.len() > 1_000_000 {
+                return Err(EngineError::Invalid(format!("document {:?}: text must be 1 byte to 1 MB", d.id)));
+            }
+            let title = d.title.clone().or_else(|| markdown_title(&d.text));
+            let sha = content_hash(&json!({"kind": "text", "title": title, "text": d.text,
+                                           "metadata": d.metadata, "embedder": self.embedder.name()}));
+            planned.push((d, title, sha));
         }
+        let (planned, unchanged) =
+            self.split_unchanged(&c, planned, |(d, _, sha)| (d.id.as_str(), sha.as_str())).await?;
         // Chunk and embed outside every lock.
         let mut writes = Vec::with_capacity(planned.len());
         let mut inputs = Vec::new();
@@ -980,49 +1245,47 @@ impl Engine {
 
     /// Upserts vectors (each is a document with one chunk).
     pub async fn upsert_vectors(&self, name: &str, records: Vec<VectorRecord>) -> Result<WriteResponse, EngineError> {
-        let c = self.collection(name)?;
+        let c = self.open_collection(name).await?;
         if records.is_empty() || records.len() > 10_000 {
             return Err(EngineError::Invalid("send between 1 and 10000 vectors".into()));
         }
         let dim = c.row.spec.dimension;
         let mut seen = HashSet::new();
-        let mut batch = WriteBatch::default();
-        let mut unchanged = Vec::new();
-        {
-            let st = c.state.read();
-            for r in records {
-                Self::check_doc_id(&r.id)?;
-                if !seen.insert(r.id.clone()) {
-                    return Err(EngineError::Invalid(format!("id {:?} appears twice in the request", r.id)));
-                }
-                if r.vector.len() != dim {
-                    return Err(IndexError::DimensionMismatch { expected: dim, got: r.vector.len() }.into());
-                }
-                if r.vector.iter().any(|x| !x.is_finite()) {
-                    return Err(IndexError::NonFinite.into());
-                }
-                let sha = content_hash(&json!({"kind": "vector", "vector": r.vector, "metadata": r.metadata,
-                                               "text": r.text, "title": r.title}));
-                if st.docs.get(&r.id).is_some_and(|d| d.sha == sha) {
-                    unchanged.push(r.id);
-                    continue;
-                }
-                batch.upserts.push(DocumentWrite {
-                    doc_id: r.id,
-                    title: r.title,
-                    body: None,
-                    metadata: r.metadata,
-                    content_sha256: sha,
-                    chunks: vec![ChunkWrite { chunk_index: 0, heading: None, text: r.text, embedding: r.vector }],
-                });
+        let mut upserts = Vec::with_capacity(records.len());
+        for r in records {
+            Self::check_doc_id(&r.id)?;
+            Self::check_no_nul(&r.id, [r.text.as_deref(), r.title.as_deref()], &r.metadata)?;
+            if !seen.insert(r.id.clone()) {
+                return Err(EngineError::Invalid(format!("id {:?} appears twice in the request", r.id)));
             }
+            if r.vector.len() != dim {
+                return Err(IndexError::DimensionMismatch { expected: dim, got: r.vector.len() }.into());
+            }
+            if r.vector.iter().any(|x| !x.is_finite()) {
+                return Err(IndexError::NonFinite.into());
+            }
+            if !c.row.spec.metric.accepts(&r.vector) {
+                return Err(IndexError::TooLarge.into());
+            }
+            let sha = content_hash(&json!({"kind": "vector", "vector": r.vector, "metadata": r.metadata,
+                                           "text": r.text, "title": r.title}));
+            upserts.push(DocumentWrite {
+                doc_id: r.id,
+                title: r.title,
+                body: None,
+                metadata: r.metadata,
+                content_sha256: sha,
+                chunks: vec![ChunkWrite { chunk_index: 0, heading: None, text: r.text, embedding: r.vector }],
+            });
         }
-        self.commit(&c, batch, unchanged).await
+        let (upserts, unchanged) =
+            self.split_unchanged(&c, upserts, |d| (d.doc_id.as_str(), d.content_sha256.as_str())).await?;
+        self.commit(&c, WriteBatch { upserts, deletes: vec![] }, unchanged).await
     }
 
     /// Deletes documents (or vectors) by id.
     pub async fn delete_documents(&self, name: &str, ids: Vec<String>) -> Result<WriteResponse, EngineError> {
-        let c = self.collection(name)?;
+        let c = self.open_collection(name).await?;
         if ids.is_empty() || ids.len() > 10_000 {
             return Err(EngineError::Invalid("send between 1 and 10000 ids".into()));
         }
@@ -1056,115 +1319,134 @@ impl Engine {
         &self,
         c: &Arc<Collection>,
         batch: WriteBatch,
-        unchanged: Vec<String>,
+        mut unchanged: Vec<String>,
     ) -> Result<WriteResponse, EngineError> {
         let name = c.row.spec.name.clone();
         if batch.upserts.is_empty() && batch.deletes.is_empty() {
             return Ok(WriteResponse { collection: name, version: c.version(), unchanged, ..Default::default() });
         }
-        let _w = c.write_lock.lock().await;
-        let outcome = self.store.write(&name, &batch).await.map_err(|e| match e {
-            StoreError::NotFound(n) => EngineError::NotFound(format!("collection {n:?} not found")),
-            other => EngineError::Store(other),
-        })?;
-        if batch.upserts.is_empty() && outcome.deleted.is_empty() {
-            return Ok(WriteResponse { collection: name, version: outcome.version, unchanged, ..Default::default() });
-        }
-        let chunks_written;
-        let upserted: Vec<String> = batch.upserts.iter().map(|d| d.doc_id.clone()).collect();
-        {
-            let stored: Vec<StoredChunk> = batch
-                .upserts
-                .into_iter()
-                .flat_map(|d| {
-                    let (doc_id, title, metadata, sha) = (d.doc_id, d.title, d.metadata, d.content_sha256);
-                    d.chunks.into_iter().map(move |ch| StoredChunk {
-                        doc_id: doc_id.clone(),
-                        chunk_index: ch.chunk_index,
-                        title: title.clone(),
-                        heading: ch.heading,
-                        text: ch.text,
-                        metadata: metadata.clone(),
-                        content_sha256: sha.clone(),
-                        embedding: Some(ch.embedding),
-                    })
+        let lock = tokio::time::timeout(BUSY_WAIT, c.write_lock.clone().lock_owned())
+            .await
+            .map_err(|_| EngineError::Busy(name.clone()))?;
+        let outcome = match self.store.write(&name, c.row.id, &batch).await {
+            Ok(outcome) => outcome,
+            Err(e @ (StoreError::NotFound(_) | StoreError::Replaced(_))) => {
+                // Another replica deleted the collection, or deleted and created it.
+                drop(lock);
+                self.sync_collection(&name).await?;
+                return Err(match e {
+                    StoreError::NotFound(n) => EngineError::NotFound(format!("collection {n:?} not found")),
+                    other => EngineError::Store(other),
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let same: HashSet<&String> = outcome.unchanged.iter().collect();
+        let upserts: Vec<DocumentWrite> = batch.upserts.into_iter().filter(|d| !same.contains(&d.doc_id)).collect();
+        unchanged.extend(outcome.unchanged);
+        let upserted: Vec<String> = upserts.iter().map(|d| d.doc_id.clone()).collect();
+        let changed = !upserted.is_empty() || !outcome.deleted.is_empty();
+        let stored: Vec<StoredChunk> = upserts
+            .into_iter()
+            .flat_map(|d| {
+                let (doc_id, title, metadata, sha) = (d.doc_id, d.title, d.metadata, d.content_sha256);
+                d.chunks.into_iter().map(move |ch| StoredChunk {
+                    doc_id: doc_id.clone(),
+                    chunk_index: ch.chunk_index,
+                    title: title.clone(),
+                    heading: ch.heading,
+                    text: ch.text,
+                    metadata: metadata.clone(),
+                    content_sha256: sha.clone(),
+                    embedding: Some(ch.embedding),
                 })
-                .collect();
-            chunks_written = stored.len();
-            let mut st = c.state.write();
-            for id in &batch.deletes {
-                st.remove_doc(id);
+            })
+            .collect();
+        if outcome.version != c.version() + u64::from(changed) {
+            // Other replicas wrote since this one last looked (or an earlier request was cut off
+            // after its commit). This batch alone would leave a hole under the new version.
+            // A local version that is not behind the store's was wrong: compare anyway.
+            let compare = outcome.version <= c.version();
+            let caught_up = tokio::time::timeout(WRITE_CATCH_UP_WAIT, self.catch_up(c, compare)).await;
+            if let Err(e) = caught_up.unwrap_or_else(|_| Err(EngineError::Busy(name.clone()))) {
+                warn!(collection = %name, error = %e, "written, but the index could not catch up; reconcile will retry");
             }
-            for id in &upserted {
-                st.remove_doc(id);
-            }
-            st.add_chunks(&stored, false)?;
-            c.version.store(outcome.version, Ordering::SeqCst);
+        } else if changed {
+            self.apply(c, batch.deletes.iter().chain(&upserted), &stored, outcome.version);
+            self.update_gauges(c);
         }
-        self.update_gauges(c);
-        // One event per batch (one version bump). Replicas reload every listed id from
-        // the store, so ids that were deleted simply disappear there too.
-        let kind = if upserted.is_empty() { ChangeKind::DocumentsDeleted } else { ChangeKind::DocumentsUpserted };
-        let ids: Vec<String> = upserted.iter().chain(outcome.deleted.iter()).cloned().collect();
-        self.publish(&name, kind, ids, outcome.version).await;
-        self.maybe_compact(c).await;
+        if changed {
+            // One event per batch (one version bump). Replicas reload every listed id from
+            // the store, so ids that were deleted simply disappear there too.
+            let kind = if upserted.is_empty() { ChangeKind::DocumentsDeleted } else { ChangeKind::DocumentsUpserted };
+            let ids: Vec<String> = upserted.iter().chain(outcome.deleted.iter()).cloned().collect();
+            self.publish(&name, kind, ids, outcome.version).await;
+        }
+        self.maybe_compact(c, lock).await;
         Ok(WriteResponse {
             collection: name,
             version: outcome.version,
             upserted,
             unchanged,
             deleted: outcome.deleted,
-            chunks: chunks_written,
+            chunks: stored.len(),
         })
     }
 
-    /// Rebuilds the graph without tombstones when they pass the threshold. Runs with the
-    /// collection's write mutex held (so no write can interleave) and only a read lock
-    /// on the index while building, so searches continue; the swap takes the write lock.
-    async fn maybe_compact(&self, c: &Arc<Collection>) {
+    /// Compacts the index when tombstones pass the threshold, and waits a little for it.
+    async fn maybe_compact(&self, c: &Arc<Collection>, lock: OwnedMutexGuard<()>) {
         let (ratio, deleted) = {
             let st = c.state.read();
             (st.index.tombstone_ratio(), st.index.deleted_count())
         };
-        if ratio < self.settings.max_tombstone_ratio || deleted < self.settings.min_tombstones {
-            return;
+        if ratio >= self.settings.max_tombstone_ratio && deleted >= self.settings.min_tombstones {
+            let _ = tokio::time::timeout(COMPACTION_WAIT, self.start_compaction(c, lock)).await;
         }
-        let c2 = Arc::clone(c);
-        let started = Instant::now();
-        let built = tokio::task::spawn_blocking(move || {
-            let st = c2.state.read();
-            (st.index.rebuild(), st.index.mutations())
-        })
-        .await;
-        let Ok((fresh, mutations)) = built else { return };
-        {
-            let mut st = c.state.write();
-            if st.index.mutations() != mutations {
-                return;
+    }
+
+    /// Rebuilds the graph without tombstones; the task returns how many it removed. It holds
+    /// the collection's write mutex (so no write can interleave) and only a read lock on the
+    /// index while building, so searches continue; the swap takes the write lock. It is a
+    /// task of its own because a request that gave up waiting would release the mutex: the
+    /// next write would then wait for the read lock of the rebuild, and searches behind it.
+    fn start_compaction(
+        &self,
+        c: &Arc<Collection>,
+        lock: OwnedMutexGuard<()>,
+    ) -> tokio::task::JoinHandle<Option<usize>> {
+        let (c, metrics) = (Arc::clone(c), self.metrics.clone());
+        tokio::spawn(async move {
+            let _lock = lock;
+            let started = Instant::now();
+            let c2 = Arc::clone(&c);
+            let built = tokio::task::spawn_blocking(move || {
+                let st = c2.state.read();
+                (st.index.rebuild(), st.index.deleted_count(), st.index.mutations())
+            });
+            let (fresh, removed, mutations) = built.await.ok()?;
+            {
+                let mut st = c.state.write();
+                if st.index.mutations() != mutations {
+                    return None;
+                }
+                st.index = fresh;
             }
-            st.index = fresh;
-        }
-        self.metrics.compactions.with_label_values(&[&c.row.spec.name]).inc();
-        self.update_gauges(c);
-        info!(collection = %c.row.spec.name, removed = deleted, millis = started.elapsed().as_millis() as u64,
-              "index compacted");
+            let name = &c.row.spec.name;
+            metrics.compactions.with_label_values(&[name]).inc();
+            c.update_gauges(&metrics);
+            info!(collection = %name, removed, millis = started.elapsed().as_millis() as u64, "index compacted");
+            Some(removed)
+        })
     }
 
     /// Compacts a collection now regardless of the threshold; returns tombstones removed.
     pub async fn compact(&self, name: &str) -> Result<usize, EngineError> {
-        let c = self.collection(name)?;
-        let _w = c.write_lock.lock().await;
-        let c2 = Arc::clone(&c);
-        let (fresh, removed) = tokio::task::spawn_blocking(move || {
-            let st = c2.state.read();
-            (st.index.rebuild(), st.index.deleted_count())
-        })
-        .await
-        .map_err(|e| EngineError::Invalid(format!("compaction task failed: {e}")))?;
-        c.state.write().index = fresh;
-        self.metrics.compactions.with_label_values(&[name]).inc();
-        self.update_gauges(&c);
-        Ok(removed)
+        let c = self.open_collection(name).await?;
+        let lock = c.write_lock.clone().lock_owned().await;
+        match self.start_compaction(&c, lock).await {
+            Ok(Some(removed)) => Ok(removed),
+            _ => Err(EngineError::Invalid("the compaction task failed".into())),
+        }
     }
 
     fn resolve_k(&self, k: Option<usize>, default: usize) -> Result<usize, EngineError> {
@@ -1182,6 +1464,9 @@ impl Engine {
         text: Option<&str>,
     ) -> Result<Vec<f32>, EngineError> {
         match (vector, text) {
+            (Some(v), None) if v.iter().all(|x| x.is_finite()) && !c.row.spec.metric.accepts(&v) => {
+                Err(IndexError::TooLarge.into())
+            }
             (Some(v), None) => Ok(v),
             (None, Some(t)) => {
                 if c.row.spec.embedder.as_deref() != Some(self.embedder.name()) {
@@ -1283,13 +1568,13 @@ impl Engine {
 
     /// Searches a collection by vector or text.
     pub async fn search(&self, name: &str, q: SearchQuery) -> Result<SearchResponse, EngineError> {
-        let c = self.collection(name)?;
+        let c = self.open_collection(name).await?;
         let k = self.resolve_k(q.k, 10)?;
         let include_text = q.include_text.unwrap_or(true);
         let version = c.version();
         let key = self.cache.as_ref().map(|cache| {
             let canonical = json!({"v": q.vector, "t": q.text, "k": k, "ef": q.ef, "f": q.filter, "i": include_text});
-            cache.cache_key("search", name, version, &request_hash(&canonical))
+            cache.cache_key("search", name, version, &c.generation(), &request_hash(&canonical))
         });
         if let Some(key) = &key {
             if let Some(mut hit) = self.cache_get::<SearchResponse>("search", key).await {
@@ -1308,7 +1593,7 @@ impl Engine {
 
     /// Retrieval and support gate of an answer.
     pub async fn prepare_answer(&self, name: &str, req: &AskRequest) -> Result<PreparedAnswer, EngineError> {
-        let c = self.collection(name)?;
+        let c = self.open_collection(name).await?;
         let question = req.question.trim().to_string();
         if question.is_empty() || question.len() > 2000 {
             return Err(EngineError::Invalid("question must be 1 to 2000 bytes".into()));
@@ -1350,7 +1635,7 @@ impl Engine {
         } else {
             None
         };
-        Ok(PreparedAnswer { question, sources, support, min_support, refusal, version })
+        Ok(PreparedAnswer { question, sources, support, min_support, refusal, version, generation: c.generation() })
     }
 
     /// Generation and citation check of an answer.
@@ -1449,25 +1734,62 @@ impl Engine {
 
     /// Answers a question from a collection, with validated citations or a refusal.
     pub async fn ask(&self, name: &str, req: AskRequest) -> Result<AskResponse, EngineError> {
-        let c = self.collection(name)?;
-        let key = self.cache.as_ref().map(|cache| {
-            let canonical = json!({"q": req.question.trim(), "k": req.k, "f": req.filter, "s": req.min_support,
-                                   "ef": req.ef, "g": self.generator.name()});
-            cache.cache_key("ask", name, c.version(), &request_hash(&canonical))
-        });
-        if let Some(key) = &key {
-            if let Some(mut hit) = self.cache_get::<AskResponse>("ask", key).await {
-                hit.cached = true;
-                return Ok(hit);
-            }
+        if let Some(hit) = self.cached_answer(name, &req).await? {
+            return Ok(hit);
         }
         let prepared = self.prepare_answer(name, &req).await?;
+        let generation = prepared.generation.clone();
         let resp = self.finish_answer(prepared).await;
-        let generator_failed = resp.reason.as_deref().is_some_and(|r| r.starts_with("the answer generator failed"));
-        if let (Some(key), false) = (&key, generator_failed) {
-            self.cache_put("ask", key, &resp).await;
-        }
+        self.cache_answer(name, &generation, &req, &resp).await;
         Ok(resp)
+    }
+
+    fn answer_key(&self, name: &str, generation: &str, req: &AskRequest, version: u64) -> Option<String> {
+        let cache = self.cache.as_ref()?;
+        let canonical = json!({"q": req.question.trim(), "k": req.k.unwrap_or(self.settings.answer_k),
+                               "f": req.filter, "s": req.min_support.unwrap_or(self.settings.min_support),
+                               "ef": req.ef, "g": self.generator.name()});
+        Some(cache.cache_key("ask", name, version, generation, &request_hash(&canonical)))
+    }
+
+    /// The cached answer to the same question at the collection's current version.
+    pub async fn cached_answer(&self, name: &str, req: &AskRequest) -> Result<Option<AskResponse>, EngineError> {
+        let c = self.open_collection(name).await?;
+        let Some(key) = self.answer_key(name, &c.generation(), req, c.version()) else { return Ok(None) };
+        let hit = self.cache_get::<AskResponse>("ask", &key).await;
+        Ok(hit.map(|r| AskResponse { cached: true, ..r }))
+    }
+
+    /// Caches an answer, unless the generator failed. `generation` is that of the
+    /// [`PreparedAnswer`]: the name may belong to a new collection by now.
+    pub async fn cache_answer(&self, name: &str, generation: &str, req: &AskRequest, resp: &AskResponse) {
+        if resp.reason.as_deref().is_some_and(|r| r.starts_with("the answer generator failed")) {
+            return;
+        }
+        if let Some(key) = self.answer_key(name, generation, req, resp.version) {
+            self.cache_put("ask", &key, resp).await;
+        }
+    }
+
+    /// Whether a write failed because a service every write needs is away or misconfigured,
+    /// so that the same write will succeed later, or because of the write itself. Errors that
+    /// could be either are settled by a trial call to that service.
+    pub async fn cause_of(&self, e: &EngineError) -> FailureCause {
+        let (answers, otherwise) = match e {
+            EngineError::Busy(_) | EngineError::Store(StoreError::Unavailable(_)) => return FailureCause::Outage,
+            EngineError::Store(StoreError::Database(_)) => (self.store.ping().await.is_ok(), FailureCause::Write),
+            EngineError::Model(m) => {
+                let otherwise = match m {
+                    // wrong or expired key, no credit, wrong model name, rate limit
+                    ModelError::Status { status: 401..=404 | 408 | 429, .. } => FailureCause::Unclear,
+                    m if m.is_retryable() => FailureCause::Write,
+                    _ => return FailureCause::Write,
+                };
+                (self.embedder.embed(&["ping".into()]).await.is_ok(), otherwise)
+            }
+            _ => return FailureCause::Write,
+        };
+        if answers { otherwise } else { FailureCause::Outage }
     }
 
     /// Applies one Kafka ingestion message.
@@ -1514,95 +1836,70 @@ impl Engine {
         }
         let kind = match ev.change {
             ChangeKind::Compacted => "skipped",
-            ChangeKind::Deleted => {
-                if self.collections.write().remove(&ev.collection).is_some() {
+            // These events can be late (deleted, then created again): the store knows better.
+            ChangeKind::Created | ChangeKind::Deleted => {
+                if self.sync_collection(&ev.collection).await? {
                     "reload"
                 } else {
                     "skipped"
                 }
             }
-            ChangeKind::Created => {
-                if self.collections.read().contains_key(&ev.collection) {
-                    "skipped"
-                } else {
-                    self.reload_collection(&ev.collection).await?;
-                    "reload"
-                }
-            }
-            ChangeKind::DocumentsUpserted | ChangeKind::DocumentsDeleted => {
-                let Ok(c) = self.collection(&ev.collection) else {
-                    self.reload_collection(&ev.collection).await?;
-                    self.metrics.sync_applied.with_label_values(&["reload"]).inc();
-                    return Ok("reload");
-                };
-                let _w = c.write_lock.lock().await;
-                let local = c.version();
-                if ev.version <= local {
-                    "skipped"
-                } else if ev.version == local + 1 {
-                    let chunks = self.store.load_documents(&ev.collection, &ev.doc_ids).await?;
-                    {
-                        let mut st = c.state.write();
-                        for id in &ev.doc_ids {
-                            st.remove_doc(id);
-                        }
-                        st.add_chunks(&chunks, false)?;
-                        c.version.store(ev.version, Ordering::SeqCst);
+            ChangeKind::DocumentsUpserted | ChangeKind::DocumentsDeleted => match self.collection(&ev.collection) {
+                Err(_) => {
+                    if self.sync_collection(&ev.collection).await? {
+                        "reload"
+                    } else {
+                        "skipped"
                     }
-                    self.update_gauges(&c);
-                    "incremental"
-                } else {
-                    drop(_w);
-                    self.reload_collection(&ev.collection).await?;
-                    "reload"
                 }
-            }
+                Ok(c) => {
+                    let lock = c.write_lock.clone().lock_owned().await;
+                    let local = c.version();
+                    if ev.version <= local {
+                        "skipped"
+                    } else if self
+                        .store
+                        .get_collection(&ev.collection)
+                        .await?
+                        .is_none_or(|row| row.id != c.row.id || row.version < ev.version)
+                    {
+                        // A late event of a deleted collection with the same name. Its version
+                        // must not count here, or this one's next write would look known.
+                        drop(lock);
+                        if self.sync_collection(&ev.collection).await? { "reload" } else { "skipped" }
+                    } else if ev.version == local + 1 {
+                        let chunks = self.store.load_documents(&ev.collection, &ev.doc_ids).await?;
+                        self.apply(&c, ev.doc_ids.iter(), &chunks, ev.version);
+                        self.update_gauges(&c);
+                        self.maybe_compact(&c, lock).await;
+                        "incremental"
+                    } else {
+                        self.catch_up(&c, false).await?;
+                        self.maybe_compact(&c, lock).await;
+                        "reload"
+                    }
+                }
+            },
         };
         self.metrics.sync_applied.with_label_values(&[kind]).inc();
         Ok(kind)
     }
 
-    async fn reload_collection(&self, name: &str) -> Result<(), EngineError> {
-        match self.store.get_collection(name).await? {
-            Some(row) => {
-                let (c, _) = self.load_collection(row).await?;
-                self.update_gauges(&c);
-                self.collections.write().insert(name.to_string(), c);
-            }
-            None => {
-                self.collections.write().remove(name);
-            }
-        }
-        Ok(())
-    }
-
-    /// Compares every collection's version with the store and reloads the ones that
-    /// differ (missed events, another replica's writes without Kafka). Returns the
-    /// collections reloaded or dropped.
+    /// Compares every collection's identity and version with the store and brings those that
+    /// differ up to date (missed events, another replica's writes without Kafka). Returns
+    /// the collections that changed. One that fails is logged and does not stop the others.
     pub async fn reconcile(&self) -> Result<Vec<String>, EngineError> {
-        let rows = self.store.list_collections().await?;
+        let local: HashMap<String, (i64, u64)> =
+            self.collections.read().iter().map(|(n, c)| (n.clone(), (c.row.id, c.version()))).collect();
+        let stored: HashMap<String, (i64, u64)> =
+            self.store.list_collections().await?.into_iter().map(|r| (r.spec.name, (r.id, r.version))).collect();
+        let names: BTreeSet<&String> = local.keys().chain(stored.keys()).collect();
         let mut changed = Vec::new();
-        let names: HashSet<String> = rows.iter().map(|r| r.spec.name.clone()).collect();
-        let local: Vec<String> = self.collections.read().keys().cloned().collect();
-        for n in local.iter().filter(|n| !names.contains(*n)) {
-            self.collections.write().remove(n);
-            changed.push(n.clone());
-        }
-        for row in rows {
-            let name = row.spec.name.clone();
-            let stale = match self.collections.read().get(&name) {
-                Some(c) => c.version() != row.version,
-                None => true,
-            };
-            if stale {
-                if let Ok(c) = self.collection(&name) {
-                    let _w = c.write_lock.lock().await;
-                    if c.version() == row.version {
-                        continue;
-                    }
-                }
-                self.reload_collection(&name).await?;
-                changed.push(name);
+        for name in names.into_iter().filter(|n| local.get(*n) != stored.get(*n)) {
+            match self.sync_collection(name).await {
+                Ok(true) => changed.push(name.clone()),
+                Ok(false) => {}
+                Err(e) => warn!(collection = %name, error = %e, "could not reconcile; the next round will retry"),
             }
         }
         if !changed.is_empty() {

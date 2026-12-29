@@ -176,17 +176,24 @@ pub fn check_answer(raw: &str, n_sources: usize) -> CheckedAnswer {
         };
     }
     // Sentences; markers written after the full stop ("Text. [1] Next.") belong to the
-    // sentence before them.
+    // sentence before them, unless the answer opens with one: then it puts every marker
+    // first ("[1] Text. [2] Next.").
+    let markers_first = !leading_markers(trimmed).0.is_empty();
     let mut pieces: Vec<String> = Vec::new();
     for s in split_sentences(trimmed) {
         let (markers, rest) = leading_markers(&s);
+        let rest = rest.trim();
+        if markers_first && !rest.is_empty() {
+            pieces.push(format!("{markers} {rest}"));
+            continue;
+        }
         if !markers.is_empty() {
             if let Some(prev) = pieces.last_mut() {
                 prev.push(' ');
                 prev.push_str(&markers);
             }
         }
-        if !rest.trim().is_empty() {
+        if !rest.is_empty() {
             pieces.push(rest.to_string());
         }
     }
@@ -278,6 +285,17 @@ mod tests {
         assert_eq!(a.cited, vec![1, 2]);
         let b = check_answer("Keys rotate every 90 days [1][3].", 3);
         assert_eq!(b.sentences[0].citations, vec![1, 3]);
+    }
+
+    #[test]
+    fn accepts_citations_in_front_of_the_sentence() {
+        let a = check_answer("[1] Snapshots are kept 35 days.", 2);
+        assert_eq!((a.refused, a.answer.as_str()), (false, "Snapshots are kept 35 days [1]."));
+        let a = check_answer("[1] Snapshots are kept 35 days. [2][3] Keys rotate. Invented.", 3);
+        assert_eq!(a.answer, "Snapshots are kept 35 days [1]. Keys rotate [2][3].");
+        assert_eq!(a.dropped, 1);
+        let a = check_answer("[1] Snapshots are kept 35 days. [2]", 2);
+        assert_eq!(a.answer, "Snapshots are kept 35 days [1][2].");
     }
 
     #[test]

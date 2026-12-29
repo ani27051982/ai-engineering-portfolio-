@@ -9,6 +9,11 @@ kind: Kustomization
 # Secrets Operator syncs it into the Secret vse-secrets that the Deployment reads, and
 # its values take precedence over the ConfigMap.
 #
+# RDS certificates come from Amazon's own CA. The overlay mounts the CA bundle from a
+# ConfigMap that it does not contain; create it once (the pods wait for it):
+#   curl -fsSO https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+#   kubectl -n vector-search-engine create configmap rds-ca --from-file=global-bundle.pem
+#
 # MSK listeners:
 #   9096 SASL/SCRAM-SHA-512 over TLS: the Terraform default (kafka_auth_mode = "scram").
 #   9094 TLS only: set KAFKA_SECURITY_PROTOCOL=SSL and no SASL settings, with brokers
@@ -24,10 +29,10 @@ resources:
   - ingress.yaml
 images:
   - name: vector-search-engine
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/vector-search-engine
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/vector-search-engine
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: vector-search-engine-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/vector-search-engine-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/vector-search-engine-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: vse-config
@@ -36,7 +41,12 @@ configMapGenerator:
       - KAFKA_REPLICATION_FACTOR=3
       - KAFKA_CREATE_TOPICS=true          # MSK has auto-creation off; the service creates its topics
       - "REDIS_KEY_PREFIX=vse:"
+      - DATABASE_CA_FILE=/etc/rds-ca/global-bundle.pem
 patches:
+  - path: rds-ca.yaml
+    target:
+      kind: Deployment
+      name: vse-api
   # The ALB's health check for the Vector Console: nginx answers /healthz itself (the
   # Ingress-wide healthcheck-path /readyz belongs to the API).
   - target:

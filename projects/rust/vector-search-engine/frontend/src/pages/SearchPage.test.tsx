@@ -72,6 +72,18 @@ describe('SearchPage', () => {
     });
   });
 
+  it('drops the results when another collection is chosen', async () => {
+    const { user } = renderApp('/search?collection=larkspur');
+    await screen.findByRole('option', { name: /larkspur/ });
+    await user.type(screen.getByLabelText('Query text'), 'snapshots');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await screen.findByRole('region', { name: 'Search statistics' });
+    await user.selectOptions(screen.getByLabelText('Collection'), 'vecs');
+    expect(await screen.findByLabelText('Query vector')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Search statistics' })).not.toBeInTheDocument();
+    expect(screen.queryByText('score 0.4622')).not.toBeInTheDocument();
+  });
+
   it('shows invalid input without calling the API', async () => {
     const { user } = renderApp('/search?collection=vecs');
     await user.type(await screen.findByLabelText('Query vector'), '0.1, abc');

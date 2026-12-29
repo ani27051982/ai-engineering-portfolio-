@@ -7,6 +7,7 @@
 //! ```text
 //! magic        8 bytes   "VSEHNSW\0"
 //! version      u32       FORMAT_VERSION
+//! content      32 bytes  SHA-256 of the documents the graph was built from
 //! dim          u32
 //! metric       u8        Metric::code
 //! m            u32
@@ -27,9 +28,15 @@
 //! crc32        u32       CRC-32 (IEEE) of every byte before it
 //! ```
 //!
+//! Version 2 added the content digest. Version 1 snapshots are not read: the engine that wrote
+//! them could save a graph with missing or outdated vectors, or one without links, so
+//! they are rebuilt from the stored chunks.
+//!
 //! Loading checks the magic, the version, the checksum, every length against the bytes
 //! left, and the graph's invariants, so a truncated or corrupted snapshot is rejected
 //! rather than producing a broken index.
+
+use sha2::{Digest, Sha256};
 
 use super::filter::Metadata;
 use super::hnsw::{FilterPolicy, Hnsw, HnswParams};
@@ -39,7 +46,9 @@ use super::rng::SplitMix64;
 /// Magic bytes at the start of every snapshot.
 pub const MAGIC: &[u8; 8] = b"VSEHNSW\0";
 /// Current format version.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+/// Digest of the documents a graph was built from (see [`content_digest`]).
+pub type ContentDigest = [u8; 32];
 
 /// Why a snapshot could not be read.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -48,7 +57,7 @@ pub enum SnapshotError {
     #[error("not an index snapshot (bad magic)")]
     BadMagic,
     /// Written by a newer or unknown format version.
-    #[error("unsupported snapshot format version {0} (this build reads {FORMAT_VERSION})")]
+    #[error("snapshot format version {0} is not supported (this build reads {FORMAT_VERSION})")]
     UnsupportedVersion(u32),
     /// The CRC-32 does not match.
     #[error("snapshot checksum mismatch: stored {stored:08x}, computed {computed:08x}")]
@@ -116,11 +125,34 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Serialises an index.
-pub fn to_bytes(h: &Hnsw) -> Vec<u8> {
-    let mut w = Writer { buf: Vec::with_capacity(64 + h.vectors.len() * 4 + h.node_count() * 160) };
+/// Digest over the documents behind a graph: id, content hash and number of chunks of
+/// each. A snapshot whose digest differs from the store's documents is not used, even if
+/// its version and its ids match.
+pub fn content_digest<'a>(docs: impl Iterator<Item = (&'a str, &'a str, u32)>) -> ContentDigest {
+    let mut docs: Vec<_> = docs.collect();
+    docs.sort_unstable();
+    let mut sha = Sha256::new();
+    for (id, content, chunks) in docs {
+        for part in [id, content] {
+            sha.update((part.len() as u64).to_le_bytes());
+            sha.update(part.as_bytes());
+        }
+        sha.update(chunks.to_le_bytes());
+    }
+    sha.finalize().into()
+}
+
+/// The content digest in a snapshot's header.
+pub fn stored_digest(bytes: &[u8]) -> Option<ContentDigest> {
+    bytes.get(12..44)?.try_into().ok()
+}
+
+/// Serialises an index together with the digest of the documents it was built from.
+pub fn to_bytes(h: &Hnsw, content: &ContentDigest) -> Vec<u8> {
+    let mut w = Writer { buf: Vec::with_capacity(96 + h.vectors.len() * 4 + h.node_count() * 160) };
     w.buf.extend_from_slice(MAGIC);
     w.u32(FORMAT_VERSION);
+    w.buf.extend_from_slice(content);
     w.u32(h.dim as u32);
     w.u8(h.metric.code());
     w.u32(h.params.m as u32);
@@ -170,6 +202,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Hnsw, SnapshotError> {
     }
     let mut r = Reader { buf: body, pos: MAGIC.len() + 4 };
     let bad = |m: String| SnapshotError::Malformed(m);
+    r.take(32, "content digest")?;
 
     let dim = r.u32("dim")? as usize;
     let metric = Metric::from_code(r.u8("metric")?).ok_or_else(|| bad("unknown metric".into()))?;
@@ -249,6 +282,8 @@ mod tests {
     use crate::index::hnsw::SearchRequest;
     use serde_json::json;
 
+    const CONTENT: ContentDigest = [7; 32];
+
     fn sample() -> Hnsw {
         let mut r = SplitMix64::new(5);
         let mut h = Hnsw::new(8, Metric::Cosine, HnswParams::default()).unwrap();
@@ -266,7 +301,7 @@ mod tests {
     #[test]
     fn round_trip_preserves_graph_and_results() {
         let h = sample();
-        let bytes = to_bytes(&h);
+        let bytes = to_bytes(&h, &CONTENT);
         let back = from_bytes(&bytes).unwrap();
         assert_eq!(back.links, h.links);
         assert_eq!(back.ids, h.ids);
@@ -279,13 +314,13 @@ mod tests {
         let req = SearchRequest { vector: &q, k: 10, ef: Some(50), filter: None };
         assert_eq!(back.search(&req).unwrap().hits, h.search(&req).unwrap().hits);
         // Re-serialising gives identical bytes.
-        assert_eq!(to_bytes(&back), bytes);
+        assert_eq!(to_bytes(&back, &CONTENT), bytes);
     }
 
     #[test]
     fn inserts_after_load_match_inserts_without_the_round_trip() {
         let mut a = sample();
-        let mut b = from_bytes(&to_bytes(&a)).unwrap();
+        let mut b = from_bytes(&to_bytes(&a, &CONTENT)).unwrap();
         for i in 0..20 {
             let v = vec![i as f32, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0];
             a.insert(&format!("new-{i}"), &v, Metadata::new()).unwrap();
@@ -297,22 +332,41 @@ mod tests {
     #[test]
     fn empty_index_round_trips() {
         let h = Hnsw::new(3, Metric::L2, HnswParams::default()).unwrap();
-        let back = from_bytes(&to_bytes(&h)).unwrap();
+        let back = from_bytes(&to_bytes(&h, &CONTENT)).unwrap();
         assert!(back.is_empty());
         assert_eq!(back.metric(), Metric::L2);
     }
 
     #[test]
     fn rejects_corruption_truncation_and_wrong_version() {
-        let bytes = to_bytes(&sample());
+        let bytes = to_bytes(&sample(), &CONTENT);
         let mut flipped = bytes.clone();
         flipped[200] ^= 0x40;
         assert!(matches!(from_bytes(&flipped), Err(SnapshotError::Checksum { .. })));
         assert!(from_bytes(&bytes[..bytes.len() / 2]).is_err());
         assert_eq!(from_bytes(b"not a snapshot at all").unwrap_err(), SnapshotError::BadMagic);
-        let mut v2 = bytes.clone();
-        v2[8] = 2;
-        assert_eq!(from_bytes(&v2).unwrap_err(), SnapshotError::UnsupportedVersion(2));
+        for other in [1, 3] {
+            let mut v = bytes.clone();
+            v[8] = other;
+            assert_eq!(from_bytes(&v).unwrap_err(), SnapshotError::UnsupportedVersion(u32::from(other)));
+        }
+    }
+
+    #[test]
+    fn the_content_digest_follows_ids_hashes_and_chunk_counts() {
+        let digest = |docs: &[(&str, &str, u32)]| content_digest(docs.iter().copied());
+        let a = digest(&[("a", "1", 1), ("b", "2", 3)]);
+        assert_eq!(a, digest(&[("b", "2", 3), ("a", "1", 1)]), "the order does not matter");
+        for other in [
+            &[("a", "1", 1)][..],
+            &[("a", "1", 1), ("b", "9", 3)],
+            &[("a", "1", 1), ("b", "2", 4)],
+            &[("a1", "", 1), ("b", "2", 3)],
+        ] {
+            assert_ne!(a, digest(other), "{other:?}");
+        }
+        assert_eq!(stored_digest(&to_bytes(&sample(), &a)), Some(a));
+        assert_eq!(stored_digest(b"short"), None);
     }
 
     #[test]
@@ -321,7 +375,7 @@ mod tests {
         let mut h = Hnsw::new(2, Metric::L2, HnswParams::default()).unwrap();
         h.insert("a", &[0.0, 0.0], Metadata::new()).unwrap();
         h.insert("b", &[1.0, 0.0], Metadata::new()).unwrap();
-        let mut bytes = to_bytes(&h);
+        let mut bytes = to_bytes(&h, &CONTENT);
         let body_len = bytes.len() - 4;
         // The last link written is node b's link to node a (value 0); make it 7.
         bytes[body_len - 4..body_len].copy_from_slice(&7u32.to_le_bytes());

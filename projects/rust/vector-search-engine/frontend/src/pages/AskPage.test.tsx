@@ -7,7 +7,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import { done, refused, retrieval, sentence, sseBody } from '../test/fixtures';
+import { done, larkspur, refused, retrieval, sentence, sseBody } from '../test/fixtures';
 import { renderApp } from '../test/render';
 import { server, sseResponse } from '../test/server';
 
@@ -71,6 +71,65 @@ describe('AskPage', () => {
     expect(
       screen.getByText('Reason: support -0.000 is below min_support 0.50'),
     ).toBeInTheDocument();
+  });
+
+  it('says so when the stream ends before the answer is complete', async () => {
+    server.use(
+      http.post('/api/v1/collections/larkspur/ask/stream', () =>
+        sseResponse(
+          sseBody([
+            ['retrieval', retrieval],
+            ['sentence', sentence],
+          ]),
+        ),
+      ),
+    );
+    const { user } = renderApp('/ask?collection=larkspur');
+    await screen.findByRole('option', { name: /larkspur/ });
+    await user.type(screen.getByLabelText('Question'), 'How long are automatic snapshots kept?');
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The connection ended before the answer was complete.',
+    );
+    expect(screen.getByText('Automatic snapshots are kept for 35 days. [1]')).toBeInTheDocument();
+  });
+
+  it('drops the answer when another collection is chosen, also one still streaming', async () => {
+    let finish = () => {};
+    server.use(
+      http.get('/api/v1/collections', () =>
+        HttpResponse.json({ collections: [larkspur, { ...larkspur, name: 'notes' }] }),
+      ),
+      http.post('/api/v1/collections/larkspur/ask/stream', () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const encode = (s: string) => new TextEncoder().encode(s);
+            controller.enqueue(encode(sseBody([['retrieval', retrieval]])));
+            finish = () => {
+              controller.enqueue(encode(sseBody([['done', done]])));
+              controller.close();
+            };
+          },
+        });
+        return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+      }),
+    );
+    const { user } = renderApp('/ask?collection=larkspur');
+    await screen.findByRole('option', { name: /notes/ });
+    await user.type(screen.getByLabelText('Question'), 'How long are automatic snapshots kept?');
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByText('Retrieved chunks')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Collection'), 'notes');
+    expect(screen.queryByText('Retrieved chunks')).not.toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'Answer' })).not.toBeInTheDocument();
+    try {
+      finish();
+    } catch {
+      // the page has closed the stream
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('article', { name: 'Answer' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ask' })).toBeEnabled();
   });
 
   it('reports an API error before the stream starts', async () => {

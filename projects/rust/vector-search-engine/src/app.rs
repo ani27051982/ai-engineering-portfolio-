@@ -3,8 +3,9 @@
 //! Wiring: builds the engine from [`Config`] and runs the HTTP service with its
 //! background tasks (snapshots, reconciliation, Kafka consumers) and graceful shutdown.
 
+use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use tokio::sync::watch;
@@ -13,7 +14,7 @@ use tracing::{error, info, warn};
 
 use crate::api::{self, AppState, Auth, HttpLimits, RateLimiter};
 use crate::cache::RedisCache;
-use crate::config::{Config, EmbeddingsProvider, LlmProvider};
+use crate::config::{Config, EmbeddingsProvider, KafkaSettings, LlmProvider};
 use crate::corpus;
 use crate::embed::{Embedder, HashingEmbedder, OpenAiEmbedder};
 use crate::engine::{CreateCollection, Engine, EngineError, WriteResponse};
@@ -89,7 +90,21 @@ pub struct Built {
     pub kafka: Option<Arc<KafkaEvents>>,
 }
 
-/// Connects the store, Redis and Kafka (creating topics when asked) and builds the engine.
+/// Wait between attempts to reach Redis or to create the Kafka topics after a failed start.
+const RETRY_EVERY: Duration = Duration::from_secs(5);
+
+/// Creates the missing Kafka topics when `KAFKA_CREATE_TOPICS` asks for it.
+pub async fn create_topics(k: &KafkaSettings) -> anyhow::Result<()> {
+    if k.create_topics {
+        kafka::ensure_topics(k, &kafka::service_topics(k), Duration::from_secs(30))
+            .await
+            .map_err(|e| anyhow::anyhow!("creating Kafka topics: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Connects the store and builds the engine. Redis and Kafka are not needed to start: both
+/// clients connect in the background when the server is away.
 pub async fn build(cfg: &Config, with_events: bool) -> anyhow::Result<Built> {
     let store: Arc<dyn Store> = match pg_store(cfg)? {
         Some(pg) => {
@@ -103,19 +118,14 @@ pub async fn build(cfg: &Config, with_events: bool) -> anyhow::Result<Built> {
     };
     let redis = match &cfg.redis_url {
         Some(url) => Some(
-            RedisCache::connect_with_ca(url, &cfg.redis_key_prefix, cfg.redis_ca_pem.as_deref())
+            RedisCache::connect_or_retry(url, &cfg.redis_key_prefix, cfg.redis_ca_pem.as_deref(), RETRY_EVERY)
                 .await
-                .context("connecting to Redis")?,
+                .context("REDIS_URL")?,
         ),
         None => None,
     };
     let mut kafka_sink = None;
     if let (Some(k), true) = (&cfg.kafka, with_events) {
-        if k.create_topics {
-            kafka::ensure_topics(k, &kafka::service_topics(k), Duration::from_secs(30))
-                .await
-                .map_err(|e| anyhow::anyhow!("creating Kafka topics: {e}"))?;
-        }
         kafka_sink = Some(Arc::new(KafkaEvents::new(k)?));
     }
     let events: Arc<dyn EventSink> = match &kafka_sink {
@@ -170,7 +180,7 @@ async fn shutdown_signal() {
 fn spawn_loop<F, Fut>(name: &'static str, every: Duration, mut stop: watch::Receiver<bool>, mut f: F) -> JoinHandle<()>
 where
     F: FnMut() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send,
+    Fut: Future<Output = ()> + Send,
 {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
@@ -184,6 +194,29 @@ where
         }
         info!(task = name, "background task stopped");
     })
+}
+
+/// Runs a consumer until shutdown; one that ends with an error is started again after a
+/// wait of 1 s, 2 s and so on up to 30 s. A run of a minute resets the wait.
+async fn supervise<F, Fut>(name: &'static str, metrics: Metrics, mut stop: watch::Receiver<bool>, mut run: F)
+where
+    F: FnMut(watch::Receiver<bool>) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    let mut wait = Duration::from_secs(1);
+    while !*stop.borrow() {
+        let started = Instant::now();
+        let Err(err) = run(stop.clone()).await else { break };
+        if started.elapsed() > Duration::from_secs(60) {
+            wait = Duration::from_secs(1);
+        }
+        metrics.consumer_restarts.with_label_values(&[name]).inc();
+        error!(consumer = name, error = %err, wait_secs = wait.as_secs(), "consumer ended with an error; starting it again");
+        tokio::select! {
+            _ = stop.changed() => break,
+            () = tokio::time::sleep(wait) => wait = (wait * 2).min(Duration::from_secs(30)),
+        }
+    }
 }
 
 /// Runs the HTTP service until SIGTERM or Ctrl-C.
@@ -226,21 +259,44 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         }));
     }
     if let Some(k) = &cfg.kafka {
-        if k.ingest_enabled {
-            let (e, k2, rx) = (engine.clone(), k.clone(), stop_rx.clone());
-            tasks.push(tokio::spawn(async move {
-                if let Err(err) = kafka::run_ingest(e, k2.clone(), IngestOptions::from_settings(&k2), rx).await {
-                    error!(error = %err, "ingestion consumer stopped with an error");
+        // The consumers start after the first attempt to create the topics, successful or not.
+        let (tried_tx, tried_rx) = watch::channel(false);
+        let (k2, mut stop) = (k.clone(), stop_rx.clone());
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let result = tokio::select! {
+                    _ = stop.changed() => break,
+                    r = create_topics(&k2) => r,
+                };
+                let _ = tried_tx.send(true);
+                let Err(err) = result else { break };
+                warn!(error = %err, "no topics yet; trying again");
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    () = tokio::time::sleep(RETRY_EVERY) => {}
                 }
+            }
+        }));
+        if k.ingest_enabled {
+            let (e, k2, rx, mut tried) = (engine.clone(), k.clone(), stop_rx.clone(), tried_rx.clone());
+            tasks.push(tokio::spawn(async move {
+                let _ = tried.wait_for(|t| *t).await;
+                supervise("ingest", e.metrics().clone(), rx, |rx| {
+                    let (e, k) = (e.clone(), k2.clone());
+                    async move { kafka::run_ingest(e, k.clone(), IngestOptions::from_settings(&k), rx).await.map(|_| ()) }
+                })
+                .await;
             }));
         }
         if k.sync_enabled && cfg.database_url.is_some() {
-            let (e, k2, rx) = (engine.clone(), k.clone(), stop_rx.clone());
+            let (e, k2, rx, mut tried) = (engine.clone(), k.clone(), stop_rx.clone(), tried_rx);
             let group = format!("vse-sync-{}", cfg.engine.instance_id);
             tasks.push(tokio::spawn(async move {
-                if let Err(err) = kafka::run_sync(e, k2, group, rx).await {
-                    error!(error = %err, "sync consumer stopped with an error");
-                }
+                let _ = tried.wait_for(|t| *t).await;
+                supervise("sync", e.metrics().clone(), rx, |rx| {
+                    kafka::run_sync(e.clone(), k2.clone(), group.clone(), rx)
+                })
+                .await;
             }));
         }
     }
@@ -271,4 +327,27 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     }
     info!("stopped");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_consumer_is_started_again_until_shutdown() {
+        let (tx, rx) = watch::channel(false);
+        let metrics = Metrics::new();
+        let runs = AtomicU32::new(0);
+        supervise("ingest", metrics.clone(), rx, |_| {
+            let n = runs.fetch_add(1, Ordering::SeqCst);
+            if n == 3 {
+                let _ = tx.send(true);
+            }
+            async { Err("the broker went away".to_string()) }
+        })
+        .await;
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
+        assert_eq!(metrics.consumer_restarts.with_label_values(&["ingest"]).get(), 4);
+    }
 }

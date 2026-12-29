@@ -1,12 +1,23 @@
 # Architecture diagram specification
 
-This file describes `docs/architecture.png`, which is drawn separately from this spec. The
-layout is five horizontal bands, read top to bottom. Each band holds at most five boxes. Each box
-has a bold name and two to four short lines. Arrows carry the label given in the arrow lists.
+This file describes `docs/architecture.png`, which is drawn separately from this spec (by
+`docs/diagrams/vector-search-engine_diagram.py` at the root of the repository). The layout is six
+horizontal bands, read top to bottom. Each band holds at most five boxes. Each box has a bold name
+and two to four short lines. Arrows carry the label given in the arrow list; some that the footer of
+the picture puts into words are not drawn.
 
 Colours: clients and entry points in grey, the in-memory index in blue, stores in green, the
-query and answer path in orange, Kafka in purple. Rounded rectangles for processes, cylinders for
-stores, a double-bordered box for each Kafka topic.
+query and answer path in orange, Kafka in purple, Redis and the checks that can refuse in red.
+Rounded rectangles for everything, with a double border for each Kafka topic. A key at the bottom
+explains the colours and the lines.
+
+## Band 0: Web UI
+
+| Box | Lines |
+|-----|-------|
+| Vector Console | React 19, Vite, TanStack Query: overview,<br>collections, index stats and upserts,<br>search playground, ask with citations |
+| nginx (UI container) | serves the build with SPA fallback and a strict CSP<br>proxies /api/ to the API (API_UPSTREAM) with buffering off |
+| Not in the UI | vse bench and vse eval are CLI commands that write JSON |
 
 ## Band 1: Clients and entry points
 
@@ -24,7 +35,7 @@ stores, a double-bordered box for each Kafka topic.
 | Write path | per-collection lock<br>chunk, hash, skip unchanged<br>store first, then index |
 | HNSW index | own implementation, M / ef_construction / ef_search<br>cosine, dot, L2; neighbour heuristic<br>RwLock reads, tombstones, rebuild |
 | Filtered search | selectivity estimate from a sample<br>widened ef, cost-based scan fallback |
-| Snapshots | versioned binary format, CRC32 checksum<br>loaded when the version matches<br>otherwise rebuilt from chunks |
+| Snapshots | versioned binary format, CRC32 checksum<br>loaded when version and content match<br>otherwise rebuilt from chunks |
 | Brute-force baseline | exact top-k for recall tests<br>eval and bench ground truth |
 
 ## Band 3: Stores and caches
@@ -32,7 +43,7 @@ stores, a double-bordered box for each Kafka topic.
 | Box | Lines |
 |-----|-------|
 | PostgreSQL + pgvector | collections, documents, chunks (vector column)<br>index_snapshots, schema_migrations<br>version bumped in the write transaction |
-| In-memory store | used when DATABASE_URL is unset<br>same Store trait, same tests |
+| In-memory store | used when DATABASE_URL is unset<br>same Store trait, same rules |
 | Redis (DB 9, prefix `vse:`) | search and ask results<br>key includes the collection version<br>token buckets for the rate limit |
 
 ## Band 4: Query and answer path
@@ -50,13 +61,15 @@ stores, a double-bordered box for each Kafka topic.
 | Box | Lines |
 |-----|-------|
 | `vse.vectors.upsert` | key = collection/id, 3 partitions<br>JSON Schema v1, text or vector |
-| Ingest consumer (group `vse-ingest`) | manual commit after the store write<br>retry with backoff (5 attempts) |
+| Ingest consumer (group `vse-ingest`) | manual commit after the store write<br>waits out outages of the store and the models |
 | `vse.vectors.upsert.dlt` | 1 partition<br>headers: reason, error type and message,<br>attempts, original topic/partition/offset |
 | `vse.collection.changed` | key = collection, 3 partitions<br>idempotent producer, acks=all |
-| Replica sync (group per instance) | skip own events and old versions<br>reload changed docs, else full reload |
+| Replica sync (group per instance) | skip own events and old versions<br>reload changed docs, else compare with the store |
 
 ## Arrows
 
+- Vector Console -> nginx: "/api"
+- nginx -> HTTP API: "HTTP"
 - HTTP API -> Auth and rate limit: "every /v1 request"
 - Auth and rate limit -> Redis: "EVALSHA token bucket"
 - HTTP API -> Search: "POST search"
@@ -84,4 +97,4 @@ stores, a double-bordered box for each Kafka topic.
 ## Footer
 
 Measured on this machine (Intel Xeon 2.30 GHz, nproc=4), 50,000 synthetic 128-dim vectors, M=16,
-ef_construction=200: recall@10 0.976 at ef_search=64 with p50 88 us; exact scan p50 1,100 us.
+ef_construction=200: recall@10 0.976 at ef_search=64 with p50 99 us; exact scan p50 1,078 us.

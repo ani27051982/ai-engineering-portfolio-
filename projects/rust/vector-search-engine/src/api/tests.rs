@@ -17,6 +17,12 @@ use tower::ServiceExt;
 const KEY: &str = "test-key-0123456789abcdef";
 
 fn app_with(rate: f64, burst: u32, anonymous: bool) -> Router {
+    let auth = Auth::new(&[KEY.to_string()], anonymous);
+    let limits = HttpLimits { max_body_bytes: 64 * 1024, request_timeout: Duration::from_secs(10) };
+    app_from(auth, RateLimiter::new(None, rate, burst), limits)
+}
+
+fn app_from(auth: Auth, limiter: RateLimiter, limits: HttpLimits) -> Router {
     let engine = Arc::new(Engine::new(
         Arc::new(MemoryStore::new()),
         Arc::new(HashingEmbedder::new(64)),
@@ -26,12 +32,7 @@ fn app_with(rate: f64, burst: u32, anonymous: bool) -> Router {
         Metrics::new(),
         EngineSettings::default(),
     ));
-    let state = AppState {
-        engine,
-        auth: Arc::new(Auth::new(&[KEY.to_string()], anonymous)),
-        limiter: Arc::new(RateLimiter::new(None, rate, burst)),
-    };
-    router(state, HttpLimits { max_body_bytes: 64 * 1024, request_timeout: Duration::from_secs(10) })
+    router(AppState { engine, auth: Arc::new(auth), limiter: Arc::new(limiter) }, limits)
 }
 
 fn app() -> Router {
@@ -96,6 +97,42 @@ async fn keys_are_required_and_checked() {
 }
 
 #[tokio::test]
+async fn a_key_sent_to_a_server_without_keys_is_ignored() {
+    let send = |auth: Auth| async {
+        let req = HttpRequest::get("/v1/collections").header("x-api-key", "any-old-key").body(Body::empty()).unwrap();
+        let app = app_from(auth, RateLimiter::new(None, 10.0, 10), HttpLimits::default());
+        app.oneshot(req).await.unwrap().status()
+    };
+    assert_eq!(send(Auth::new(&[], true)).await, StatusCode::OK);
+    // Where keys exist a wrong one is a mistake worth reporting; no keys at all lets nobody in.
+    assert_eq!(send(Auth::new(&[KEY.to_string()], true)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(Auth::new(&[], false)).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_configured_body_limit_applies_not_the_frameworks() {
+    let auth = Auth::new(&[KEY.to_string()], false);
+    let app = app_from(auth, RateLimiter::new(None, 100.0, 100), HttpLimits::default());
+    call(&app, "POST", "/v1/collections", Some(json!({"name": "v", "dimension": 384}))).await;
+    let vectors: Vec<Value> =
+        (0..700).map(|i| json!({"id": format!("p{i}"), "vector": vec![f64::from(i) + 0.123_456_7; 384]})).collect();
+    let body = json!({"vectors": vectors});
+    let bytes = body.to_string().len();
+    assert!(bytes > 2 * 1024 * 1024 && bytes < 16 * 1024 * 1024, "{bytes}");
+    let (s, _, r) = call(&app, "POST", "/v1/collections/v/vectors", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
+
+#[tokio::test]
+async fn unknown_methods_share_one_metrics_label() {
+    let app = app();
+    let (_, _, _) = call(&app, "FOOBAR1", "/v1/collections", None).await;
+    let (_, _, text) = call(&app, "GET", "/metrics", None).await;
+    let text = text.as_str().unwrap();
+    assert!(!text.contains("FOOBAR1") && text.contains(r#"method="OTHER""#), "{text}");
+}
+
+#[tokio::test]
 async fn rate_limit_returns_429_with_retry_after() {
     let app = app_with(0.5, 2, false);
     for _ in 0..2 {
@@ -129,9 +166,12 @@ async fn collections_lifecycle() {
 async fn bad_bodies_get_json_errors() {
     let app = seeded().await;
     let (s, _, body) = call(&app, "POST", "/v1/collections", Some(json!({"name": "x", "dimensions": 3}))).await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY.min(StatusCode::BAD_REQUEST).max(s));
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "bad_request");
     let (s, _, body) = call(&app, "POST", "/v1/collections/kb/search", Some(json!({"text": "x", "k": 0}))).await;
+    assert_eq!((s, body["error"]["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid")));
+    let nul = json!({"documents": [{"id": "a", "text": "a\u{0}b"}]});
+    let (s, _, body) = call(&app, "POST", "/v1/collections/kb/documents", Some(nul)).await;
     assert_eq!((s, body["error"]["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid")));
     let big = "x".repeat(70 * 1024);
     let (s, _, _) =

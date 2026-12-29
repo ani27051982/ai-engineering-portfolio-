@@ -1,0 +1,20 @@
+# The CA bundle that signs the RDS server certificate (DATABASE_CA_FILE), see
+# kustomization.yaml. The migrate init container connects to the database first.
+- op: add
+  path: /spec/template/spec/volumes/-
+  value:
+    name: rds-ca
+    configMap:
+      name: rds-ca
+- op: add
+  path: /spec/template/spec/initContainers/0/volumeMounts
+  value:
+    - name: rds-ca
+      mountPath: /etc/rds-ca
+      readOnly: true
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts/-
+  value:
+    name: rds-ca
+    mountPath: /etc/rds-ca
+    readOnly: true

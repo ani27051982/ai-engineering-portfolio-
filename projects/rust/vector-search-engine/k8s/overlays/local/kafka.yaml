@@ -26,6 +26,11 @@ spec:
         app.kubernetes.io/name: kafka
     spec:
       enableServiceLinks: false   # a KAFKA_PORT variable from service links breaks the image's config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000         # the appuser of apache/kafka
+        runAsGroup: 1000
+        fsGroup: 1000           # lets that user write the volume
       containers:
         - name: kafka
           image: apache/kafka:3.9.0
@@ -43,6 +48,9 @@ spec:
             - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
             - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
             - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            # On the volume; the image's default is a folder under /tmp. A subfolder, because
+            # the broker refuses to start next to a volume's lost+found.
+            - {name: KAFKA_LOG_DIRS, value: "/var/lib/kafka/data/logs"}
           ports:
             - containerPort: 9092
           readinessProbe:

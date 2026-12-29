@@ -60,6 +60,12 @@ export function SearchPage() {
     }
   }
 
+  function chooseCollection(name: string) {
+    run.reset(); // the results belong to the collection chosen before
+    setFormError(null);
+    setParams({ collection: name });
+  }
+
   const res = run.data;
   return (
     <>
@@ -71,7 +77,7 @@ export function SearchPage() {
         <Card title="Query">
           <form onSubmit={onSubmit} className="space-y-4" aria-label="Search">
             <Field label="Collection" htmlFor="collection">
-              <CollectionPicker value={collection} onChange={(n) => setParams({ collection: n })} />
+              <CollectionPicker value={collection} onChange={chooseCollection} />
             </Field>
             <fieldset>
               <legend className="text-xs font-medium text-slate-700">Query by</legend>

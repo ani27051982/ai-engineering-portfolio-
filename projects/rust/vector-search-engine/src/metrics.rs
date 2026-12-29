@@ -32,8 +32,11 @@ pub struct Metrics {
     pub model_calls: IntCounterVec,
     /// Rate limit decisions by result (allowed, limited, error).
     pub rate_limit: IntCounterVec,
-    /// Kafka ingestion records by outcome (applied, unchanged, retried, dead_lettered, poison).
+    /// Kafka ingestion records by outcome (applied, unchanged, retried, waiting,
+    /// dead_lettered, poison).
     pub ingest_records: IntCounterVec,
+    /// Kafka consumers that ended with an error and were started again, by consumer.
+    pub consumer_restarts: IntCounterVec,
     /// Published collection events by result (ok, error).
     pub events_published: IntCounterVec,
     /// Remote changes applied by kind (incremental, reload, skipped).
@@ -83,6 +86,7 @@ impl Metrics {
             model_calls: counter("model_calls_total", "Embedding and generation calls", &["kind", "result"]),
             rate_limit: counter("rate_limit_decisions_total", "Rate limit decisions", &["result"]),
             ingest_records: counter("ingest_records_total", "Kafka ingestion records", &["outcome"]),
+            consumer_restarts: counter("consumer_restarts_total", "Kafka consumers started again", &["consumer"]),
             events_published: counter("events_published_total", "collection.changed events", &["result"]),
             sync_applied: counter("sync_changes_total", "Changes from other replicas", &["kind"]),
             compactions: counter("compactions_total", "Index compactions", &["collection"]),

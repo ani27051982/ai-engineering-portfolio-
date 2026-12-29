@@ -68,6 +68,19 @@ fn terminate(mut child: Child) -> std::process::ExitStatus {
     }
 }
 
+/// GET with the test key: status and JSON body.
+fn http_get(url: &str) -> (u16, serde_json::Value) {
+    use std::io::{Read, Write};
+    let (addr, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.write_all(format!("GET /{path} HTTP/1.0\r\nX-API-Key: {KEY}\r\n\r\n").as_bytes()).unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).unwrap();
+    let (head, body) = resp.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or_default())
+}
+
 /// Starts `vse serve` with `env` and waits for /healthz.
 fn serve(env: &[(&str, &str)]) -> (Child, String) {
     let addr = free_addr();
@@ -188,6 +201,22 @@ fn serve_takes_writes_and_questions_from_the_cli() {
     assert!(terminate(child).success());
 }
 
+#[test]
+fn serve_starts_while_redis_and_kafka_are_away() {
+    let (child, url) = serve(&[
+        ("SEED_COLLECTION", "larkspur"),
+        ("REDIS_URL", "redis://127.0.0.1:1/0"),
+        ("KAFKA_BROKERS", "127.0.0.1:1"),
+    ]);
+    let (status, ready) = http_get(&format!("{url}/readyz"));
+    assert_eq!((status, &ready["redis"]["ok"]), (200, &serde_json::json!(false)), "{ready}");
+    let (status, info) = http_get(&format!("{url}/v1/collections/larkspur"));
+    assert_eq!((status, &info["documents"]), (200, &serde_json::json!(31)), "{info}");
+    let started = Instant::now();
+    assert!(terminate(child).success());
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+}
+
 #[cfg(feature = "integration")]
 mod common;
 
@@ -248,10 +277,21 @@ mod services {
             ("KAFKA_PARTITIONS", "1"),
             ("RECONCILE_INTERVAL_SECS", "1"),
         ];
-        let (child, _url) = serve(&env);
+        let (child, base) = serve(&env);
         let out = vse().args(["ingest", "--via", "kafka", "--collection", "streamed"]).envs(env).output().unwrap();
         let v: serde_json::Value = serde_json::from_str(ok(&out).trim()).unwrap();
-        assert!(v["produced"].as_u64().unwrap_or(0) > 0, "{v}");
+        let produced = v["produced"].as_u64().unwrap_or(0);
+        assert!(produced > 0, "{v}");
+        // The command created the collection itself, so the service first hears of it now.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (status, body) = http_get(&format!("{base}/v1/collections/streamed"));
+            if status == 200 && body["documents"] == produced {
+                break;
+            }
+            assert!(Instant::now() < deadline, "not every record arrived: {status} {body}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let out = vse()
             .args(["ingest", "--via", "kafka", "--collection", "streamed"])
             .env("KAFKA_BROKERS", &brokers)

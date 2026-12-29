@@ -4,7 +4,10 @@
 
 # Walks through the HTTP API against a local service (make run, or docker compose up).
 #   BASE=http://localhost:8080 KEY=local-dev-key-change-me sh examples/requests.sh
+# It can be run again: the collections it creates (notes, points) are dropped at the end.
+# The key is ignored by a service without keys (make run).
 set -eu
+cd "$(dirname "$0")/.."
 BASE=${BASE:-http://localhost:8080}
 AUTH="Authorization: Bearer ${KEY:-local-dev-key-change-me}"
 J="Content-Type: application/json"
@@ -34,5 +37,7 @@ curl -fsS -X POST "$BASE/v1/collections/points/search" -H "$AUTH" -H "$J" -d '{"
 # Delete, snapshot, compact, drop.
 curl -fsS -X DELETE "$BASE/v1/collections/points/documents/p2" -H "$AUTH" -o /dev/null -w '%{http_code}\n'
 curl -fsS -X POST "$BASE/v1/collections/points/snapshot" -H "$AUTH"; echo
-curl -fsS -X DELETE "$BASE/v1/collections/points" -H "$AUTH" -o /dev/null -w '%{http_code}\n'
+for name in points notes; do
+  curl -fsS -X DELETE "$BASE/v1/collections/$name" -H "$AUTH" -o /dev/null -w '%{http_code}\n'
+done
 curl -fsS "$BASE/metrics" | grep '^vse_' | head -20

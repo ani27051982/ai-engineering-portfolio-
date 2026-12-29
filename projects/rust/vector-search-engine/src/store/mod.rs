@@ -5,6 +5,8 @@
 //! process for the in-memory mode and for tests. The engine talks to both through
 //! the [`Store`] trait.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -27,9 +29,18 @@ pub enum StoreError {
     /// No collection with that name.
     #[error("collection {0:?} not found")]
     NotFound(String),
-    /// Database error (connection, constraint, timeout).
+    /// The database cannot be used now: no connection, starting, failing over, read-only.
+    #[error("database unavailable: {0}")]
+    Unavailable(String),
+    /// Any other database error that may pass (timeout, lock, serialization failure).
     #[error("database error: {0}")]
     Database(String),
+    /// The database refuses this data and always will (constraint, bad or too large value).
+    #[error("the database refused the data: {0}")]
+    Rejected(String),
+    /// The collection was deleted and created again since this process loaded it.
+    #[error("collection {0:?} was created again meanwhile; send the request again")]
+    Replaced(String),
     /// Migration problem.
     #[error("migration error: {0}")]
     Migration(String),
@@ -38,7 +49,7 @@ pub enum StoreError {
 impl StoreError {
     /// Whether a retry might succeed (connection problems, serialization failures).
     pub fn is_transient(&self) -> bool {
-        matches!(self, StoreError::Database(_))
+        matches!(self, StoreError::Unavailable(_) | StoreError::Database(_) | StoreError::Replaced(_))
     }
 }
 
@@ -118,6 +129,8 @@ pub struct WriteOutcome {
     pub version: u64,
     /// Ids from `deletes` that existed.
     pub deleted: Vec<String>,
+    /// Ids from `upserts` whose stored content is the same already; they were not written.
+    pub unchanged: Vec<String>,
 }
 
 /// A chunk read back from the store.
@@ -176,16 +189,26 @@ pub trait Store: Send + Sync {
     async fn get_collection(&self, name: &str) -> Result<Option<CollectionRow>, StoreError>;
     /// Deletes a collection and everything in it; false when it did not exist.
     async fn delete_collection(&self, name: &str) -> Result<bool, StoreError>;
-    /// Applies a batch in one transaction and bumps the version once.
-    async fn write(&self, collection: &str, batch: &WriteBatch) -> Result<WriteOutcome, StoreError>;
+    /// Applies a batch in one transaction and bumps the version once. `id` is the
+    /// collection the caller validated the batch against: when the name now belongs to
+    /// another one the write fails with [`StoreError::Replaced`]. Upserts with the content
+    /// hash that is stored already are skipped.
+    async fn write(&self, collection: &str, id: i64, batch: &WriteBatch) -> Result<WriteOutcome, StoreError>;
+    /// Content hash by document id, of the given documents or of all; unknown ids are left out.
+    async fn document_hashes(
+        &self,
+        collection: &str,
+        doc_ids: Option<&[String]>,
+    ) -> Result<HashMap<String, String>, StoreError>;
     /// Every chunk of a collection, ordered by document and position.
     async fn load_chunks(&self, collection: &str, with_embeddings: bool) -> Result<Vec<StoredChunk>, StoreError>;
     /// The chunks of some documents (with embeddings).
     async fn load_documents(&self, collection: &str, doc_ids: &[String]) -> Result<Vec<StoredChunk>, StoreError>;
-    /// Stores the latest snapshot of a collection's graph.
+    /// Stores the latest snapshot of a collection's graph; does nothing when the
+    /// collection with this `id` is gone.
     async fn save_snapshot(
         &self,
-        collection: &str,
+        id: i64,
         version: u64,
         node_count: usize,
         live_count: usize,
@@ -211,7 +234,7 @@ pub fn valid_collection_name(name: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
 }
 
-/// Checks a document id: 1 to 256 printable characters without `#`, which separates
+/// Checks a document id: 1 to 256 bytes of printable characters without `#`, which separates
 /// the document id from the chunk position inside the index.
 pub fn valid_doc_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.contains('#') && id.chars().all(|c| !c.is_control())

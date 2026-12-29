@@ -30,6 +30,9 @@ pub enum IndexError {
     /// A vector contains NaN or infinity.
     #[error("vector contains NaN or infinite values")]
     NonFinite,
+    /// A vector is so long that distances to it overflow.
+    #[error("vector values are too large for this metric: distances would overflow")]
+    TooLarge,
     /// An id is empty.
     #[error("id must not be empty")]
     EmptyId,

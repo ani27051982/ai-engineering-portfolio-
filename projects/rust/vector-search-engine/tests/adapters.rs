@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use vse::embed::{Embedder, HashingEmbedder, OpenAiEmbedder};
 use vse::engine::{AskRequest, CreateCollection, Engine, EngineSettings, TextDocument};
 use vse::events::NoopEvents;
-use vse::llm::{ANTHROPIC_VERSION, AnthropicMessages, GenerationRequest, Generator, OpenAiChat, SourcePassage};
+use vse::llm::{
+    ANTHROPIC_THINKING_TOKENS, ANTHROPIC_VERSION, AnthropicMessages, GenerationRequest, Generator, OpenAiChat,
+    SourcePassage,
+};
 use vse::metrics::Metrics;
 use vse::models::{ModelError, ModelHttp};
 use vse::rag::REFUSAL;
@@ -170,7 +173,7 @@ async fn anthropic_messages_request_shape() {
         .and(header("x-api-key", "sk-ant-test"))
         .and(header("anthropic-version", ANTHROPIC_VERSION))
         .and(body_partial_json(
-            json!({"model": "claude-sonnet-5-5", "max_tokens": 200, "system": "Answer only from the sources."}),
+            json!({"model": "claude-sonnet-5-5", "max_tokens": 200 + ANTHROPIC_THINKING_TOKENS, "system": "Answer only from the sources."}),
         ))
         .and(NoSampling)
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -195,14 +198,17 @@ async fn anthropic_refusal_and_empty_content() {
     Mock::given(path("/b/v1/messages"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(json!({"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""}]})),
+                .set_body_json(json!({"stop_reason": "max_tokens", "content": [{"type": "thinking", "thinking": ""}]})),
         )
         .mount(&server)
         .await;
     let g = AnthropicMessages::new(http(&server, "/a"), "k".into(), "m".into());
     assert_eq!(g.generate(&gen_request()).await.unwrap(), REFUSAL);
     let g = AnthropicMessages::new(http(&server, "/b"), "k".into(), "m".into());
-    assert!(matches!(g.generate(&gen_request()).await, Err(ModelError::Decode(_))));
+    match g.generate(&gen_request()).await {
+        Err(ModelError::Decode(m)) => assert!(m.contains("max_tokens"), "{m}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

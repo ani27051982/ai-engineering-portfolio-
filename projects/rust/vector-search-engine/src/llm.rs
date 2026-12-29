@@ -38,7 +38,7 @@ pub struct GenerationRequest {
     pub system: String,
     /// User prompt (sources plus question).
     pub prompt: String,
-    /// Output token limit for model calls.
+    /// Token limit of the answer.
     pub max_tokens: u32,
 }
 
@@ -184,6 +184,11 @@ pub struct AnthropicMessages {
     name: String,
 }
 
+/// Tokens allowed on top of the answer for the model's thinking. Current models think
+/// before they answer unless told otherwise, and `max_tokens` limits both together; with
+/// the answer's limit alone the reply could be cut off before its first word.
+pub const ANTHROPIC_THINKING_TOKENS: u32 = 8_000;
+
 /// Value of the `anthropic-version` header sent with every request.
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 
@@ -224,7 +229,7 @@ impl Generator for AnthropicMessages {
             .header("anthropic-version", ANTHROPIC_VERSION)
             .json(&json!({
                 "model": self.model,
-                "max_tokens": req.max_tokens,
+                "max_tokens": req.max_tokens.saturating_add(ANTHROPIC_THINKING_TOKENS),
                 "system": req.system,
                 "messages": [{"role": "user", "content": req.prompt}]
             }))
@@ -240,7 +245,8 @@ impl Generator for AnthropicMessages {
         let text: String =
             body.content.into_iter().filter(|b| b.kind == "text").filter_map(|b| b.text).collect::<Vec<_>>().join("");
         if text.trim().is_empty() {
-            return Err(ModelError::Decode("no text block in the response".into()));
+            let stop = body.stop_reason.as_deref().unwrap_or("unknown");
+            return Err(ModelError::Decode(format!("no text in the response (stop reason {stop})")));
         }
         Ok(text)
     }
