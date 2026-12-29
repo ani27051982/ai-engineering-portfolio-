@@ -35,7 +35,8 @@ configMapGenerator:
       # string (both from the runtime secret). The worker creates the eleven topics (event
       # hubs) through the Kafka admin API when the SAS rule has the Manage right
       # (eventhubs_allow_topic_admin). Eleven is more than the Standard tier's ten event hubs per
-      # namespace, so set eventhubs_sku = "Premium" in infra/terraform/azure. Event Hubs replicates
+      # namespace, so set eventhubs_sku_overrides = { "order-saga-ai" = "Premium" } in
+      # infra/terraform/azure, which moves this project alone. Event Hubs replicates
       # internally, so the replication factor is 1.
       - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL

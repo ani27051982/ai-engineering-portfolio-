@@ -75,13 +75,13 @@ Twenty-one reference implementations of production AI and ML systems, two or mor
 |-------|---------|---------------|--------|---------------|-------------------|----------|
 | Java | [multi-tenant-llm-gateway](projects/java/multi-tenant-llm-gateway) | Spring Boot gateway in front of LLM providers: per-tenant keys and budgets, provider fallback, caching, tenant-isolated RAG on pgvector, usage billed through Kafka | Angular | 170 | 28 | 61 |
 | Java | [realtime-fraud-decisioning](projects/java/realtime-fraud-decisioning) | Spring Boot fraud scoring with idempotency, Redis features, a model trained in Python, hard rules, a review queue and a Postgres outbox relayed to Kafka | Angular | 102 Java, 13 Python | 37 | 35 |
-| Java | [payments-ledger](projects/java/payments-ledger) | Spring Boot double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements | React | 202 | 19 | 48 |
+| Java | [payments-ledger](projects/java/payments-ledger) | Spring Boot double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements; sign-in with five roles, merchants limited to their own payments | React | 202 | 19 | 48 |
 | Java | [regulated-docs-rag-assistant](projects/java/regulated-docs-rag-assistant) | Spring Boot RAG over versioned policies: hybrid BM25 and pgvector search, cited answers, structured refusals, an eval gate on recall@k and hallucination rate | React | 129 | 14 | 27 |
 | Java | [llm-eval-observability-toolkit](projects/java/llm-eval-observability-toolkit) | Spring Boot LLM observability: OpenTelemetry GenAI spans, online evaluators, cost and latency metrics, alert rules and an offline regression gate | React | 151 | 13 | 33 |
 | Python | [model-serving-canary-shadow](projects/python/model-serving-canary-shadow) | FastAPI model serving with shadow testing, sticky canary releases, gated promotion and rollback, shared across replicas through Redis, Postgres and Kafka | Streamlit | 225 | 47 | 66 |
 | Python | [llm-eval-harness](projects/python/llm-eval-harness) | Evaluation harness for AI agents: YAML suites, rule checks, LLM-as-judge with a Redis cache, distributed Kafka workers, results and trends in Postgres, a CI regression gate | Streamlit | 291 | 31 | 39 |
 | Python | [doc-qa-citations](projects/python/doc-qa-citations) | Question answering over PDFs with hybrid keyword and vector retrieval (in process or in Postgres with pgvector), page citations, refusals and retrieval metrics | React | 261 | 37 | 37 |
-| Python | [payments-ledger](projects/python/payments-ledger) | FastAPI double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements | Streamlit | 326 | 27 | 42 |
+| Python | [payments-ledger](projects/python/payments-ledger) | FastAPI double-entry ledger: idempotency keys, a payment state machine, settlement-file reconciliation, a Postgres outbox to Kafka and daily merchant statements; sign-in with five roles, merchants limited to their own payments | Streamlit | 326 | 27 | 42 |
 | Python | [regulated-docs-rag-assistant](projects/python/regulated-docs-rag-assistant) | FastAPI RAG over versioned policies: hybrid BM25 and pgvector search, cited answers, structured refusals, an eval gate on recall@k and hallucination rate | Streamlit | 288 | 25 | 23 |
 | Python | [llm-eval-observability-toolkit](projects/python/llm-eval-observability-toolkit) | LLM observability SDK and collector: OpenTelemetry GenAI spans, online evaluators, cost and latency metrics, alert rules and an offline regression gate | Streamlit | 227 | 20 | 40 |
 | Node.js | [mcp-tool-server](projects/nodejs/mcp-tool-server) | TypeScript MCP server that gives AI assistants scoped tools, with per-client keys, shared Redis rate limits, a hash-chained audit log in Postgres and Kafka events | React | 194 | 41 | 41 |
@@ -104,14 +104,14 @@ projects/
   java/
     multi-tenant-llm-gateway/        Java 21, Spring Boot 3.4, spring-kafka, Flyway, Maven; Angular UI
     realtime-fraud-decisioning/      Java 21 service plus a Python training pipeline; Angular UI
-    payments-ledger/                 Java 21, Spring Boot 3.4, Flyway, spring-kafka, Redis; React UI
+    payments-ledger/                 Java 21, Spring Boot 4.2, Flyway, spring-kafka, Redis, Keycloak sign-in; React UI
     regulated-docs-rag-assistant/    Java 21, Spring Boot 3.4, pgvector, spring-kafka, Redis; React UI
     llm-eval-observability-toolkit/  Java 21, Spring Boot 3.4, Micrometer, spring-kafka, Redis; React UI
   python/
     model-serving-canary-shadow/     FastAPI, scikit-learn, confluent-kafka, psycopg; Streamlit UI
     llm-eval-harness/                CLI and read-only API, pydantic, confluent-kafka, psycopg; Streamlit UI
     doc-qa-citations/                FastAPI, numpy, pypdf, pgvector, confluent-kafka; React UI
-    payments-ledger/                 FastAPI, psycopg, redis-py, confluent-kafka; Streamlit UI
+    payments-ledger/                 FastAPI, psycopg, redis-py, confluent-kafka, Keycloak sign-in; Streamlit UI
     regulated-docs-rag-assistant/    FastAPI, numpy, pgvector, confluent-kafka; Streamlit UI
     llm-eval-observability-toolkit/  FastAPI, prometheus_client, psycopg, confluent-kafka; Streamlit UI
   nodejs/
