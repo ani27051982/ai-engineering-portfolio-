@@ -1,6 +1,7 @@
 package dev.akdubey.llmobs;
 
 import dev.akdubey.llmobs.cli.Cli;
+import dev.akdubey.llmobs.config.ConfigException;
 import dev.akdubey.llmobs.config.LlmobsProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -22,6 +23,17 @@ public class LlmobsApplication {
         if (args.length > 0 && Cli.handles(args[0])) {
             System.exit(Cli.run(args, System.out, System.err));
         }
-        SpringApplication.run(LlmobsApplication.class, args);
+        try {
+            SpringApplication.run(LlmobsApplication.class, args);
+        } catch (RuntimeException e) {
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof ConfigException) {
+                    // A wrong setting: one line at the end of the log, and the exit code of bad input.
+                    System.err.println("error: " + t.getMessage());
+                    System.exit(ConfigException.EXIT_CODE);
+                }
+            }
+            throw e;
+        }
     }
 }

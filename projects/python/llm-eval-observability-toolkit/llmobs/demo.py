@@ -1,5 +1,5 @@
 # Demo traffic generator: one simulated day (data/scenarios/demo_day.yaml) of requests from three
-# fictional apps, traced through the SDK with a simulated clock, with four incidents (an error
+# fictional apps, traced through the SDK with a simulated clock, with five incidents (an error
 # burst, leaked phone numbers, a latency spike, invented claims, a cost overrun) that should make
 # the alert rules fire. Every choice is a unit() hash, so the day is identical on every run and in
 # the Java implementation. The README's numbers come from this run.
@@ -135,7 +135,9 @@ def run_demo(
     started = time.perf_counter()
     variants = platform.shared.variants
     day = datetime.fromisoformat(scenario.day).replace(tzinfo=UTC)
-    day_ns = dt_to_ns(day)
+    day_ns, day_end = dt_to_ns(day), day + timedelta(days=1)
+    # The simulated day may lie ahead of the wall clock; it must be browsable all the same.
+    platform.clock = lambda: max(datetime.now(UTC), day_end)
     clock = SimClock(day_ns)
     exporter = BatchSpanExporter(
         transport or InProcessTransport(platform.ingest),
@@ -144,7 +146,7 @@ def run_demo(
         max_queue=100_000,
         max_batch=500,
     )
-    tracer = Tracer(exporter, clock=clock, ids=DeterministicIds(scenario.name))
+    tracer = Tracer(exporter, clock=clock, ids=DeterministicIds(scenario.name), redactor=platform.redactor)
     span_count = Counter()
     tracer.on_finish.append(lambda s: span_count.update([s.kind]))
     llm = InstrumentedLLM(StandinProvider(variants, clock), tracer, platform.redactor)
@@ -160,7 +162,9 @@ def run_demo(
         per_app[req["app"]]["errors"] += 0 if ok else 1
         if exporter.queued() >= 500:
             exporter.flush()
+            exporter.require_delivered()
     exporter.flush()
+    exporter.require_delivered()
     generated_s = time.perf_counter() - started
 
     if transport is None:

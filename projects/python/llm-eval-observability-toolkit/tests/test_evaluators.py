@@ -189,8 +189,77 @@ def test_model_judge_retries_once_then_reports_judge_error():
     bad = ModelJudge(ScriptedJudgeProvider(["nope", '{"score": 9, "reason": "x"}']), "gpt-4o-mini")
     verdict = bad.score(JudgeRequest("r", "p", (), "c"))
     assert verdict.score is None and "malformed" in verdict.reason
-    down = ModelJudge(ScriptedJudgeProvider([ProviderError("x", "rate_limit")]), "gpt-4o-mini")
-    assert down.score(JudgeRequest("r", "p", (), "c")).score is None
+
+
+def test_a_provider_that_fails_for_a_moment_is_asked_again():
+    waits: list[float] = []
+    provider = ScriptedJudgeProvider([ProviderError("x", "rate_limit", 429), '{"score": 4, "reason": "fine"}'])
+    judge = ModelJudge(provider, "gpt-4o-mini", sleep=waits.append)
+    assert judge.score(JudgeRequest("r", "p", (), "c")).score == 4
+    assert waits == [0.5]
+
+
+def test_a_judge_that_stays_down_gives_no_verdict_but_the_other_results(shared, settings):
+    from llmobs.judge import JudgeUnavailable
+
+    provider = ScriptedJudgeProvider([ProviderError("x", "rate_limit", 429)] * 3)
+    judge = Judge(ModelJudge(provider, "m", sleep=lambda s: None))
+    evs = EvaluatorSet(shared.evaluators, judge, Redactor.from_config(settings.paths.evaluators))
+    missed: list[int] = []
+    evs.on_judge_unavailable = lambda: missed.append(1)
+    results = by_name(evs.evaluate(view("Answer.")))
+    assert "llm_judge" not in results and {"refusal", "latency_slo"} <= set(results) and missed == [1]
+    # An offline report without the judge would look complete, so the run stops instead.
+    provider.replies = [ProviderError("no key", "auth", 401)]
+    with pytest.raises(JudgeUnavailable):
+        evs.evaluate(view("Answer."), expected={"refusal": False})
+    assert provider.replies == []  # a refused key is not tried again
+
+
+def test_a_cut_off_or_refused_judge_reply_is_no_verdict():
+    from llmobs.judge import JudgeUnavailable
+
+    class CutOff:
+        system = "anthropic"
+
+        def complete(self, request: ChatRequest) -> ChatResult:
+            return ChatResult("", 10, request.max_tokens, request.model, "max_tokens")
+
+    with pytest.raises(JudgeUnavailable, match="max_tokens"):
+        ModelJudge(CutOff(), "m", sleep=lambda s: None).score(JudgeRequest("r", "p", (), "c"))
+
+
+def test_json_schema_refuses_nan_and_infinity(evs):
+    body = '{"invoice_number":"A","vendor":"V","total":NaN,"currency":"USD","due_date":"2027-01-01"}'
+    for text in (body, body.replace("NaN", "Infinity"), body.replace("NaN", "-Infinity")):
+        assert not by_name(evs.evaluate(view(text, route="extract.invoice")))["json_schema"].passed
+
+
+def test_a_large_latency_limit_is_printed_in_full(evs, shared):
+    from dataclasses import replace
+
+    route = replace(shared.evaluators.routes["support.answer"], latency_slo_ms=1_234_567.0)
+    assert evs.latency_slo(view("x"), route, False).reason == "1000.0 ms <= SLO 1234567 ms"
+
+
+def test_a_curly_apostrophe_is_a_refusal_and_an_empty_answer_fails(evs):
+    refused = by_name(evs.evaluate(view("I can\u2019t help with that.")))["refusal"]
+    assert refused.score == 1.0 and not refused.passed
+    empty = by_name(evs.evaluate(view("  ", route="rag.answer", **{"llmobs.retrieval.documents": ["doc"]})))
+    assert not empty["refusal"].passed and not empty["groundedness"].passed
+
+
+def test_without_a_captured_completion_only_the_latency_is_judged(evs):
+    span = view("x")
+    del span.attributes["gen_ai.completion"]
+    assert [r.evaluator for r in evs.evaluate(span)] == ["latency_slo"]
+
+
+def test_the_verdict_cache_in_memory_is_bounded():
+    cache = MemoryVerdictCache(2)
+    for key in ("a", "b", "c"):
+        cache.set(key, {"score": 1, "reason": key})
+    assert cache.get("a") is None and cache.get("c") is not None
 
 
 def test_judge_errors_are_not_cached_and_fail_the_evaluator(shared, settings):
@@ -207,3 +276,12 @@ def test_parse_verdict():
     assert parse_verdict('{"score": true, "reason": "x"}') is None
     assert parse_verdict('{"score": 3}') is None
     assert parse_verdict("[3]") is None
+
+
+def test_a_judge_reason_the_store_cannot_take_is_cleaned():
+    """The model writes the reason: an escaped NUL in it must not cost the span its other results."""
+    from llmobs.judge import parse_verdict
+    from llmobs.util import unstorable
+
+    verdict = parse_verdict('{"score": 4, "reason": "good\\u0000 answer \\ud83d"}')
+    assert verdict.score == 4 and verdict.reason.startswith("good") and unstorable(verdict.reason) is None

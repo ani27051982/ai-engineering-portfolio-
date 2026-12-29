@@ -40,7 +40,7 @@ public final class Evaluators {
 
     private final EvaluatorSettings settings;
     private final Judge judge;
-    private final Redactor redactor = new Redactor();
+    private final Redactor redactor;
     private final ObjectReader strictJson = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).reader();
     private final Map<String, JsonSchema> schemas = new ConcurrentHashMap<>();
@@ -48,13 +48,18 @@ public final class Evaluators {
     public Evaluators(EvaluatorSettings settings, Judge judge) {
         this.settings = settings;
         this.judge = judge;
+        this.redactor = settings.pii();
     }
 
     public EvaluatorSettings settings() {
         return settings;
     }
 
-    /** Runs the named evaluators in order; skipped ones are left out of the map. */
+    /**
+     * Runs the named evaluators in order; skipped ones are left out of the map.
+     *
+     * @throws JudgeUnavailableException when llm_judge is among them and its provider stayed down
+     */
     public Map<String, Verdict> run(List<String> names, EvalInput in) {
         Map<String, Verdict> out = new LinkedHashMap<>();
         for (String name : names) {
@@ -128,7 +133,14 @@ public final class Evaluators {
                 remaining));
     }
 
+    private static boolean blank(EvalInput in) {
+        return in.completion() == null || in.completion().isBlank();
+    }
+
     Verdict refusal(EvalInput in) {
+        if (blank(in)) {
+            return new Verdict(false, 0.0, "the completion is empty");
+        }
         boolean refused = TextWords.isRefusal(in.completion(), settings.refusalPhrases());
         double score = refused ? 1.0 : 0.0;
         if (refused == in.expectRefusal()) {
@@ -141,6 +153,9 @@ public final class Evaluators {
     Optional<Verdict> groundedness(EvaluatorSettings.Route route, EvalInput in) {
         if (in.documents() == null) {
             return Optional.empty();
+        }
+        if (blank(in)) {
+            return Optional.of(new Verdict(false, 0.0, "the completion is empty"));
         }
         if (TextWords.isRefusal(in.completion(), settings.refusalPhrases())) {
             return Optional.of(new Verdict(true, null, "refusal, not scored for groundedness"));

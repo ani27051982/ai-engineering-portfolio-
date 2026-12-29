@@ -18,5 +18,7 @@ data:
   LLMOBS_ALERTS_SCHEDULE: "true"
   LLMOBS_INGEST_RATE_PER_MIN: "600"
   LLMOBS_MAX_BATCH_SPANS: "1000"
+  # Published outbox rows are deleted after this many days (0 keeps them).
+  LLMOBS_OUTBOX_RETENTION_DAYS: "7"
   LLMOBS_LOG_LEVEL: INFO
   LLMOBS_HEARTBEAT_FILE: /tmp/llmobs/heartbeat

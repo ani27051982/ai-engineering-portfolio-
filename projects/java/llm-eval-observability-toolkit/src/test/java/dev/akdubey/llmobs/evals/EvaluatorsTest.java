@@ -1,12 +1,16 @@
 package dev.akdubey.llmobs.evals;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.llmobs.config.EvaluatorSettings;
 import dev.akdubey.llmobs.sdk.HttpTransport;
+import dev.akdubey.llmobs.sdk.llm.AnthropicProvider;
 import dev.akdubey.llmobs.sdk.llm.OpenAiProvider;
+import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -205,5 +209,54 @@ class EvaluatorsTest {
         assertThat(TextWords.contentWords("The Kestrel-2 stove, the STOVE and 42 kg", settings.stopwords()))
                 .containsExactly("kestrel", "stove");
         assertThat(Map.of()).isEmpty();
+    }
+
+    @Test
+    void aCurlyApostropheIsARefusalAndAnEmptyAnswerIsNothing() {
+        assertThat(ev.evaluate("refusal", in("support.answer", "I can\u2019t help with that")).orElseThrow().score())
+                .isEqualTo(1.0);
+        List<String> docs = List.of("The Kestrel stove burns white gas.");
+        for (String empty : List.of("", "  \n")) {
+            Verdict refusal = ev.evaluate("refusal", in("support.answer", empty)).orElseThrow();
+            assertThat(refusal.passed()).isFalse();
+            assertThat(refusal.score()).isEqualTo(0.0);
+            Verdict grounded = ev.evaluate("groundedness", new EvalInput("rag.answer", "p", empty, docs, 1, 0, false,
+                    null)).orElseThrow();
+            assertThat(grounded.passed()).isFalse();
+            assertThat(grounded.score()).isEqualTo(0.0);
+            assertThat(ev.evaluate("llm_judge", in("support.answer", empty)).orElseThrow().score()).isEqualTo(1.0);
+        }
+    }
+
+    private static ModelJudge judge(HttpTransport http) {
+        return new ModelJudge(new AnthropicProvider("https://x.test", "k", http), "claude-sonnet-5-5",
+                Duration.ofMillis(1), Duration.ofSeconds(30));
+    }
+
+    @Test
+    void aProviderThatRecoversGivesAVerdictAndOneThatStaysDownGivesNone() {
+        AtomicInteger calls = new AtomicInteger();
+        ModelJudge flaky = judge((u, h, b) -> switch (calls.incrementAndGet()) {
+            case 1 -> new HttpTransport.Response(529, "overloaded");
+            case 2 -> new HttpTransport.Response(200, "{\"content\":[],\"stop_reason\":\"max_tokens\"}");
+            default -> new HttpTransport.Response(200, "{\"content\":[{\"type\":\"text\",\"text\":"
+                    + "\"{\\\"score\\\": 5, \\\"reason\\\": \\\"good\\\"}\"}],\"stop_reason\":\"end_turn\"}");
+        });
+        assertThat(flaky.judge("r", "p", null, "c", false).score()).isEqualTo(5);
+        assertThat(calls.get()).isEqualTo(3);
+
+        AtomicInteger refused = new AtomicInteger();
+        assertThatThrownBy(() -> judge((u, h, b) -> {
+            refused.incrementAndGet();
+            throw new IOException("connection refused");
+        }).judge("r", "p", null, "c", false)).isInstanceOf(JudgeUnavailableException.class);
+        assertThat(refused.get()).isEqualTo(ModelJudge.CALLS);
+
+        AtomicInteger wrongKey = new AtomicInteger();
+        assertThatThrownBy(() -> judge((u, h, b) -> {
+            wrongKey.incrementAndGet();
+            return new HttpTransport.Response(401, "{}");
+        }).judge("r", "p", null, "c", false)).isInstanceOf(JudgeUnavailableException.class);
+        assertThat(wrongKey.get()).as("another try cannot help").isEqualTo(1);
     }
 }

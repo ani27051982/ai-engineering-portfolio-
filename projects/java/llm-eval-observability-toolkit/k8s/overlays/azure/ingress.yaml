@@ -1,11 +1,21 @@
 # AKS application routing add-on (managed NGINX) with TLS. /v1 goes to the API (X-API-Key on every write);
-# everything else goes to the React console, whose nginx proxies /api/ to the API itself.
+# everything else goes to the React console, whose nginx proxies /api/v1/ to the API itself. Reads (prompts,
+# completions, documents, costs) and the console have no login, so NGINX only admits the CIDRs in
+# whitelist-source-range (your office, VPN and sending apps); put your own access control in front before
+# widening it. proxy-body-size is the API's own limit for a batch; NGINX's default is 1 MB.
+# Nothing here creates the TLS secret llmobs-tls: create it from your certificate,
+#   kubectl -n llmobs-java create secret tls llmobs-tls --cert=<file> --key=<file>
+# or let the add-on read it from Key Vault (annotation kubernetes.azure.com/tls-cert-keyvault-uri, which creates
+# a secret named keyvault-llmobs). Without a secret NGINX serves its self-signed default certificate.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: llmobs
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+    nginx.ingress.kubernetes.io/proxy-body-size: 8m
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

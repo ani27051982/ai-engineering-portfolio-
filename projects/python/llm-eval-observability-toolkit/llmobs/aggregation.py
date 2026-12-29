@@ -7,18 +7,20 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 from llmobs.collector import eval_dict
-from llmobs.store.base import EvalRow, LlmPoint, SpanRow, Store, TraceFilter
+from llmobs.store.base import EvalPoint, EvalRow, LlmPoint, SpanRow, Store, TraceFilter
 from llmobs.store.memory import trace_duration_ms
 from llmobs.util import dt_to_ns, iso_ns, parse_window, percentile, round_half_up
 
 WINDOWS = ("5m", "1h", "1d")
 GROUP_BY = ("model", "route")
 NONE_KEY = "(none)"
+# The default window ends at the newest span, but not at one a client's wrong clock put far ahead.
+MAX_AHEAD_NS = 10 * 60 * 1_000_000_000
 
 
 def _cost(values: list[Decimal | None]) -> float | None:
@@ -33,7 +35,7 @@ def latency_block(durations: list[float]) -> dict[str, float | None]:
     return {"p50": percentile(ordered, 50), "p95": percentile(ordered, 95), "p99": percentile(ordered, 99)}
 
 
-def pass_rates(rows: list[EvalRow]) -> dict[str, dict[str, Any]]:
+def pass_rates(rows: list[EvalPoint]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for name in sorted({r.evaluator for r in rows}):
         mine = [r for r in rows if r.evaluator == name]
@@ -42,7 +44,7 @@ def pass_rates(rows: list[EvalRow]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def group_summary(key: str, points: list[LlmPoint], evals: list[EvalRow]) -> dict[str, Any]:
+def group_summary(key: str, points: list[LlmPoint], evals: list[EvalPoint]) -> dict[str, Any]:
     n = len(points)
     errors = sum(1 for p in points if p.status == "ERROR")
     return {
@@ -59,19 +61,26 @@ def group_summary(key: str, points: list[LlmPoint], evals: list[EvalRow]) -> dic
     }
 
 
-def metrics_summary(store: Store, window: str, group_by: str, end: datetime | None = None) -> dict[str, Any]:
+def metrics_summary(
+    store: Store, window: str, group_by: str, end: datetime | None = None, now: datetime | None = None
+) -> dict[str, Any]:
+    """One window of live traffic. Without `end` it ends at the newest span that is not more than 10
+    minutes ahead of `now` (default: the clock), or at `now` when there is none."""
     if window not in WINDOWS:
         raise ValueError(f"window must be one of {', '.join(WINDOWS)}")
     if group_by not in GROUP_BY:
         raise ValueError(f"group_by must be one of {', '.join(GROUP_BY)}")
-    end_ns = dt_to_ns(end) if end is not None else store.latest_end_ns()
-    if end_ns is None:
-        return {"window": window, "group_by": group_by, "start": None, "end": None, "groups": []}
+    if end is not None:
+        end_ns = dt_to_ns(end)
+    else:
+        now_ns = dt_to_ns(now or datetime.now(UTC))
+        latest = store.latest_end_ns(now_ns + MAX_AHEAD_NS)
+        end_ns = latest if latest is not None else now_ns
     start_ns = end_ns - int(parse_window(window).total_seconds()) * 1_000_000_000
     points = store.llm_points(start_ns, end_ns)
     evals = store.evals(start_ns, end_ns)
     by_points: dict[str, list[LlmPoint]] = defaultdict(list)
-    by_evals: dict[str, list[EvalRow]] = defaultdict(list)
+    by_evals: dict[str, list[EvalPoint]] = defaultdict(list)
     for p in points:
         by_points[getattr(p, group_by) or NONE_KEY].append(p)
     for e in evals:
@@ -89,11 +98,37 @@ def metrics_summary(store: Store, window: str, group_by: str, end: datetime | No
 # ---------------------------------------------------------------- traces
 
 
+def _by_start(span: SpanRow) -> tuple[int, str]:
+    return (span.start_ns, span.span_id)
+
+
 def _roots(spans: list[SpanRow]) -> list[SpanRow]:
+    """Spans without a stored parent; the earliest span when every parent is stored (a cycle)."""
     ids = {s.span_id for s in spans}
-    return sorted(
-        (s for s in spans if s.parent_span_id is None or s.parent_span_id not in ids), key=lambda s: (s.start_ns, s.span_id)
-    )
+    roots = sorted((s for s in spans if s.parent_span_id is None or s.parent_span_id not in ids), key=_by_start)
+    return roots or [min(spans, key=_by_start)]
+
+
+def depth_first(spans: list[SpanRow]) -> list[tuple[SpanRow, int]]:
+    """Every span exactly once with its depth, children by start time. Clients choose the parent ids,
+    so there is no recursion (a chain can be thousands deep), and the spans of a cycle, which no root
+    leads to, follow as extra roots."""
+    children: dict[str, list[SpanRow]] = defaultdict(list)
+    for s in sorted(spans, key=_by_start, reverse=True):  # reversed: the stack below turns it round again
+        if s.parent_span_id:
+            children[s.parent_span_id].append(s)
+    out: list[tuple[SpanRow, int]] = []
+    seen: set[str] = set()
+    for root in [*_roots(spans), *sorted(spans, key=_by_start)]:
+        stack = [(root, 0)]
+        while stack:
+            span, depth = stack.pop()
+            if span.span_id in seen:
+                continue
+            seen.add(span.span_id)
+            out.append((span, depth))
+            stack.extend((child, depth + 1) for child in children.get(span.span_id, ()))
+    return out
 
 
 def trace_summary(spans: list[SpanRow]) -> dict[str, Any]:
@@ -128,14 +163,10 @@ def trace_detail(store: Store, trace_id: str) -> dict[str, Any] | None:
     evals: dict[str, list[EvalRow]] = defaultdict(list)
     for e in store.evals_for_trace(trace_id):
         evals[e.span_id].append(e)
-    children: dict[str, list[SpanRow]] = defaultdict(list)
-    for s in spans:
-        if s.parent_span_id:
-            children[s.parent_span_id].append(s)
     start = min(s.start_ns for s in spans)
     ordered: list[dict[str, Any]] = []
 
-    def visit(span: SpanRow, depth: int) -> None:
+    for span, depth in depth_first(spans):
         ordered.append(
             {
                 "span_id": span.span_id,
@@ -159,11 +190,6 @@ def trace_detail(store: Store, trace_id: str) -> dict[str, Any] | None:
                 "evals": [eval_dict(e) for e in sorted(evals.get(span.span_id, []), key=lambda e: e.evaluator)],
             }
         )
-        for child in sorted(children.get(span.span_id, []), key=lambda s: (s.start_ns, s.span_id)):
-            visit(child, depth + 1)
-
-    for root in _roots(spans):
-        visit(root, 0)
     summary = trace_summary(spans)
     return {
         "trace_id": trace_id,

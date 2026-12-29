@@ -1,7 +1,7 @@
 # llmobs with its data stores:
 #   kafka         apache/kafka:3.9.0, single node in KRaft mode
 #   postgres      pgvector/pgvector:pg16: spans, eval results, alerts, offline runs and the outbox
-#   redis         redis:7-alpine: ingest rate limit, alert locks and the judge verdict cache
+#   redis         redis:7-alpine: ingest rate limit and the judge verdict cache
 #   migrate       one-shot: applies the numbered SQL migrations
 #   topics        one-shot: creates llmobs.spans.v1 (3 partitions), llmobs.alerts.v1 and the DLT
 #   api           collector + query API (POST /v1/traces, GET /v1/...), runs the outbox relay and the
@@ -16,7 +16,8 @@
 #   docker compose run --rm demo evals run --variant lite-v2 --collector http://api:8000
 #   docker compose down                    # add -v to drop the Postgres volume
 #
-# The judge defaults to the offline stand-in; set LLMOBS_JUDGE and pass a provider key to use a model.
+# The judge defaults to the offline stand-in; for a model set LLMOBS_JUDGE=openai or anthropic and the
+# provider's key (OPENAI_API_KEY or ANTHROPIC_API_KEY) in your shell or in .env before `up`.
 # From the host: Kafka on localhost:9094, Postgres on localhost:5434, Redis on localhost:6381.
 #
 # Author: Animesh Kumar Dubey
@@ -29,6 +30,8 @@ x-llmobs: &llmobs
     DATABASE_URL: postgresql://llmobs:llmobs-local@postgres:5432/llmobs
     REDIS_URL: redis://redis:6379/0
     LLMOBS_JUDGE: ${LLMOBS_JUDGE:-standin}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     LLMOBS_LOG_LEVEL: INFO
 
 services:
@@ -74,7 +77,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    # Rate-limit windows, locks and a cache: nothing has to survive a restart, so no RDB or AOF.
+    # Rate-limit windows and a cache: nothing has to survive a restart, so no RDB or AOF.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb",
               "--maxmemory-policy", "volatile-lru"]
     ports:

@@ -29,12 +29,20 @@ public class MetricsController {
         return summary.summary(window, groupBy, parseInstant(end));
     }
 
+    private static final Instant MIN = Instant.parse("1700-01-01T00:00:00Z");
+    private static final Instant MAX = Instant.parse("2262-01-01T00:00:00Z");
+
     static Instant parseInstant(String text) {
         if (text == null || text.isBlank()) {
             return null;
         }
         try {
-            return Instant.parse(text);
+            Instant t = Instant.parse(text);
+            // Times are Unix nanoseconds in 64 bits: 1677 to 2262. Beyond, a window would wrap to another century.
+            if (t.isBefore(MIN) || t.isAfter(MAX)) {
+                throw new ApiException(400, "time out of range: " + text);
+            }
+            return t;
         } catch (DateTimeParseException e) {
             throw new ApiException(400, "not an ISO-8601 UTC time: " + text);
         }

@@ -10,7 +10,15 @@ spring:
       pool-name: llmobs-pg
       maximum-pool-size: 10
       minimum-idle: 2
-      connection-timeout: 3000
+      connection-timeout: 2500
+      # A database host that vanishes closes no connection; without these a query waits for it for many minutes.
+      data-source-properties:
+        connectTimeout: 5
+        socketTimeout: 60
+        tcpKeepAlive: true
+  jdbc:
+    template:
+      query-timeout: 30s
   flyway:
     enabled: true
     locations: classpath:db/migration

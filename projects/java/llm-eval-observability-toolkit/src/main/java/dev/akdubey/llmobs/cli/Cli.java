@@ -93,6 +93,10 @@ public final class Cli {
         } catch (IllegalArgumentException | Gate.BadInputException | IOException e) {
             err.println("error: " + e.getMessage());
             return 2;
+        } catch (RuntimeException e) {
+            // Not 1: a CI job would read that as "the gate failed".
+            err.println("error: " + e);
+            return 2;
         }
     }
 

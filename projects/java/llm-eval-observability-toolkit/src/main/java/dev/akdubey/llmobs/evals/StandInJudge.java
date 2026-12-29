@@ -28,7 +28,7 @@ public final class StandInJudge implements Judge {
     @Override
     public JudgeVerdict judge(String rubric, String prompt, List<String> documents, String completion,
                               boolean expectRefusal) {
-        if (completion == null || completion.isEmpty()) {
+        if (completion == null || completion.isBlank()) {
             return new JudgeVerdict(1, "stand-in judge: empty completion", false);
         }
         if (TextWords.isRefusal(completion, settings.refusalPhrases())) {

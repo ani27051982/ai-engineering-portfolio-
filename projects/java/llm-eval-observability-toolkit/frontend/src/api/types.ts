@@ -128,7 +128,7 @@ export interface RunSummary {
   pass_rate: number;
   evaluators: Record<string, EvalTally>;
   judge_mean_score: number | null;
-  cost_usd: number;
+  cost_usd: number | null;
   input_tokens: number;
   output_tokens: number;
   latency_ms: Percentiles;

@@ -12,4 +12,9 @@ public interface LlmProvider {
     String system();
 
     LlmResponse complete(LlmRequest request);
+
+    /** False when the provider's models refuse sampling parameters, so the span does not claim one was sent. */
+    default boolean sendsTemperature() {
+        return true;
+    }
 }

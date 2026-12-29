@@ -2,11 +2,13 @@ package dev.akdubey.llmobs.query;
 
 import dev.akdubey.llmobs.config.Durations;
 import dev.akdubey.llmobs.sdk.TimeSource;
-import dev.akdubey.llmobs.store.EvalResult;
+import dev.akdubey.llmobs.store.EvalCount;
 import dev.akdubey.llmobs.store.Num;
+import dev.akdubey.llmobs.store.SpanSelector;
 import dev.akdubey.llmobs.store.Store;
 import dev.akdubey.llmobs.store.StoredSpan;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,7 +24,9 @@ import java.util.function.Function;
  * requests (llm spans), errors and error rate, nearest-rank p50/p95/p99 latency, tokens, cost (priced spans
  * only, with the count of unpriced requests next to it) and the pass rate of each evaluator. The window is
  * {@code (end - window, end]} over span end times; evaluator results count by the end time of the span they
- * evaluated. {@code end} defaults to the end of the newest stored span, so a finished demo day can be browsed.
+ * evaluated. {@code end} defaults to the end of the newest stored span, so a finished demo day can be browsed; a span
+ * from a machine whose clock is more than {@link #CLOCK_SKEW} ahead does not move it. Spans of offline runs sent to
+ * the collector are not live traffic and are left out.
  *
  * @author Animesh Kumar Dubey
  */
@@ -30,12 +34,16 @@ public final class MetricsSummary {
 
     public static final Set<String> WINDOWS = Set.of("5m", "1h", "1d");
     public static final Set<String> GROUP_BY = Set.of("model", "route");
+    /** How far in the future a span may end and still count as the newest one. */
+    static final Duration CLOCK_SKEW = Duration.ofMinutes(10);
     static final String NONE = "(none)";
 
     private final Store store;
+    private final Clock clock;
 
-    public MetricsSummary(Store store) {
+    public MetricsSummary(Store store, Clock clock) {
         this.store = store;
+        this.clock = clock;
     }
 
     public Map<String, Object> summary(String window, String groupBy, Instant end) {
@@ -46,26 +54,23 @@ public final class MetricsSummary {
             throw new IllegalArgumentException("group_by must be model or route");
         }
         Duration w = Durations.parse(window);
+        Instant now = clock.instant();
         long endNanos = end != null ? TimeSource.toNanos(end)
-                : store.latestSpanEndNanos().orElse(TimeSource.toNanos(Instant.now()));
+                : store.latestSpanEndNanos(TimeSource.toNanos(now.plus(CLOCK_SKEW))).orElse(TimeSource.toNanos(now));
         long startNanos = endNanos - w.toNanos();
-        Function<String, String> key = v -> v == null ? NONE : v;
+        Function<String, String> key = v -> v == null || v.isEmpty() ? NONE : v;
 
         Map<String, List<StoredSpan>> groups = new TreeMap<>();
-        for (StoredSpan s : store.spansEndingIn(startNanos, endNanos)) {
-            if (s.isLlm()) {
-                groups.computeIfAbsent(key.apply("model".equals(groupBy) ? s.model() : s.route()),
-                        k -> new ArrayList<>()).add(s);
-            }
+        for (StoredSpan s : store.llmSpansEndingIn(startNanos, endNanos, SpanSelector.LIVE)) {
+            groups.computeIfAbsent(key.apply("model".equals(groupBy) ? s.model() : s.route()),
+                    k -> new ArrayList<>()).add(s);
         }
-        Map<String, Map<String, int[]>> evals = new TreeMap<>();
-        for (EvalResult r : store.evalResultsEndingIn(startNanos, endNanos)) {
+        Map<String, Map<String, long[]>> evals = new TreeMap<>();
+        for (EvalCount r : store.evalCountsEndingIn(startNanos, endNanos, SpanSelector.LIVE)) {
             String k = key.apply("model".equals(groupBy) ? r.model() : r.route());
-            int[] c = evals.computeIfAbsent(k, x -> new TreeMap<>()).computeIfAbsent(r.evaluator(), x -> new int[2]);
-            c[0]++;
-            if (r.passed()) {
-                c[1]++;
-            }
+            long[] c = evals.computeIfAbsent(k, x -> new TreeMap<>()).computeIfAbsent(r.evaluator(), x -> new long[2]);
+            c[0] += r.total();
+            c[1] += r.passed();
             groups.computeIfAbsent(k, x -> new ArrayList<>());
         }
         List<Map<String, Object>> out = new ArrayList<>();
@@ -80,7 +85,7 @@ public final class MetricsSummary {
         return m;
     }
 
-    static Map<String, Object> group(String key, List<StoredSpan> spans, Map<String, int[]> evals) {
+    static Map<String, Object> group(String key, List<StoredSpan> spans, Map<String, long[]> evals) {
         long errors = spans.stream().filter(StoredSpan::isError).count();
         List<Double> latencies = spans.stream().map(StoredSpan::durationMs).sorted().toList();
         BigDecimal cost = BigDecimal.ZERO;

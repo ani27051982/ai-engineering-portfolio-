@@ -6,13 +6,15 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * A trace as one row of {@code GET /v1/traces}, computed from its spans the same way for every store: the root is
- * the span without a parent (the earliest one when there are several), the duration is the root's (or latest end
- * minus earliest start without a root), the status is ERROR when any span failed, and the cost sums the priced
- * spans (null when none is priced).
+ * the span without a parent (the earliest one when there are several), the trace starts with its earliest span, the
+ * duration is the root's (or latest end minus earliest start without a root), the status is ERROR when any span
+ * failed, and the cost sums the priced spans (null when none is priced).
  *
  * @author Animesh Kumar Dubey
  */
@@ -24,14 +26,17 @@ public record TraceSummary(String traceId, String rootSpanId, String name, Strin
         if (spans.isEmpty()) {
             throw new IllegalArgumentException("a trace has at least one span");
         }
-        StoredSpan root = spans.stream().filter(s -> s.span().parentSpanId() == null)
-                .min(Comparator.comparingLong(StoredSpan::startNanos)).orElse(null);
+        Comparator<StoredSpan> byStart = Comparator.comparingLong(StoredSpan::startNanos)
+                .thenComparing(StoredSpan::spanId);
+        StoredSpan root = spans.stream().filter(s -> s.span().parentSpanId() == null).min(byStart).orElse(null);
         long start = spans.stream().mapToLong(StoredSpan::startNanos).min().orElseThrow();
         long end = spans.stream().mapToLong(StoredSpan::endNanos).max().orElseThrow();
-        long rootStart = root == null ? start : root.startNanos();
         double duration = root == null ? Num.nanosToMs(end - start) : root.durationMs();
+        // Without a root: the earliest span whose parent is not stored, or the earliest of a cycle.
+        Set<String> ids = spans.stream().map(StoredSpan::spanId).collect(Collectors.toSet());
         StoredSpan first = root != null ? root
-                : spans.stream().min(Comparator.comparingLong(StoredSpan::startNanos)).orElseThrow();
+                : spans.stream().filter(s -> !ids.contains(s.span().parentSpanId())).min(byStart)
+                        .orElseGet(() -> spans.stream().min(byStart).orElseThrow());
         boolean error = spans.stream().anyMatch(StoredSpan::isError);
         BigDecimal cost = null;
         TreeSet<String> models = new TreeSet<>();
@@ -52,7 +57,7 @@ public record TraceSummary(String traceId, String rootSpanId, String name, Strin
             }
         }
         return new TraceSummary(first.traceId(), root == null ? null : root.spanId(), first.span().name(),
-                first.span().kind(), app, route, error ? "ERROR" : "OK", rootStart, duration, spans.size(),
+                first.span().kind(), app, route, error ? "ERROR" : "OK", start, duration, spans.size(),
                 Num.cost(cost), new ArrayList<>(models));
     }
 

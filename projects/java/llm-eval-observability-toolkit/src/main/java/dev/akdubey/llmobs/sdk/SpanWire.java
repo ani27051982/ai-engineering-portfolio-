@@ -130,7 +130,7 @@ public final class SpanWire {
     }
 
     private static Object plain(JsonNode v) {
-        if (v.isIntegralNumber()) {
+        if (v.isIntegralNumber() && v.canConvertToLong()) {
             return v.asLong();
         }
         if (v.isNumber()) {

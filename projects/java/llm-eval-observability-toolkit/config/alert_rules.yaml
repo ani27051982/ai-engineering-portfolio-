@@ -3,7 +3,8 @@
 # The alert engine evaluates every rule every evaluation_interval_s at an evaluation time T
 # (wall clock in the service; the simulated clock in the demo). Windows are half-open,
 # (T - window, T], over span end times. Optional selectors (app, route, model) narrow the spans
-# a rule looks at; "requests" are spans of kind llm.
+# a rule looks at; "requests" are spans of kind llm. Spans of app offline-eval (offline runs sent to
+# a collector) are left out unless the rule selects that app.
 #
 # State machine per rule (one alert per rule; fingerprint = rule name):
 #   inactive --condition true--> pending (pending_since = T)
@@ -11,8 +12,13 @@
 #   pending  --condition false--> inactive (never published)
 #   firing   --condition false--> resolved (published); the next breach opens a new alert
 # A rule with for: 0m goes from inactive straight to firing. Only transitions to firing and
-# resolved are stored as alert events and published to <prefix>.alerts.v1; a Redis lock on
-# (fingerprint, transition, alert id) makes two engine replicas publish each transition once.
+# resolved are stored as alert events and published to <prefix>.alerts.v1. A transition is written
+# only if the stored state is still the one the engine read (compare and set), in one transaction
+# with its outbox message, and (alert id, state) is unique: two engine replicas publish each
+# transition once, and a failed write is simply tried again at the next evaluation.
+#
+# Validated when it is loaded: an unknown key, a missing required field or a bad value stops the
+# process with the file, rule and field named. severity is info, warning or critical.
 #
 # Rule types and their condition:
 #   latency_p95          p95 (nearest rank) of llm span duration in the window > threshold_ms,

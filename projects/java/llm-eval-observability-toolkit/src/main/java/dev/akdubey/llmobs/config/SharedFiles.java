@@ -13,8 +13,9 @@ import java.nio.file.Path;
 /**
  * Reads the files shared with the Python implementation ({@code schemas/}, {@code config/}, {@code data/}) by
  * their project-relative path. With {@code LLMOBS_HOME} (or the system property {@code llmobs.home}) set, the
- * file is read from that directory, so an operator can change prices or alert rules without a rebuild;
- * otherwise from the copy packaged on the classpath.
+ * file is read from that directory, so an operator can change prices or alert rules without a rebuild; a file of
+ * {@code config/} or {@code data/} that is missing there is an error, because running on the packaged copy instead
+ * would hide a mistyped folder. Everything else comes from the copy packaged on the classpath.
  *
  * @author Animesh Kumar Dubey
  */
@@ -37,6 +38,9 @@ public final class SharedFiles {
                     throw new UncheckedIOException(e);
                 }
             }
+            if (!relativePath.startsWith("schemas/")) {
+                throw new ConfigException("LLMOBS_HOME=" + home + " has no readable " + relativePath);
+            }
         }
         try (InputStream in = SharedFiles.class.getResourceAsStream("/" + relativePath)) {
             if (in == null) {
@@ -52,7 +56,7 @@ public final class SharedFiles {
         try {
             return YAML.readTree(read(relativePath));
         } catch (IOException e) {
-            throw new IllegalStateException("cannot parse " + relativePath + ": " + e.getMessage(), e);
+            throw new ConfigException("cannot parse " + relativePath + ": " + e.getMessage());
         }
     }
 

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from llmobs.store.base import AlertRow, EvalRow, LlmPoint, OutboxEvent, SpanRow, Store, TraceFilter
+from llmobs.store.base import AlertRow, EvalPoint, EvalRow, LlmPoint, OutboxEvent, SpanRow, Store, TraceFilter
 from llmobs.store.memory import MemoryStore
 
 
@@ -20,4 +20,15 @@ def open_store(database_url: str | None, schema: str = "public", migrate_first: 
     return PostgresStore(database_url, schema)
 
 
-__all__ = ["AlertRow", "EvalRow", "LlmPoint", "MemoryStore", "OutboxEvent", "SpanRow", "Store", "TraceFilter", "open_store"]
+__all__ = [
+    "AlertRow",
+    "EvalPoint",
+    "EvalRow",
+    "LlmPoint",
+    "MemoryStore",
+    "OutboxEvent",
+    "SpanRow",
+    "Store",
+    "TraceFilter",
+    "open_store",
+]

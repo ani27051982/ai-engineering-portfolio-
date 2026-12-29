@@ -1,5 +1,7 @@
 # GKE extras: the Google-managed certificate for both hosts and the BackendConfigs (health checks,
-# and cookie affinity with a long timeout for the dashboard's WebSocket sessions).
+# and cookie affinity with a long timeout for the dashboard's WebSocket sessions). The Cloud Armor
+# policy admits only your office, VPN and sending apps, because reads and the dashboard have no login;
+# put your own access control in front before widening it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.gke.io/v1
@@ -14,6 +16,8 @@ kind: BackendConfig
 metadata:
   name: llmobs-api
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /healthz
@@ -24,6 +28,8 @@ kind: BackendConfig
 metadata:
   name: llmobs-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   timeoutSec: 3600
   sessionAffinity:
     affinityType: GENERATED_COOKIE

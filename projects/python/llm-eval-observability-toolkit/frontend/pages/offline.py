@@ -25,7 +25,7 @@ baseline = left.selectbox(
 candidate = right.selectbox("Candidate", ids, index=0 if ids[0] != baseline else min(1, len(ids) - 1), key="candidate")
 verdict = state.read_or_stop("compare", baseline, candidate)
 if verdict["passed"]:
-    st.success(f"Gate PASS: {candidate} does not regress against {baseline}")
+    st.success(f"Gate PASS: {views.plain(candidate)} does not regress against {views.plain(baseline)}")
 else:
     st.error(f"Gate FAIL: {', '.join(verdict['failures'])}")
 st.dataframe(views.checks_frame(verdict), hide_index=True, width="stretch")
@@ -47,5 +47,5 @@ st.dataframe(
     hide_index=True,
     width="stretch",
 )
-st.subheader(f"Failing items of {candidate}")
+st.subheader(f"Failing items of {views.plain(candidate)}")
 st.dataframe(views.failed_items_frame(cand_report), hide_index=True, width="stretch")

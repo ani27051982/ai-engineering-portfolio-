@@ -10,10 +10,28 @@ import bisect
 import copy
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
-from llmobs.store.base import AlertRow, EvalRow, LlmPoint, OutboxEvent, SpanRow, TraceFilter
+from llmobs.store.base import (
+    OFFLINE_APP,
+    AlertRow,
+    EvalPoint,
+    EvalRow,
+    LlmPoint,
+    OutboxEvent,
+    SpanRow,
+    TraceFilter,
+)
+
+
+def _selected(row: Any, app: str | None, route: str | None, model: str | None) -> bool:
+    if app is None and row.app == OFFLINE_APP:
+        return False
+    return (app is None or row.app == app) and (route is None or row.route == route) and (model is None or row.model == model)
 
 
 def trace_duration_ms(spans: list[SpanRow]) -> float:
@@ -97,19 +115,24 @@ class MemoryStore:
         return [
             LlmPoint(r.end_ns, r.duration_ms, r.status, r.app, r.route, r.model, r.input_tokens, r.output_tokens, r.cost_usd)
             for r in rows
-            if (app is None or r.app == app) and (route is None or r.route == route) and (model is None or r.model == model)
+            if _selected(r, app, route, model)
         ]
 
-    def latest_end_ns(self) -> int | None:
+    def cost_sum(
+        self, start_ns: int, end_ns: int, app: str | None = None, route: str | None = None, model: str | None = None
+    ) -> Decimal:
+        points = self.llm_points(start_ns, end_ns, app, route, model)
+        return sum((p.cost_usd for p in points if p.cost_usd is not None), start=Decimal(0))
+
+    def latest_end_ns(self, not_after_ns: int) -> int | None:
         with self._lock:
-            if not self._spans:
-                return None
-            return max(s.end_ns for s in self._spans.values())
+            ends = (s.end_ns for s in self._spans.values() if s.end_ns <= not_after_ns and s.app != OFFLINE_APP)
+            return max(ends, default=None)
 
     # ------------------------------------------------------------ evaluator results
 
-    def insert_evals(self, rows: Iterable[EvalRow]) -> int:
-        count = 0
+    def insert_evals(self, rows: Iterable[EvalRow]) -> list[EvalRow]:
+        new = []
         with self._lock:
             for row in rows:
                 key = (row.span_id, row.evaluator)
@@ -117,8 +140,8 @@ class MemoryStore:
                     continue
                 self._evals[key] = row
                 bisect.insort(self._eval_index, (row.span_end_ns, row.span_id, row.evaluator))
-                count += 1
-        return count
+                new.append(row)
+        return new
 
     def evals(
         self,
@@ -128,18 +151,15 @@ class MemoryStore:
         app: str | None = None,
         route: str | None = None,
         model: str | None = None,
-    ) -> list[EvalRow]:
+    ) -> list[EvalPoint]:
         with self._lock:
             lo = bisect.bisect_right(self._eval_index, (start_ns, "\uffff", "\uffff"))
             hi = bisect.bisect_right(self._eval_index, (end_ns, "\uffff", "\uffff"))
             rows = [self._evals[(sid, ev)] for _, sid, ev in self._eval_index[lo:hi]]
         return [
-            r
+            EvalPoint(r.evaluator, r.passed, r.app, r.route, r.model)
             for r in rows
-            if (evaluator is None or r.evaluator == evaluator)
-            and (app is None or r.app == app)
-            and (route is None or r.route == route)
-            and (model is None or r.model == model)
+            if (evaluator is None or r.evaluator == evaluator) and _selected(r, app, route, model)
         ]
 
     def evals_for_trace(self, trace_id: str) -> list[EvalRow]:
@@ -156,8 +176,15 @@ class MemoryStore:
                     return copy.deepcopy(row)
         return None
 
-    def save_alert(self, row: AlertRow, events: list[OutboxEvent]) -> None:
+    def transition_alert(self, row: AlertRow, expected: str | None, events: list[OutboxEvent]) -> bool:
         with self._lock:
+            if expected is None:
+                if self.open_alert(row.rule) is not None:
+                    return False
+            else:
+                stored = self._alerts.get(row.alert_id)
+                if stored is None or stored.state != expected:
+                    return False
             self._alerts[row.alert_id] = copy.deepcopy(row)
             for event in events:
                 marker = (row.alert_id, event.payload.get("state", ""))
@@ -165,10 +192,25 @@ class MemoryStore:
                     continue
                 self._alert_events.add(marker)
                 self._append_outbox(event)
+            return True
 
-    def delete_alert(self, alert_id: str) -> None:
+    def touch_alert(self, alert_id: str, state: str, value: float | None, at: datetime) -> None:
         with self._lock:
-            self._alerts.pop(alert_id, None)
+            stored = self._alerts.get(alert_id)
+            if stored is not None and stored.state == state:
+                stored.value, stored.last_evaluated_at = value, at
+
+    def delete_alert(self, alert_id: str) -> bool:
+        with self._lock:
+            stored = self._alerts.get(alert_id)
+            if stored is None or stored.state != "pending":
+                return False
+            del self._alerts[alert_id]
+            return True
+
+    def firing_rules(self) -> set[str]:
+        with self._lock:
+            return {r.rule for r in self._alerts.values() if r.state == "firing"}
 
     def list_alerts(self, state: str | None = None, rule: str | None = None) -> list[AlertRow]:
         with self._lock:
@@ -187,6 +229,10 @@ class MemoryStore:
         self._outbox_seq += 1
         self._outbox.append(OutboxEvent(event.topic, event.key, event.payload, dict(event.headers), self._outbox_seq))
 
+    @contextmanager
+    def relay_lock(self) -> Iterator[bool]:
+        yield True  # one process, and OutboxRelay has a lock of its own
+
     def outbox_batch(self, limit: int = 200) -> list[OutboxEvent]:
         with self._lock:
             return list(self._outbox[:limit])
@@ -196,9 +242,15 @@ class MemoryStore:
         with self._lock:
             self._outbox = [e for e in self._outbox if e.id not in done]
 
+    def outbox_mark_failed(self, reasons: dict[int, str]) -> None:
+        self.outbox_mark_published(list(reasons))
+
     def outbox_pending(self) -> int:
         with self._lock:
             return len(self._outbox)
+
+    def outbox_cleanup(self, older_than_days: float) -> int:
+        return 0  # published events are not kept here
 
     # ------------------------------------------------------------ offline runs
 

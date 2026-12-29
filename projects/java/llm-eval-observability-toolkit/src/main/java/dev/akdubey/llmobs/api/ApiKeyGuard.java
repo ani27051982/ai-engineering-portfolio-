@@ -24,7 +24,8 @@ public class ApiKeyGuard {
     /** Returns the key that identifies the caller (used as the rate-limit bucket), or throws 401. */
     public String authenticate(String apiKey) {
         if (props.apiKeys().isEmpty()) {
-            return apiKey == null || apiKey.isBlank() ? "anonymous" : apiKey;
+            // Any other bucket name would come from the caller, who could then make up a new one per request.
+            return "anonymous";
         }
         if (apiKey == null) {
             throw new ApiException(401, "missing X-API-Key");

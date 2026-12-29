@@ -1,6 +1,6 @@
 # Small shared helpers: deterministic hashing (unit(), ids), half-up rounding, nearest-rank
-# percentiles and timestamp formatting. The rules match docs/contract.md so the Python and Java
-# implementations produce the same numbers.
+# percentiles, timestamp formatting and the check for values Postgres cannot store. The rules match
+# docs/contract.md so the Python and Java implementations produce the same numbers.
 #
 # Author: Animesh Kumar Dubey
 
@@ -11,8 +11,12 @@ import math
 import re
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 _TWO_64 = 2**64
+# One span as compact JSON in UTF-8 (docs/contract.md); its Kafka message then stays under the usual
+# 1 MB limit. The SDK cuts to it and the collector refuses more.
+MAX_SPAN_BYTES = 900_000
 
 
 def unit(key: str) -> float:
@@ -68,8 +72,43 @@ def iso_ns(ns: int) -> str:
 
 
 def parse_iso(text: str) -> datetime:
+    """An ISO-8601 time in UTC (no offset means UTC); ValueError for anything else."""
     dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    try:
+        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    except OverflowError as exc:  # year 1 or 9999 with an offset
+        raise ValueError(f"time out of range: {text}") from exc
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def unstorable(value: Any) -> str | None:
+    """Why a decoded JSON value cannot be stored (Postgres text and JSONB, JSON messages), or None.
+
+    A NUL character and an unpaired surrogate are valid in JSON text but not in Postgres; NaN and
+    Infinity are read by Python's json module although they are not JSON."""
+    stack = [value]
+    while stack:  # no recursion: the value comes from a client and may be nested deeply
+        v = stack.pop()
+        if isinstance(v, str):
+            if "\x00" in v:
+                return "holds a NUL character"
+            if _SURROGATE.search(v):
+                return "holds an unpaired surrogate"
+        elif isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, int | float) and not isinstance(v, bool):
+            try:
+                finite = math.isfinite(v)
+            except OverflowError:  # an integer too large for a double
+                finite = False
+            if not finite:
+                return "holds a number that is not finite"
+    return None
 
 
 _WINDOW_RE = re.compile(r"^(\d+)([smhd])$")
@@ -78,7 +117,7 @@ _WINDOW_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 def parse_window(text: str) -> timedelta:
     """'5m', '1h', '1d', '30s' -> timedelta; '0m' is allowed (alert rules with for: 0m)."""
-    match = _WINDOW_RE.match(str(text).strip())
+    match = _WINDOW_RE.fullmatch(str(text).strip())
     if not match:
         raise ValueError(f"bad duration {text!r}: use a number and s, m, h or d, for example 5m")
     return timedelta(seconds=int(match.group(1)) * _WINDOW_UNIT[match.group(2)])

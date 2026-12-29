@@ -17,8 +17,7 @@ spec:
   podFailurePolicy:
     rules:
       - action: FailJob
-        onExitCodes:
-          containerName: topics
+        onExitCodes:  # no containerName: the init container `migrate` counts too
           operator: In
           values: [2]
   template:

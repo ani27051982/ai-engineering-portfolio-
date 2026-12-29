@@ -9,8 +9,10 @@ import dev.akdubey.llmobs.store.Store;
 import dev.akdubey.llmobs.store.StoredSpan;
 import dev.akdubey.llmobs.store.TraceFilter;
 import dev.akdubey.llmobs.store.TraceSummary;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -23,7 +25,9 @@ import java.util.TreeMap;
 /**
  * {@code GET /v1/traces} and {@code GET /v1/traces/{trace_id}}. A trace comes back as a span tree flattened
  * depth-first (children by start time), each span with its depth and offset from the trace start, so the UI can
- * draw a waterfall without rebuilding the tree. Spans whose parent is not in the trace are treated as roots.
+ * draw a waterfall without rebuilding the tree. Spans whose parent is not in the trace are treated as roots. Parents
+ * come from clients, so a trace may hold a cycle or a very deep chain: every span is listed exactly once, and the
+ * earliest span no root leads to starts a further tree.
  *
  * @author Animesh Kumar Dubey
  */
@@ -49,8 +53,7 @@ public final class TraceQueries {
             return Optional.empty();
         }
         TraceSummary summary = TraceSummary.of(spans);
-        long traceStart = Math.min(summary.startNanos(),
-                spans.stream().mapToLong(StoredSpan::startNanos).min().orElseThrow());
+        long traceStart = summary.startNanos();
         Map<String, List<Map<String, Object>>> evalsBySpan = new HashMap<>();
         for (EvalResult r : store.evalResultsForTrace(traceId)) {
             evalsBySpan.computeIfAbsent(r.spanId(), k -> new ArrayList<>()).add(r.toJson());
@@ -74,8 +77,16 @@ public final class TraceQueries {
         roots.sort(byStart);
         children.values().forEach(l -> l.sort(byStart));
         List<Map<String, Object>> out = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
         for (StoredSpan root : roots) {
-            walk(root, 0, traceStart, children, evalsBySpan, out);
+            walk(root, traceStart, children, evalsBySpan, visited, out);
+        }
+        if (visited.size() < spans.size()) {
+            for (StoredSpan s : spans.stream().sorted(byStart).toList()) {
+                if (!visited.contains(s.spanId())) {
+                    walk(s, traceStart, children, evalsBySpan, visited, out);
+                }
+            }
         }
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("trace_id", traceId);
@@ -87,11 +98,25 @@ public final class TraceQueries {
         return Optional.of(m);
     }
 
-    private void walk(StoredSpan s, int depth, long traceStart, Map<String, List<StoredSpan>> children,
-                      Map<String, List<Map<String, Object>>> evals, List<Map<String, Object>> out) {
-        out.add(spanJson(s, depth, traceStart, evals.getOrDefault(s.spanId(), List.of())));
-        for (StoredSpan c : children.getOrDefault(s.spanId(), List.of())) {
-            walk(c, depth + 1, traceStart, children, evals, out);
+    private record Visit(StoredSpan span, int depth) {
+    }
+
+    /** Depth first with an explicit stack: the depth of a trace is the client's choice, not the thread's. */
+    private static void walk(StoredSpan root, long traceStart, Map<String, List<StoredSpan>> children,
+                             Map<String, List<Map<String, Object>>> evals, Set<String> visited,
+                             List<Map<String, Object>> out) {
+        Deque<Visit> stack = new ArrayDeque<>();
+        stack.push(new Visit(root, 0));
+        while (!stack.isEmpty()) {
+            Visit v = stack.pop();
+            String id = v.span().spanId();
+            if (!visited.add(id)) {
+                continue;
+            }
+            out.add(spanJson(v.span(), v.depth(), traceStart, evals.getOrDefault(id, List.of())));
+            for (StoredSpan c : children.getOrDefault(id, List.of()).reversed()) {
+                stack.push(new Visit(c, v.depth() + 1));
+            }
         }
     }
 

@@ -9,7 +9,8 @@ import java.util.regex.Pattern;
 
 /**
  * The text rules of {@code config/evaluators.yaml}: content words (unique lower-case {@code [a-z0-9]+} tokens of at
- * least 3 characters that are not stopwords) and refusal detection (any refusal phrase in the lower-cased text).
+ * least 3 characters that are not stopwords) and refusal detection (any refusal phrase in the lower-cased text, a
+ * curly apostrophe counting as a straight one).
  *
  * @author Animesh Kumar Dubey
  */
@@ -39,7 +40,7 @@ public final class TextWords {
         if (text == null) {
             return false;
         }
-        String lower = text.toLowerCase(Locale.ROOT);
+        String lower = text.toLowerCase(Locale.ROOT).replace('\u2019', '\'');
         return phrases.stream().anyMatch(lower::contains);
     }
 }

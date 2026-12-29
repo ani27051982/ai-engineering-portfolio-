@@ -60,11 +60,22 @@ patches:
       - op: replace
         path: /spec/maxReplicas
         value: 2
-  # Seed the demo day once (the seeder skips a store that already holds spans).
+  # Seed the demo day once (the seeder skips a store that already holds spans). The day is evaluated at its
+  # simulated times while it is seeded; the wall-clock schedule would resolve its open alerts with today's date
+  # in the middle, so it is off here, as in docker-compose.yml. Set it to "true" for live traffic.
   - target:
       kind: Deployment
       name: llmobs-api
     patch: |-
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value: {name: LLMOBS_SEED_DEMO, value: "true"}
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: llmobs-api
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - {name: LLMOBS_ALERTS_ENABLED, value: "false"}
+                  - {name: LLMOBS_SEED_DEMO, value: "true"}

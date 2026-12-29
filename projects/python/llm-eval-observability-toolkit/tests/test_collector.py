@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from collections import deque
 from datetime import timedelta
 from decimal import Decimal
 
@@ -17,7 +19,7 @@ from llmobs.alerts import AlertEngine, alert_id
 from llmobs.bus import InProcessBus, OnlineEvalConsumer, OutboxRelay
 from llmobs.collector import BadBatch, BatchTooLarge
 from llmobs.config import AlertConfig, AlertRule
-from llmobs.redis_support import MemoryLocks, MemoryRateLimiter
+from llmobs.redis_support import MemoryRateLimiter
 from llmobs.store.base import OutboxEvent
 from llmobs.util import ns_to_dt
 from tests.conftest import DAY_NS, ROOT, hex_id, make_span
@@ -93,7 +95,7 @@ def test_duplicates_are_counted_and_change_nothing(platform):
 def test_unknown_model_cost_is_null_and_counted(platform):
     platform.ingest.ingest_batch({"spans": [make_span(model="mystery-llm")]})
     assert platform.store.get_trace("a" * 32)[0].cost_usd is None
-    assert platform.metrics.unpriced.labels(model="mystery-llm")._value.get() == 1
+    assert platform.metrics.unpriced.labels(model="other")._value.get() == 1  # labels: only priced models by name
 
 
 def test_whole_batch_errors(platform):
@@ -169,6 +171,12 @@ class FakeMessage:
     def __init__(self, value: bytes) -> None:
         self._value = value
 
+    def error(self):
+        return None
+
+    def partition(self):
+        return 2
+
     def value(self):
         return self._value
 
@@ -186,21 +194,63 @@ class FakeMessage:
 
 
 class FakeProducer:
-    def __init__(self):
-        self.produced = []
+    """A dead-letter producer; the first `undelivered` records time out instead of being acknowledged."""
 
-    def produce(self, topic, key=None, value=None, headers=None):
-        self.produced.append((topic, key, value, dict(headers)))
+    def __init__(self, undelivered: int = 0):
+        self.produced = []
+        self.undelivered = undelivered
+        self._waiting = []
+
+    def produce(self, topic, key=None, value=None, headers=None, on_delivery=None):
+        self._waiting.append(((topic, key, value, dict(headers)), on_delivery))
 
     def flush(self, timeout=None):
+        waiting, self._waiting = self._waiting, []
+        if self.undelivered:
+            self.undelivered -= 1
+            return len(waiting)
+        for record, on_delivery in waiting:
+            self.produced.append(record)
+            if on_delivery is not None:
+                on_delivery(None, None)
         return 0
 
 
-def consumer_with(handler) -> OnlineEvalConsumer:
+class FakeKafkaConsumer:
+    """The broker's side of the consumer: hands out the given messages, records commits and pauses."""
+
+    def __init__(self, messages=()):
+        self.messages, self.commits, self.paused = list(messages), [], 0
+
+    def subscribe(self, topics, on_assign=None):
+        pass
+
+    def poll(self, timeout):
+        return self.messages.pop(0) if self.messages else None
+
+    def commit(self, message, asynchronous):
+        self.commits.append(message)
+
+    def assignment(self):
+        return ["p0"]
+
+    def pause(self, partitions):
+        self.paused += 1
+
+    def resume(self, partitions):
+        pass
+
+    def close(self):
+        pass
+
+
+def consumer_with(handler, messages=(), undelivered: int = 0) -> OnlineEvalConsumer:
     consumer = OnlineEvalConsumer.__new__(OnlineEvalConsumer)  # no broker: test the processing logic only
     consumer.topics = {"spans.v1": "llmobs-py.spans.v1", "dlt": "llmobs-py.online-evals.dlt"}
     consumer.handler, consumer.backoff_s, consumer._sleep = handler, 0.1, lambda s: None
-    consumer.dlt, consumer.dead_lettered = FakeProducer(), 0
+    consumer.dlt, consumer.dead_lettered, consumer.processed = FakeProducer(undelivered), 0, 0
+    consumer.consumer, consumer._held = FakeKafkaConsumer(messages), deque()
+    consumer._stop, consumer.schema = threading.Event(), None
     return consumer
 
 
@@ -228,6 +278,9 @@ def test_consumer_dead_letters_after_three_attempts_and_poison_at_once():
     poison = consumer_with(lambda p: calls.append(p))
     poison._process(FakeMessage(b"not json"))
     assert calls == [] and poison.dead_lettered == 1
+    headers = poison.dlt.produced[0][3]
+    assert headers["attempts"] == b"1"  # it was read once, not tried three times
+    assert (headers["original-partition"], headers["original-offset"]) == (b"2", b"7")
 
 
 # ---------------------------------------------------------------- rate limiter
@@ -288,8 +341,8 @@ def at(minute: float):
     return ns_to_dt(DAY_NS + int(minute * 60e9))
 
 
-def engine(platform, *rules, locks=None) -> AlertEngine:
-    e = AlertEngine(AlertConfig(60, tuple(rules)), platform.store, platform.metrics, locks or MemoryLocks())
+def engine(platform, *rules) -> AlertEngine:
+    e = AlertEngine(AlertConfig(60, tuple(rules)), platform.store, platform.metrics)
     e.after_evaluate.append(platform.relay.drain)
     return e
 
@@ -367,22 +420,28 @@ def test_eval_pass_rate_drop(platform):
     assert t["to"] == "firing" and t["value"] == 1.0
 
 
-def test_lock_lets_one_of_two_engines_publish(platform):
+def test_one_of_two_engines_publishes_a_transition(platform):
     ingest_llm(platform, 3, 0, 2000)
-    locks = MemoryLocks()
-    a, b = engine(platform, rule(for_s=0), locks=locks), engine(platform, rule(for_s=0), locks=locks)
+    a, b = engine(platform, rule(for_s=0)), engine(platform, rule(for_s=0))
     assert a.evaluate(at(1))["transitions"]
     # the second engine sees the stored firing alert and stays quiet
     assert b.evaluate(at(1))["transitions"] == []
     assert len(platform.bus.published["alerts.v1"]) == 1
 
 
-def test_lock_held_elsewhere_still_records_state_without_publishing(platform):
+def test_a_transition_another_engine_made_first_is_not_repeated(platform):
+    """Both engines read the pending alert; the slower one must neither publish nor report it."""
     ingest_llm(platform, 3, 0, 2000)
-    locks = MemoryLocks()
-    locks.acquire(f"r:firing:{alert_id('r', at(1))}", 60)
-    engine(platform, rule(for_s=0), locks=locks).evaluate(at(1))
-    assert platform.store.list_alerts("firing") and "alerts.v1" not in platform.bus.published
+    slow, fast = engine(platform, rule(for_s=60)), engine(platform, rule(for_s=60))
+    slow.evaluate(at(1))
+    read = platform.store.open_alert
+    stale = read("r")
+    fast.evaluate(at(2))
+    platform.store.open_alert = lambda name: stale
+    assert slow.evaluate(at(2))["transitions"] == []
+    platform.store.open_alert = read
+    assert [m["state"] for m in platform.bus.published["alerts.v1"]] == ["firing"]
+    assert platform.store.open_alert("r").state == "firing"
 
 
 def test_alert_ids_are_stable(platform):

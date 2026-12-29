@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.akdubey.llmobs.config.MessageSchema;
 import dev.akdubey.llmobs.config.PriceTable;
 import dev.akdubey.llmobs.sdk.Attr;
 import dev.akdubey.llmobs.sdk.SpanData;
@@ -59,6 +60,7 @@ public final class Collector {
     private final ObjectMapper json;
     private final Clock clock;
     private final String spansTopic;
+    private final MessageSchema messageSchema = new MessageSchema("schemas/span.ingested.v1.schema.json");
     private volatile SpanListener listener = SpanListener.NONE;
 
     /**
@@ -113,8 +115,10 @@ public final class Collector {
                         : spans -> spans.stream().map(s -> outboxMessage(s, correlationId)).toList());
         int duplicates = valid.size() - inserted.size();
         inserted.forEach(metrics::ingested);
-        inserted.stream().filter(s -> s.isLlm() && s.costUsd() == null && s.model() != null)
-                .forEach(s -> metrics.unpriced(s.model()));
+        inserted.stream().filter(s -> s.isLlm() && s.costUsd() == null).forEach(s -> {
+            metrics.unpriced(s.model());
+            log.info("no price for model={} span_id={} correlation_id={}", s.model(), s.spanId(), correlationId);
+        });
         metrics.rejected(rejected.size());
         metrics.duplicates(duplicates);
         metrics.batchSize(n);
@@ -178,7 +182,9 @@ public final class Collector {
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("schema-version", "1");
             headers.put("correlation-id", correlationId == null ? "" : correlationId);
-            return new OutboxMessage(0, spansTopic, s.traceId(), json.writeValueAsString(ingestedMessage(s)), headers,
+            ObjectNode message = ingestedMessage(s);
+            messageSchema.check(message);
+            return new OutboxMessage(0, spansTopic, s.traceId(), json.writeValueAsString(message), headers,
                     clock.instant());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);

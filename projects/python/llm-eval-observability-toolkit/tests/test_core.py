@@ -121,7 +121,7 @@ def test_dataset_rejects_duplicates(tmp_path: Path):
 
 def test_migration_files_are_numbered():
     files = migration_files(MIGRATIONS_DIR)
-    assert [v for v, _, _ in files] == [1, 2, 3]
+    assert [v for v, _, _ in files] == [1, 2, 3, 4]
 
 
 def test_migration_runner_rejects_bad_names(tmp_path: Path):

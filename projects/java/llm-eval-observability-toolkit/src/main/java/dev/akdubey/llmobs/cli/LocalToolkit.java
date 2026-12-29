@@ -2,7 +2,6 @@ package dev.akdubey.llmobs.cli;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.llmobs.alerts.AlertEngine;
-import dev.akdubey.llmobs.alerts.AlertLock;
 import dev.akdubey.llmobs.config.AlertRules;
 import dev.akdubey.llmobs.config.EvaluatorSettings;
 import dev.akdubey.llmobs.config.PriceTable;
@@ -49,7 +48,7 @@ public record LocalToolkit(Store store, Collector collector, Evaluators evaluato
                 new CachedJudge(new StandInJudge(settings), new InMemoryJudgeCache()));
         OnlineEvaluator online = new OnlineEvaluator(evaluators, store, metrics, clock);
         Collector collector = new Collector(store, new SpanValidator(), prices, metrics, json, clock, null);
-        AlertEngine alerts = new AlertEngine(AlertRules.load(), store, AlertLock.local(), metrics, json, null);
+        AlertEngine alerts = new AlertEngine(AlertRules.load(), store, metrics, json, null);
         return new LocalToolkit(store, collector, evaluators, online, alerts, prices, StandInSpecs.load(), metrics);
     }
 

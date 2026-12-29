@@ -84,6 +84,15 @@ def test_overview_offline(page):
     assert any("llmobs API offline" in e for e in _texts(at.error))
 
 
+def test_overview_says_how_many_requests_have_no_price(page, bodies):
+    bodies["summary_1h_model"]["groups"][0]["unpriced_requests"] = 7
+    with respx.mock(base_url=BASE, assert_all_called=False) as mock:
+        mock_api(mock, bodies)
+        at = page("pages/overview.py")
+    assert not at.exception
+    assert any("7 request(s)" in w and "not in the cost" in w for w in _texts(at.warning))
+
+
 # ---- traces --------------------------------------------------------------------------------------
 
 
@@ -94,6 +103,17 @@ def test_traces_lists_and_opens_the_first_trace(api, page, bodies):
     assert at.subheader[0].value == f"Trace {bodies['trace_support']['trace_id']}"
     assert {m.label: m.value for m in at.metric}["Status"] == "OK"
     assert len(at.dataframe[1].value) == 5  # the llm span's evaluator results
+
+
+def test_a_span_name_is_shown_as_text_not_as_markdown(page, bodies):
+    name = "![x](https://pictures.example/a.png)"
+    bodies["trace_support"]["spans"][0]["name"] = name
+    with respx.mock(base_url=BASE, assert_all_called=False) as mock:
+        mock_api(mock, bodies)
+        at = page("pages/traces.py")
+    assert not at.exception
+    assert not any(name in m for m in _texts(at.markdown))
+    assert any(name in t for t in _texts(at.text))
 
 
 def test_traces_error_filter_opens_an_error_trace(api, page):

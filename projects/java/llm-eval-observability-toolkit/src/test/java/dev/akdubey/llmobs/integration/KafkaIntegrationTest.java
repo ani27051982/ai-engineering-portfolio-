@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * The Kafka path against a real broker and Postgres: ingest writes the outbox, the relay publishes
@@ -170,6 +171,16 @@ class KafkaIntegrationTest {
                     "{not json");
             bad.headers().add("schema-version", "1".getBytes(StandardCharsets.UTF_8));
             producer.send(bad);
+            // As large as the broker takes them, so that they do not fit a second time with the error headers.
+            for (String[] kv : List.of(new String[] {"large-value", "x".repeat(1_040_000)},
+                    new String[] {"large-key" + "k".repeat(520_000), "x".repeat(520_000)})) {
+                ProducerRecord<String, String> large = new ProducerRecord<>(prefix + ".spans.v1", 0, kv[0], kv[1]);
+                large.headers().add("schema-version", "1".getBytes(StandardCharsets.UTF_8));
+                producer.send(large);
+            }
+            ProducerRecord<String, String> header = new ProducerRecord<>(prefix + ".spans.v1", 0, "large-header", "x");
+            header.headers().add("junk", new byte[1_040_000]);
+            producer.send(header);
             producer.flush();
         }
         ConsumerRecord<String, String> dead = awaitRecord(prefix + ".online-evals.dlt",
@@ -177,6 +188,67 @@ class KafkaIntegrationTest {
         assertThat(header(dead, "error")).contains("not JSON");
         assertThat(header(dead, "attempts")).isEqualTo("1");
         assertThat(header(dead, "original-topic")).isEqualTo(prefix + ".spans.v1");
+        for (String key : List.of("large-value", "large-key", "large-header")) {
+            dead = awaitRecord(prefix + ".online-evals.dlt", x -> x.key().startsWith(key));
+            assertThat(header(dead, "truncated")).isEqualTo("true");
+            assertThat(header(dead, "original-partition")).isEqualTo("0");
+        }
         assertThat(app.bean(OnlineEvalsConsumer.class).poison()).isGreaterThanOrEqualTo(1);
+    }
+
+    /** Makes Postgres answer every write of a result for this trace with the given SQL state. */
+    private void failWrites(JdbcTemplate jdbc, String trace, String sqlState) {
+        jdbc.execute("CREATE OR REPLACE FUNCTION fail_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "RAISE EXCEPTION 'test failure' USING ERRCODE = '" + sqlState + "'; END $$");
+        jdbc.execute("CREATE OR REPLACE TRIGGER fail_write BEFORE INSERT ON eval_results FOR EACH ROW "
+                + "WHEN (NEW.trace_id = '" + trace + "') EXECUTE FUNCTION fail_write()");
+    }
+
+    private void evaluatedSpan(String trace, String spanId) {
+        assertThat(app.post("/v1/traces", null, batch(llm(trace, spanId, null, "extract.invoice", "standin-pro", 0, 90,
+                "{}"))).status()).isEqualTo(200);
+    }
+
+    @Test
+    void aDatabaseOutageIsWaitedOutAndABadRecordIsNot() throws Exception {
+        JdbcTemplate jdbc = app.bean(JdbcTemplate.class);
+        Store store = app.bean(Store.class);
+        String waiting = "d".repeat(32);
+        // 57P03 is what a server that is starting up answers. With 3 attempts 100 ms apart, 3 s is far over the limit.
+        failWrites(jdbc, waiting, "57P03");
+        evaluatedSpan(waiting, "d000000000000001");
+        Thread.sleep(3000);
+        assertThat(store.evalResultsForTrace(waiting)).isEmpty();
+        jdbc.execute("DROP TRIGGER fail_write ON eval_results");
+        AppInstance.await("the results after the outage", WAIT, () -> !store.evalResultsForTrace(waiting).isEmpty());
+        reader.poll(Duration.ofSeconds(1)).forEach(seen::add);
+        assertThat(seen).noneMatch(r -> r.topic().endsWith(".dlt") && waiting.equals(r.key()));
+
+        // 22023: the store will never take it. Three attempts, then the dead-letter topic, and the next span goes on.
+        String refused = "e".repeat(32);
+        failWrites(jdbc, refused, "22023");
+        evaluatedSpan(refused, "e000000000000001");
+        ConsumerRecord<String, String> dead = awaitRecord(prefix + ".online-evals.dlt", x -> refused.equals(x.key()));
+        jdbc.execute("DROP TRIGGER fail_write ON eval_results");
+        assertThat(header(dead, "attempts")).isEqualTo("3");
+        assertThat(header(dead, "original-topic")).isEqualTo(prefix + ".spans.v1");
+        assertThat(header(dead, "original-partition")).matches("[0-2]");
+        assertThat(header(dead, "original-offset")).matches("[0-9]+");
+    }
+
+    @Test
+    void aMessageOverTheBrokersLimitDoesNotStopTheRelay() {
+        JdbcTemplate jdbc = app.bean(JdbcTemplate.class);
+        for (String key : List.of("before", "too-large", "after")) {
+            jdbc.update("INSERT INTO outbox (topic, record_key, payload, headers, created_at) "
+                            + "VALUES (?, ?, ?, '{}'::jsonb, now())", prefix + ".alerts.v1", key,
+                    "too-large".equals(key) ? "x".repeat(1_100_000) : "{}");
+        }
+        awaitRecord(prefix + ".alerts.v1", x -> "before".equals(x.key()));
+        awaitRecord(prefix + ".alerts.v1", x -> "after".equals(x.key()));
+        AppInstance.await("the large message marked as failed", WAIT, () -> jdbc.queryForObject(
+                "SELECT count(*) FROM outbox WHERE record_key = 'too-large' AND failed_at IS NOT NULL", Long.class) == 1);
+        assertThat(jdbc.queryForObject("SELECT error FROM outbox WHERE record_key = 'too-large'", String.class))
+                .contains("RecordTooLargeException");
     }
 }

@@ -14,6 +14,7 @@ import dev.akdubey.llmobs.config.PriceTable;
 import dev.akdubey.llmobs.kafka.SpanMessages;
 import dev.akdubey.llmobs.store.InMemoryStore;
 import dev.akdubey.llmobs.store.OutboxMessage;
+import dev.akdubey.llmobs.store.Store;
 import dev.akdubey.llmobs.store.StoredSpan;
 import dev.akdubey.llmobs.support.TestSpans;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -110,7 +111,9 @@ class IngestTest {
                 llm(T, "00f067aa0ba902b9", null, "r", "mystery-model", 0, 120, "x")), "c");
         assertThat(store.span("00f067aa0ba902b8").orElseThrow().isError()).isTrue();
         assertThat(store.span("00f067aa0ba902b9").orElseThrow().costUsd()).isNull();
-        assertThat(registry.get("llmobs.unpriced.spans").tag("model", "mystery-model").counter().count()).isEqualTo(1);
+        // The label stays "other" for a model outside the price table; the stored span keeps the name.
+        assertThat(registry.get("llmobs.unpriced.spans").tag("model", "other").counter().count()).isEqualTo(1);
+        assertThat(store.span("00f067aa0ba902b9").orElseThrow().model()).isEqualTo("mystery-model");
     }
 
     @Test
@@ -136,7 +139,7 @@ class IngestTest {
         List<OutboxMessage> sent = new ArrayList<>();
         store.relayOutbox(10, b -> {
             sent.addAll(b);
-            return b;
+            return Store.Relayed.published(b);
         });
         assertThat(sent).hasSize(1);
         OutboxMessage m = sent.getFirst();
@@ -163,10 +166,83 @@ class IngestTest {
     }
 
     @Test
+    void labelsFromClientsStayFew() {
+        Collector c = collector(null);
+        for (int b = 0; b < 3; b++) {
+            ObjectNode batch = batch();
+            for (int i = 0; i < 100; i++) {
+                ObjectNode s = llm(T, TestSpans.hex(1000 * (b + 1) + i, 16), null, "route-" + b + "-" + i,
+                        "model-" + b + "-" + i, 0, 10, "a");
+                ((ObjectNode) s.get("attributes")).put("app.name", "app-" + b + "-" + i);
+                batch.withArray("spans").add(s);
+            }
+            assertThat(c.ingest(batch, "c").accepted()).isEqualTo(100);
+        }
+        assertThat(registry.find("llmobs.spans.ingested").counters()).hasSize(51);
+        assertThat(registry.find("llmobs.llm.latency").timers()).hasSize(1);
+        assertThat(registry.get("llmobs.spans.ingested").tag("app", "other").counter().count()).isEqualTo(250);
+        assertThat(registry.get("llmobs.spans.ingested").tag("app", "app-0-0").counter().count()).isEqualTo(1);
+    }
+
+    @Test
     void outboxPendingGaugeKeepsReadingAfterGarbageCollection() {
         LlmobsMetrics metrics = new LlmobsMetrics(registry);
         metrics.outboxPending(() -> 7);
         System.gc();
         assertThat(registry.get("llmobs.outbox.pending").gauge().value()).isEqualTo(7.0);
+    }
+
+    @Test
+    void aSpanPostgresCouldNotStoreIsRefusedOnItsOwn() throws Exception {
+        List<ObjectNode> bad = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            bad.add(llm(T, TestSpans.hex(i + 1, 16), null, "r", "standin-pro", 0, 10, "a"));
+        }
+        ((ObjectNode) bad.get(0).get("attributes")).put("gen_ai.completion", "a\0b");
+        ((ObjectNode) bad.get(1).get("attributes")).put("k\0ey", "x");
+        ((ObjectNode) bad.get(2).get("attributes")).put("gen_ai.prompt", "half \uD83D pair");
+        ((ObjectNode) bad.get(3).get("attributes")).put("gen_ai.usage.output_tokens", 1_000_000_000_000_000_000L);
+        bad.get(4).put("trace_id", T + "\n");
+        bad.get(5).set("end_time_unix_nano", json.readTree("9223372036854775808"));
+        ((ObjectNode) bad.get(6).get("attributes")).put("score", Double.NaN);
+        ((ObjectNode) bad.get(7).get("attributes")).put("gen_ai.completion", "x".repeat(200_001));
+        ((ObjectNode) bad.get(8).get("attributes")).put("app.route", "r".repeat(257));
+        ObjectNode good = llm(T, "00f067aa0ba902b6", null, "r", "standin-pro", 0, 10, "a");
+        bad.add(good);
+        IngestResult r = collector(null).ingest(batch(bad.toArray(ObjectNode[]::new)), "c");
+        assertThat(r.accepted()).isEqualTo(1);
+        assertThat(r.rejected()).extracting(IngestResult.Rejected::index).containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8);
+        assertThat(r.rejected().get(0).errors()).containsExactly(
+                "span.attributes.gen_ai.completion holds a NUL character");
+    }
+
+    @Test
+    void aSpanOverTheSizeOfAKafkaMessageIsRefusedOnItsOwn() {
+        ObjectNode large = llm(T, "00f067aa0ba902b1", null, "r", "standin-pro", 0, 10, "a");
+        ObjectNode attrs = (ObjectNode) large.get("attributes");
+        for (int i = 0; i < 40; i++) {
+            attrs.put("note." + i, "n".repeat(30_000));
+        }
+        ObjectNode good = llm(T, "00f067aa0ba902b2", null, "r", "standin-pro", 0, 10, "a");
+        IngestResult r = collector("llmobs-java.spans.v1").ingest(batch(large, good), "c");
+        assertThat(r.accepted()).isEqualTo(1);
+        assertThat(r.rejected().getFirst().errors().getFirst()).contains("at most 900000 are stored");
+    }
+
+    @Test
+    void theResponseModelsPriceCountsFirstAndDuplicatesCountNothing() {
+        Collector c = collector(null);
+        ObjectNode s = llm(T, "00f067aa0ba902b8", null, "r", "standin-pro", 0, 10, "a");
+        ((ObjectNode) s.get("attributes")).put("gen_ai.response.model", "standin-lite");
+        ObjectNode dated = llm(T, "00f067aa0ba902b9", null, "r", "standin-pro", 0, 10, "a");
+        ((ObjectNode) dated.get("attributes")).put("gen_ai.response.model", "standin-pro-2026-12-01");
+        ObjectNode unknown = llm(T, "00f067aa0ba902ba", null, "r", "mystery-model", 0, 10, "a");
+        c.ingest(batch(s, dated, unknown), "c");
+        c.ingest(batch(s, dated, unknown), "c");
+        assertThat(store.span("00f067aa0ba902b8").orElseThrow().costUsd())
+                .isEqualByComparingTo(PriceTable.load().cost("standin-lite", 1000, 200));
+        assertThat(store.span("00f067aa0ba902b9").orElseThrow().costUsd()).isEqualByComparingTo("0.0045");
+        assertThat(registry.find("llmobs.unpriced.spans").counters().stream().mapToDouble(x -> x.count()).sum())
+                .isEqualTo(1);
     }
 }

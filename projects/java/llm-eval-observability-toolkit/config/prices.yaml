@@ -3,7 +3,8 @@
 # Prices are USD per 1,000,000 tokens, input and output separately. The model is looked up by
 # exact id: gen_ai.response.model first, then gen_ai.request.model. A model that is not listed
 # gets cost_usd = null and increments llmobs_unpriced_spans_total{model=...} (it is never priced
-# as zero, because a silent zero hides spend).
+# as zero, because a silent zero hides spend; the metric label is "other" for a model outside this
+# table, the log line names it).
 #
 # cost_usd = input_tokens * input / 1e6 + output_tokens * output / 1e6, computed in decimal
 # arithmetic and rounded half-even to 8 decimal places (Python Decimal, Java BigDecimal), so

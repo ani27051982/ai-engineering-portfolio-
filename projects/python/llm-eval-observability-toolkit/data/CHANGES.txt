@@ -18,3 +18,13 @@
 2026-12-17 python: docs/contract.md clarification: with API keys configured, POST /v1/alerts/evaluate
   and POST /v1/offline/runs need X-API-Key as POST /v1/traces does (401 otherwise); reads stay open.
   No config, schema or dataset file changed.
+2026-12-27 python: corrections after a review, in both builds. No number of the demo day, the offline
+  reports or the gate verdicts changed; in data/ only a comment changed (demo_day.yaml: five incidents).
+  schemas/span.v1.schema.json    limits for prompt, completion, documents, names, tokens and times
+  config/evaluators.yaml         phone pattern needs a separator, brackets or +; bounded email pattern;
+                                 notes on card groups, curly apostrophes, empty completions, spans
+                                 without a completion and a judge provider that is down
+  config/alert_rules.yaml, config/gate.yaml, config/prices.yaml   comments only
+  docs/contract.md               default window end, offline spans left out of live numbers, compare and
+                                 set for alert transitions, gate input checks and null costs, body and
+                                 span limits, metric labels, dead letter headers, redaction at export

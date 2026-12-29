@@ -3,6 +3,7 @@ package dev.akdubey.llmobs.cli;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -59,5 +60,16 @@ class CliTest {
         assertThat(run("evals", "run", "--variant", "nope")).isEqualTo(2);
         assertThat(run("bogus")).isEqualTo(2);
         assertThat(err.toString(StandardCharsets.UTF_8)).contains("error:");
+    }
+
+    @Test
+    void reportsWithDifferentItemsExitWithTwo() throws Exception {
+        assertThat(run("evals", "run", "--variant", "pro", "--out", file("pro.json"))).isZero();
+        ObjectMapper json = new ObjectMapper();
+        ObjectNode fewer = (ObjectNode) json.readTree(dir.resolve("pro.json").toFile());
+        fewer.withArray("items").remove(0);
+        json.writeValue(dir.resolve("fewer.json").toFile(), fewer);
+        assertThat(run("evals", "gate", "--baseline", file("pro.json"), "--candidate", file("fewer.json"))).isEqualTo(2);
+        assertThat(err.toString(StandardCharsets.UTF_8)).contains("different items");
     }
 }

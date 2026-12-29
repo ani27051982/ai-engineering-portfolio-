@@ -11,7 +11,8 @@ import java.util.Map;
 
 /**
  * Anthropic Messages API over plain HTTP ({@code POST /v1/messages}). Only constructed when
- * {@code ANTHROPIC_API_KEY} is set; tested against a mocked {@link HttpTransport}.
+ * {@code ANTHROPIC_API_KEY} is set; tested against a mocked {@link HttpTransport}. The models think before they
+ * answer and that counts toward max_tokens, so a small limit can end a reply before its first text block.
  *
  * @author Animesh Kumar Dubey
  */
@@ -35,12 +36,17 @@ public final class AnthropicProvider implements LlmProvider {
         return "anthropic";
     }
 
+    /** Current models answer 400 to temperature, top_p and top_k. */
+    @Override
+    public boolean sendsTemperature() {
+        return false;
+    }
+
     @Override
     public LlmResponse complete(LlmRequest request) {
         ObjectNode body = json.createObjectNode();
         body.put("model", request.model());
         body.put("max_tokens", request.maxTokens());
-        body.put("temperature", request.temperature());
         if (request.system() != null && !request.system().isBlank()) {
             body.put("system", request.system());
         }

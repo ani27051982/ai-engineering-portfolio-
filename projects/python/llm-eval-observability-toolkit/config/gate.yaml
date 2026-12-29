@@ -1,10 +1,13 @@
 # Thresholds of the offline regression gate (`llmobs evals gate`), shared by both implementations.
 #
-# The gate compares a candidate offline run report with a baseline report of the same dataset.
+# The gate compares a candidate offline run report with a baseline report of the same dataset and
+# the same items: when the item ids (or, for a report without ids, the item counts) differ, or a
+# needed field is missing, it cannot compare them (exit code 2, HTTP 422).
 # It fails when any of these is exceeded:
 #   max_pass_rate_drop       baseline item pass rate - candidate item pass rate
 #   max_evaluator_drop       the same per evaluator (pass rates over the results it produced)
 #   max_cost_increase        candidate total cost / baseline total cost - 1
+#                            (fails when either cost is null: a model without a price)
 #   max_p95_latency_increase candidate p95 latency / baseline p95 latency - 1
 # An item passes when every evaluator that produced a result for it passed, except
 # latency_slo, which the gate judges through max_p95_latency_increase instead.

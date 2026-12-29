@@ -1,7 +1,8 @@
 # Command line: python -m llmobs serve | migrate | topics | online-evals | relay | healthcheck | demo |
 # evals run | evals gate | alerts evaluate | sdk-fixture.
 #
-# Exit codes: 0 ok, 1 gate failed, 2 bad input or configuration, 3 a service is unreachable.
+# Exit codes: 0 ok, 1 gate failed, 2 bad input or configuration, 3 a service is unreachable (also a
+# judge model that stays down during an offline run). healthcheck uses 1 for a missing or old heartbeat.
 #
 # Author: Animesh Kumar Dubey
 
@@ -15,6 +16,7 @@ import signal
 import sys
 import time
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +24,7 @@ import psycopg
 
 from llmobs import logging_setup
 from llmobs.config import ConfigError, Scenario, SharedConfig, load_dataset
-from llmobs.settings import Settings
+from llmobs.settings import Settings, env_flag, env_number
 
 log = logging.getLogger("llmobs.cli")
 
@@ -109,8 +111,8 @@ def cmd_topics(args: argparse.Namespace, settings: Settings) -> int:
             settings.kafka_bootstrap,
             settings.kafka_prefix,
             settings.kafka_client,
-            replication=int(os.environ.get("LLMOBS_KAFKA_REPLICATION", "1")),
-            create=os.environ.get("LLMOBS_KAFKA_CREATE_TOPICS", "true").lower() == "true",
+            replication=int(env_number(os.environ, "LLMOBS_KAFKA_REPLICATION", 1)),
+            create=not args.check_only and env_flag(os.environ, "LLMOBS_KAFKA_CREATE_TOPICS", True),
         )
     except LookupError as exc:
         print(str(exc), file=sys.stderr)
@@ -127,8 +129,14 @@ def cmd_online_evals(args: argparse.Namespace, settings: Settings) -> int:
         print("KAFKA_BOOTSTRAP_SERVERS is not set: without Kafka the collector evaluates in process", file=sys.stderr)
         return EXIT_USAGE
     platform = Platform.build(settings)
+    schema = settings.paths.schemas_dir / "span.ingested.v1.schema.json"
     consumer = OnlineEvalConsumer(
-        settings.kafka_bootstrap, settings.kafka_prefix, platform.online.handle, settings.kafka_client
+        settings.kafka_bootstrap,
+        settings.kafka_prefix,
+        platform.online.handle,
+        settings.kafka_client,
+        message_schema=json.loads(schema.read_text(encoding="utf-8")),
+        compression=settings.kafka_compression,
     )
     signal.signal(signal.SIGTERM, lambda *_: consumer.stop())
     log.info("online-evals consumer started", extra={"group": consumer.group})
@@ -205,9 +213,13 @@ def cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
         platform = Platform.build(settings)
         summary = run_demo(platform, scenario, items)
         from llmobs.aggregation import metrics_summary
+        from llmobs.util import parse_iso
 
-        summary["metrics_1d_by_route"] = metrics_summary(platform.store, "1d", "route")["groups"]
-        summary["metrics_1d_by_model"] = metrics_summary(platform.store, "1d", "model")["groups"]
+        # "Now" is the end of the simulated day, so newer spans in the store do not move the window.
+        day_end = parse_iso(scenario.day) + timedelta(days=1)
+        for group_by in ("route", "model"):
+            groups = metrics_summary(platform.store, "1d", group_by, now=day_end)["groups"]
+            summary[f"metrics_1d_by_{group_by}"] = groups
         summary["alerts"] = [a for a in _alerts(platform)]
     _write_json(args.out, summary)
     return EXIT_OK
@@ -253,12 +265,12 @@ def cmd_evals_run(args: argparse.Namespace, settings: Settings) -> int:
         dataset_name=dataset.name,
         transport=transport,
     )
+    _write_json(args.out, report)
     if args.collector:
         import httpx
 
         headers = {"X-API-Key": args.api_key} if args.api_key else None
         httpx.post(args.collector.rstrip("/") + "/v1/offline/runs", json=report, headers=headers, timeout=30).raise_for_status()
-    _write_json(args.out, report)
     _step_summary(report_markdown(report))
     s = report["summary"]
     print(
@@ -271,13 +283,13 @@ def cmd_evals_run(args: argparse.Namespace, settings: Settings) -> int:
 
 def cmd_evals_gate(args: argparse.Namespace, settings: Settings) -> int:
     from llmobs.config import GateConfig
-    from llmobs.offline import GateInputError, gate, gate_markdown
+    from llmobs.offline import gate, gate_markdown
 
     try:
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
         verdict = gate(baseline, candidate, GateConfig.load(settings.paths.gate))
-    except (OSError, json.JSONDecodeError, GateInputError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # also not UTF-8, not JSON, GateInputError
         print(f"gate: bad input: {exc}", file=sys.stderr)
         return EXIT_USAGE
     _write_json(args.out, verdict)
@@ -291,8 +303,12 @@ def cmd_alerts_evaluate(args: argparse.Namespace, settings: Settings) -> int:
     from llmobs.platform import Platform
     from llmobs.util import parse_iso
 
+    try:
+        at = parse_iso(args.at) if args.at else None
+    except ValueError as exc:
+        raise ConfigError(f"--at must be an ISO-8601 time: {exc}") from exc
     platform = Platform.build(settings)
-    _write_json(None, platform.alerts.evaluate(parse_iso(args.at) if args.at else None))
+    _write_json(None, platform.alerts.evaluate(at))
     return EXIT_OK
 
 
@@ -318,7 +334,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_serve)
 
     sub.add_parser("migrate", help="apply the SQL migrations to DATABASE_URL").set_defaults(func=cmd_migrate)
-    sub.add_parser("topics", help="create the Kafka topics").set_defaults(func=cmd_topics)
+    p = sub.add_parser("topics", help="create the Kafka topics")
+    p.add_argument("--check-only", action="store_true", help="create nothing, exit 3 when a topic is missing")
+    p.set_defaults(func=cmd_topics)
 
     p = sub.add_parser("online-evals", help="Kafka consumer group <prefix>.online-evals")
     p.add_argument("--max-messages", type=int)
@@ -369,9 +387,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = Settings.from_env()
         return int(args.func(args, settings))
-    except ConfigError as exc:
-        print(f"configuration error: {exc}", file=sys.stderr)
+    except Exception as exc:
+        code = exit_code_for(exc)
+        if code is None:
+            raise
+        if code == EXIT_USAGE:
+            print(f"configuration error: {exc}", file=sys.stderr)
+        else:
+            log.error("a service is unreachable", extra={"error": f"{type(exc).__name__}: {exc}"})
+        return code
+
+
+def exit_code_for(exc: Exception) -> int | None:
+    """2 for bad input or configuration, 3 for a service that cannot be used now, None for a bug."""
+    import httpx
+    from confluent_kafka import KafkaException
+
+    from llmobs.judge import JudgeUnavailable
+    from llmobs.store.migrate import MigrationError
+
+    if isinstance(exc, httpx.HTTPStatusError):  # the collector answered: 401 or 400 is the caller's mistake
+        status = exc.response.status_code
+        return EXIT_USAGE if 400 <= status < 500 and status != 429 else EXIT_UNAVAILABLE
+    if isinstance(exc, ConfigError | MigrationError | httpx.InvalidURL | httpx.UnsupportedProtocol):
         return EXIT_USAGE
-    except (ConnectionError, OSError, psycopg.OperationalError) as exc:
-        log.error("a service is unreachable", extra={"error": str(exc)})
+    if isinstance(exc, psycopg.ProgrammingError) and exc.sqlstate is None:  # DATABASE_URL cannot be read
+        return EXIT_USAGE
+    if isinstance(exc, FileNotFoundError | FileExistsError | NotADirectoryError | IsADirectoryError | PermissionError):
+        return EXIT_USAGE
+    if isinstance(exc, OSError | psycopg.OperationalError | httpx.HTTPError | KafkaException | JudgeUnavailable):
         return EXIT_UNAVAILABLE
+    return None

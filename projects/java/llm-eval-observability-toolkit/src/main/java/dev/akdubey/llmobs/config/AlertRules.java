@@ -3,6 +3,7 @@ package dev.akdubey.llmobs.config;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,17 @@ public record AlertRules(Duration evaluationInterval, List<Rule> rules) {
 
     public static final Set<String> TYPES =
             Set.of("latency_p95", "error_rate", "daily_cost", "eval_pass_rate_drop", "pii_leak_count");
+
+    private static final String FILE = "config/alert_rules.yaml";
+    private static final Set<String> SEVERITIES = Set.of("info", "warning", "critical");
+    private static final Set<String> COMMON =
+            Set.of("name", "type", "app", "route", "model", "for", "severity", "summary");
+    private static final Map<String, Set<String>> FIELDS = Map.of(
+            "latency_p95", Set.of("window", "threshold_ms", "min_requests"),
+            "error_rate", Set.of("window", "threshold", "min_requests"),
+            "daily_cost", Set.of("budget_usd"),
+            "eval_pass_rate_drop", Set.of("window", "baseline_window", "evaluator", "max_drop", "min_samples"),
+            "pii_leak_count", Set.of("window", "threshold"));
 
     /**
      * One rule. Fields a type does not use are null. {@link #threshold()} is the number the condition compares
@@ -48,33 +60,50 @@ public record AlertRules(Duration evaluationInterval, List<Rule> rules) {
     }
 
     public static AlertRules load() {
-        return fromYaml(SharedFiles.yaml("config/alert_rules.yaml"));
+        return fromYaml(SharedFiles.yaml(FILE));
     }
 
     public static AlertRules fromYaml(JsonNode root) {
+        RuleFile file = new RuleFile(FILE, root).allow(Set.of("version", "evaluation_interval_s", "rules"));
         List<Rule> rules = new ArrayList<>();
-        for (JsonNode r : root.path("rules")) {
-            String type = r.path("type").asText();
+        Set<String> names = new HashSet<>();
+        for (RuleFile r : file.list("rules")) {
+            String type = r.text("type");
             if (!TYPES.contains(type)) {
-                throw new IllegalArgumentException("alert rule " + r.path("name").asText() + ": unknown type " + type);
+                throw r.error("type", "is unknown: " + type);
+            }
+            Set<String> allowed = new HashSet<>(COMMON);
+            allowed.addAll(FIELDS.get(type));
+            r.allow(allowed);
+            String name = r.text("name");
+            if (!names.add(name)) {
+                throw r.error("name", "is used twice");
             }
             double threshold = switch (type) {
-                case "latency_p95" -> r.path("threshold_ms").asDouble();
-                case "daily_cost" -> r.path("budget_usd").asDouble();
-                case "eval_pass_rate_drop" -> r.path("max_drop").asDouble();
-                default -> r.path("threshold").asDouble();
+                case "latency_p95" -> r.number("threshold_ms", 0, Double.MAX_VALUE);
+                case "daily_cost" -> r.number("budget_usd", 0, Double.MAX_VALUE);
+                case "eval_pass_rate_drop" -> r.number("max_drop", 0, 1);
+                case "error_rate" -> r.number("threshold", 0, 1);
+                default -> r.number("threshold", 0, Double.MAX_VALUE);
             };
-            rules.add(new Rule(r.path("name").asText(), type, text(r, "app"), text(r, "route"), text(r, "model"),
-                    r.has("window") ? Durations.parse(r.path("window").asText()) : Duration.ofDays(1),
-                    r.has("baseline_window") ? Durations.parse(r.path("baseline_window").asText()) : null,
-                    threshold, r.path("min_requests").asInt(1), r.path("min_samples").asInt(1), text(r, "evaluator"),
-                    Durations.parse(r.path("for").asText("0m")), r.path("severity").asText("warning"),
-                    r.path("summary").asText("")));
+            boolean passRate = "eval_pass_rate_drop".equals(type);
+            String severity = r.has("severity") ? r.text("severity") : "warning";
+            if (!SEVERITIES.contains(severity)) {
+                throw r.error("severity", "must be info, warning or critical, not " + severity);
+            }
+            String evaluator = passRate ? r.text("evaluator") : null;
+            if (passRate && !EvaluatorSettings.EVALUATORS.contains(evaluator)) {
+                throw r.error("evaluator", "is unknown: " + evaluator);
+            }
+            rules.add(new Rule(name, type, r.optionalText("app"), r.optionalText("route"), r.optionalText("model"),
+                    "daily_cost".equals(type) ? Duration.ofDays(1) : r.window("window"),
+                    passRate ? r.window("baseline_window") : null, threshold,
+                    r.has("min_requests") ? r.whole("min_requests", 1) : 1,
+                    r.has("min_samples") ? r.whole("min_samples", 1) : 1, evaluator,
+                    r.has("for") ? r.duration("for") : Duration.ZERO, severity,
+                    r.has("summary") ? r.text("summary") : name));
         }
-        return new AlertRules(Duration.ofSeconds(root.path("evaluation_interval_s").asLong(60)), List.copyOf(rules));
-    }
-
-    private static String text(JsonNode n, String field) {
-        return n.hasNonNull(field) ? n.get(field).asText() : null;
+        int interval = file.has("evaluation_interval_s") ? file.whole("evaluation_interval_s", 1) : 60;
+        return new AlertRules(Duration.ofSeconds(interval), List.copyOf(rules));
     }
 }

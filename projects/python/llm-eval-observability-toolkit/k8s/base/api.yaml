@@ -1,6 +1,7 @@
 # The collector and query API (`llmobs serve`): POST /v1/traces from instrumented apps, the read
 # endpoints for the dashboard, /metrics for Prometheus. Each replica also runs the outbox relay and the
-# alert schedule; the Redis alert lock makes sure only one replica publishes a given transition.
+# alert schedule: an advisory lock in Postgres lets one relay publish at a time, and a compare and set on
+# the stored alert lets one replica make each transition. Reads have no login: see the cloud overlays.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: apps/v1
@@ -53,7 +54,8 @@ spec:
             limits:
               cpu: "1"
               memory: 512Mi
-          # Ready only while the store answers (and the outbox is not stuck); alive while HTTP is served.
+          # Ready while the store answers (Redis and the outbox backlog are only reported, the API works
+          # without them); alive while HTTP is served.
           readinessProbe:
             httpGet:
               path: /readyz

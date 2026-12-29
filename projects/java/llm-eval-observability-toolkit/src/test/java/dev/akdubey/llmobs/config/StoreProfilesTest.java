@@ -154,4 +154,30 @@ class StoreProfilesTest {
                 .withProperty("REDIS_CA_CERT", "src/test/resources/tls/test-ca.pem"), new SpringApplication()))
                 .hasMessageContaining("REDIS_URL does not use rediss://");
     }
+
+    @Test
+    void passwordsKeepTheirPlusAndErrorsNeverShowThem() {
+        assertThat(StoreProfiles.redisProperties("rediss://:ab+cd=@h.example:6380/0"))
+                .containsEntry("llmobs.derived.redis.password", "ab+cd=");
+        assertThat(StoreProfiles.databaseProperties("postgresql://u:a+b%2Fc@db:5432/x"))
+                .containsEntry("llmobs.derived.datasource.password", "a+b/c");
+        assertThatThrownBy(() -> StoreProfiles.redisProperties("rediss://:ab/cdEF=@h.example:6380"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("REDIS_URL")
+                .hasMessageNotContaining("cdEF");
+        assertThatThrownBy(() -> StoreProfiles.redisProperties("redis://my_redis:6379/1"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("REDIS_URL has no valid host");
+        assertThatThrownBy(() -> StoreProfiles.redisProperties("redis://redis:6379/one"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("number of a database");
+    }
+
+    @Test
+    void anUnknownCompressionStopsTheStartup() {
+        for (String type : new String[] {"", "GZIP", "brotli"}) {
+            assertThatThrownBy(() -> new StoreProfiles.Activation().postProcessEnvironment(new MockEnvironment()
+                    .withProperty("KAFKA_COMPRESSION_TYPE", type), new SpringApplication())).as(type)
+                    .hasMessageContaining("KAFKA_COMPRESSION_TYPE must be one of none, gzip, snappy, lz4, zstd");
+        }
+        new StoreProfiles.Activation().postProcessEnvironment(new MockEnvironment()
+                .withProperty("KAFKA_COMPRESSION_TYPE", "gzip"), new SpringApplication());
+    }
 }

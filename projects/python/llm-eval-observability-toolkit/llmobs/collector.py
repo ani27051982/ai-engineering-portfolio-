@@ -1,6 +1,7 @@
 # The collector: validates span batches against schemas/span.v1.schema.json (per span, so one bad
 # span is rejected with reasons and the rest are stored), applies the checks the schema cannot
-# express, prices llm spans from the price table, stores new spans once per span_id and writes
+# express (values Postgres cannot store, the size of one span), prices llm spans from the price
+# table by the response model or else the requested one, stores new spans once per span_id and writes
 # their span.ingested events to the outbox in the same transaction. Also the online evaluation
 # handler that turns a span.ingested event into stored evaluator results.
 #
@@ -8,20 +9,21 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 from llmobs.config import PriceTable
 from llmobs.evaluators import EvaluatorSet, SpanView
 from llmobs.logging_setup import correlation_id
 from llmobs.metrics import Metrics
 from llmobs.store.base import EvalRow, OutboxEvent, SpanRow, Store
-from llmobs.util import duration_ms, iso, ns_to_dt
+from llmobs.util import MAX_SPAN_BYTES, duration_ms, iso, ns_to_dt, unstorable
 
 log = logging.getLogger("llmobs.collector")
 
@@ -65,11 +67,23 @@ class SpanValidator:
             raise BatchTooLarge(f"{len(body['spans'])} spans in one batch, at most {max_spans}")
         if "resource" in body:
             errors = [self._message(e) for e in self._resource.iter_errors(body["resource"])]
+            reason = unstorable(body["resource"])
+            if reason:
+                errors = [reason]
             if errors:
                 raise BadBatch("bad resource: " + "; ".join(errors))
         return None
 
     def span_errors(self, span: Any) -> list[str]:
+        try:
+            return self._span_errors(span)
+        except RecursionError:
+            return ["span is nested too deeply"]
+
+    def _span_errors(self, span: Any) -> list[str]:
+        reason = unstorable(span)
+        if reason:
+            return [f"(span): {reason}"]
         errors = sorted(self._message(e) for e in self._span.iter_errors(span))
         if errors or not isinstance(span, dict):
             return errors or ["span must be an object"]
@@ -79,6 +93,11 @@ class SpanValidator:
         if span.get("parent_span_id") == span["span_id"]:
             errors.append("parent_span_id equals span_id")
         attrs = span["attributes"]
+        if any(name.endswith("\n") for name in attrs):  # "$" in a pattern also matches before a last newline
+            errors.append("attributes: a name ends with a newline")
+        size = len(json.dumps(span, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if size > MAX_SPAN_BYTES:
+            errors.append(f"span is {size} bytes as JSON, at most {MAX_SPAN_BYTES}")
         if span["kind"] == "llm" and span["status"]["code"] == "OK":
             missing = [k for k in ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens") if k not in attrs]
             if missing:
@@ -87,8 +106,18 @@ class SpanValidator:
 
     @staticmethod
     def _message(error: Any) -> str:
+        """The reason without the value where that may be a long text (a prompt must not end up in a log)."""
         where = "/".join(str(p) for p in error.absolute_path)
-        return f"{where or '(span)'}: {error.message}"[:300]
+        text = error.message
+        if error.validator == "maxLength":
+            text = f"longer than {error.validator_value} characters"
+        elif error.validator == "maxItems":
+            text = f"more than {error.validator_value} items"
+        elif error.validator == "oneOf" and where.startswith("attributes"):
+            text = "not a string, number, boolean or list of strings within the limits"
+        elif error.validator == "type" and where.startswith("attributes"):
+            text = f"is not of type {error.validator_value!r}"
+        return f"{where or '(span)'}: {text}"[:300]
 
 
 class IngestService:
@@ -100,7 +129,9 @@ class IngestService:
         metrics: Metrics,
         max_batch_spans: int = 1000,
         clock: Callable[[], datetime] | None = None,
+        message_schema: dict[str, Any] | None = None,
     ) -> None:
+        self._message = Draft202012Validator(message_schema) if message_schema else None
         self.store = store
         self.prices = prices
         self.validator = validator
@@ -114,16 +145,25 @@ class IngestService:
         resource = body.get("resource") or {}
         result = IngestResult()
         rows: list[SpanRow] = []
+        events: dict[str, list[OutboxEvent]] = {}
         received = self.clock()
         for index, span in enumerate(body["spans"]):
             errors = self.validator.span_errors(span)
+            if not errors:
+                row = self._row(span, resource, received)
+                try:
+                    events.setdefault(row.span_id, self._events_for(row))
+                except ValidationError as exc:
+                    errors = [f"span.ingested message: {exc.message}"[:300]]
             if errors:
                 span_id = span.get("span_id") if isinstance(span, dict) else None
-                result.rejected.append({"index": index, "span_id": span_id, "errors": errors})
+                if not isinstance(span_id, str) or unstorable(span_id):
+                    span_id = None
+                result.rejected.append({"index": index, "span_id": span_id and span_id[:64], "errors": errors})
                 self.metrics.spans_rejected.inc()
                 continue
-            rows.append(self._row(span, resource, received))
-        new = self.store.insert_spans(rows, self._events_for) if rows else set()
+            rows.append(row)
+        new = self.store.insert_spans(rows, lambda r: events[r.span_id]) if rows else set()
         seen: set[str] = set()
         for row in rows:
             if row.span_id in new and row.span_id not in seen:
@@ -145,7 +185,10 @@ class IngestService:
         if result.rejected:
             log.warning("spans rejected", extra={"first": result.rejected[0]})
         for hook in self.after_ingest:
-            hook()
+            try:
+                hook()
+            except Exception as exc:  # the spans are stored; the relay's next pass picks their events up
+                log.warning("work after the ingest failed, it is tried again later", extra={"error": str(exc)})
         return result
 
     def _row(self, span: dict[str, Any], resource: dict[str, Any], received: datetime) -> SpanRow:
@@ -154,16 +197,9 @@ class IngestService:
             attrs.setdefault(key, value)  # the span's own value wins over the batch resource
         kind = span["kind"]
         model = attrs.get("gen_ai.request.model") if kind == "llm" else None
-        cost = None
-        if kind == "llm":
-            priced_model = attrs.get("gen_ai.response.model") or model
-            cost = self.prices.cost(
-                priced_model, attrs.get("gen_ai.usage.input_tokens"), attrs.get("gen_ai.usage.output_tokens")
-            )
-            if cost is None:
-                self.metrics.unpriced.labels(model=str(priced_model)).inc()
-                log.warning("model missing from the price table, cost left null", extra={"model": priced_model})
-        start, end = span["start_time_unix_nano"], span["end_time_unix_nano"]
+        tokens_in, tokens_out = _int(attrs.get("gen_ai.usage.input_tokens")), _int(attrs.get("gen_ai.usage.output_tokens"))
+        cost = self.prices.cost_of_call(attrs) if kind == "llm" else None
+        start, end = int(span["start_time_unix_nano"]), int(span["end_time_unix_nano"])
         status = span["status"]
         return SpanRow(
             span_id=span["span_id"],
@@ -179,35 +215,50 @@ class IngestService:
             app=attrs.get("app.name") or resource.get("service.name"),
             route=attrs.get("app.route"),
             model=model,
-            input_tokens=attrs.get("gen_ai.usage.input_tokens"),
-            output_tokens=attrs.get("gen_ai.usage.output_tokens"),
+            input_tokens=tokens_in,
+            output_tokens=tokens_out,
             cost_usd=cost,
             attributes=attrs,
             received_at=received,
         )
 
     def _events_for(self, row: SpanRow) -> list[OutboxEvent]:
+        """The row's outbox events; ValidationError when a message does not match its schema."""
+        message = span_ingested_message(row)
+        if self._message is not None:
+            self._message.validate(message)
         return [
             OutboxEvent(
                 SPANS_TOPIC,
                 row.trace_id,
-                span_ingested_message(row),
+                message,
                 {"schema-version": "1", "correlation-id": correlation_id.get() or row.trace_id},
             )
         ]
 
     def _count(self, row: SpanRow) -> None:
-        self.metrics.spans_ingested.labels(
-            app=row.app or "", route=row.route or "", model=row.model or "", status=row.status
-        ).inc()
+        """Counters of one span that was really stored."""
+        app, route = self.metrics.app_label(row.app), self.metrics.route_label(row.route)
+        model = self.metrics.model_label(row.model)
+        self.metrics.spans_ingested.labels(app=app, route=route, model=model, status=row.status).inc()
         if row.kind != "llm":
             return
-        model = row.model or ""
-        self.metrics.llm_latency.labels(route=row.route or "", model=model).observe(row.duration_ms / 1000)
+        self.metrics.llm_latency.labels(route=route, model=model).observe(row.duration_ms / 1000)
         self.metrics.tokens.labels(model=model, direction="input").inc(row.input_tokens or 0)
         self.metrics.tokens.labels(model=model, direction="output").inc(row.output_tokens or 0)
         if row.cost_usd is not None:
-            self.metrics.cost.labels(app=row.app or "", model=model).inc(float(row.cost_usd))
+            self.metrics.cost.labels(app=app, model=model).inc(float(row.cost_usd))
+        else:
+            self.metrics.unpriced.labels(model=model).inc()
+            log.warning(
+                "model missing from the price table, cost left null",
+                extra={"model": row.model, "response_model": row.attributes.get("gen_ai.response.model")},
+            )
+
+
+def _int(value: Any) -> int | None:
+    """JSON Schema counts 100.0 as an integer; the store and the arithmetic want an int."""
+    return None if value is None else int(value)
 
 
 def span_wire(row: SpanRow) -> dict[str, Any]:
@@ -281,15 +332,15 @@ class OnlineEvaluator:
             )
             for r in self.evaluators.evaluate(view)
         ]
-        stored = self.store.insert_evals(rows)
-        for r in rows:
+        new = self.store.insert_evals(rows)
+        for r in new:  # a redelivered message stores nothing and counts nothing
             self.metrics.eval_results.labels(evaluator=r.evaluator, result="pass" if r.passed else "fail").inc()
         failed = [r.evaluator for r in rows if not r.passed]
         log.info(
             "span evaluated",
-            extra={"span_id": view.span_id, "route": view.route, "results": len(rows), "failed": failed, "stored": stored},
+            extra={"span_id": view.span_id, "route": view.route, "results": len(rows), "failed": failed, "stored": len(new)},
         )
-        return stored
+        return len(new)
 
 
 def eval_dict(row: EvalRow) -> dict[str, Any]:

@@ -1,8 +1,10 @@
 package dev.akdubey.llmobs.store;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -38,33 +40,45 @@ public interface Store {
     /** Newest traces first (by trace start), filtered. */
     List<TraceSummary> traces(TraceFilter filter, int limit);
 
-    List<StoredSpan> spansEndingIn(long fromExclusiveNanos, long toInclusiveNanos);
+    /**
+     * The llm spans of a window, for metrics and latency or error rules. They carry what a window needs (app,
+     * route, model, status, times, tokens and cost), not the texts: the prompt, completion, documents and other
+     * attributes may be missing, so a busy day does not have to fit into memory.
+     */
+    List<StoredSpan> llmSpansEndingIn(long fromExclusiveNanos, long toInclusiveNanos, SpanSelector selector);
 
-    Optional<Long> latestSpanEndNanos();
+    /** Sum of the priced spans' cost in a window; zero when there is none. */
+    BigDecimal costEndingIn(long fromExclusiveNanos, long toInclusiveNanos, SpanSelector selector);
+
+    /** End time of the newest live span that ended at or before {@code notAfterNanos}. */
+    Optional<Long> latestSpanEndNanos(long notAfterNanos);
 
     long spanCount();
 
-    /** Upserts on (span id, evaluator): a re-evaluated span replaces its verdict instead of adding one. */
-    void saveEvalResults(List<EvalResult> results);
+    /** Stores the verdicts that (span id, evaluator) does not have yet and returns those; the first verdict stays. */
+    List<EvalResult> saveEvalResults(List<EvalResult> results);
 
     List<EvalResult> evalResultsForTrace(String traceId);
 
-    List<EvalResult> evalResultsEndingIn(long fromExclusiveNanos, long toInclusiveNanos);
+    /** Verdict counts per evaluator, app, route and model over the spans of a window. */
+    List<EvalCount> evalCountsEndingIn(long fromExclusiveNanos, long toInclusiveNanos, SpanSelector selector);
 
     /** The pending or firing alert of a rule. */
     Optional<AlertRecord> openAlert(String rule);
 
-    /** Inserts or updates an alert by id. */
-    void saveAlert(AlertRecord alert);
+    /** Stores the running value of an alert, only while it is still in {@code alert.state()}. */
+    void updateAlertValue(AlertRecord alert);
 
-    /** Removes a pending alert whose condition cleared before it fired (it was never published). */
-    void deleteAlert(String alertId);
+    /** Removes a pending alert whose condition cleared before it fired. Returns false when it is not pending. */
+    boolean deletePendingAlert(String alertId);
 
     /**
-     * Saves the alert and records the transition (to firing or resolved) with its outbox message in one
-     * transaction. Returns false when the transition was already recorded (another replica won).
+     * Compare and set: moves the rule's alert from {@code fromState} (null: no open alert) to {@code alert}, only
+     * if the stored state is still the one the caller read. A move to firing or resolved writes its outbox message
+     * in the same transaction, once per (alert id, state). Returns false, and changes nothing, when another replica
+     * was faster.
      */
-    boolean recordAlertTransition(AlertRecord alert, Instant at, OutboxMessage message);
+    boolean transitionAlert(String fromState, AlertRecord alert, Instant at, OutboxMessage message);
 
     List<AlertRecord> alerts(String state, String rule, int limit);
 
@@ -75,17 +89,34 @@ public interface Store {
     /** All stored offline reports, newest first. */
     List<JsonNode> offlineRuns();
 
-    /** Claims up to {@code limit} unpublished outbox messages in id order and passes them to {@code publisher}. */
+    /**
+     * Claims up to {@code limit} unpublished outbox messages in id order and passes them to {@code publisher}. One
+     * relay at a time, so messages reach the broker in the order they were written. Returns how many were settled
+     * (published or marked as failed); 0 also when another replica is relaying.
+     */
     int relayOutbox(int limit, OutboxPublisher publisher);
 
     /**
-     * Publishes a batch; the messages it returns are marked as published in the same transaction as the claim.
-     * Throwing leaves every message unpublished for the next round.
+     * Publishes a batch; what it returns is recorded in the same transaction as the claim. Throwing leaves every
+     * message unpublished for the next round.
      */
     @FunctionalInterface
     interface OutboxPublisher {
-        List<OutboxMessage> publish(List<OutboxMessage> batch);
+        Relayed publish(List<OutboxMessage> batch);
     }
+
+    /**
+     * The outcome of a relay round: the messages the broker acknowledged, and those it can never accept (too large)
+     * with the reason. Everything else stays in the outbox.
+     */
+    record Relayed(List<OutboxMessage> published, Map<OutboxMessage, String> failed) {
+        public static Relayed published(List<OutboxMessage> messages) {
+            return new Relayed(messages, Map.of());
+        }
+    }
+
+    /** Deletes published and failed outbox messages created before {@code before}; returns how many. */
+    int purgeOutbox(Instant before);
 
     long outboxPending();
 

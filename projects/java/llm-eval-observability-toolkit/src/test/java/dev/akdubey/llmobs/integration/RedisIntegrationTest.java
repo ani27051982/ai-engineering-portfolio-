@@ -4,11 +4,12 @@ import static dev.akdubey.llmobs.support.TestSpans.batch;
 import static dev.akdubey.llmobs.support.TestSpans.span;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import dev.akdubey.llmobs.alerts.AlertLock;
 import dev.akdubey.llmobs.evals.Judge;
 import dev.akdubey.llmobs.evals.JudgeCache;
 import dev.akdubey.llmobs.ingest.RateLimiter;
 import dev.akdubey.llmobs.ingest.RedisRateLimiter;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,7 +25,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
  * Two service replicas sharing Redis (database 14 locally): one ingest token bucket per API key across both,
- * the judge cache, and the alert transition lock. Every key of the run lives under its own prefix and is
+ * and the judge cache. Every key of the run lives under its own prefix and is
  * deleted at the end.
  *
  * @author Animesh Kumar Dubey
@@ -90,11 +91,39 @@ class RedisIntegrationTest {
     }
 
     @Test
-    void alertLockLetsOneReplicaPublish() {
-        AlertLock a = one.bean(AlertLock.class);
-        AlertLock b = two.bean(AlertLock.class);
-        assertThat(a.tryAcquire("rule-x", "firing", "id-1")).isTrue();
-        assertThat(b.tryAcquire("rule-x", "firing", "id-1")).isFalse();
-        assertThat(b.tryAcquire("rule-x", "resolved", "id-1")).isTrue();
+    void readinessReportsRedisButDoesNotDependOnIt() {
+        var up = one.get("/readyz");
+        assertThat(up.status()).isEqualTo(200);
+        assertThat(up.body().at("/checks/redis").asBoolean()).isTrue();
+        Map<String, Object> props = new LinkedHashMap<>(AppInstance.redisProperties());
+        props.put("spring.data.redis.host", "127.0.0.1");
+        props.put("spring.data.redis.port", 1);
+        try (AppInstance without = AppInstance.start(List.of("redis"), props)) {
+            var down = without.get("/readyz");
+            assertThat(down.status()).isEqualTo(200);
+            assertThat(down.body().at("/checks/redis").asBoolean(true)).isFalse();
+            var body = batch(span("cccccccccccccccccccccccccccccccc", "c000000000000009", null, "s", "chain", 0, 1));
+            assertThat(without.post("/v1/traces", null, body).status()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void aRedisThatHangsCostsOneRequestNotEveryOne() throws Exception {
+        // Accepts connections (the kernel's backlog) and never answers.
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Map<String, Object> props = new LinkedHashMap<>(AppInstance.redisProperties());
+            props.put("spring.data.redis.host", "127.0.0.1");
+            props.put("spring.data.redis.port", silent.getLocalPort());
+            try (AppInstance app = AppInstance.start(List.of("redis"), props)) {
+                var body = batch(span("c".repeat(32), "c000000000000009", null, "s", "chain", 0, 1));
+                assertThat(app.post("/v1/traces", null, body).status()).isEqualTo(200);
+                long start = System.nanoTime();
+                for (int i = 0; i < 10; i++) {
+                    assertThat(app.post("/v1/traces", null, body).status()).isEqualTo(200);
+                }
+                assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(2));
+                assertThat(app.get("/readyz").status()).isEqualTo(200);
+            }
+        }
     }
 }

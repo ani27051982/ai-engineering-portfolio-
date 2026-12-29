@@ -2,6 +2,9 @@
 # another (an agent call, its tool calls, a retrieval step and the LLM call) gets the right
 # trace id and parent without the caller passing them around.
 #
+# A finished span is cleaned before anything else sees it (llmobs.sdk.sanitise): personal data in every
+# text is redacted, content is left out when capture is off, values are cut to the wire format's limits.
+#
 # Clocks are injectable: WallClock for live traffic, SimClock for the demo and offline runs,
 # where spans carry simulated times and a stand-in model advances the clock by its latency.
 #
@@ -18,6 +21,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol
 
+from llmobs.sdk.redaction import Redactor
+from llmobs.sdk.sanitise import MAX_MESSAGE, MAX_NAME, clean_attributes, clean_text, fit_span
 from llmobs.util import DeterministicIds
 
 log = logging.getLogger("llmobs.sdk")
@@ -104,7 +109,11 @@ class Span:
         self.status_message = message
 
     def record_error(self, exc: BaseException, error_type: str | None = None) -> None:
-        self.set_status("ERROR", str(exc)[:1024])
+        try:
+            message = str(exc)
+        except Exception:  # an exception that cannot describe itself must not replace the app's error
+            message = type(exc).__name__
+        self.set_status("ERROR", message)  # redacted and cut when the span ends
         self.attributes["error.type"] = error_type or type(exc).__name__
 
     def end(self, end_ns: int | None = None) -> None:
@@ -143,8 +152,12 @@ class Tracer:
         clock: Clock | None = None,
         ids: RandomIds | DeterministicIds | None = None,
         default_attributes: dict[str, Any] | None = None,
+        redactor: Redactor | None = None,
+        capture_content: bool = True,
     ) -> None:
         self.exporter = exporter
+        self.redactor = redactor or Redactor.default()
+        self.capture_content = capture_content  # False: no prompt, completion or document on any span
         self.clock: Clock = clock or WallClock()
         self.ids = ids or RandomIds()
         self.default_attributes = dict(default_attributes or {})
@@ -198,6 +211,17 @@ class Tracer:
             span.end()
 
     def _finish(self, span: Span) -> None:
+        try:
+            span.name = clean_text(span.name, MAX_NAME, self.redactor) or span.kind
+            if span.status_message:
+                span.status_message = clean_text(span.status_message, MAX_MESSAGE, self.redactor)
+            span.attributes = clean_attributes(span.attributes, self.redactor, self.capture_content)
+            wire = span.to_dict()
+            fit_span(wire)
+            span.attributes = dict(wire["attributes"])
+        except Exception:  # never export a span that could not be cleaned, and never crash the app
+            log.exception("span could not be prepared for export, dropped")
+            return
         for hook in self.on_finish:
             hook(span)
-        self.exporter.export(span.to_dict())
+        self.exporter.export(wire)

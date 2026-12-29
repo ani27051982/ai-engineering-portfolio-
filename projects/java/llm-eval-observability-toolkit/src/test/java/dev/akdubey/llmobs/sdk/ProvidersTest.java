@@ -141,4 +141,22 @@ class ProvidersTest {
         }
         assertThat(broken).isBetween(15, 45);
     }
+
+    @Test
+    void anthropicRequestCarriesNoTemperatureAndOnlyTextBlocksAreRead() throws Exception {
+        AtomicReference<String> sent = new AtomicReference<>();
+        AnthropicProvider p = new AnthropicProvider("https://api.anthropic.test", "ak-test", (uri, headers, body) -> {
+            sent.set(body);
+            return new HttpTransport.Response(200, """
+                    {"model":"claude-sonnet-5-5","content":[{"type":"thinking","thinking":"hm","text":"not this"},
+                     {"type":"text","text":"Hel"},{"type":"text","text":"lo"}],"stop_reason":"end_turn",
+                     "usage":{"input_tokens":9,"output_tokens":2}}""");
+        });
+        InMemorySpanExporter spans = new InMemorySpanExporter();
+        LlmResponse r = new InstrumentedLlmClient(p, Tracer.create(spans, "app")).chat("support.answer",
+                LlmRequest.of("claude-sonnet-5-5", null, "Hi"));
+        assertThat(r.text()).isEqualTo("Hello");
+        assertThat(json.readTree(sent.get()).has("temperature")).isFalse();
+        assertThat(spans.spans().getFirst().attributes()).doesNotContainKey(Attr.GEN_AI_REQUEST_TEMPERATURE);
+    }
 }

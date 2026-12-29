@@ -8,8 +8,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.akdubey.llmobs.cli.LocalToolkit;
 import dev.akdubey.llmobs.config.GateThresholds;
+import dev.akdubey.llmobs.config.PriceTable;
 import dev.akdubey.llmobs.sdk.InMemorySpanExporter;
 import dev.akdubey.llmobs.sdk.SpanData;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -106,11 +108,75 @@ class OfflineTest {
         r.put("run_id", "r-" + passRate);
         r.put("dataset", dataset);
         ObjectNode s = r.putObject("summary");
+        s.put("items", 48);
         s.put("pass_rate", passRate);
         s.put("cost_usd", cost);
         s.putObject("latency_ms").put("p95", p95);
         ObjectNode e = s.putObject("evaluators");
         evals.forEach((k, v) -> e.putObject(k).put("pass_rate", v));
         return r;
+    }
+
+    private static ObjectNode without(ObjectNode report, int first, int last) {
+        ObjectNode r = report.deepCopy();
+        for (int i = last; i >= first; i--) {
+            r.withArray("items").remove(i);
+        }
+        r.withObject("/summary").put("items", r.path("items").size());
+        return r;
+    }
+
+    @Test
+    void gateRefusesReportsAboutDifferentItems() {
+        Gate gate = new Gate(GateThresholds.load());
+        ObjectNode pro = run("pro");
+        assertThatThrownBy(() -> gate.compare(pro, without(run("lite-v2"), 3, 47)))
+                .isInstanceOf(Gate.BadInputException.class).hasMessageContaining("48 in the baseline, 3 in the candidate");
+        ObjectNode renamed = run("lite-v2");
+        ((ObjectNode) renamed.path("items").get(0)).put("id", "another-item");
+        assertThatThrownBy(() -> gate.compare(pro, renamed)).isInstanceOf(Gate.BadInputException.class);
+        JsonNode bare = report("d", 0.9, 0.01, 1000, Map.of());
+        JsonNode fewer = report("d", 0.9, 0.01, 1000, Map.of());
+        ((ObjectNode) fewer.path("summary")).put("items", 47);
+        assertThatThrownBy(() -> gate.compare(bare, fewer)).isInstanceOf(Gate.BadInputException.class);
+    }
+
+    @Test
+    void gateFailsWhenACostIsUnknownAndRefusesMissingNumbers() {
+        Gate gate = new Gate(GateThresholds.load());
+        JsonNode priced = report("d", 0.9, 0.01, 1000, Map.of());
+        ObjectNode unpriced = priced.deepCopy();
+        ((ObjectNode) unpriced.path("summary")).putNull("cost_usd");
+        assertThat(gate.compare(priced, unpriced).get("failures")).isEqualTo(List.of("cost_usd"));
+        assertThat(gate.compare(unpriced, priced).get("failures")).isEqualTo(List.of("cost_usd"));
+        assertThat(gate.compare(report("d", 0.9, 0, 1000, Map.of()), priced).get("passed")).isEqualTo(true);
+        for (String field : List.of("cost_usd", "latency_ms", "pass_rate", "items", "evaluators")) {
+            ObjectNode r = priced.deepCopy();
+            ((ObjectNode) r.path("summary")).remove(field);
+            assertThatThrownBy(() -> gate.compare(priced, r)).as(field).isInstanceOf(Gate.BadInputException.class)
+                    .hasMessageContaining("summary." + field);
+        }
+    }
+
+    @Test
+    void oneItemWithoutAPriceMakesTheCostUnknown() {
+        LocalToolkit noLite = new LocalToolkit(kit.store(), kit.collector(), kit.evaluators(), kit.online(), kit.alerts(),
+                new PriceTable(Map.of("standin-pro", new PriceTable.Price(BigDecimal.ONE, BigDecimal.ONE))), kit.spec(),
+                kit.metrics());
+        assertThat(noLite.offlineRunner().run(DatasetItem.DEFAULT_DATASET, items, "lite", CREATED, null)
+                .path("summary").get("cost_usd").isNull()).isTrue();
+    }
+
+    @Test
+    void aSecondRunSentToACollectorIsANewSetOfTraces() {
+        InMemorySpanExporter first = new InMemorySpanExporter();
+        InMemorySpanExporter second = new InMemorySpanExporter();
+        kit.offlineRunner().run(DatasetItem.DEFAULT_DATASET, items, "pro", CREATED, first);
+        ObjectNode report = kit.offlineRunner().run(DatasetItem.DEFAULT_DATASET, items, "pro", CREATED.plusSeconds(60),
+                second);
+        assertThat(second.spans()).extracting(SpanData::traceId).doesNotContainAnyElementsOf(
+                first.spans().stream().map(SpanData::traceId).toList());
+        assertThat(report.path("items").get(0).path("trace_id").asText())
+                .isEqualTo(second.spans().getFirst().traceId());
     }
 }

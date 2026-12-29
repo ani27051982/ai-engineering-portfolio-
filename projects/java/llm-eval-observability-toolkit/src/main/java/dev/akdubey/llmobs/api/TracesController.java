@@ -60,7 +60,7 @@ public class TracesController {
                                     @RequestParam(required = false) String status,
                                     @RequestParam(name = "min_latency_ms", required = false) Double minLatencyMs,
                                     @RequestParam(required = false) Integer limit) {
-        if (status != null && !status.equalsIgnoreCase("OK") && !status.equalsIgnoreCase("ERROR")) {
+        if (blank(status) != null && !status.equalsIgnoreCase("OK") && !status.equalsIgnoreCase("ERROR")) {
             throw new ApiException(400, "status must be OK or ERROR");
         }
         return Map.of("traces", queries.list(new TraceFilter(blank(route), blank(app), blank(model), blank(status),
@@ -72,7 +72,11 @@ public class TracesController {
         return queries.trace(traceId).orElseThrow(() -> new ApiException(404, "trace not found: " + traceId));
     }
 
-    private static String blank(String s) {
+    /** The parameter, or null when it is empty; Postgres knows no text with a NUL character. */
+    static String blank(String s) {
+        if (s != null && s.indexOf(0) >= 0) {
+            throw new ApiException(400, "a NUL character is not allowed");
+        }
         return s == null || s.isBlank() ? null : s;
     }
 }

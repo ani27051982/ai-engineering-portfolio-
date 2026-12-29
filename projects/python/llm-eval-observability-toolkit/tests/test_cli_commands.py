@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import runpy
 import sys
@@ -25,7 +26,7 @@ SERVICE_VARS = (
     "KAFKA_BOOTSTRAP_SERVERS",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
-    "LLMOBS_JUDGE_PROVIDER",
+    "LLMOBS_JUDGE",
     "LLMOBS_HEARTBEAT_FILE",
 )
 
@@ -231,6 +232,9 @@ def test_outbox_relay_loop_keeps_going_after_a_failed_pass(platform, tmp_path: P
 
         def outbox_pending(self):
             return len(self.pending)
+
+        def relay_lock(self):
+            return contextlib.nullcontext(True)
 
     store, publisher = Store(), FlakyPublisher()
     relay = OutboxRelay(store, publisher)

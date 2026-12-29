@@ -39,7 +39,13 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(e.status()).body(body(e.status(), e.getMessage()));
     }
 
-    @ExceptionHandler({IllegalArgumentException.class, Gate.BadInputException.class,
+    /** Two stored reports that cannot be compared: the request is fine, the data is not. */
+    @ExceptionHandler(Gate.BadInputException.class)
+    ResponseEntity<Map<String, Object>> notComparable(Gate.BadInputException e) {
+        return ResponseEntity.unprocessableEntity().body(body(422, e.getMessage()));
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class,
             MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
     ResponseEntity<Map<String, Object>> badRequest(Exception e) {
         return ResponseEntity.badRequest().body(body(400, e.getMessage()));
@@ -47,10 +53,15 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     ResponseEntity<Map<String, Object>> unreadable(HttpMessageNotReadableException e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof WriteRequestFilter.BodyTooLargeException) {
+                return ResponseEntity.status(413).body(body(413, t.getMessage()));
+            }
+        }
         return ResponseEntity.badRequest().body(body(400, "body is not valid JSON"));
     }
 
-    private static Map<String, Object> body(int status, String message) {
+    static Map<String, Object> body(int status, String message) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("error", message);
         m.put("status", status);

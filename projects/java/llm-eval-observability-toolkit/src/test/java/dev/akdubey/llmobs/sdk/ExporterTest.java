@@ -1,10 +1,15 @@
 package dev.akdubey.llmobs.sdk;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -140,5 +145,108 @@ class ExporterTest {
         assertThat(delivered.get()).isEqualTo(4);
         assertThat(e.sent()).isEqualTo(4);
         assertThat(e.failed()).isZero();
+    }
+
+    @Test
+    void aBatchTheCollectorFindsTooLargeIsSentInHalves() {
+        List<Integer> arrived = new ArrayList<>();
+        BatchingHttpExporter e = exporter(10, 10, (uri, h, body) -> {
+            int n = json.readTree(body).path("spans").size();
+            if (n > 2) {
+                return new HttpTransport.Response(413, "too large");
+            }
+            arrived.add(n);
+            return new HttpTransport.Response(200, "{}");
+        });
+        for (int i = 0; i < 5; i++) {
+            e.export(span(i));
+        }
+        e.flush();
+        assertThat(arrived.stream().mapToInt(Integer::intValue).sum()).isEqualTo(5);
+        assertThat(e.sent()).isEqualTo(5);
+        assertThat(e.failed()).isZero();
+    }
+
+    @Test
+    void aHalfThatArrivedIsNotSentOrCountedAgain() {
+        AtomicInteger calls = new AtomicInteger();
+        BatchingHttpExporter e = exporter(10, 10, (uri, h, body) -> {
+            if (json.readTree(body).path("spans").size() > 2) {
+                return new HttpTransport.Response(413, "too large");
+            }
+            if (calls.incrementAndGet() == 1) {
+                return new HttpTransport.Response(200, "{}");
+            }
+            throw new IOException("connection refused");
+        });
+        for (int i = 0; i < 4; i++) {
+            e.export(span(i));
+        }
+        e.flush();
+        assertThat(e.sent()).isEqualTo(2);
+        assertThat(e.failed()).isEqualTo(2);
+    }
+
+    @Test
+    void retryAfterIsRespected() {
+        AtomicInteger calls = new AtomicInteger();
+        BatchingHttpExporter e = exporter(10, 10, (uri, h, b) -> calls.incrementAndGet() == 1
+                ? new HttpTransport.Response(429, "slow down", "2") : new HttpTransport.Response(200, "{}"));
+        e.export(span(0));
+        e.flush();
+        assertThat(sleeps).containsExactly(Duration.ofSeconds(2));
+        assertThat(e.sent()).isEqualTo(1);
+    }
+
+    @Test
+    void theWorkerKeepsABatchWhileTheCollectorIsDown() throws Exception {
+        CountDownLatch gaveUp = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        BatchingHttpExporter e = new BatchingHttpExporter(URI.create("http://collector.test/v1/traces"), "key-1",
+                SpanWire.resource("svc"), 100, 2, Duration.ofMillis(20), 1, Duration.ofMillis(1), (uri, headers, body) -> {
+                    if (calls.incrementAndGet() <= 2) {
+                        if (calls.get() == 2) {
+                            gaveUp.countDown();
+                        }
+                        throw new IOException("connection refused");
+                    }
+                    posted.add(json.readTree(body));
+                    return new HttpTransport.Response(200, "{}");
+                }, d -> Thread.sleep(d.toMillis()), true);
+        e.export(span(0));
+        e.export(span(1));
+        assertThat(gaveUp.await(5, TimeUnit.SECONDS)).isTrue();
+        e.close();
+        assertThat(posted).hasSize(1);
+        assertThat(posted.getFirst().path("spans")).hasSize(2);
+        assertThat(e.sent()).isEqualTo(2);
+        assertThat(e.failed()).isZero();
+    }
+
+    @Test
+    void closeDoesNotWaitAsLongAsTheCollectorAsksFor() {
+        BatchingHttpExporter e = exporter(10, 10, (uri, h, b) -> new HttpTransport.Response(503, "down", "60"));
+        e.export(span(0));
+        e.close();
+        assertThat(sleeps).hasSize(3).allMatch(d -> d.compareTo(Duration.ofSeconds(1)) < 0);
+        assertThat(e.failed()).isEqualTo(1);
+    }
+
+    @Test
+    void aServerThatStopsInTheMiddleOfAnAnswerEndsWithTheTimeout() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    Socket s = server.accept();
+                    s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf".getBytes());
+                } catch (IOException ignored) {
+                    // the test is over
+                }
+            });
+            HttpTransport t = HttpTransport.jdk(Duration.ofMillis(500));
+            URI uri = URI.create("http://127.0.0.1:" + server.getLocalPort() + "/");
+            assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertThatThrownBy(() -> t.post(uri, Map.of(), "{}")).isInstanceOf(IOException.class));
+        }
     }
 }

@@ -56,17 +56,22 @@ function Toggle<T extends string>({
   );
 }
 
-/** Totals across groups; the worst group p95 stands in for "p95" since percentiles do not add up. */
+/**
+ * Totals across groups; the worst group p95 stands in for "p95" since percentiles do not add up. The cost is
+ * null when no group has a price: "$0" would say the calls were free.
+ */
 function totals(groups: MetricsGroup[]) {
   let requests = 0;
   let errors = 0;
-  let cost = 0;
+  let cost: number | null = null;
+  let unpriced = 0;
   let worstP95: number | null = null;
   const evals: Record<string, { total: number; passed: number; pass_rate: number | null }> = {};
   for (const g of groups) {
     requests += g.requests;
     errors += g.errors;
-    cost += g.cost_usd ?? 0;
+    if (g.cost_usd !== null) cost = (cost ?? 0) + g.cost_usd;
+    unpriced += g.unpriced_requests;
     const p95 = g.latency_ms.p95;
     if (p95 !== null && (worstP95 === null || p95 > worstP95)) worstP95 = p95;
     for (const [name, t] of Object.entries(g.evals)) {
@@ -79,6 +84,7 @@ function totals(groups: MetricsGroup[]) {
     requests,
     errorRate: requests ? errors / requests : null,
     cost,
+    unpriced,
     worstP95,
     passRate: overallPassRate(evals),
   };
@@ -123,7 +129,11 @@ export function OverviewPage() {
             <Stat label="Requests" value={formatCount(sum.requests)} />
             <Stat label="Error rate" value={formatRate(sum.errorRate)} />
             <Stat label="Worst p95" value={formatMs(sum.worstP95)} hint="highest group p95" />
-            <Stat label="Cost" value={formatUsd(sum.cost)} />
+            <Stat
+              label="Cost"
+              value={formatUsd(sum.cost)}
+              hint={sum.unpriced > 0 ? `${formatCount(sum.unpriced)} requests unpriced` : undefined}
+            />
             <Stat label="Eval pass rate" value={formatRate(sum.passRate)} />
           </dl>
           <Card title={`Per ${groupBy}`}>

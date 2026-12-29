@@ -23,6 +23,7 @@ def test_totals_of_an_empty_window():
         "errors": 0,
         "error_rate": 0.0,
         "cost_usd": None,
+        "unpriced_requests": 0,
         "worst_p95_ms": None,
         "eval_pass_rate": None,
     }
@@ -88,3 +89,43 @@ def test_failed_items_skip_latency_and_passing_items(bodies):
 def test_traces_frame(bodies):
     frame = views.traces_frame(bodies["traces_error"]["traces"])
     assert set(frame["status"]) == {"ERROR"} and set(frame["app"]) == {"invoice-extractor"}
+
+
+def test_two_spans_with_the_same_name_get_a_row_each(bodies):
+    trace = bodies["trace_support"]
+    tool = next(s for s in trace["spans"] if s["kind"] == "tool")
+    trace["spans"].insert(2, tool | {"span_id": "f" * 16, "offset_ms": tool["offset_ms"] + 5})
+    frame = views.waterfall_frame(trace)
+    assert frame["span"].is_unique and frame.iloc[2]["span"] == frame.iloc[1]["span"] + " (2)"
+
+
+def test_unpriced_requests_are_shown():
+    group = {
+        "key": "mystery",
+        "requests": 3,
+        "errors": 0,
+        "error_rate": 0.0,
+        "latency_ms": {"p50": 1.0, "p95": 1.0, "p99": 1.0},
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "cost_usd": 0.5,
+        "unpriced_requests": 2,
+        "evals": {},
+    }
+    summary = {"groups": [group, group | {"key": "other", "unpriced_requests": 0}]}
+    assert list(views.summary_frame(summary)["unpriced"]) == [2, 0]
+    assert views.totals(summary)["unpriced_requests"] == 2
+
+
+def test_a_report_without_numbers_does_not_hide_the_other_runs(bodies):
+    runs = [
+        *bodies["runs"]["runs"],
+        {"run_id": "bare", "model": "m", "created_at": "2026-12-01T00:00:00Z", "summary": {}},
+    ]
+    frame = views.runs_frame(runs).set_index("run")
+    assert frame.loc["bare", "items passed"] == "?/?" and frame.loc["offline-pro", "items passed"] == "48/48"
+
+
+def test_a_run_id_is_not_read_as_markdown():
+    assert views.plain("![x](https://pictures.example/a.png)") == "!\\[x](https://pictures.example/a.png)"
+    assert views.plain("offline-lite-v2") == "offline-lite-v2"

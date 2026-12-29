@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from dataclasses import replace
@@ -22,7 +23,7 @@ from llmobs.config import Scenario
 from llmobs.demo import run_demo
 from llmobs.judge import Judge, JudgeRequest, RedisVerdictCache, StandinJudge
 from llmobs.platform import Platform
-from llmobs.redis_support import RedisLocks, RedisRateLimiter, redis_client
+from llmobs.redis_support import RedisRateLimiter, redis_client
 from llmobs.store.base import EvalRow, OutboxEvent, TraceFilter
 from llmobs.store.migrate import MIGRATIONS_DIR, MigrationError, migrate
 from llmobs.store.postgres import PostgresStore
@@ -165,7 +166,7 @@ def test_postgres_store_contract(pg_store):
     from datetime import UTC, datetime
 
     row = EvalRow(hex_id(1, 16), hex_id(1, 32), "pii_leak", True, 0.0, "ok", "a", "r", "m", DAY_NS + 1, datetime.now(UTC))
-    assert pg_store.insert_evals([row, row]) == 1 and pg_store.insert_evals([row]) == 0
+    assert len(pg_store.insert_evals([row, row])) == 1 and pg_store.insert_evals([row]) == []
     assert len(pg_store.evals(DAY_NS, DAY_NS + 10, "pii_leak")) == 1
     pg_store.save_run({"run_id": "offline-x", "created_at": "2026-12-01T00:00:00.000Z", "summary": {}, "items": []})
     assert pg_store.list_runs()[0]["run_id"] == "offline-x" and pg_store.get_run("nope") is None
@@ -179,13 +180,12 @@ def test_one_open_alert_per_rule_is_enforced_by_the_database(pg_store):
 
     now = datetime(2026, 12, 1, tzinfo=UTC)
     first = AlertRow("a" * 32, "r", "latency_p95", "r", "warning", "pending", 1.0, 1.0, {}, now, None, None, now, "s")
-    pg_store.save_alert(first, [])
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        pg_store.save_alert(replace(first, alert_id="b" * 32), [])
+    assert pg_store.transition_alert(first, None, [])
+    assert not pg_store.transition_alert(replace(first, alert_id="b" * 32), None, [])
     firing = replace(first, state="firing", fired_at=now)
     event = OutboxEvent("alerts.v1", "r", {"state": "firing"})
-    pg_store.save_alert(firing, [event])
-    pg_store.save_alert(firing, [event])  # the same transition twice: one event
+    assert pg_store.transition_alert(firing, "pending", [event])
+    assert not pg_store.transition_alert(firing, "pending", [event])  # the same transition twice: one event
     assert pg_store.outbox_pending() == 1 and pg_store.open_alert("r").state == "firing"
 
 
@@ -201,11 +201,225 @@ def test_demo_day_on_postgres_matches_the_in_memory_golden(settings, shared, sch
     assert summary["spans_by_kind"] == golden["spans_by_kind"]
 
 
+@needs_postgres
+def test_postgres_refuses_only_the_bad_spans_of_a_batch(settings, shared, schema):
+    from fastapi.testclient import TestClient
+
+    from llmobs.api import create_app
+    from tests.test_reliability import BAD_SPANS, spans
+
+    platform = Platform.build(full_settings(settings, schema=schema), shared=shared)
+    try:
+        with TestClient(create_app(platform)) as client:
+            for n, spoil in enumerate(BAD_SPANS.values()):
+                batch = spans(4, first=n * 10 + 1)
+                spoil(batch[1])
+                body = client.post("/v1/traces", content=json.dumps({"spans": batch})).json()
+                assert body["accepted"] == 3 and [r["index"] for r in body["rejected"]] == [1]
+            everything = client.get("/v1/traces?limit=500").json()["traces"]
+            assert len(everything) == 3 * len(BAD_SPANS)
+            assert client.get("/v1/traces?limit=500&route=&app=&model=&status=").json()["traces"] == everything
+    finally:
+        platform.close()
+
+
+@needs_postgres
+def test_window_queries_leave_offline_runs_out_like_the_memory_store(settings, shared, schema):
+    from tests.conftest import DAY_NS
+
+    spans = [make_span(hex_id(i, 32), hex_id(i, 16), start_ms=i * 1000, app=app) for i, app in enumerate(("a", None, "b"), 1)]
+    spans.append(make_span(hex_id(9, 32), hex_id(9, 16), start_ms=9000, app="offline-eval"))
+    answers = []
+    for chosen in (full_settings(settings, schema=schema), settings):
+        platform = Platform.build(chosen, shared=shared)
+        platform.ingest.ingest_batch({"spans": spans})
+        window, store = (DAY_NS, DAY_NS + 10**11), platform.store
+        answers.append(
+            (
+                sorted(store.llm_points(*window), key=lambda p: p.end_ns),
+                len(store.llm_points(*window, app="offline-eval")),
+                [store.cost_sum(*window), store.cost_sum(*window, app="a"), store.cost_sum(0, 1)],
+                [store.latest_end_ns(DAY_NS + 10**11), store.latest_end_ns(DAY_NS + 2 * 10**9), store.latest_end_ns(5)],
+            )
+        )
+        platform.close()
+    assert answers[0] == answers[1] and len(answers[0][0]) == 3 and answers[0][1] == 1
+
+
+@needs_postgres
+def test_two_engines_on_one_database_publish_a_transition_once(settings, shared, schema):
+    import threading
+
+    from tests.test_collector import at, engine, ingest_llm, rule
+
+    a, b = (Platform.build(full_settings(settings, schema=schema), shared=shared) for _ in range(2))
+    try:
+        ingest_llm(a, 3, 0, 2000)
+        for minute in (1, 3, 20):
+            found: list = []
+            engines = [engine(p, rule(for_s=60)) for p in (a, b)]
+            threads = [threading.Thread(target=lambda e=e, m=minute, f=found: f.append(e.evaluate(at(m)))) for e in engines]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            assert sum(len(f["transitions"]) for f in found) == 1
+        with psycopg.connect(DATABASE_URL) as conn:
+            rows = conn.execute(f'SELECT payload->>\'state\' FROM "{schema}".outbox WHERE topic = \'alerts.v1\' ORDER BY id')
+            assert [r[0] for r in rows.fetchall()] == ["firing", "resolved"]
+    finally:
+        a.close()
+        b.close()
+
+
+@needs_postgres
+def test_one_relay_at_a_time_and_old_events_are_deleted(pg_store, schema):
+    from llmobs.bus import InProcessBus, OutboxRelay
+
+    def append(n: int) -> None:
+        with pg_store.pool.connection() as conn:
+            for i in range(n):
+                pg_store._outbox_insert(conn, OutboxEvent("alerts.v1", "k", {"n": i}))
+
+    append(3)
+    other = PostgresStore(DATABASE_URL, schema)
+    try:
+        with pg_store.relay_lock() as mine:
+            assert mine and OutboxRelay(other, InProcessBus()).drain() == 0  # the other replica waits its turn
+        assert OutboxRelay(other, InProcessBus()).drain() == 3
+    finally:
+        other.close()
+    append(1)
+    pg_store.outbox_mark_failed({4: "too large"})
+    append(1)
+    with pg_store.pool.connection() as conn:
+        assert conn.execute("SELECT error FROM outbox WHERE id = 4").fetchone()["error"] == "too large"
+        conn.execute("UPDATE outbox SET published_at = now() - interval '8 days' WHERE id <= 2")
+    assert pg_store.outbox_cleanup(7) == 2 and pg_store.outbox_pending() == 1
+    with pg_store.pool.connection() as conn:
+        assert [r["id"] for r in conn.execute("SELECT id FROM outbox ORDER BY id").fetchall()] == [3, 4, 5]
+
+
+class Wire:
+    """A TCP proxy in front of Postgres that can be cut, for a database that goes away and returns."""
+
+    def __init__(self, host: str, port: int) -> None:
+        import socket
+        import threading
+
+        self.target, self.up, self.open = (host, port), True, []
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        import socket
+        import threading
+
+        while True:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return
+            if not self.up:
+                client.close()
+                continue
+            upstream = socket.create_connection(self.target)
+            self.open += [client, upstream]
+            for a, b in ((client, upstream), (upstream, client)):
+                threading.Thread(target=self._copy, args=(a, b), daemon=True).start()
+
+    @staticmethod
+    def _copy(a, b) -> None:
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+        for s in (a, b):
+            s.close()
+
+    def cut(self) -> None:
+        import socket
+
+        self.up = False
+        for s in self.open:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.open = []
+
+    def close(self) -> None:
+        self.cut()
+        self.server.close()
+
+
+@needs_postgres
+def test_a_database_that_goes_away_is_noticed_quickly_and_used_again(settings, shared, schema):
+    from fastapi.testclient import TestClient
+
+    from llmobs.api import create_app
+    from llmobs.store.base import store_unavailable
+
+    info = psycopg.conninfo.conninfo_to_dict(DATABASE_URL)
+    wire = Wire(info["host"], int(info.get("port", 5432)))
+    url = psycopg.conninfo.make_conninfo(DATABASE_URL, host="127.0.0.1", port=wire.port)
+    platform = Platform.build(replace(full_settings(settings, schema=schema), database_url=url), shared=shared)
+    try:
+        with TestClient(create_app(platform)) as client:
+            assert client.get("/readyz").status_code == 200
+            wire.cut()
+            started = time.monotonic()
+            assert client.get("/readyz").status_code == 503
+            assert client.get("/metrics").status_code == 200
+            assert time.monotonic() - started < 8
+            with pytest.raises(psycopg.OperationalError) as err:  # the consumer waits on these errors
+                platform.store.insert_evals([_eval_row()])
+            assert store_unavailable(err.value)
+            wire.up = True
+            deadline = time.monotonic() + 20
+            while client.get("/readyz").status_code != 200:
+                assert time.monotonic() < deadline
+                time.sleep(0.2)
+            assert len(platform.store.insert_evals([_eval_row()])) == 1
+    finally:
+        platform.close()
+        wire.close()
+
+
+@needs_postgres
+@pytest.mark.parametrize(
+    ("action", "outage"),
+    [
+        ("PERFORM pg_terminate_backend(pg_backend_pid());", True),  # the connection dies inside the transaction
+        ("RAISE EXCEPTION 'starting up' USING ERRCODE = '57P03';", True),
+        ("RAISE EXCEPTION 'bad value' USING ERRCODE = '22023';", False),  # the record's fault: dead letter
+    ],
+)
+def test_only_an_outage_of_the_database_is_waited_out(pg_store, action, outage):
+    from llmobs.store.base import store_unavailable
+
+    with pg_store.pool.connection() as conn:
+        conn.execute(f"CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {action} RETURN NEW; END $$")
+        conn.execute("CREATE TRIGGER fail BEFORE INSERT ON eval_results FOR EACH ROW EXECUTE FUNCTION fail()")
+    with pytest.raises(psycopg.Error) as err:
+        pg_store.insert_evals([_eval_row()])
+    assert store_unavailable(err.value) is outage
+    with pg_store.pool.connection() as conn:
+        conn.execute("DROP TRIGGER fail ON eval_results")
+    assert len(pg_store.insert_evals([_eval_row()])) == 1
+
+
+def _eval_row() -> EvalRow:
+    from datetime import UTC, datetime
+
+    return EvalRow(hex_id(1, 16), hex_id(1, 32), "pii_leak", True, 0.0, "ok", "a", "r", "m", 1, datetime.now(UTC))
+
+
 # ---------------------------------------------------------------- Redis
 
 
 @needs_redis
-def test_redis_rate_limiter_locks_and_judge_cache(redis_prefix, shared):
+def test_redis_rate_limiter_and_judge_cache(redis_prefix, shared):
     client = redis_client(REDIS_URL)
     now = [600.0]
     limiter = RedisRateLimiter(client, redis_prefix, 2, clock=lambda: now[0])
@@ -213,9 +427,9 @@ def test_redis_rate_limiter_locks_and_judge_cache(redis_prefix, shared):
     assert limiter.allow("other")[0]
     now[0] += 60
     assert limiter.allow("k")[0]
-    assert client.ttl(f"{redis_prefix}ratelimit:k:11") > 0
-    locks = RedisLocks(client, redis_prefix)
-    assert locks.acquire("pii-leak:firing:abc", 30) and not locks.acquire("pii-leak:firing:abc", 30)
+    keys = [k.decode() for k in client.scan_iter(f"{redis_prefix}ratelimit:*")]
+    assert len(keys) == 3 and all(client.ttl(k) > 0 for k in keys)
+    assert not any(":k:" in k or ":other:" in k for k in keys)  # API keys are secrets: only their hash
     ev = shared.evaluators
     judge = Judge(StandinJudge(ev.stopwords, ev.refusal_phrases), RedisVerdictCache(client, redis_prefix))
     req = JudgeRequest("rubric", "alpha bravo charlie", (), "alpha bravo charlie delta echo foxtrot")
@@ -277,7 +491,8 @@ def test_online_eval_consumer_commits_after_storing_and_dead_letters_poison(sett
         producer = Producer({"bootstrap.servers": KAFKA})
         producer.produce(f"{kafka_prefix}.spans.v1", key=b"poison", value=b"{not json")
         producer.flush(10)
-        consumer = OnlineEvalConsumer(KAFKA, kafka_prefix, platform.online.handle)
+        message = json.loads((ROOT / "schemas" / "span.ingested.v1.schema.json").read_text())
+        consumer = OnlineEvalConsumer(KAFKA, kafka_prefix, platform.online.handle, message_schema=message)
         consumer.run(max_messages=4, idle_timeout_s=20)
         assert consumer.processed == 4 and consumer.dead_lettered == 1
         evals = platform.store.evals(0, 2**62)
@@ -295,6 +510,77 @@ def test_online_eval_consumer_commits_after_storing_and_dead_letters_poison(sett
     dlt = read_topic(f"{kafka_prefix}.online-evals.dlt", 1)
     headers = dict(dlt[0].headers())
     assert dlt[0].key() == b"poison" and headers["original-topic"] == f"{kafka_prefix}.spans.v1".encode()
+    assert headers["attempts"] == b"1" and headers["original-partition"].isdigit() and headers["original-offset"].isdigit()
+
+
+@needs_kafka
+def test_partitions_paused_in_an_outage_are_read_again_after_a_rebalance(kafka_prefix):
+    """A partition paused by one consumer moves to a second one and comes back: it must not stay paused."""
+    from confluent_kafka import Producer
+
+    topic, producer = topic_names(kafka_prefix)["spans.v1"], Producer({"bootstrap.servers": KAFKA})
+    seen, away = set(), threading.Event()
+    away.set()
+
+    def send(first: int) -> None:
+        for n in range(first, first + 30):
+            producer.produce(topic, json.dumps({"n": n}).encode(), partition=n % 3)
+        producer.flush(10)
+
+    def wait_for(done, timeout_s: float = 40.0) -> None:
+        deadline = time.monotonic() + timeout_s
+        while not done() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert done()
+
+    waited = threading.Event()
+
+    def paused_then_working(message):
+        if away.is_set():
+            waited.set()
+            raise psycopg.OperationalError("away")
+        seen.add(message["n"])
+
+    by_second = set()
+    first = OnlineEvalConsumer(KAFKA, kafka_prefix, paused_then_working)
+    second = OnlineEvalConsumer(KAFKA, kafka_prefix, lambda m: by_second.add(m["n"]))
+    threads = [threading.Thread(target=c.run, daemon=True) for c in (first, second)]
+    try:
+        send(0)
+        threads[0].start()
+        wait_for(waited.is_set)
+        time.sleep(1.5)  # every partition of the first consumer is paused by now
+        threads[1].start()
+        wait_for(lambda: by_second)  # the second one took over a part of them
+        away.clear()
+        wait_for(lambda: len(seen | by_second) == 30)
+        second.stop()
+        threads[1].join(20)
+        send(30)
+        wait_for(lambda: seen >= set(range(30, 60)))
+    finally:
+        away.clear()
+        for consumer, thread in zip((first, second), threads, strict=True):
+            consumer.stop()
+            if thread.is_alive():
+                thread.join(20)
+
+
+@needs_kafka
+@needs_postgres
+def test_the_largest_span_goes_through_and_a_message_too_large_does_not_stop_the_rest(settings, shared, schema, kafka_prefix):
+    platform = Platform.build(full_settings(settings, schema=schema, kafka_prefix=kafka_prefix), shared=shared)
+    try:
+        with platform.store.pool.connection() as conn:  # as an earlier version could have stored it
+            platform.store._outbox_insert(conn, OutboxEvent("spans.v1", "big", {"text": "x" * 2_000_000}))
+        documents = {"llmobs.retrieval.documents": ["\u00e9" * 8000] * 54}  # about 865,000 bytes in UTF-8
+        assert platform.ingest.ingest_batch({"spans": [make_span(extra=documents)]}).accepted == 1
+        assert platform.relay.drain() == 1 and platform.store.outbox_pending() == 0
+        assert platform.metrics.outbox_failed._value.get() == 1
+    finally:
+        platform.close()
+    messages = read_topic(f"{kafka_prefix}.spans.v1", 1)
+    assert [m.key() for m in messages] == [b"a" * 32] and len(messages[0].value()) > 850_000
 
 
 @needs_kafka

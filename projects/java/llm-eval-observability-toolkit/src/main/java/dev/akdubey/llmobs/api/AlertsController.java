@@ -41,10 +41,11 @@ public class AlertsController {
     public Map<String, Object> alerts(@RequestParam(required = false) String state,
                                       @RequestParam(required = false) String rule,
                                       @RequestParam(defaultValue = "200") int limit) {
-        if (state != null && !STATES.contains(state)) {
+        String s = TracesController.blank(state);
+        if (s != null && !STATES.contains(s)) {
             throw new ApiException(400, "state must be pending, firing or resolved");
         }
-        return Map.of("alerts", store.alerts(state, rule, Math.max(1, Math.min(1000, limit))).stream()
+        return Map.of("alerts", store.alerts(s, TracesController.blank(rule), Math.max(1, Math.min(1000, limit))).stream()
                 .map(AlertRecord::toJson).toList());
     }
 

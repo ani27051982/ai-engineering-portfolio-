@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.akdubey.llmobs.cli.LocalToolkit;
 import dev.akdubey.llmobs.offline.DatasetItem;
 import dev.akdubey.llmobs.store.Store;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -29,6 +31,7 @@ import org.springframework.boot.test.autoconfigure.actuate.observability.AutoCon
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -157,10 +160,22 @@ class ApiTest {
                 .andExpect(jsonPath("$.passed").value(false))
                 .andExpect(jsonPath("$.failures[0]").value("pass_rate"));
         mvc.perform(get("/v1/offline/compare").param("baseline", "offline-pro")).andExpect(status().isBadRequest());
+        String noTime = store.offlineRun("offline-lite").orElseThrow().toString()
+                .replaceFirst("\"created_at\":\"[^\"]*\"", "\"created_at\":\"x\"");
+        for (String body : List.of(noTime, "{\"spans\":[]} x")) {
+            mvc.perform(post(body.equals(noTime) ? "/v1/offline/runs" : "/v1/traces").header("X-API-Key", "key-main")
+                    .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+        }
         mvc.perform(post("/v1/offline/runs").header("X-API-Key", "key-main").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"run_id\":\"x\"}"))
                 .andExpect(status().isBadRequest());
         assertThat(store.offlineRuns()).hasSize(3);
+        // A stored report of other items cannot be compared: 422, not a verdict.
+        ObjectNode fewer = store.offlineRun("offline-lite-v2").orElseThrow().deepCopy();
+        fewer.withArray("items").remove(0);
+        store.saveOfflineRun("offline-lite-v2", fewer);
+        mvc.perform(get("/v1/offline/compare").param("baseline", "offline-pro").param("candidate", "offline-lite-v2"))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.status").value(422));
     }
 
     @Test
@@ -169,5 +184,60 @@ class ApiTest {
         mvc.perform(get("/readyz")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ready"));
         mvc.perform(get("/healthz").header("X-Request-Id", "abc-123"))
                 .andExpect(header().string("X-Request-Id", "abc-123"));
+    }
+
+    @Test
+    void theKeyIsCheckedBeforeTheBodyAndTheBodyIsBounded() throws Exception {
+        mvc.perform(post("/v1/traces").contentType(MediaType.APPLICATION_JSON).content("{nope"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error").value("missing X-API-Key"));
+        byte[] large = ("{\"spans\": [], \"pad\": \"" + "x".repeat(8 * 1024 * 1024) + "\"}").getBytes(
+                StandardCharsets.UTF_8);
+        mvc.perform(post("/v1/traces").header("X-API-Key", "key-bad").contentType(MediaType.APPLICATION_JSON)
+                .content(large)).andExpect(status().isPayloadTooLarge()).andExpect(jsonPath("$.status").value(413));
+        // Without a Content-Length (a chunked body) the bytes are counted while they are read.
+        mvc.perform(context -> {
+            MockHttpServletRequest chunked = new MockHttpServletRequest(context, "POST", "/v1/traces") {
+                @Override
+                public long getContentLengthLong() {
+                    return -1;
+                }
+            };
+            chunked.addHeader("X-API-Key", "key-bad");
+            chunked.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            chunked.setContent(large);
+            return chunked;
+        }).andExpect(status().isPayloadTooLarge());
+    }
+
+    @Test
+    void emptyParametersMeanNoFilter() throws Exception {
+        for (String path : List.of("/v1/traces?route=&app=&model=&status=&min_latency_ms=&limit=",
+                "/v1/alerts?state=&rule=&limit=", "/v1/metrics/summary?window=&group_by=&end=")) {
+            mvc.perform(get(URI.create(path))).andExpect(status().isOk());
+        }
+    }
+
+    @Test
+    void aNumberThatIsNotFiniteCostsOnlyItsSpan() throws Exception {
+        String good = json.writeValueAsString(span("e".repeat(32), "e000000000000001", null, "s", "chain", 0, 1));
+        StringBuilder spans = new StringBuilder(good);
+        List<String> bad = List.of("NaN", "Infinity", "-Infinity", "1e400", "1".repeat(400));
+        for (int i = 0; i < bad.size(); i++) {
+            spans.append(", ").append(good.replace("e000000000000001", "e00000000000001" + i)
+                    .replaceFirst("\"attributes\":\\{", "\"attributes\":{\"x\":" + bad.get(i) + ","));
+        }
+        mvc.perform(post("/v1/traces").header("X-API-Key", "key-main").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spans\": [" + spans.toString().replace(",}", "}") + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accepted").value(1))
+                .andExpect(jsonPath("$.rejected", hasSize(5)));
+    }
+
+    @Test
+    void readParametersThatPostgresCouldNotTakeAreRefused() throws Exception {
+        for (String path : List.of("/v1/traces?route=%00", "/v1/alerts?rule=a%00", "/v1/offline/compare?baseline=%00&candidate=b",
+                "/v1/metrics/summary?end=9999-12-31T00:00:00Z", "/v1/metrics/summary?end=0001-01-01T00:00:00Z")) {
+            mvc.perform(get(URI.create(path))).andExpect(status().isBadRequest());
+        }
     }
 }

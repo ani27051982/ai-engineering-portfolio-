@@ -1,7 +1,9 @@
 # Postgres store, the system of record when DATABASE_URL is set. Spans and their outbox events
 # are written in one transaction (INSERT ... ON CONFLICT DO NOTHING RETURNING tells which spans
 # were new, and only those get an event); evaluator results and alert transitions are keyed so a
-# replay changes nothing. Window queries use partial indexes on llm span end time.
+# replay changes nothing. Window queries use partial indexes on llm span end time and read only the
+# columns they need. Every call is bounded: a short wait for a pooled connection, a statement
+# timeout, and TCP settings that notice a host that vanished without closing its connections.
 #
 # Author: Animesh Kumar Dubey
 
@@ -9,16 +11,29 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Iterable
-from datetime import UTC
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
+import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from llmobs.store.base import AlertRow, EvalRow, LlmPoint, OutboxEvent, SpanRow, TraceFilter
+from llmobs.store.base import (
+    OFFLINE_APP,
+    AlertRow,
+    EvalPoint,
+    EvalRow,
+    LlmPoint,
+    OutboxEvent,
+    SpanRow,
+    TraceFilter,
+)
 from llmobs.store.memory import run_summary, summary_sort_key
+from llmobs.util import parse_iso
 
 log = logging.getLogger("llmobs.store.postgres")
 
@@ -26,6 +41,26 @@ _SPAN_COLS = (
     "span_id, trace_id, parent_span_id, name, kind, start_ns, end_ns, duration_ms, status, "
     "status_message, app, route, model, input_tokens, output_tokens, cost_usd, attributes, received_at"
 )
+# The trace list shows no attribute, so it does not read the prompts and completions.
+_LIST_COLS = _SPAN_COLS.replace("attributes", "'{}'::jsonb AS attributes")
+
+POOL_TIMEOUT_S = 3.0  # wait for a pooled connection; readiness and metrics must answer when the store is down
+STATEMENT_TIMEOUT_MS = 30_000
+RECONNECT_TIMEOUT_S = 15.0  # give up a reconnect attempt; the next caller starts a new one at once
+_CONNECT = {
+    "connect_timeout": 5,
+    "keepalives": 1,
+    "keepalives_idle": 10,
+    "keepalives_interval": 5,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 15_000,
+}
+_RELAY_LOCK = 7_302_514_002  # the relay's advisory lock id is a hash of the schema name with this seed
+# The lock is held by an open transaction while the broker answers (at most 10 s); a relay whose host
+# vanished loses it after this time.
+_RELAY_IDLE_TIMEOUT_MS = 60_000
+_RELAY_BATCH_BYTES = 16 * 1024 * 1024
+_CLEANUP_ROWS = 1000
 
 
 def _span(row: dict[str, Any]) -> SpanRow:
@@ -91,6 +126,9 @@ def _alert(row: dict[str, Any]) -> AlertRow:
 
 def _filters(app: str | None, route: str | None, model: str | None) -> tuple[str, list[Any]]:
     clauses, params = [], []
+    if app is None:
+        clauses.append("app IS DISTINCT FROM %s")
+        params.append(OFFLINE_APP)
     for col, value in (("app", app), ("route", route), ("model", model)):
         if value is not None:
             clauses.append(f"{col} = %s")
@@ -108,7 +146,13 @@ class PostgresStore:
             min_size=min_size,
             max_size=max_size,
             open=True,
-            kwargs={"options": f"-c search_path={schema}", "row_factory": dict_row},
+            timeout=POOL_TIMEOUT_S,
+            reconnect_timeout=RECONNECT_TIMEOUT_S,
+            kwargs={
+                "options": f"-c search_path={schema} -c statement_timeout={STATEMENT_TIMEOUT_MS}",
+                "row_factory": dict_row,
+                **_CONNECT,
+            },
         )
         self.schema = schema
 
@@ -200,7 +244,7 @@ class PostgresStore:
             ids = [r["trace_id"] for r in conn.execute(query, (*params, f.limit)).fetchall()]
             if not ids:
                 return []
-            rows = conn.execute(f"SELECT {_SPAN_COLS} FROM spans WHERE trace_id = ANY(%s)", (ids,)).fetchall()
+            rows = conn.execute(f"SELECT {_LIST_COLS} FROM spans WHERE trace_id = ANY(%s)", (ids,)).fetchall()
         grouped: dict[str, list[SpanRow]] = defaultdict(list)
         for r in rows:
             grouped[r["trace_id"]].append(_span(r))
@@ -231,18 +275,32 @@ class PostgresStore:
             for r in rows
         ]
 
-    def latest_end_ns(self) -> int | None:
+    def cost_sum(
+        self, start_ns: int, end_ns: int, app: str | None = None, route: str | None = None, model: str | None = None
+    ) -> Decimal:
+        extra, params = _filters(app, route, model)
         with self.pool.connection() as conn:
-            row = conn.execute("SELECT max(end_ns) AS m FROM spans").fetchone()
+            row = conn.execute(
+                "SELECT coalesce(sum(cost_usd), 0) AS total FROM spans WHERE kind = 'llm' AND end_ns > %s AND end_ns <= %s"
+                + extra,
+                (start_ns, end_ns, *params),
+            ).fetchone()
+        return row["total"]
+
+    def latest_end_ns(self, not_after_ns: int) -> int | None:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT max(end_ns) AS m FROM spans WHERE end_ns <= %s AND app IS DISTINCT FROM %s", (not_after_ns, OFFLINE_APP)
+            ).fetchone()
         return int(row["m"]) if row and row["m"] is not None else None
 
     # ------------------------------------------------------------ evaluator results
 
-    def insert_evals(self, rows: Iterable[EvalRow]) -> int:
-        count = 0
+    def insert_evals(self, rows: Iterable[EvalRow]) -> list[EvalRow]:
+        new = []
         rows = list(rows)
         if not rows:
-            return 0
+            return []
         with self.pool.connection() as conn, conn.transaction():
             for r in rows:
                 cur = conn.execute(
@@ -263,8 +321,9 @@ class PostgresStore:
                         r.evaluated_at,
                     ),
                 )
-                count += cur.rowcount
-        return count
+                if cur.rowcount:
+                    new.append(r)
+        return new
 
     def evals(
         self,
@@ -274,16 +333,18 @@ class PostgresStore:
         app: str | None = None,
         route: str | None = None,
         model: str | None = None,
-    ) -> list[EvalRow]:
+    ) -> list[EvalPoint]:
         extra, params = _filters(app, route, model)
         if evaluator is not None:
             extra += " AND evaluator = %s"
             params.append(evaluator)
         with self.pool.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM eval_results WHERE span_end_ns > %s AND span_end_ns <= %s" + extra, (start_ns, end_ns, *params)
+                "SELECT evaluator, passed, app, route, model FROM eval_results WHERE span_end_ns > %s AND span_end_ns <= %s"
+                + extra,
+                (start_ns, end_ns, *params),
             ).fetchall()
-        return [_eval(r) for r in rows]
+        return [EvalPoint(r["evaluator"], r["passed"], r["app"], r["route"], r["model"]) for r in rows]
 
     def evals_for_trace(self, trace_id: str) -> list[EvalRow]:
         with self.pool.connection() as conn:
@@ -297,43 +358,71 @@ class PostgresStore:
             row = conn.execute("SELECT * FROM alerts WHERE rule = %s AND state IN ('pending', 'firing')", (rule,)).fetchone()
         return _alert(row) if row else None
 
-    def save_alert(self, a: AlertRow, events: list[OutboxEvent]) -> None:
-        with self.pool.connection() as conn, conn.transaction():
-            conn.execute(
-                "INSERT INTO alerts (alert_id, rule, type, fingerprint, severity, state, value, threshold, labels, "
-                "started_at, fired_at, resolved_at, last_evaluated_at, summary) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (alert_id) DO UPDATE SET "
-                "state = EXCLUDED.state, value = EXCLUDED.value, fired_at = EXCLUDED.fired_at, "
-                "resolved_at = EXCLUDED.resolved_at, last_evaluated_at = EXCLUDED.last_evaluated_at",
-                (
-                    a.alert_id,
-                    a.rule,
-                    a.type,
-                    a.fingerprint,
-                    a.severity,
-                    a.state,
-                    a.value,
-                    a.threshold,
-                    Jsonb(a.labels),
-                    a.started_at,
-                    a.fired_at,
-                    a.resolved_at,
-                    a.last_evaluated_at,
-                    a.summary,
-                ),
-            )
-            for e in events:
-                state = e.payload.get("state", "")
-                cur = conn.execute(
-                    "INSERT INTO alert_events (alert_id, state, event_at) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                    (a.alert_id, state, a.last_evaluated_at),
-                )
-                if cur.rowcount:  # a transition is published once, even if two engines both saw it
-                    self._outbox_insert(conn, e)
+    def transition_alert(self, a: AlertRow, expected: str | None, events: list[OutboxEvent]) -> bool:
+        try:
+            with self.pool.connection() as conn, conn.transaction():
+                if expected is None:
+                    # The same alert id again is the same day replayed: its resolved row is reopened, and
+                    # alert_events below keeps its transitions from being published a second time.
+                    cur = conn.execute(
+                        "INSERT INTO alerts (alert_id, rule, type, fingerprint, severity, state, value, threshold, labels, "
+                        "started_at, fired_at, resolved_at, last_evaluated_at, summary) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (alert_id) DO UPDATE SET "
+                        "state = EXCLUDED.state, value = EXCLUDED.value, fired_at = EXCLUDED.fired_at, "
+                        "resolved_at = EXCLUDED.resolved_at, last_evaluated_at = EXCLUDED.last_evaluated_at "
+                        "WHERE alerts.state = 'resolved'",
+                        (
+                            a.alert_id,
+                            a.rule,
+                            a.type,
+                            a.fingerprint,
+                            a.severity,
+                            a.state,
+                            a.value,
+                            a.threshold,
+                            Jsonb(a.labels),
+                            a.started_at,
+                            a.fired_at,
+                            a.resolved_at,
+                            a.last_evaluated_at,
+                            a.summary,
+                        ),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE alerts SET state = %s, value = %s, fired_at = %s, resolved_at = %s, last_evaluated_at = %s "
+                        "WHERE alert_id = %s AND state = %s",
+                        (a.state, a.value, a.fired_at, a.resolved_at, a.last_evaluated_at, a.alert_id, expected),
+                    )
+                if not cur.rowcount:
+                    return False
+                for e in events:
+                    state = e.payload.get("state", "")
+                    cur = conn.execute(
+                        "INSERT INTO alert_events (alert_id, state, event_at) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                        (a.alert_id, state, a.last_evaluated_at),
+                    )
+                    if cur.rowcount:  # a transition is published once, even if two engines both saw it
+                        self._outbox_insert(conn, e)
+        except psycopg.errors.UniqueViolation:  # another engine opened an alert of this rule (one open alert per rule)
+            return False
+        return True
 
-    def delete_alert(self, alert_id: str) -> None:
+    def touch_alert(self, alert_id: str, state: str, value: float | None, at: datetime) -> None:
         with self.pool.connection() as conn:
-            conn.execute("DELETE FROM alerts WHERE alert_id = %s AND state = 'pending'", (alert_id,))
+            conn.execute(
+                "UPDATE alerts SET value = %s, last_evaluated_at = %s WHERE alert_id = %s AND state = %s",
+                (value, at, alert_id, state),
+            )
+
+    def delete_alert(self, alert_id: str) -> bool:
+        with self.pool.connection() as conn:
+            cur = conn.execute("DELETE FROM alerts WHERE alert_id = %s AND state = 'pending'", (alert_id,))
+            return bool(cur.rowcount)
+
+    def firing_rules(self) -> set[str]:
+        with self.pool.connection() as conn:
+            return {r["rule"] for r in conn.execute("SELECT rule FROM alerts WHERE state = 'firing'").fetchall()}
 
     def list_alerts(self, state: str | None = None, rule: str | None = None) -> list[AlertRow]:
         clauses, params = [], []
@@ -350,11 +439,26 @@ class PostgresStore:
 
     # ------------------------------------------------------------ outbox
 
+    @contextmanager
+    def relay_lock(self) -> Iterator[bool]:
+        """A transaction-scoped advisory lock, so it is released with the round or with its connection."""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {_RELAY_IDLE_TIMEOUT_MS}")
+            row = conn.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, %s)) AS mine", (self.schema, _RELAY_LOCK)
+            ).fetchone()
+            yield bool(row["mine"])
+
     def outbox_batch(self, limit: int = 200) -> list[OutboxEvent]:
+        # Bounded by rows and by bytes: one event may be close to 1 MB.
         with self.pool.connection() as conn:
             rows = conn.execute(
-                "SELECT id, topic, msg_key, payload, headers FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT %s",
-                (limit,),
+                "SELECT id, topic, msg_key, payload, headers FROM ("
+                "  SELECT *, sum(octet_length(payload::text)) OVER (ORDER BY id) AS bytes, row_number() OVER (ORDER BY id) AS n"
+                "  FROM (SELECT id, topic, msg_key, payload, headers FROM outbox WHERE published_at IS NULL"
+                "        ORDER BY id LIMIT %s) AS oldest) AS sized "
+                "WHERE bytes <= %s OR n = 1 ORDER BY id",
+                (limit, _RELAY_BATCH_BYTES),
             ).fetchall()
         return [OutboxEvent(r["topic"], r["msg_key"], r["payload"], r["headers"], r["id"]) for r in rows]
 
@@ -364,10 +468,30 @@ class PostgresStore:
         with self.pool.connection() as conn:
             conn.execute("UPDATE outbox SET published_at = now() WHERE id = ANY(%s)", (ids,))
 
+    def outbox_mark_failed(self, reasons: dict[int, str]) -> None:
+        with self.pool.connection() as conn, conn.transaction():
+            for event_id, reason in reasons.items():
+                # published_at too: a relay of the previous version then leaves the row alone.
+                conn.execute("UPDATE outbox SET published_at = now(), error = %s WHERE id = %s", (reason[:500], event_id))
+
     def outbox_pending(self) -> int:
         with self.pool.connection() as conn:
             row = conn.execute("SELECT count(*) AS n FROM outbox WHERE published_at IS NULL").fetchone()
         return int(row["n"])
+
+    def outbox_cleanup(self, older_than_days: float) -> int:
+        """Events leave the queue in id order, so the ones to delete are at the start of the table."""
+        deleted = 0
+        while True:
+            with self.pool.connection() as conn:
+                cur = conn.execute(
+                    "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox ORDER BY id LIMIT %s) "
+                    "AND published_at < now() - make_interval(secs => %s)",
+                    (_CLEANUP_ROWS, older_than_days * 86400),
+                )
+            deleted += cur.rowcount
+            if cur.rowcount < _CLEANUP_ROWS:
+                return deleted
 
     # ------------------------------------------------------------ offline runs
 
@@ -376,7 +500,7 @@ class PostgresStore:
             conn.execute(
                 "INSERT INTO offline_runs (run_id, created_at, report) VALUES (%s, %s, %s) "
                 "ON CONFLICT (run_id) DO UPDATE SET created_at = EXCLUDED.created_at, report = EXCLUDED.report",
-                (report["run_id"], report["created_at"], Jsonb(report)),
+                (report["run_id"], parse_iso(report["created_at"]), Jsonb(report)),
             )
 
     def list_runs(self) -> list[dict[str, Any]]:

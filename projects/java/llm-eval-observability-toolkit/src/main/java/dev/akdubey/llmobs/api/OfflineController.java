@@ -1,6 +1,7 @@
 package dev.akdubey.llmobs.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.akdubey.llmobs.ingest.SpanValidator;
 import dev.akdubey.llmobs.offline.Gate;
 import dev.akdubey.llmobs.store.Store;
 import java.util.LinkedHashMap;
@@ -39,10 +40,20 @@ public class OfflineController {
     public Map<String, Object> save(@RequestBody JsonNode report,
                                     @RequestHeader(value = "X-API-Key", required = false) String apiKey) {
         apiKeys.authenticate(apiKey);
-        String runId = report == null ? null : report.path("run_id").asText(null);
+        String runId = report == null ? null : report.path("run_id").textValue();
         if (runId == null || !RUN_ID.matcher(runId).matches() || !report.path("summary").isObject()
                 || !report.path("items").isArray()) {
             throw new ApiException(400, "body must be an offline run report with run_id, summary and items");
+        }
+        for (String field : List.of("dataset", "variant", "model", "created_at")) {
+            if (!report.path(field).isTextual()) {
+                throw new ApiException(400, "an offline run report needs the text " + field);
+            }
+        }
+        MetricsController.parseInstant(report.path("created_at").asText());
+        List<String> unstorable = SpanValidator.unstorable("report", report);
+        if (!unstorable.isEmpty()) {
+            throw new ApiException(400, String.join("; ", unstorable));
         }
         store.saveOfflineRun(runId, report);
         return Map.of("run_id", runId, "stored", true);
@@ -68,10 +79,15 @@ public class OfflineController {
         return store.offlineRun(runId).orElseThrow(() -> new ApiException(404, "offline run not found: " + runId));
     }
 
+    private static String id(String runId) {
+        String id = TracesController.blank(runId);
+        return id == null ? "" : id;
+    }
+
     @GetMapping("/v1/offline/compare")
     public Map<String, Object> compare(@RequestParam String baseline, @RequestParam String candidate) {
-        JsonNode b = store.offlineRun(baseline).orElseThrow(() -> new ApiException(404, "run not found: " + baseline));
-        JsonNode c = store.offlineRun(candidate)
+        JsonNode b = store.offlineRun(id(baseline)).orElseThrow(() -> new ApiException(404, "run not found: " + baseline));
+        JsonNode c = store.offlineRun(id(candidate))
                 .orElseThrow(() -> new ApiException(404, "run not found: " + candidate));
         return gate.compare(b, c);
     }

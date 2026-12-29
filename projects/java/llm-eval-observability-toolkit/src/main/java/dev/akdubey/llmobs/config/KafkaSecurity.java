@@ -54,7 +54,7 @@ public final class KafkaSecurity {
     }
 
     /**
-     * Reads and validates the variables. Throws {@link IllegalArgumentException} with a message that names the
+     * Reads and validates the variables. Throws {@link ConfigException} with a message that names the
      * variable at fault (never its value when that is the password).
      */
     public static KafkaSecurity fromEnvironment(Function<String, String> env) {
@@ -63,7 +63,7 @@ public final class KafkaSecurity {
             protocol = "PLAINTEXT";
         }
         if (!PROTOCOLS.contains(protocol)) {
-            throw new IllegalArgumentException("KAFKA_SECURITY_PROTOCOL must be one of " + String.join(", ", PROTOCOLS)
+            throw new ConfigException("KAFKA_SECURITY_PROTOCOL must be one of " + String.join(", ", PROTOCOLS)
                     + ", got '" + protocol + "'");
         }
         String mechanism = null;
@@ -72,11 +72,11 @@ public final class KafkaSecurity {
         if (protocol.startsWith("SASL_")) {
             mechanism = upper(env.apply("KAFKA_SASL_MECHANISM"));
             if (mechanism == null) {
-                throw new IllegalArgumentException("KAFKA_SASL_MECHANISM is required with KAFKA_SECURITY_PROTOCOL="
+                throw new ConfigException("KAFKA_SASL_MECHANISM is required with KAFKA_SECURITY_PROTOCOL="
                         + protocol + " (one of " + String.join(", ", MECHANISMS) + ")");
             }
             if (!MECHANISMS.contains(mechanism)) {
-                throw new IllegalArgumentException("KAFKA_SASL_MECHANISM must be one of " + String.join(", ", MECHANISMS)
+                throw new ConfigException("KAFKA_SASL_MECHANISM must be one of " + String.join(", ", MECHANISMS)
                         + ", got '" + mechanism + "'"
                         + ("OAUTHBEARER".equals(mechanism) ? " (OAUTHBEARER needs a token provider this client does not"
                         + " ship: use SCRAM on MSK, or PLAIN with a service account key on Google Cloud)" : ""));
@@ -85,7 +85,7 @@ public final class KafkaSecurity {
             String rawPassword = env.apply("KAFKA_SASL_PASSWORD");
             password = rawPassword == null || rawPassword.isBlank() ? null : rawPassword;
             if (username == null || password == null) {
-                throw new IllegalArgumentException(mechanism + " needs KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD"
+                throw new ConfigException(mechanism + " needs KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD"
                         + " (missing: " + (username == null ? "KAFKA_SASL_USERNAME" : "")
                         + (username == null && password == null ? ", " : "")
                         + (password == null ? "KAFKA_SASL_PASSWORD" : "") + ")");
@@ -94,11 +94,11 @@ public final class KafkaSecurity {
         String caLocation = blankToNull(env.apply("KAFKA_SSL_CA_LOCATION"));
         if (caLocation != null) {
             if (!usesTls(protocol)) {
-                throw new IllegalArgumentException("KAFKA_SSL_CA_LOCATION is set but KAFKA_SECURITY_PROTOCOL=" + protocol
+                throw new ConfigException("KAFKA_SSL_CA_LOCATION is set but KAFKA_SECURITY_PROTOCOL=" + protocol
                         + " does not use TLS (use SSL or SASL_SSL)");
             }
             if (!Files.isReadable(Path.of(caLocation))) {
-                throw new IllegalArgumentException("KAFKA_SSL_CA_LOCATION=" + caLocation + " is not a readable file");
+                throw new ConfigException("KAFKA_SSL_CA_LOCATION=" + caLocation + " is not a readable file");
             }
         }
         return new KafkaSecurity(protocol, mechanism, username, password, caLocation);

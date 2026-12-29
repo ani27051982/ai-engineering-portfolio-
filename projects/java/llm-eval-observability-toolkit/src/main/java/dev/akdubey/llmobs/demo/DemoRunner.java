@@ -9,10 +9,12 @@ import dev.akdubey.llmobs.ingest.IngestResult;
 import dev.akdubey.llmobs.query.MetricsSummary;
 import dev.akdubey.llmobs.sdk.SpanData;
 import dev.akdubey.llmobs.sdk.SpanWire;
+import dev.akdubey.llmobs.sdk.TimeSource;
 import dev.akdubey.llmobs.store.AlertRecord;
 import dev.akdubey.llmobs.store.Num;
 import dev.akdubey.llmobs.store.Store;
 import dev.akdubey.llmobs.store.StoredSpan;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -97,7 +99,9 @@ public final class DemoRunner {
      */
     private Map<String, Object> report(List<DemoTraffic.Request> requests, List<SpanData> spans, int accepted,
                                        int rejected, List<Map<String, Object>> timeline, Store store) {
-        MetricsSummary metrics = new MetricsSummary(store);
+        MetricsSummary metrics = new MetricsSummary(store, Clock.systemUTC());
+        // The day's own newest span, not "newest until now": the numbers must not depend on today's date.
+        Instant end = TimeSource.toInstant(spans.stream().mapToLong(SpanData::endTimeUnixNano).max().orElseThrow());
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("alert_timeline", timeline);
         r.put("alerts", store.alerts(null, null, 1000).stream().map(AlertRecord::toJson).toList());
@@ -119,8 +123,8 @@ public final class DemoRunner {
         exporter.put("rejected", rejected);
         exporter.put("sent", accepted + rejected);
         r.put("exporter", exporter);
-        r.put("metrics_1d_by_model", metrics.summary("1d", "model", null));
-        r.put("metrics_1d_by_route", metrics.summary("1d", "route", null));
+        r.put("metrics_1d_by_model", metrics.summary("1d", "model", end));
+        r.put("metrics_1d_by_route", metrics.summary("1d", "route", end));
         r.put("metrics_1h_by_model_at_13_30", metrics.summary("1h", "model",
                 scenario.dayStart().plus(Duration.ofHours(13).plusMinutes(30))));
         r.put("requests", requests.size());

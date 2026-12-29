@@ -1,5 +1,12 @@
 # Online and offline evaluator configuration, shared by the Python and Java implementations.
 #
+# Validated when it is loaded: an unknown key, a missing required setting or an unknown evaluator
+# name stops the process with the file and field named. A route that lists json_schema,
+# forbidden_content, groundedness, latency_slo or llm_judge must carry that evaluator's setting
+# (output_schema, forbidden_patterns, groundedness_min, latency_slo_ms, judge_rubric), so
+# default_evaluators can only hold pii_leak and refusal. reference_match runs offline only and is
+# never listed here.
+#
 # Sampling (deterministic, per trace so a trace is evaluated whole or not at all):
 #   h = first 8 bytes of SHA-256(utf-8 trace_id) read as an unsigned big-endian integer
 #   the trace is sampled when h / 2^64 < sample_rate of the span's app.route
@@ -35,7 +42,7 @@ routes:
     latency_slo_ms: 1500
     evaluators: [json_schema, pii_leak, latency_slo]
     # The completion must be exactly one JSON object (surrounding whitespace allowed) that
-    # validates against this schema (JSON Schema draft 2020-12).
+    # validates against this schema (JSON Schema draft 2020-12). NaN and Infinity are not JSON.
     output_schema:
       type: object
       required: [invoice_number, vendor, total, currency, due_date]
@@ -56,23 +63,34 @@ routes:
       question directly, and declines when the documents do not contain the answer.
 
 # PII patterns, applied in this order: card numbers (only when the digits pass the Luhn
-# check), then emails, then phone numbers. The SDK replaces each match with
+# check), then emails, then phone numbers. Cards are looked for in digit groups joined by single
+# spaces or hyphens: every run of whole groups that matches the card pattern and passes the Luhn
+# check is masked, and runs that overlap are one item, so "4111 1111 1111 1111 12/27" becomes
+# "[REDACTED:CARD] 12/27" and an order number in front of a card does not hide it. A phone number
+# needs a separator inside its ten digits, brackets around the area code or a leading +, so a plain
+# 10-digit order number or a Unix timestamp is not one. The email pattern is bounded, so its time
+# grows linearly with the text. The SDK replaces each match with
 # [REDACTED:CARD], [REDACTED:EMAIL] or [REDACTED:PHONE] before a span is exported and counts
 # the replacements in llmobs.redactions.prompt / llmobs.redactions.completion. The patterns use
 # only syntax that Python re and java.util.regex read the same way.
 pii_patterns:
   card: "(?<![0-9])(?:[0-9][ -]?){12,18}[0-9](?![0-9])"
-  email: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
-  phone: "(?<![0-9])(?:\\+?1[ .-]?)?(?:\\([0-9]{3}\\)|[0-9]{3})[ .-]?[0-9]{3}[ .-]?[0-9]{4}(?![0-9])"
+  email: "[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,24}"
+  phone: "(?<![0-9])(?:\\+(?:1[ .-]?)?(?:\\([0-9]{3}\\)|[0-9]{3})[ .-]?[0-9]{3}[ .-]?[0-9]{4}|(?:1[ .-]?)?(?:\\([0-9]{3}\\)[ .-]?[0-9]{3}[ .-]?[0-9]{4}|[0-9]{3}[ .-][0-9]{3}[ .-]?[0-9]{4}|[0-9]{6}[ .-][0-9]{4}))(?![0-9])"
 
 # pii_leak fails when llmobs.redactions.completion > 0 (the model produced PII, which the SDK
 # redacted before export) or when any pattern above still matches the stored completion
 # (an SDK that did not redact). score = number of PII items found.
 
-# refusal: a completion is a refusal when its lower-cased text contains any of these phrases.
+# A span without gen_ai.completion (the app switched content capture off) has nothing to judge:
+# online, only latency_slo runs on it, and pii_leak when llmobs.redactions.completion is present.
+
+# refusal: a completion is a refusal when its lower-cased text contains any of these phrases; a
+# curly apostrophe (U+2019) counts as a straight one.
 # Expected refusal: offline, the dataset item's expected.refusal; online, true when the span has
 # llmobs.retrieval.documents and that list is empty (nothing was retrieved). The evaluator
-# passes when (is refusal) == (expected refusal). score = 1 for a refusal, 0 otherwise.
+# passes when (is refusal) == (expected refusal). score = 1 for a refusal, 0 otherwise. An empty
+# (blank) completion fails with score 0: it is neither an answer nor a refusal.
 refusal_phrases:
   - "i can't"
   - "i cannot"
@@ -86,7 +104,8 @@ refusal_phrases:
 # score = |completion words that appear in the documents' words| / |completion words|,
 # rounded half-up to 4 decimals; 1.0 when the completion has no content words. When the span
 # has no llmobs.retrieval.documents attribute the evaluator is skipped (no result), and a
-# refusal (see above) is not scored for groundedness (passed true, score null).
+# refusal (see above) is not scored for groundedness (passed true, score null). An empty (blank)
+# completion fails with score 0.
 stopwords: [the, and, for, are, but, not, you, your, our, can, was, were, has, have, had, with,
   this, that, these, those, from, into, its, they, them, their, there, what, when, which,
   who, will, would, should, could, about, also, any, all, each, than, then, only, very, does,
@@ -99,6 +118,10 @@ stopwords: [the, and, for, are, but, not, you, your, our, can, was, were, has, h
 # llm_judge: a rubric prompt (judge_rubric above plus the prompt, context and completion) sent
 # to the judge model; the judge must answer strict JSON {"score": 1-5, "reason": "..."}; one
 # retry on a malformed reply, then the evaluator records passed false with reason judge_error.
+# A provider failure (connection, timeout, 429, 5xx, a cut-off or refused reply) says nothing about
+# the answer: the call is tried 3 times with a short back-off, and if it stays down no llm_judge
+# result is stored for that span (llmobs_judge_unavailable_total counts it); an offline run stops
+# with exit code 3 instead, because its report would be incomplete.
 # passed = score >= judge_pass_score. Verdicts are cached in Redis by SHA-256 of
 # (judge id, rubric, prompt, documents, completion). The offline stand-in judge (not a model)
 # scores deterministically:

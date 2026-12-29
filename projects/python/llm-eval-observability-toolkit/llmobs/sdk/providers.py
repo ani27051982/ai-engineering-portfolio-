@@ -42,11 +42,22 @@ class ProviderError(Exception):
         self.error_type = error_type
         self.status_code = status_code
 
+    @property
+    def retryable(self) -> bool:
+        """The same call may work a moment later; a refused key or a bad request will not."""
+        return self.error_type in ("connection", "rate_limit", "server_error", "bad_response")
+
 
 class LLMProvider(Protocol):
-    system: str  # gen_ai.system value: openai, anthropic, standin
+    # gen_ai.system value: openai, anthropic, standin. An adapter that does not pass the temperature on
+    # sets sends_temperature = False, so the span does not claim one.
+    system: str
 
     def complete(self, request: ChatRequest) -> ChatResult: ...
+
+
+def _count(value: Any) -> int:
+    return int(value or 0)
 
 
 def _error_type(status: int) -> str:
@@ -93,20 +104,27 @@ class OpenAIProvider:
             raise ProviderError(
                 f"openai answered {response.status_code}", _error_type(response.status_code), response.status_code
             )
-        data = response.json()
-        choice = data["choices"][0]
-        usage = data.get("usage") or {}
-        return ChatResult(
-            text=choice["message"].get("content") or "",
-            input_tokens=int(usage.get("prompt_tokens", 0)),
-            output_tokens=int(usage.get("completion_tokens", 0)),
-            response_model=data.get("model", request.model),
-            finish_reason=choice.get("finish_reason") or "stop",
-        )
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+            usage = data.get("usage") or {}
+            return ChatResult(
+                text=choice["message"].get("content") or "",
+                input_tokens=_count(usage.get("prompt_tokens")),
+                output_tokens=_count(usage.get("completion_tokens")),
+                response_model=data.get("model") or request.model,
+                finish_reason=choice.get("finish_reason") or "stop",
+            )
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise ProviderError(f"openai answered something else than a chat completion: {exc!r}", "bad_response") from exc
 
 
 class AnthropicProvider:
+    """Current models refuse temperature, top_p and top_k with a 400, so none is sent; they may think
+    first (the thinking counts toward max_tokens), so only the text blocks of the reply are read."""
+
     system = "anthropic"
+    sends_temperature = False
 
     def __init__(
         self,
@@ -127,7 +145,6 @@ class AnthropicProvider:
         body: dict[str, Any] = {
             "model": request.model,
             "max_tokens": request.max_tokens,
-            "temperature": request.temperature,
             "messages": [{"role": "user", "content": request.prompt}],
         }
         if request.system:
@@ -140,13 +157,16 @@ class AnthropicProvider:
             raise ProviderError(
                 f"anthropic answered {response.status_code}", _error_type(response.status_code), response.status_code
             )
-        data = response.json()
-        text = "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
-        usage = data.get("usage") or {}
-        return ChatResult(
-            text=text,
-            input_tokens=int(usage.get("input_tokens", 0)),
-            output_tokens=int(usage.get("output_tokens", 0)),
-            response_model=data.get("model", request.model),
-            finish_reason=data.get("stop_reason") or "end_turn",
-        )
+        try:
+            data = response.json()
+            text = "".join(block.get("text") or "" for block in data["content"] if block.get("type") == "text")
+            usage = data.get("usage") or {}
+            return ChatResult(
+                text=text,
+                input_tokens=_count(usage.get("input_tokens")),
+                output_tokens=_count(usage.get("output_tokens")),
+                response_model=data.get("model") or request.model,
+                finish_reason=data.get("stop_reason") or "end_turn",
+            )
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ProviderError(f"anthropic answered something else than a message: {exc!r}", "bad_response") from exc

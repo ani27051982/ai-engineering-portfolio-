@@ -1,6 +1,7 @@
 package dev.akdubey.llmobs.config;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -107,8 +108,9 @@ public final class StoreProfiles {
     }
 
     /**
-     * {@code KAFKA_REPLICATION_FACTOR} (default 1) and {@code KAFKA_CREATE_TOPICS} (default true) are read by
-     * application-kafka.yml; checked here so a typo fails at startup with the variable's name.
+     * {@code KAFKA_REPLICATION_FACTOR} (default 1), {@code KAFKA_CREATE_TOPICS} (default true) and
+     * {@code KAFKA_COMPRESSION_TYPE} (default lz4) are read by application-kafka.yml; checked here so a typo fails
+     * at startup with the variable's name.
      */
     static void validateKafkaTopicSettings(ConfigurableEnvironment environment) {
         String replication = environment.getProperty("KAFKA_REPLICATION_FACTOR");
@@ -120,14 +122,19 @@ public final class StoreProfiles {
                 value = 0;
             }
             if (value < 1 || value > Short.MAX_VALUE) {
-                throw new IllegalArgumentException("KAFKA_REPLICATION_FACTOR must be a positive whole number, got '"
+                throw new ConfigException("KAFKA_REPLICATION_FACTOR must be a positive whole number, got '"
                         + replication + "'");
             }
+        }
+        String compression = environment.getProperty("KAFKA_COMPRESSION_TYPE");
+        if (compression != null && !COMPRESSION_TYPES.contains(compression)) {
+            throw new ConfigException("KAFKA_COMPRESSION_TYPE must be one of " + String.join(", ", COMPRESSION_TYPES)
+                    + ", got '" + compression + "'");
         }
         String create = environment.getProperty("KAFKA_CREATE_TOPICS");
         if (StringUtils.hasText(create)
                 && !Set.of("true", "false").contains(create.strip().toLowerCase(Locale.ROOT))) {
-            throw new IllegalArgumentException("KAFKA_CREATE_TOPICS must be true or false, got '" + create + "'");
+            throw new ConfigException("KAFKA_CREATE_TOPICS must be true or false, got '" + create + "'");
         }
     }
 
@@ -159,6 +166,9 @@ public final class StoreProfiles {
         }
     }
 
+    /** What the producer can send; Event Hubs accepts only gzip and none. */
+    static final List<String> COMPRESSION_TYPES = List.of("none", "gzip", "snappy", "lz4", "zstd");
+
     /** The libpq sslmode values, which pgJDBC accepts with the same meaning. */
     static final List<String> SSL_MODES = List.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
 
@@ -169,17 +179,15 @@ public final class StoreProfiles {
      * with {@code verify-ca} or {@code verify-full}. Without {@code sslmode} pgJDBC uses {@code prefer}.
      */
     public static Map<String, Object> databaseProperties(String url) {
-        URI uri = URI.create(url.strip());
+        URI uri = parse("DATABASE_URL", url);
         String scheme = uri.getScheme();
         if (!"postgresql".equals(scheme) && !"postgres".equals(scheme)) {
-            throw new IllegalArgumentException("DATABASE_URL must start with postgresql://");
+            throw new ConfigException("DATABASE_URL must start with postgresql://");
         }
-        if (uri.getHost() == null) {
-            throw new IllegalArgumentException("DATABASE_URL has no host");
-        }
+        requireHost("DATABASE_URL", uri);
         String sslMode = queryParameter(uri, "sslmode");
         if (sslMode != null && !SSL_MODES.contains(sslMode)) {
-            throw new IllegalArgumentException("DATABASE_URL sslmode must be one of " + String.join(", ", SSL_MODES)
+            throw new ConfigException("DATABASE_URL sslmode must be one of " + String.join(", ", SSL_MODES)
                     + ", got '" + sslMode + "'");
         }
         int port = uri.getPort() > 0 ? uri.getPort() : 5432;
@@ -202,14 +210,18 @@ public final class StoreProfiles {
 
     /** {@code redis://[:password@]host:6379/N} or {@code rediss://...} to host, port, database, password, ssl. */
     public static Map<String, Object> redisProperties(String url) {
-        URI uri = URI.create(url.strip());
+        URI uri = parse("REDIS_URL", url);
         if (!"redis".equals(uri.getScheme()) && !"rediss".equals(uri.getScheme())) {
-            throw new IllegalArgumentException("REDIS_URL must start with redis:// or rediss://");
+            throw new ConfigException("REDIS_URL must start with redis:// or rediss://");
+        }
+        requireHost("REDIS_URL", uri);
+        String path = uri.getPath() == null ? "" : uri.getPath().replace("/", "");
+        if (!path.matches("[0-9]{0,4}")) {
+            throw new ConfigException("REDIS_URL must end with the number of a database, like redis://host:6379/0");
         }
         Map<String, Object> props = new LinkedHashMap<>();
         props.put("llmobs.derived.redis.host", uri.getHost());
         props.put("llmobs.derived.redis.port", uri.getPort() > 0 ? uri.getPort() : 6379);
-        String path = uri.getPath() == null ? "" : uri.getPath().replace("/", "");
         props.put("llmobs.derived.redis.database", path.isEmpty() ? 0 : Integer.parseInt(path));
         props.put("llmobs.derived.redis.ssl", "rediss".equals(uri.getScheme()));
         String[] userInfo = userInfo(uri);
@@ -221,6 +233,24 @@ public final class StoreProfiles {
         }
         return props;
     }
+
+    /** Messages about these URLs never show them: they hold a password. */
+    private static URI parse(String variable, String url) {
+        try {
+            return new URI(url.strip());
+        } catch (URISyntaxException e) {
+            throw new ConfigException(variable + " is not a valid URL (" + ENCODE + ")");
+        }
+    }
+
+    private static void requireHost(String variable, URI uri) {
+        if (uri.getHost() == null) {
+            throw new ConfigException(variable + " has no valid host and port (" + ENCODE
+                    + "; a host name has letters, digits, dots and hyphens, no underscore)");
+        }
+    }
+
+    private static final String ENCODE = "write special characters of the password percent-encoded, / as %2F";
 
     private static String queryParameter(URI uri, String name) {
         String query = uri.getRawQuery();
@@ -248,7 +278,8 @@ public final class StoreProfiles {
         return new String[] {decode(user), password == null ? null : decode(password)};
     }
 
+    /** Percent-decoding only: URLDecoder is made for forms and would turn the + of a base64 password into a space. */
     private static String decode(String value) {
-        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 }

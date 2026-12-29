@@ -1,6 +1,7 @@
 # The API: POST /v1/traces (collector), the read API, the outbox relay to llmobs-java.spans.v1 and
-# llmobs-java.alerts.v1, and the alert schedule (one evaluation per minute; a Redis lock keeps two replicas
-# from evaluating the same minute twice). Does not run the online-evals consumer.
+# llmobs-java.alerts.v1, and the alert schedule. Every replica evaluates the rules once per minute; a compare and
+# set on the stored alert lets one of them record each transition, and an advisory lock in Postgres lets one
+# relay publish at a time. Does not run the online-evals consumer. Reads have no login: see the cloud overlays.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: apps/v1

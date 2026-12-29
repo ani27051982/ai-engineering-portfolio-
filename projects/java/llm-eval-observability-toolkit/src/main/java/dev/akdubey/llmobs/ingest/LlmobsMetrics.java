@@ -1,5 +1,7 @@
 package dev.akdubey.llmobs.ingest;
 
+import dev.akdubey.llmobs.config.EvaluatorSettings;
+import dev.akdubey.llmobs.config.PriceTable;
 import dev.akdubey.llmobs.store.StoredSpan;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
@@ -7,7 +9,9 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -18,22 +22,46 @@ import java.util.function.Supplier;
  * {@code llmobs_spans_duplicate_total}, {@code llmobs_llm_latency_seconds{route,model}} (histogram),
  * {@code llmobs_tokens_total{model,direction}}, {@code llmobs_cost_usd_total{app,model}},
  * {@code llmobs_unpriced_spans_total{model}}, {@code llmobs_eval_results_total{evaluator,result}},
- * {@code llmobs_alerts_firing{rule}}, {@code llmobs_ingest_rate_limited_total} and {@code llmobs_outbox_pending}.
+ * {@code llmobs_alerts_firing{rule}}, {@code llmobs_ingest_rate_limited_total}, {@code llmobs_outbox_pending},
+ * {@code llmobs_outbox_failed_total} and {@code llmobs_judge_unavailable_total}.
  *
  * @author Animesh Kumar Dubey
  */
 public final class LlmobsMetrics {
 
-    private static final String NONE = "(none)";
+    /** Label of a missing value, and of a value outside the known names (stored data keeps the real one). */
+    private static final String NONE = "";
+    static final String OTHER = "other";
+    static final int MAX_APPS = 50;
 
     private final MeterRegistry registry;
     private final Counter rejected;
     private final Counter duplicates;
     private final Counter rateLimited;
+    private final Counter judgeUnavailable;
+    private final Counter outboxFailed;
     private final Map<String, AtomicInteger> firing = new ConcurrentHashMap<>();
+    private final Set<String> routes;
+    private final Set<String> models;
+    private final Set<String> apps = new HashSet<>();
 
+    /** With the routes and models of the packaged rule files. */
     public LlmobsMetrics(MeterRegistry registry) {
+        this(registry, EvaluatorSettings.load().routes().keySet(), PriceTable.load().models().keySet());
+    }
+
+    /**
+     * App, route and model come from clients, and every new label value is a new series that lives until restart. So
+     * only the configured routes and priced models get their own label, and the first {@value #MAX_APPS} apps.
+     */
+    public LlmobsMetrics(MeterRegistry registry, Set<String> routes, Set<String> models) {
         this.registry = registry;
+        this.routes = Set.copyOf(routes);
+        this.models = Set.copyOf(models);
+        this.judgeUnavailable = Counter.builder("llmobs.judge.unavailable")
+                .description("Spans without a judge result because the provider stayed down").register(registry);
+        this.outboxFailed = Counter.builder("llmobs.outbox.failed")
+                .description("Messages the broker refused for good").register(registry);
         this.rejected = Counter.builder("llmobs.spans.rejected").description("Spans rejected by validation")
                 .register(registry);
         this.duplicates = Counter.builder("llmobs.spans.duplicate").description("Spans already stored")
@@ -43,9 +71,9 @@ public final class LlmobsMetrics {
     }
 
     public void ingested(StoredSpan s) {
-        String app = label(s.app());
-        String route = label(s.route());
-        String model = label(s.model());
+        String app = appLabel(s.app());
+        String route = label(s.route(), routes);
+        String model = label(s.model(), models);
         Counter.builder("llmobs.spans.ingested").tags("app", app, "route", route, "model", model,
                 "status", s.span().status()).register(registry).increment();
         if (!s.isLlm()) {
@@ -64,7 +92,16 @@ public final class LlmobsMetrics {
     }
 
     public void unpriced(String model) {
-        Counter.builder("llmobs.unpriced.spans").tags("model", label(model)).register(registry).increment();
+        Counter.builder("llmobs.unpriced.spans").tags("model", label(model, models)).register(registry)
+                .increment();
+    }
+
+    public void judgeUnavailable() {
+        judgeUnavailable.increment();
+    }
+
+    public void outboxFailed(int n) {
+        outboxFailed.increment(n);
     }
 
     public void rejected(int n) {
@@ -111,7 +148,16 @@ public final class LlmobsMetrics {
         return registry;
     }
 
-    private static String label(String v) {
-        return v == null ? NONE : v;
+    private static String label(String v, Set<String> known) {
+        return v == null ? NONE : known.contains(v) ? v : OTHER;
+    }
+
+    private String appLabel(String v) {
+        if (v == null) {
+            return NONE;
+        }
+        synchronized (apps) {
+            return apps.contains(v) || apps.size() < MAX_APPS && apps.add(v) ? v : OTHER;
+        }
     }
 }

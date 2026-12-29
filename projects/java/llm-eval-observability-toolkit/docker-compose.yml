@@ -1,6 +1,6 @@
 # The Java toolkit with its data stores:
 #   postgres      pgvector/pgvector:pg16: spans, eval results, alerts, offline runs and the outbox (Flyway)
-#   redis         redis:7-alpine: ingest rate limit per API key, judge verdict cache, alert locks
+#   redis         redis:7-alpine: ingest rate limit per API key, judge verdict cache
 #   kafka         apache/kafka:3.9.0, single node in KRaft mode
 #   kafka-init    one-shot: creates llmobs-java.spans.v1, llmobs-java.alerts.v1 and the DLT
 #   api           collector + query API, outbox relay and alert schedule, http://localhost:8080
@@ -11,7 +11,8 @@
 #   docker compose run --rm api evals run --variant lite-v2 --collector http://api:8080 --api-key ingest-local-key
 #   docker compose down                   # add -v to drop the Postgres and Kafka volumes
 #
-# The judge defaults to the offline stand-in; set LLMOBS_JUDGE and a provider key to use a model.
+# The judge defaults to the offline stand-in; for a model set LLMOBS_JUDGE=openai or anthropic and the
+# provider's key (OPENAI_API_KEY or ANTHROPIC_API_KEY); without the key the services stop at the start.
 # From the host: Postgres on localhost:5435, Redis on localhost:6382, Kafka on localhost:9095.
 # Without Docker, `make run` keeps everything in process memory and needs none of these services.
 #
@@ -24,6 +25,7 @@ x-llmobs-env: &llmobs-env
   KAFKA_CREATE_TOPICS: "false"   # kafka-init creates them
   LLMOBS_API_KEYS: ${LLMOBS_API_KEYS:-ingest-local-key}
   LLMOBS_JUDGE: ${LLMOBS_JUDGE:-standin}
+  LLMOBS_JUDGE_MODEL: ${LLMOBS_JUDGE_MODEL:-}
   # Leave the provider keys empty to run fully offline with the stand-in judge.
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -47,7 +49,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    # Rate-limit buckets, locks and a verdict cache: nothing has to survive a restart, so no RDB or AOF.
+    # Rate-limit buckets and a verdict cache: nothing has to survive a restart, so no RDB or AOF.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
     ports:
       - "6382:6379"

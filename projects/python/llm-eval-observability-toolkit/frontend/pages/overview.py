@@ -28,6 +28,8 @@ c2.metric("Error rate", f"{t['error_rate']:.2%}")
 c3.metric("Worst p95", f"{t['worst_p95_ms']:.0f} ms" if t["worst_p95_ms"] is not None else "n/a")
 c4.metric("Cost", f"${t['cost_usd']:.4f}" if t["cost_usd"] is not None else "unpriced")
 c5.metric("Eval pass rate", f"{t['eval_pass_rate']:.1%}" if t["eval_pass_rate"] is not None else "n/a")
+if t["unpriced_requests"]:
+    st.warning(f"{t['unpriced_requests']} request(s) of models without a price are not in the cost.")
 
 st.subheader(f"Per {group_by}")
 st.dataframe(views.summary_frame(summary), hide_index=True, width="stretch")

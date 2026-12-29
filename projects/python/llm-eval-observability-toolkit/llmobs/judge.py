@@ -1,5 +1,7 @@
 # LLM-as-judge for the llm_judge evaluator: a rubric prompt sent to a judge model that must answer
-# strict JSON {"score": 1-5, "reason": "..."}, one retry on a malformed reply, then judge_error.
+# strict JSON {"score": 1-5, "reason": "..."}, one retry on a malformed reply, then judge_error. A
+# provider that fails (429, 5xx, no answer, a cut-off or refused reply) says nothing about the span:
+# the call is tried again a few times, then JudgeUnavailable is raised and no verdict exists.
 # The offline stand-in judge (not a model) scores by content-word coverage as written in
 # config/evaluators.yaml. Verdicts are cached by a SHA-256 of everything the judge saw, in Redis
 # when REDIS_URL is set and in memory otherwise; a cache failure never fails an evaluation.
@@ -12,14 +14,36 @@ import hashlib
 import json
 import logging
 import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from llmobs.sdk.providers import ChatRequest, LLMProvider, ProviderError
+from llmobs.redis_support import RedisGate, RedisPaused
+from llmobs.sdk.providers import ChatRequest, ChatResult, LLMProvider, ProviderError
+from llmobs.sdk.sanitise import clean_text
 
 log = logging.getLogger("llmobs.judge")
 
 JUDGE_TTL_S = 7 * 24 * 3600
+MAX_CACHED_VERDICTS = 10_000
+JUDGE_MAX_TOKENS = 2048  # room for a model that thinks before it answers
+PROVIDER_ATTEMPTS = 3
+PROVIDER_BACKOFF_S = 0.5
+# No new try after this many seconds, so one span stays well inside the consumer's 5 minutes.
+PROVIDER_BUDGET_S = 60.0
+# Finish reasons of a reply that is not a verdict: cut off at the token limit, or refused.
+UNUSABLE_FINISH = ("max_tokens", "length", "refusal", "content_filter")
+
+
+class JudgeUnavailable(Exception):
+    """The judge's provider failed, so there is no verdict about the answer."""
+
+
+def normalise_apostrophes(text: str) -> str:
+    """A curly apostrophe counts as a straight one ("I can\u2019t" is a refusal)."""
+    return text.replace("\u2019", "'")
 
 
 @dataclass(frozen=True)
@@ -44,8 +68,9 @@ class VerdictCache(Protocol):
 
 
 class MemoryVerdictCache:
-    def __init__(self) -> None:
-        self._data: dict[str, dict[str, Any]] = {}
+    def __init__(self, max_entries: int = MAX_CACHED_VERDICTS) -> None:
+        self._data: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._max = max_entries
         self._lock = threading.Lock()
 
     def get(self, key: str) -> dict[str, Any] | None:
@@ -55,24 +80,33 @@ class MemoryVerdictCache:
     def set(self, key: str, value: dict[str, Any]) -> None:
         with self._lock:
             self._data[key] = value
+            if len(self._data) > self._max:
+                self._data.popitem(last=False)  # the oldest
 
 
 class RedisVerdictCache:
     def __init__(self, client: Any, prefix: str) -> None:
-        self.client = client
+        self.gate = RedisGate.of(client)
         self.prefix = prefix + "judge:"
 
     def get(self, key: str) -> dict[str, Any] | None:
+        """The cached verdict; None on a miss, and when Redis is down or the entry is not a verdict: a
+        cache must never fail an evaluation."""
         try:
-            raw = self.client.get(self.prefix + key)
-        except Exception as exc:  # Redis down: judge directly, a cache must never fail an evaluation
+            raw = self.gate.call("judge cache read", lambda client: client.get(self.prefix + key))
+            value = json.loads(raw) if raw else None
+            return value if isinstance(value, dict) and "score" in value and "reason" in value else None
+        except RedisPaused:
+            return None
+        except Exception as exc:
             log.warning("judge cache read failed, judging without cache", extra={"error": str(exc)})
             return None
-        return json.loads(raw) if raw else None
 
     def set(self, key: str, value: dict[str, Any]) -> None:
         try:
-            self.client.set(self.prefix + key, json.dumps(value), ex=JUDGE_TTL_S)
+            self.gate.call("judge cache write", lambda client: client.set(self.prefix + key, json.dumps(value), ex=JUDGE_TTL_S))
+        except RedisPaused:
+            return
         except Exception as exc:
             log.warning("judge cache write failed", extra={"error": str(exc)})
 
@@ -93,7 +127,7 @@ class StandinJudge:
         text = req.completion
         if not text.strip():
             return Verdict(1, "empty completion")
-        if any(p in text.lower() for p in self.refusal_phrases):
+        if any(p in normalise_apostrophes(text.lower()) for p in self.refusal_phrases):
             return (
                 Verdict(4, "appropriate refusal")
                 if req.expected_refusal
@@ -131,15 +165,16 @@ def parse_verdict(text: str) -> Verdict | None:
     score, reason = data.get("score"), data.get("reason")
     if isinstance(score, bool) or not isinstance(score, int) or not 1 <= score <= 5 or not isinstance(reason, str):
         return None
-    return Verdict(score, reason[:500])
+    return Verdict(score, clean_text(reason, 500, None))  # the store takes no NUL and no half surrogate pair
 
 
 class ModelJudge:
     """A real judge model behind the provider interface (OpenAI or Anthropic adapters)."""
 
-    def __init__(self, provider: LLMProvider, model: str) -> None:
+    def __init__(self, provider: LLMProvider, model: str, sleep: Callable[[float], None] = time.sleep) -> None:
         self.provider = provider
         self.model = model
+        self._sleep = sleep
         self.id = f"{provider.system}:{model}:judge-v1"
         self.label = f"judge {provider.system}/{model}"
 
@@ -149,19 +184,32 @@ class ModelJudge:
             f"Rubric:\n{req.rubric}\n\nPrompt the assistant saw:\n{req.prompt}\n\nRetrieved documents:\n{docs}\n\n"
             f"Assistant answer:\n{req.completion}"
         )
+        deadline = time.monotonic() + PROVIDER_BUDGET_S
         for attempt in (1, 2):
-            try:
-                result = self.provider.complete(
-                    ChatRequest(prompt=prompt, model=self.model, system=JUDGE_INSTRUCTIONS, max_tokens=200)
-                )
-            except ProviderError as exc:
-                return Verdict(None, f"judge call failed: {exc.error_type}")
-            verdict = parse_verdict(result.text)
+            verdict = parse_verdict(self._complete(prompt, deadline).text)
             if verdict is not None:
                 return verdict
             log.warning("judge reply was not strict JSON", extra={"attempt": attempt})
             prompt += "\n\nYour previous reply was not valid. Reply with the JSON object only."
         return Verdict(None, "malformed judge reply after one retry")
+
+    def _complete(self, prompt: str, deadline: float) -> ChatResult:
+        """One reply of the judge model; JudgeUnavailable when the provider stays down."""
+        request = ChatRequest(prompt=prompt, model=self.model, system=JUDGE_INSTRUCTIONS, max_tokens=JUDGE_MAX_TOKENS)
+        for attempt in range(1, PROVIDER_ATTEMPTS + 1):
+            try:
+                result = self.provider.complete(request)
+                if result.finish_reason not in UNUSABLE_FINISH:
+                    return result
+                reason, again = f"reply ended with {result.finish_reason}", True
+            except ProviderError as exc:
+                reason, again = exc.error_type, exc.retryable
+            delay = PROVIDER_BACKOFF_S * 2 ** (attempt - 1)
+            if not again or attempt == PROVIDER_ATTEMPTS or time.monotonic() + delay > deadline:
+                break
+            log.warning("judge call failed, retrying", extra={"attempt": attempt, "retry_in_s": delay, "error": reason})
+            self._sleep(delay)
+        raise JudgeUnavailable(f"judge call failed: {reason}")
 
 
 class Judge:

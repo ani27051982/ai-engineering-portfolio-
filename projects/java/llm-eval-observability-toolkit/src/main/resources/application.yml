@@ -7,6 +7,9 @@
 server:
   port: ${PORT:8080}
   shutdown: graceful
+  tomcat:
+    # Read a refused body to its end (up to this size), so the sender sees the 413 and not a closed connection.
+    max-swallow-size: 32MB
 
 spring:
   application:
@@ -14,6 +17,12 @@ spring:
   jackson:
     serialization:
       write-dates-as-timestamps: false
+    parser:
+      # NaN and Infinity reach the validation, which refuses their span; otherwise one costs the whole batch.
+      allow-non-numeric-numbers: true
+    deserialization:
+      # A body with text behind its JSON is broken, not a batch.
+      fail-on-trailing-tokens: true
   threads:
     virtual:
       enabled: true
@@ -37,12 +46,14 @@ llmobs:
   # Token bucket per API key for POST /v1/traces (batches per second and burst).
   ingest-rate-per-second: ${LLMOBS_INGEST_RATE:50}
   ingest-burst: ${LLMOBS_INGEST_BURST:100}
+  # Largest body of a write request in bytes (8 MiB); a larger one is refused with 413.
+  max-body-bytes: ${LLMOBS_MAX_BODY_BYTES:8388608}
   # Run the alert engine every evaluation_interval_s of config/alert_rules.yaml on the wall clock.
   alerts-enabled: ${LLMOBS_ALERTS_ENABLED:true}
   # Evaluate sampled spans in-process when Kafka is off (with Kafka the online-evals consumer group does it).
   online-evals-in-process: true
   online-evals-async: true
-  # standin (offline, default), openai or anthropic. A real judge needs its API key.
+  # standin (offline, default), openai or anthropic. A real judge needs its API key; without it the start stops.
   judge: ${LLMOBS_JUDGE:standin}
   judge-model: ${LLMOBS_JUDGE_MODEL:}
   judge-cache-ttl: 7d
@@ -62,6 +73,8 @@ llmobs:
     retry-backoff: 200ms
     relay-interval: 200ms
     relay-batch-size: 100
+    # Published and refused outbox messages are deleted after this time.
+    outbox-retention: ${LLMOBS_OUTBOX_RETENTION:7d}
 
 logging:
   pattern:

@@ -1,8 +1,11 @@
 package dev.akdubey.llmobs.store;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,6 +16,7 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The offline default store: everything in memory, guarded by one lock, indexed by trace and by span end time so
@@ -31,8 +35,8 @@ public final class InMemoryStore implements Store {
     private final Set<String> alertTransitions = new HashSet<>();
     private final Map<String, JsonNode> offlineRuns = new LinkedHashMap<>();
     private final List<OutboxMessage> outbox = new ArrayList<>();
+    private final ReentrantLock relayLock = new ReentrantLock();
     private long outboxSeq;
-    private int outboxPublished;
 
     @Override
     public synchronized List<StoredSpan> insertSpans(List<StoredSpan> batch, OutboxFactory factory) {
@@ -76,20 +80,50 @@ public final class InMemoryStore implements Store {
                 out.add(s);
             }
         }
-        out.sort(Comparator.comparingLong(TraceSummary::startNanos).reversed().thenComparing(TraceSummary::traceId));
+        out.sort(Comparator.comparingLong(TraceSummary::startNanos).thenComparing(TraceSummary::traceId).reversed());
         return out.size() > limit ? List.copyOf(out.subList(0, limit)) : out;
     }
 
     @Override
-    public synchronized List<StoredSpan> spansEndingIn(long fromExclusive, long toInclusive) {
+    public synchronized List<StoredSpan> llmSpansEndingIn(long fromExclusive, long toInclusive, SpanSelector sel) {
         List<StoredSpan> out = new ArrayList<>();
-        byEnd.subMap(fromExclusive, false, toInclusive, true).values().forEach(out::addAll);
+        for (List<StoredSpan> ended : window(byEnd, fromExclusive, toInclusive)) {
+            for (StoredSpan s : ended) {
+                if (s.isLlm() && sel.matches(s.app(), s.route(), s.model())) {
+                    out.add(s);
+                }
+            }
+        }
         return out;
     }
 
     @Override
-    public synchronized Optional<Long> latestSpanEndNanos() {
-        return byEnd.isEmpty() ? Optional.empty() : Optional.of(byEnd.lastKey());
+    public synchronized BigDecimal costEndingIn(long fromExclusive, long toInclusive, SpanSelector sel) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (List<StoredSpan> ended : window(byEnd, fromExclusive, toInclusive)) {
+            for (StoredSpan s : ended) {
+                if (s.costUsd() != null && sel.matches(s.app(), s.route(), s.model())) {
+                    total = total.add(s.costUsd());
+                }
+            }
+        }
+        return total;
+    }
+
+    /** The values of a half-open window; empty when it ends before it starts. */
+    private static <T> Collection<T> window(NavigableMap<Long, T> byEnd, long fromExclusive, long toInclusive) {
+        return fromExclusive >= toInclusive ? List.of()
+                : byEnd.subMap(fromExclusive, false, toInclusive, true).values();
+    }
+
+    @Override
+    public synchronized Optional<Long> latestSpanEndNanos(long notAfter) {
+        for (Map.Entry<Long, List<StoredSpan>> e : byEnd.headMap(notAfter, true).descendingMap().entrySet()) {
+            if (e.getValue().stream().anyMatch(s -> SpanSelector.LIVE.matches(s.app(), s.route(), s.model()))) {
+                return Optional.of(e.getKey());
+            }
+        }
+        return Optional.empty();
     }
 
     @Override
@@ -98,14 +132,15 @@ public final class InMemoryStore implements Store {
     }
 
     @Override
-    public synchronized void saveEvalResults(List<EvalResult> results) {
+    public synchronized List<EvalResult> saveEvalResults(List<EvalResult> results) {
+        List<EvalResult> stored = new ArrayList<>();
         for (EvalResult r : results) {
-            EvalResult old = evals.put(r.spanId() + "|" + r.evaluator(), r);
-            if (old != null) {
-                evalsByEnd.get(old.spanEndNanos()).remove(old);
+            if (evals.putIfAbsent(r.spanId() + "|" + r.evaluator(), r) == null) {
+                evalsByEnd.computeIfAbsent(r.spanEndNanos(), k -> new ArrayList<>()).add(r);
+                stored.add(r);
             }
-            evalsByEnd.computeIfAbsent(r.spanEndNanos(), k -> new ArrayList<>()).add(r);
         }
+        return stored;
     }
 
     @Override
@@ -114,9 +149,20 @@ public final class InMemoryStore implements Store {
     }
 
     @Override
-    public synchronized List<EvalResult> evalResultsEndingIn(long fromExclusive, long toInclusive) {
-        List<EvalResult> out = new ArrayList<>();
-        evalsByEnd.subMap(fromExclusive, false, toInclusive, true).values().forEach(out::addAll);
+    public synchronized List<EvalCount> evalCountsEndingIn(long fromExclusive, long toInclusive, SpanSelector sel) {
+        Map<List<String>, long[]> counts = new LinkedHashMap<>();
+        for (List<EvalResult> ended : window(evalsByEnd, fromExclusive, toInclusive)) {
+            for (EvalResult r : ended) {
+                if (sel.matches(r.app(), r.route(), r.model())) {
+                    long[] c = counts.computeIfAbsent(Arrays.asList(r.evaluator(), r.app(), r.route(), r.model()),
+                            k -> new long[2]);
+                    c[0]++;
+                    c[1] += r.passed() ? 1 : 0;
+                }
+            }
+        }
+        List<EvalCount> out = new ArrayList<>();
+        counts.forEach((k, c) -> out.add(new EvalCount(k.get(0), k.get(1), k.get(2), k.get(3), c[0], c[1])));
         return out;
     }
 
@@ -126,22 +172,32 @@ public final class InMemoryStore implements Store {
     }
 
     @Override
-    public synchronized void saveAlert(AlertRecord alert) {
-        alerts.put(alert.alertId(), alert);
+    public synchronized void updateAlertValue(AlertRecord alert) {
+        AlertRecord stored = alerts.get(alert.alertId());
+        if (stored != null && stored.state().equals(alert.state())) {
+            alerts.put(alert.alertId(), stored.with(stored.state(), alert.value(), stored.firedAt(),
+                    stored.resolvedAt(), alert.lastEvaluatedAt()));
+        }
     }
 
     @Override
-    public synchronized void deleteAlert(String alertId) {
-        alerts.remove(alertId);
+    public synchronized boolean deletePendingAlert(String alertId) {
+        AlertRecord stored = alerts.get(alertId);
+        return stored != null && "pending".equals(stored.state()) && alerts.remove(alertId) != null;
     }
 
     @Override
-    public synchronized boolean recordAlertTransition(AlertRecord alert, Instant at, OutboxMessage message) {
-        if (!alertTransitions.add(alert.alertId() + "|" + alert.state())) {
+    public synchronized boolean transitionAlert(String fromState, AlertRecord alert, Instant at,
+                                                OutboxMessage message) {
+        AlertRecord stored = alerts.get(alert.alertId());
+        boolean unchanged = fromState == null ? stored == null && openAlert(alert.rule()).isEmpty()
+                : stored != null && stored.state().equals(fromState);
+        if (!unchanged) {
             return false;
         }
         alerts.put(alert.alertId(), alert);
-        if (message != null) {
+        if (!"pending".equals(alert.state()) && alertTransitions.add(alert.alertId() + "|" + alert.state())
+                && message != null) {
             appendOutbox(message);
         }
         return true;
@@ -177,27 +233,37 @@ public final class InMemoryStore implements Store {
     @Override
     public int relayOutbox(int limit, OutboxPublisher publisher) {
         List<OutboxMessage> batch;
-        synchronized (this) {
-            batch = List.copyOf(outbox.subList(outboxPublished, Math.min(outbox.size(), outboxPublished + limit)));
-        }
-        if (batch.isEmpty()) {
-            return 0;
-        }
-        List<OutboxMessage> done = publisher.publish(batch);
-        synchronized (this) {
-            // Messages are published in order, so the published ones are a prefix of the batch.
-            int n = 0;
-            while (n < batch.size() && n < done.size() && batch.get(n).id() == done.get(n).id()) {
-                n++;
+        relayLock.lock();
+        try {
+            synchronized (this) {
+                batch = List.copyOf(outbox.subList(0, Math.min(outbox.size(), limit)));
             }
-            outboxPublished += n;
-            return n;
+            if (batch.isEmpty()) {
+                return 0;
+            }
+            Relayed result = publisher.publish(batch);
+            Set<Long> settled = new HashSet<>();
+            result.published().forEach(m -> settled.add(m.id()));
+            result.failed().keySet().forEach(m -> settled.add(m.id()));
+            synchronized (this) {
+                // Settled messages are not kept: nothing in memory reads them again.
+                outbox.subList(0, batch.size()).removeIf(m -> settled.contains(m.id()));
+            }
+            return settled.size();
+        } finally {
+            relayLock.unlock();
         }
+    }
+
+    /** Nothing to do: settled messages leave the list at once. */
+    @Override
+    public int purgeOutbox(Instant before) {
+        return 0;
     }
 
     @Override
     public synchronized long outboxPending() {
-        return outbox.size() - outboxPublished;
+        return outbox.size();
     }
 
     @Override

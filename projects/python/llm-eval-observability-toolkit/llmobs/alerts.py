@@ -2,7 +2,8 @@
 # service, the simulated clock in the demo) and runs the per-rule state machine
 #   inactive -> pending -> firing -> resolved   (pending -> inactive when the breach clears early)
 # Transitions to firing and resolved are stored with their alert.v1 event in one transaction
-# (transactional outbox) and guarded by a Redis lock so replicas publish each transition once.
+# (transactional outbox), and only if the stored state is still the one this engine read (compare and
+# set), so replicas publish each transition once and a failed write is tried again a minute later.
 #
 # Author: Animesh Kumar Dubey
 
@@ -11,9 +12,11 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from jsonschema import Draft202012Validator
 
 from llmobs.collector import ALERTS_TOPIC
 from llmobs.config import AlertConfig, AlertRule
@@ -24,7 +27,6 @@ from llmobs.util import dt_to_ns, iso, percentile, round_half_up, sha_hex
 log = logging.getLogger("llmobs.alerts")
 
 _NS = 1_000_000_000
-LOCK_TTL_S = 300
 
 
 @dataclass(frozen=True)
@@ -38,11 +40,13 @@ def alert_id(rule: str, started_at: datetime) -> str:
 
 
 class AlertEngine:
-    def __init__(self, cfg: AlertConfig, store: Store, metrics: Metrics, locks: Any) -> None:
+    def __init__(
+        self, cfg: AlertConfig, store: Store, metrics: Metrics, message_schema: dict[str, Any] | None = None
+    ) -> None:
         self.cfg = cfg
         self.store = store
         self.metrics = metrics
-        self.locks = locks
+        self._message = Draft202012Validator(message_schema) if message_schema else None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -68,8 +72,7 @@ class AlertEngine:
             return Measurement(round_half_up(rate, 4), rate > rule.threshold)
         if rule.type == "daily_cost":
             day_start = at.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-            points = self.store.llm_points(dt_to_ns(day_start), t, rule.app, rule.route, rule.model)
-            total = sum((p.cost_usd for p in points if p.cost_usd is not None), start=0)
+            total = self.store.cost_sum(dt_to_ns(day_start), t, rule.app, rule.route, rule.model)
             value = round_half_up(total, 8)
             return Measurement(value, value > rule.threshold)
         if rule.type == "eval_pass_rate_drop":
@@ -100,13 +103,30 @@ class AlertEngine:
                     continue
                 if transition:
                     transitions.append(transition)
+            self._set_gauges()
         for hook in self.after_evaluate:
-            hook()
+            try:
+                hook()
+            except Exception as exc:  # the transitions are stored; the relay's next pass publishes them
+                log.warning("work after the alert evaluation failed, it is tried again later", extra={"error": str(exc)})
         return {"evaluated_at": iso(at), "transitions": transitions}
 
+    def _set_gauges(self) -> None:
+        """From the stored state after every evaluation, because another replica may have made the
+        transition (and after a restart no transition happens while an alert keeps firing)."""
+        try:
+            firing = self.store.firing_rules()
+        except Exception as exc:
+            log.warning("alert gauges not updated", extra={"error": str(exc)})
+            return
+        for rule in self.cfg.rules:
+            self.metrics.alerts_firing.labels(rule=rule.name).set(1 if rule.name in firing else 0)
+
     def _evaluate_rule(self, rule: AlertRule, at: datetime) -> dict[str, Any] | None:
-        m = self.measure(rule, at)
+        # Read before the measurement: a transition another engine makes meanwhile then fails the compare
+        # and set, instead of an old measurement opening a second alert after that engine resolved the first.
         current = self.store.open_alert(rule.name)
+        m = self.measure(rule, at)
         if m.breached:
             if current is None:
                 state = "firing" if rule.for_s == 0 else "pending"
@@ -126,44 +146,39 @@ class AlertEngine:
                     at,
                     rule.summary,
                 )
-                return self._transition(rule, row, "inactive", m.value)
-            current.value, current.last_evaluated_at = m.value, at
+                return self._transition(rule, row, None, m.value)
             if current.state == "pending" and at - current.started_at >= timedelta(seconds=rule.for_s):
-                current.state, current.fired_at = "firing", at
-                return self._transition(rule, current, "pending", m.value)
-            self.store.save_alert(current, [])
+                firing = replace(current, state="firing", fired_at=at, value=m.value, last_evaluated_at=at)
+                return self._transition(rule, firing, "pending", m.value)
+            self.store.touch_alert(current.alert_id, current.state, m.value, at)
             return None
         if current is None:
             return None
         if current.state == "pending":
-            self.store.delete_alert(current.alert_id)
+            if not self.store.delete_alert(current.alert_id):
+                return None  # another engine changed it since it was read
             log.info("alert cleared before firing", extra={"rule": rule.name, "alert_id": current.alert_id})
             return {"rule": rule.name, "from": "pending", "to": "inactive", "value": m.value}
-        current.state, current.resolved_at = "resolved", at
-        current.value, current.last_evaluated_at = m.value, at
-        return self._transition(rule, current, "firing", m.value)
+        resolved = replace(current, state="resolved", resolved_at=at, value=m.value, last_evaluated_at=at)
+        return self._transition(rule, resolved, "firing", m.value)
 
-    def _transition(self, rule: AlertRule, row: AlertRow, previous: str, value: float | None) -> dict[str, Any] | None:
+    def _transition(self, rule: AlertRule, row: AlertRow, expected: str | None, value: float | None) -> dict[str, Any] | None:
+        """Store the new state if the stored one is still `expected` (None: no open alert)."""
+        previous = expected or "inactive"
         events: list[OutboxEvent] = []
         if row.state in ("firing", "resolved"):
-            # Two engine replicas may see the same transition; the lock lets one of them record it.
-            # The lock only has to outlive the race between replicas, so it expires after LOCK_TTL_S.
-            if self.locks.acquire(f"{row.fingerprint}:{row.state}:{row.alert_id}", LOCK_TTL_S):
-                events.append(
-                    OutboxEvent(
-                        ALERTS_TOPIC,
-                        row.fingerprint,
-                        alert_message(row),
-                        {"schema-version": "1", "correlation-id": row.alert_id},
-                    )
-                )
-            else:
-                log.info(
-                    "transition already being published by another engine",
-                    extra={"rule": rule.name, "alert_id": row.alert_id, "state": row.state},
-                )
-        self.store.save_alert(row, events)
-        self.metrics.alerts_firing.labels(rule=rule.name).set(1 if row.state == "firing" else 0)
+            message = alert_message(row)
+            if self._message is not None:
+                self._message.validate(message)
+            events.append(
+                OutboxEvent(ALERTS_TOPIC, row.fingerprint, message, {"schema-version": "1", "correlation-id": row.alert_id})
+            )
+        if not self.store.transition_alert(row, expected, events):
+            log.info(
+                "transition already made by another engine",
+                extra={"rule": rule.name, "alert_id": row.alert_id, "state": row.state},
+            )
+            return None
         level = logging.WARNING if row.state == "firing" else logging.INFO
         log.log(
             level,

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 import altair as alt
@@ -33,6 +34,7 @@ def totals(summary: dict[str, Any]) -> dict[str, Any]:
         "errors": errors,
         "error_rate": round(errors / requests, 4) if requests else 0.0,
         "cost_usd": round(sum(costs), 8) if costs else None,
+        "unpriced_requests": sum(g.get("unpriced_requests", 0) for g in groups),
         "worst_p95_ms": max(p95s) if p95s else None,
         "eval_pass_rate": overall_pass_rate(evals),
     }
@@ -51,6 +53,7 @@ def summary_frame(summary: dict[str, Any]) -> pd.DataFrame:
             "input tokens": g["input_tokens"],
             "output tokens": g["output_tokens"],
             "cost USD": g["cost_usd"],
+            "unpriced": g.get("unpriced_requests", 0),
             "eval pass rate": overall_pass_rate(g["evals"]),
         }
         for g in summary.get("groups", [])
@@ -100,12 +103,16 @@ def traces_frame(traces: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def waterfall_frame(trace: dict[str, Any]) -> pd.DataFrame:
+    """One row per span; a repeated name is numbered, because the chart draws one line per label."""
     rows = []
+    seen: Counter[str] = Counter()
     for order, s in enumerate(trace["spans"]):
+        label = "· " * s["depth"] + s["name"]
+        seen[label] += 1
         rows.append(
             {
                 "order": order,
-                "span": "· " * s["depth"] + s["name"],
+                "span": label if seen[label] == 1 else f"{label} ({seen[label]})",
                 "kind": s["kind"],
                 "start ms": s["offset_ms"],
                 "end ms": round(s["offset_ms"] + s["duration_ms"], 3),
@@ -180,20 +187,28 @@ def checks_frame(verdict: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def plain(text: str) -> str:
+    """A run id for a markdown element: clients choose it, and markdown would load a picture it links to."""
+    return text.replace("\\", "\\\\").replace("[", "\\[")
+
+
 def runs_frame(runs: list[dict[str, Any]]) -> pd.DataFrame:
-    rows = [
-        {
-            "run": r["run_id"],
-            "model": r["model"],
-            "items passed": f"{r['summary']['items_passed']}/{r['summary']['items']}",
-            "pass rate": r["summary"]["pass_rate"],
-            "judge mean": r["summary"]["judge_mean_score"],
-            "cost USD": r["summary"]["cost_usd"],
-            "p95 ms": r["summary"]["latency_ms"]["p95"],
-            "created": r["created_at"],
-        }
-        for r in runs
-    ]
+    """One row per stored report; one that lacks numbers is listed with gaps and must not hide the others."""
+    rows = []
+    for r in runs:
+        s = r["summary"]
+        rows.append(
+            {
+                "run": r["run_id"],
+                "model": r["model"],
+                "items passed": f"{s.get('items_passed', '?')}/{s.get('items', '?')}",
+                "pass rate": s.get("pass_rate"),
+                "judge mean": s.get("judge_mean_score"),
+                "cost USD": s.get("cost_usd"),
+                "p95 ms": (s.get("latency_ms") or {}).get("p95"),
+                "created": r["created_at"],
+            }
+        )
     return pd.DataFrame(rows)
 
 

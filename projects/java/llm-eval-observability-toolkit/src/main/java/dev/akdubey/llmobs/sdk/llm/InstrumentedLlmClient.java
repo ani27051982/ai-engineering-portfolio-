@@ -33,7 +33,8 @@ public final class InstrumentedLlmClient {
                 .setAttribute(Attr.GEN_AI_OPERATION, "chat")
                 .setAttribute(Attr.GEN_AI_REQUEST_MODEL, request.model())
                 .setAttribute(Attr.GEN_AI_REQUEST_MAX_TOKENS, request.maxTokens())
-                .setAttribute(Attr.GEN_AI_REQUEST_TEMPERATURE, request.temperature())
+                .setAttribute(Attr.GEN_AI_REQUEST_TEMPERATURE,
+                        provider.sendsTemperature() ? request.temperature() : null)
                 .setAttribute(Attr.ROUTE, route)
                 .setPrompt(request.prompt());
         if (request.context() != null) {

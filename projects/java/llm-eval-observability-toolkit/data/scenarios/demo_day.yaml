@@ -1,4 +1,4 @@
-# Demo traffic scenario: one simulated day of traffic from three fictional apps, with four
+# Demo traffic scenario: one simulated day of traffic from three fictional apps, with five
 # incidents that should make alerts fire. Shared by the Python and Java implementations.
 #
 # Request i (0 <= i < requests) starts at day 00:00:00 UTC + floor(i * 86400 / requests) seconds.

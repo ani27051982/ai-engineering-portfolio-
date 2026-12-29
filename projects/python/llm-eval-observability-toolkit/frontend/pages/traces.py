@@ -42,5 +42,6 @@ else:
 
 with st.expander("Span attributes"):
     for span in trace["spans"]:
-        st.markdown(f"**{span['name']}** ({span['kind']}, {span['duration_ms']} ms, {span['status']})")
+        # Plain text: names come from ingested spans, and markdown would load a picture they link to.
+        st.text(f"{span['name']} ({span['kind']}, {span['duration_ms']} ms, {span['status']})")
         st.json(span["attributes"], expanded=False)

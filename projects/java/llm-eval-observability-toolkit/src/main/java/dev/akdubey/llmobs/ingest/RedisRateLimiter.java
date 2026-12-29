@@ -1,8 +1,8 @@
 package dev.akdubey.llmobs.ingest;
 
+import dev.akdubey.llmobs.config.RedisPause;
 import dev.akdubey.llmobs.sdk.Units;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
@@ -29,10 +29,12 @@ public final class RedisRateLimiter implements RateLimiter {
     private final double ratePerSecond;
     private final int burst;
     private final LocalRateLimiter fallback;
-    private final AtomicLong fallbacks = new AtomicLong();
+    private final RedisPause pause;
 
-    public RedisRateLimiter(StringRedisTemplate redis, String keyPrefix, double ratePerSecond, int burst) {
+    public RedisRateLimiter(StringRedisTemplate redis, String keyPrefix, double ratePerSecond, int burst,
+                            RedisPause pause) {
         this.redis = redis;
+        this.pause = pause;
         this.keyPrefix = keyPrefix;
         this.ratePerSecond = ratePerSecond;
         this.burst = burst;
@@ -45,6 +47,9 @@ public final class RedisRateLimiter implements RateLimiter {
 
     @Override
     public long tryAcquire(String apiKey) {
+        if (pause.active()) {
+            return fallback.tryAcquire(apiKey);
+        }
         try {
             List<?> result = redis.execute(SCRIPT, List.of(key(apiKey)), Integer.toString(burst),
                     Double.toString(ratePerSecond / 1000.0));
@@ -52,10 +57,8 @@ public final class RedisRateLimiter implements RateLimiter {
             long waitMs = ((Number) result.get(1)).longValue();
             return allowed == 1 ? 0 : Math.max(1, (waitMs + 999) / 1000);
         } catch (RuntimeException e) {
-            if (fallbacks.incrementAndGet() % 100 == 1) {
-                log.warn("redis rate limiter unavailable, using the local bucket fallbacks={} error={}",
-                        fallbacks.get(), e.toString());
-            }
+            pause.failed();
+            log.warn("redis rate limiter unavailable, using the local bucket error={}", e.toString());
             return fallback.tryAcquire(apiKey);
         }
     }

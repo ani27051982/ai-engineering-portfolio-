@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The price table of {@code config/prices.yaml}: USD per 1M input and output tokens per exact model id. Prices are
@@ -16,6 +17,7 @@ import java.util.Map;
  */
 public final class PriceTable {
 
+    private static final String FILE = "config/prices.yaml";
     private static final BigDecimal MILLION = BigDecimal.valueOf(1_000_000);
 
     /** Input and output price per 1M tokens. */
@@ -29,14 +31,21 @@ public final class PriceTable {
     }
 
     public static PriceTable load() {
-        return fromYaml(SharedFiles.yaml("config/prices.yaml"));
+        return fromYaml(SharedFiles.yaml(FILE));
     }
 
     public static PriceTable fromYaml(JsonNode root) {
+        RuleFile file = new RuleFile(FILE, root).allow(Set.of("version", "currency", "unit", "models"));
+        if (file.has("unit") && !"per_1m_tokens".equals(file.text("unit"))) {
+            throw file.error("unit", "must be per_1m_tokens");
+        }
         Map<String, Price> models = new LinkedHashMap<>();
-        root.path("models").fields().forEachRemaining(e -> models.put(e.getKey(),
-                new Price(new BigDecimal(e.getValue().path("input").asText()),
-                        new BigDecimal(e.getValue().path("output").asText()))));
+        for (RuleFile m : file.members("models")) {
+            m.allow(Set.of("input", "output")).number("input", 0, Double.MAX_VALUE);
+            m.number("output", 0, Double.MAX_VALUE);
+            models.put(m.path().substring((FILE + ".models.").length()),
+                    new Price(new BigDecimal(m.raw("input").asText()), new BigDecimal(m.raw("output").asText())));
+        }
         return new PriceTable(models);
     }
 

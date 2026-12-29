@@ -1,8 +1,13 @@
 # AKS application routing add-on (managed NGINX). The base Ingress stays the dashboard's: it keeps its
 # long NGINX timeouts for the Streamlit WebSocket and gets cookie affinity, the add-on's class, the host
 # and TLS. ingress.yaml adds the collector and query API's Ingress on a host of its own.
+# The dashboard has no login, so NGINX only admits the CIDRs in whitelist-source-range (your office or
+# VPN ranges); put your own access control in front before widening it.
 #
 # Author: Animesh Kumar Dubey
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range
+  value: REPLACE_WITH_ALLOWED_CIDRS
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1affinity
   value: cookie

@@ -3,6 +3,9 @@
 # and query API (`llmobs serve`; writes need X-API-Key from LLMOBS_API_KEYS) on its own host, so
 # instrumented apps outside the cluster can send traces; the dashboard on the main host, whose
 # Service sets its own health check and sticky sessions. The certificate must cover both hosts.
+# Reads (prompts, completions, documents) and the dashboard have no login, so the ALB only admits the
+# CIDRs in inbound-cidrs (your office, VPN and sending apps); put your own access control in front
+# before widening it.
 #
 # Author: Animesh Kumar Dubey
 - op: replace
@@ -14,6 +17,7 @@
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
 - op: replace
   path: /spec

@@ -210,7 +210,7 @@ def test_exporter_drops_oldest_when_full_and_counts():
     assert [s["span_id"] for s in transport.batches[0]["spans"]] == ["2", "3", "4"]
 
 
-def test_exporter_retries_with_backoff_then_gives_up():
+def test_exporter_retries_with_backoff_then_keeps_the_batch_until_shutdown():
     sleeps: list[float] = []
     ok = FlakyTransport(failures=2)
     exporter = BatchSpanExporter(ok, background=False, backoff_s=0.1, sleep=sleeps.append)
@@ -220,8 +220,10 @@ def test_exporter_retries_with_backoff_then_gives_up():
     dead = FlakyTransport(failures=99)
     exporter = BatchSpanExporter(dead, background=False, max_attempts=3, sleep=lambda s: None)
     exporter.export({"span_id": "1"})
-    exporter.flush()
-    assert exporter.dropped == 1 and exporter.sent == 0
+    assert exporter.flush() is False
+    assert (exporter.dropped, exporter.sent, exporter.queued()) == (0, 0, 1)  # kept for the next flush
+    exporter.shutdown()
+    assert (exporter.dropped, exporter.queued()) == (1, 0)
 
 
 def test_exporter_counts_refused_and_rejected_spans():

@@ -1,12 +1,17 @@
 # The collector and query API (`llmobs serve`) on its own host, so instrumented apps outside the cluster
 # can send traces. Every write endpoint needs the X-API-Key header when LLMOBS_API_KEYS is set (from
-# the operator-managed secret); reads and /healthz, /readyz are open.
+# the operator-managed secret). Reads (prompts, completions, documents) have no login, so NGINX only
+# admits the CIDRs in whitelist-source-range (your office, VPN and sending apps); put your own access
+# control in front before widening it. proxy-body-size is the collector's own limit for a batch.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: llmobs-api
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+    nginx.ingress.kubernetes.io/proxy-body-size: 8m
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

@@ -27,7 +27,7 @@ public final class RedisTls {
 
     /**
      * Properties for the CA bundle, or an empty map when {@code caCert} is blank. Throws
-     * {@link IllegalArgumentException} when the CA is given for a URL without TLS, or is neither PEM text nor a
+     * {@link ConfigException} when the CA is given for a URL without TLS, or is neither PEM text nor a
      * readable PEM file.
      */
     public static Map<String, Object> caProperties(String redisUrl, String caCert) {
@@ -35,7 +35,7 @@ public final class RedisTls {
             return Map.of();
         }
         if (redisUrl == null || !redisUrl.strip().startsWith("rediss://")) {
-            throw new IllegalArgumentException("REDIS_CA_CERT is set but REDIS_URL does not use rediss://");
+            throw new ConfigException("REDIS_CA_CERT is set but REDIS_URL does not use rediss://");
         }
         String value = caCert.strip();
         String certificate;
@@ -47,10 +47,10 @@ public final class RedisTls {
             try {
                 content = Files.readString(path, StandardCharsets.US_ASCII);
             } catch (IOException | RuntimeException e) {
-                throw new IllegalArgumentException("REDIS_CA_CERT is neither PEM text nor a readable file: " + value);
+                throw new ConfigException("REDIS_CA_CERT is neither PEM text nor a readable file: " + value);
             }
             if (!content.contains(PEM_MARKER)) {
-                throw new IllegalArgumentException("REDIS_CA_CERT file " + value + " holds no PEM certificate");
+                throw new ConfigException("REDIS_CA_CERT file " + value + " holds no PEM certificate");
             }
             certificate = "file:" + path.toAbsolutePath();
         }

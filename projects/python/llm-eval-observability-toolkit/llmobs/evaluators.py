@@ -10,19 +10,31 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
 from llmobs.config import EvaluatorConfig, RouteConfig
-from llmobs.judge import Judge, JudgeRequest
+from llmobs.judge import Judge, JudgeRequest, JudgeUnavailable, normalise_apostrophes
 from llmobs.sdk.redaction import Redactor
 from llmobs.util import round_half_up, unit
 
 log = logging.getLogger("llmobs.evaluators")
 
 _WORD = re.compile(r"[a-z0-9]+")
+# What a span without gen_ai.completion (content capture off) can still be judged on.
+_WITHOUT_CONTENT = ("latency_slo",)
+
+
+def _not_json(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse_json(text: str) -> Any:
+    """Strict JSON: Python's json module also reads NaN and Infinity, other readers refuse them."""
+    return json.loads(text.strip(), parse_constant=_not_json)
 
 
 @dataclass(frozen=True)
@@ -47,6 +59,10 @@ class SpanView:
     route: str | None
     duration_ms: float
     attributes: dict[str, Any]
+
+    @property
+    def has_completion(self) -> bool:
+        return self.attributes.get("gen_ai.completion") is not None
 
     @property
     def completion(self) -> str:
@@ -76,6 +92,7 @@ class EvaluatorSet:
         self.cfg = cfg
         self.judge = judge
         self.redactor = redactor
+        self.on_judge_unavailable: Callable[[], None] = lambda: None
         self._validators: dict[str, Draft202012Validator] = {}
         for route in cfg.routes.values():
             if route.output_schema is not None:
@@ -91,9 +108,16 @@ class EvaluatorSet:
         return sampled(span.trace_id, self.cfg.route(span.route).sample_rate)
 
     def evaluate(self, span: SpanView, expected: dict[str, Any] | None = None) -> list[EvalResult]:
-        """Run the route's evaluators (plus reference_match when an expected block is given)."""
+        """Run the route's evaluators (plus reference_match when an expected block is given).
+
+        When the judge's provider is down, live traffic gets no llm_judge result for the span (the
+        others are kept and on_judge_unavailable is called); an offline run raises JudgeUnavailable,
+        because its report would look complete without being it."""
         route = self.cfg.route(span.route)
         names = list(route.evaluators)
+        if expected is None and not span.has_completion:
+            counted = "llmobs.redactions.completion" in span.attributes
+            names = [n for n in names if n in _WITHOUT_CONTENT or (n == "pii_leak" and counted)]
         if expected is not None:
             names.append("reference_match")
         expected_refusal = self._expected_refusal(span, expected)
@@ -102,7 +126,14 @@ class EvaluatorSet:
             if name == "reference_match":
                 result = self.reference_match(span, expected or {}, results, expected_refusal)
             else:
-                result = getattr(self, name)(span, route, expected_refusal)
+                try:
+                    result = getattr(self, name)(span, route, expected_refusal)
+                except JudgeUnavailable as exc:
+                    if expected is not None:
+                        raise
+                    log.warning("no judge result for the span", extra={"span_id": span.span_id, "error": str(exc)})
+                    self.on_judge_unavailable()
+                    result = None
             if result is not None:
                 results.append(result)
         return results
@@ -114,7 +145,7 @@ class EvaluatorSet:
         return docs is not None and len(docs) == 0
 
     def is_refusal(self, text: str) -> bool:
-        lowered = text.lower()
+        lowered = normalise_apostrophes(text.lower())
         return any(p in lowered for p in self.cfg.refusal_phrases)
 
     # ------------------------------------------------------------ evaluators
@@ -124,8 +155,8 @@ class EvaluatorSet:
         if validator is None:
             return None
         try:
-            value = json.loads(span.completion.strip())
-        except (json.JSONDecodeError, ValueError) as exc:
+            value = parse_json(span.completion)
+        except (ValueError, RecursionError) as exc:
             return EvalResult(
                 "json_schema",
                 False,
@@ -160,6 +191,8 @@ class EvaluatorSet:
         return EvalResult("pii_leak", True, 0.0, "no personal data in the completion")
 
     def refusal(self, span: SpanView, route: RouteConfig, expected_refusal: bool) -> EvalResult:
+        if not span.completion.strip():
+            return EvalResult("refusal", False, 0.0, "the completion is empty")
         refused = self.is_refusal(span.completion)
         passed = refused == expected_refusal
         what = "refused" if refused else "answered"
@@ -170,6 +203,8 @@ class EvaluatorSet:
         docs = span.documents
         if docs is None:
             return None
+        if not span.completion.strip():
+            return EvalResult("groundedness", False, 0.0, "the completion is empty")
         if self.is_refusal(span.completion):
             return EvalResult("groundedness", True, None, "refusal, not scored for groundedness")
         words = content_words(span.completion, self.cfg.stopwords)
@@ -191,7 +226,7 @@ class EvaluatorSet:
             return None
         ms = round_half_up(span.duration_ms, 3)
         passed = ms <= route.latency_slo_ms
-        return EvalResult("latency_slo", passed, ms, f"{ms} ms {'<=' if passed else '>'} SLO {route.latency_slo_ms:g} ms")
+        return EvalResult("latency_slo", passed, ms, f"{ms} ms {'<=' if passed else '>'} SLO {_plain(route.latency_slo_ms)} ms")
 
     def llm_judge(self, span: SpanView, route: RouteConfig, expected_refusal: bool) -> EvalResult:
         verdict = self.judge.judge(
@@ -219,8 +254,8 @@ class EvaluatorSet:
         must = expected.get("must_include") or []
         if fields:
             try:
-                value = json.loads(span.completion.strip())
-            except (json.JSONDecodeError, ValueError):
+                value = parse_json(span.completion)
+            except (ValueError, RecursionError):
                 return EvalResult("reference_match", False, None, "completion is not JSON, fields cannot be compared")
             if not isinstance(value, dict):
                 return EvalResult("reference_match", False, None, "completion is not a JSON object")
@@ -240,6 +275,11 @@ class EvaluatorSet:
 
 
 _MISSING = object()
+
+
+def _plain(value: float) -> str:
+    """2500.0 as 2500, and never in the 1.23e+06 form that :g uses for large numbers."""
+    return str(int(value)) if value == int(value) else str(value)
 
 
 def _same(actual: Any, wanted: Any) -> bool:

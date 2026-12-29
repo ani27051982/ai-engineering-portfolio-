@@ -1,6 +1,6 @@
-# Redis for the ingest rate limit per API key, the judge verdict cache and the alert dedup locks. Switched on by
-# REDIS_URL or SPRING_PROFILES_ACTIVE=redis. Short timeouts: when Redis is slow or down the service degrades
-# (local rate limit, cache miss, store-level dedup) instead of waiting.
+# Redis for the ingest rate limit per API key and the judge verdict cache. Switched on by REDIS_URL or
+# SPRING_PROFILES_ACTIVE=redis. Short timeouts: when Redis is slow or down the service degrades (local rate limit,
+# cache miss) instead of waiting, and leaves Redis alone for a few seconds after a failure.
 #
 # Author: Animesh Kumar Dubey
 spring:

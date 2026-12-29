@@ -7,6 +7,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
+import { summaryByModel } from '../test/fixtures';
 import { renderApp } from '../test/render';
 import { server } from '../test/server';
 
@@ -24,6 +25,27 @@ describe('OverviewPage', () => {
       within(screen.getByTestId('group-standin-pro')).getByText('(2 unpriced)'),
     ).toBeInTheDocument();
     expect(screen.getByText('ready')).toBeInTheDocument();
+  });
+
+  it('shows no cost when nothing is priced and says how many requests are missing', async () => {
+    const cost = async () => {
+      const tile = await screen.findByText('Cost', { selector: 'dt' });
+      return tile.parentElement as HTMLElement;
+    };
+    const { unmount } = renderApp('/');
+    expect(within(await cost()).getByText('2 requests unpriced')).toBeInTheDocument();
+    unmount();
+    const groups = summaryByModel.groups.map((g) => ({
+      ...g,
+      cost_usd: null,
+      unpriced_requests: g.requests,
+    }));
+    server.use(
+      http.get('/api/v1/metrics/summary', () => HttpResponse.json({ ...summaryByModel, groups })),
+    );
+    renderApp('/');
+    expect(within(await cost()).getByText('-')).toBeInTheDocument();
+    expect(within(await cost()).getByText('1,440 requests unpriced')).toBeInTheDocument();
   });
 
   it('regroups by route', async () => {

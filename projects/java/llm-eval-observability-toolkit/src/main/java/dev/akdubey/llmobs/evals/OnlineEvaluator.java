@@ -9,7 +9,6 @@ import dev.akdubey.llmobs.store.StoredSpan;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,24 +46,42 @@ public final class OnlineEvaluator {
         return Sampler.sampled(s.traceId(), route.sampleRate());
     }
 
-    /** Evaluates and stores; returns the stored results (empty when the span is not sampled). */
+    /** Evaluates and stores what is not stored yet; returns all results (empty when the span is not sampled). */
     public List<EvalResult> evaluate(StoredSpan s) {
         if (!applies(s)) {
             return List.of();
         }
         EvaluatorSettings.Route route = evaluators.settings().route(s.route());
-        Map<String, Verdict> verdicts = evaluators.run(route.evaluators(), input(s));
+        EvalInput in = input(s);
         List<EvalResult> results = new ArrayList<>();
-        verdicts.forEach((name, v) -> results.add(new EvalResult(s.spanId(), s.traceId(), name, v.passed(), v.score(),
-                v.reason(), s.app(), s.route(), s.model(), s.endNanos(), clock.instant())));
-        store.saveEvalResults(results);
-        results.forEach(r -> metrics.evalResult(r.evaluator(), r.passed()));
+        for (String name : route.evaluators()) {
+            if (!hasInput(name, s)) {
+                continue;
+            }
+            try {
+                evaluators.evaluate(name, in).ifPresent(v -> results.add(new EvalResult(s.spanId(), s.traceId(), name,
+                        v.passed(), v.score(), v.reason(), s.app(), s.route(), s.model(), s.endNanos(),
+                        clock.instant())));
+            } catch (JudgeUnavailableException e) {
+                // Not the completion's fault: no verdict instead of a failed one, and the other verdicts are kept.
+                metrics.judgeUnavailable();
+                log.warn("no judge verdict span_id={} trace_id={} error={}", s.spanId(), s.traceId(), e.getMessage());
+            }
+        }
+        // A redelivered span stores nothing and counts nothing.
+        store.saveEvalResults(results).forEach(r -> metrics.evalResult(r.evaluator(), r.passed()));
         long failed = results.stream().filter(r -> !r.passed()).count();
         if (failed > 0) {
             log.info("online evals span_id={} trace_id={} route={} evaluated={} failed={}", s.spanId(), s.traceId(),
                     s.route(), results.size(), failed);
         }
         return results;
+    }
+
+    /** A span without a completion (the app does not export texts) can only be judged on what else it carries. */
+    private static boolean hasInput(String evaluator, StoredSpan s) {
+        return s.span().completion() != null || "latency_slo".equals(evaluator)
+                || "pii_leak".equals(evaluator) && s.span().attributes().containsKey(Attr.REDACTIONS_COMPLETION);
     }
 
     public List<EvalResult> evaluateAll(List<StoredSpan> spans) {

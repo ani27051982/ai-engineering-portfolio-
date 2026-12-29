@@ -14,4 +14,6 @@ data:
   KAFKA_BOOTSTRAP_SERVERS: REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
   KAFKA_SECURITY_PROTOCOL: SASL_SSL
   KAFKA_SASL_MECHANISM: PLAIN
+  # The Kafka endpoint of Event Hubs accepts only gzip (or no compression).
+  KAFKA_COMPRESSION_TYPE: gzip
   LLMOBS_KAFKA_CREATE_TOPICS: "false"

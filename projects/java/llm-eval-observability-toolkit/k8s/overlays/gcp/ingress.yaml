@@ -1,6 +1,9 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the API
 # (X-API-Key on every write; health check /actuator/health/readiness through its BackendConfig); everything
-# else goes to the React console (health check /healthz), whose nginx proxies /api/ to the API itself.
+# else goes to the React console (health check /healthz), whose nginx proxies /api/v1/ to the API itself.
+# Reads (prompts, completions, documents, costs) and the console have no login, so both backends sit behind a
+# Cloud Armor policy that admits only your office, VPN and sending apps; put your own access control in front
+# before widening it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
@@ -8,9 +11,10 @@ kind: Ingress
 metadata:
   name: llmobs
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: llmobs
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:
@@ -43,6 +47,8 @@ kind: BackendConfig
 metadata:
   name: llmobs-api
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /actuator/health/readiness
@@ -53,6 +59,8 @@ kind: BackendConfig
 metadata:
   name: llmobs-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /healthz

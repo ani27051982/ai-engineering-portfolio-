@@ -1,7 +1,7 @@
 # AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on 6380) and Event Hubs
 # through its Kafka endpoint (SASL_SSL with PLAIN on 9093). Replace every REPLACE_WITH_... and <...>
 # placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/azure output -json workloads
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name, image, ui_image), tenant_id and key_vault_uri, after adding
 # llm-eval-observability-toolkit to the Terraform projects list with namespace llmobs-java.
 #
@@ -37,6 +37,8 @@ configMapGenerator:
       - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
+      # The Kafka endpoint of Event Hubs accepts only gzip (or no compression).
+      - KAFKA_COMPRESSION_TYPE=gzip
       - KAFKA_REPLICATION_FACTOR="3"
       - KAFKA_CREATE_TOPICS="false"
 patches:

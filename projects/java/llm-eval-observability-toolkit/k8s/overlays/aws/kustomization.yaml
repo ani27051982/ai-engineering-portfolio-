@@ -1,6 +1,6 @@
 # EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK (SASL/SCRAM over TLS). Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/aws output -json workloads
+#   terraform -chdir=../../../infra/terraform/aws output -json workloads
 # (role_arn, secret_name, image, ui_image) before applying, after adding llm-eval-observability-toolkit to
 # the Terraform projects list with namespace llmobs-java. The runtime secret that Terraform writes holds
 # DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External Secrets

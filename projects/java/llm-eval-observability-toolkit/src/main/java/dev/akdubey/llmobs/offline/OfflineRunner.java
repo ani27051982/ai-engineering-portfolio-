@@ -18,6 +18,7 @@ import dev.akdubey.llmobs.sdk.TimeSource;
 import dev.akdubey.llmobs.sdk.Tracer;
 import dev.akdubey.llmobs.sdk.llm.StandInSpec;
 import dev.akdubey.llmobs.store.Num;
+import dev.akdubey.llmobs.store.SpanSelector;
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -32,10 +33,11 @@ import org.slf4j.LoggerFactory;
 
 /**
  * An offline evaluation run ({@code evals run}): every dataset item goes through the instrumented SDK with one
- * stand-in variant, so the run produces ordinary traces (seed {@code offline-<variant>}) that can be sent to a
- * collector, and every item is evaluated (no sampling) with its route's evaluators plus reference_match. The report
- * (format in {@code docs/contract.md}) compares quality, cost and latency per route and overall, and is the input
- * of the regression gate.
+ * stand-in variant, so the run produces ordinary traces that can be sent to a collector. The ids are seeded with
+ * {@code offline-<variant>}, so a run is reproducible; a run that is sent to a collector adds its start time, because
+ * a collector keeps the first span of an id and would drop the second run. Every item is evaluated (no sampling) with
+ * its route's evaluators plus reference_match. The report (format in {@code docs/contract.md}) compares quality, cost
+ * and latency per route and overall, and is the input of the regression gate.
  *
  * @author Animesh Kumar Dubey
  */
@@ -43,8 +45,8 @@ public final class OfflineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(OfflineRunner.class);
 
-    /** Offline runs start on a fixed simulated clock, so their traces and reports are reproducible. */
-    public static final String APP = "offline-eval";
+    /** The {@code app.name} of offline spans; live metrics and alert rules leave it out. */
+    public static final String APP = SpanSelector.OFFLINE_APP;
 
     private final StandInSpec spec;
     private final Evaluators evaluators;
@@ -68,7 +70,8 @@ public final class OfflineRunner {
         resource.put(Attr.APP, APP);
         resource.put(Attr.VARIANT, variant);
         resource.put(Attr.RUN_ID, runId);
-        Tracer tracer = new Tracer(exporter, clock, IdGenerator.deterministic(runId), new Redactor(), resource);
+        String seed = forward == null ? runId : runId + "|" + Num.iso(createdAt);
+        Tracer tracer = new Tracer(exporter, clock, IdGenerator.deterministic(seed), new Redactor(), resource);
         TracedCall call = new TracedCall(spec, tracer, clock);
 
         ArrayNode itemsOut = json.createArrayNode();
@@ -167,9 +170,8 @@ public final class OfflineRunner {
                     judge.add(v.score());
                 }
             });
-            if (r.cost() != null) {
-                cost = cost.add(r.cost());
-            }
+            // One item without a price makes the total unknown; a sum of the rest would look cheaper than it is.
+            cost = cost == null || r.cost() == null ? null : cost.add(r.cost());
             in += r.inputTokens();
             out += r.outputTokens();
         }

@@ -15,9 +15,10 @@ import org.springframework.kafka.support.Acknowledgment;
 /**
  * Consumer group {@code <prefix>.online-evals}: runs the online evaluators on each sampled span of
  * {@code <prefix>.spans.v1} and stores the verdicts. The offset is acknowledged (ack mode MANUAL_IMMEDIATE) only
- * after the verdicts are committed to the store; a redelivery after a crash rewrites the same (span id, evaluator)
- * rows. Poison records go straight to the dead-letter topic; other failures are retried with backoff by the
- * container's error handler and dead-lettered after the last attempt.
+ * after the verdicts are committed to the store; a redelivery after a crash finds the (span id, evaluator)
+ * rows and adds nothing. Poison records go straight to the dead-letter topic; other failures are retried with
+ * backoff by the container's error handler and dead-lettered after the last attempt; a store that is down is
+ * waited out.
  *
  * @author Animesh Kumar Dubey
  */
