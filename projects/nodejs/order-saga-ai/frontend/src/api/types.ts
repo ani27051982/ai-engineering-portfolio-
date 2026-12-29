@@ -7,6 +7,16 @@
 
 export type OrderStatus = 'processing' | 'on_hold' | 'completed' | 'cancelled';
 
+export type Role = 'viewer' | 'order-desk' | 'reviewer' | 'operator';
+
+/** Who is signed in. Without sign-in it is everybody at this computer, with every role. */
+export interface Me {
+  signIn: boolean;
+  name: string;
+  fullName: string;
+  roles: Role[];
+}
+
 export type SagaState =
   | 'RESERVING_INVENTORY'
   | 'AUTHORIZING_PAYMENT'
@@ -63,6 +73,8 @@ export interface OrderView {
   lines: Line[];
   note: string | null;
   traceId: string | null;
+  /** The name of the account that placed it; null without sign-in. */
+  placedBy: string | null;
   saga: {
     state: SagaState;
     completedSteps: string[];
@@ -156,11 +168,14 @@ export interface Review {
   note: string | null;
   createdAt: number;
   resolvedAt: number | null;
+  /** With sign-in: nobody decides about an order they placed. */
+  placedByYou?: boolean;
 }
 
 export interface ResolveReviewInput {
   action: string;
-  reviewer: string;
+  /** Without sign-in only. With it, the API writes down who is signed in. */
+  reviewer?: string;
   note?: string;
   substituteSku?: string;
 }
@@ -176,6 +191,7 @@ export interface DeadLetter {
   lastError: string | null;
   deadAt: number;
   replayedAt: number | null;
+  replayedBy: string | null;
 }
 
 export interface ConsumerStats {

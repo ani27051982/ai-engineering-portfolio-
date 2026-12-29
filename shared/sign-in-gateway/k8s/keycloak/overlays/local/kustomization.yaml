@@ -22,7 +22,7 @@ secretGenerator:
       - KC_BOOTSTRAP_ADMIN_USERNAME=admin
       - KC_BOOTSTRAP_ADMIN_PASSWORD=local-development-only
       - TEST_PASSWORD=local-development-only
-      - GATEWAY_SECRET=unused-in-kubernetes
+      - GATEWAY_SECRET=local-gateway-secret
       - DEMO_SHOP_SECRET=local-shop-secret
 patches:
   - target:

@@ -68,7 +68,10 @@ function DeadLetterItem({ letter }: { letter: DeadLetter }) {
           {letter.replayedAt === null ? (
             <Badge tone="red">not replayed</Badge>
           ) : (
-            <Badge tone="green">replayed {formatDateTime(letter.replayedAt)}</Badge>
+            <Badge tone="green">
+              replayed {formatDateTime(letter.replayedAt)}
+              {letter.replayedBy && ` by ${letter.replayedBy}`}
+            </Badge>
           )}
         </span>
       }

@@ -63,9 +63,22 @@ class PgOrders implements OrdersRepository {
 
   async insert(o: OrderRecord, lines: Line[]): Promise<void> {
     await this.q(
-      `INSERT INTO orders.orders (id, customer_id, status, total_cents, payment_token, address, note, trace_id, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`,
-      [o.id, o.customerId, o.status, o.totalCents, o.paymentToken, jsonParam(o.address), o.note, o.traceId, ts(o.createdAt), ts(o.updatedAt)],
+      `INSERT INTO orders.orders (id, customer_id, status, total_cents, payment_token, address, note, trace_id, created_at, updated_at, placed_by, placed_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12)`,
+      [
+        o.id,
+        o.customerId,
+        o.status,
+        o.totalCents,
+        o.paymentToken,
+        jsonParam(o.address),
+        o.note,
+        o.traceId,
+        ts(o.createdAt),
+        ts(o.updatedAt),
+        o.placedBy?.id ?? null,
+        o.placedBy?.name ?? null,
+      ],
     );
     await this.insertLines(o.id, lines);
   }
@@ -94,6 +107,7 @@ class PgOrders implements OrdersRepository {
       address: r.address as OrderRecord["address"],
       note: str(r.note),
       traceId: str(r.trace_id),
+      placedBy: r.placed_by == null ? null : { id: String(r.placed_by), name: String(r.placed_by_name) },
       createdAt: ms(r.created_at),
       updatedAt: ms(r.updated_at),
     };
@@ -121,13 +135,18 @@ class PgOrders implements OrdersRepository {
     return Number(rows[0]?.n ?? 0);
   }
 
-  async list(options: { status?: string; limit: number }): Promise<OrderSummaryRecord[]> {
+  async placedBy(accountId: string, orderIds: string[]): Promise<Set<string>> {
+    const { rows } = await this.q(`SELECT id FROM orders.orders WHERE placed_by = $1 AND id = ANY($2::text[])`, [accountId, orderIds]);
+    return new Set(rows.map((r) => String(r.id)));
+  }
+
+  async list(options: { status?: string; placedBy?: string; limit: number }): Promise<OrderSummaryRecord[]> {
     const { rows } = await this.q(
       `SELECT o.id, o.customer_id, o.status, s.state AS saga_state, o.total_cents, o.created_at, o.updated_at
        FROM orders.orders o LEFT JOIN orders.saga_instances s ON s.order_id = o.id
-       WHERE $1::text IS NULL OR o.status = $1
-       ORDER BY o.created_at DESC, o.id DESC LIMIT $2`,
-      [options.status ?? null, options.limit],
+       WHERE ($1::text IS NULL OR o.status = $1) AND ($2::text IS NULL OR o.placed_by = $2)
+       ORDER BY o.created_at DESC, o.id DESC LIMIT $3`,
+      [options.status ?? null, options.placedBy ?? null, options.limit],
     );
     return rows.map((r) => ({
       id: String(r.id),
@@ -404,10 +423,11 @@ class PgAgent implements AgentRepository {
     return Number(rows[0]?.n ?? 0);
   }
 
-  async resolveReview(id: string, res: { action: string; reviewer: string; note: string | null }, now: number): Promise<void> {
+  async resolveReview(id: string, res: { action: string; reviewer: string; reviewerId?: string; note: string | null }, now: number): Promise<void> {
     await this.q(
-      `UPDATE agent.reviews SET status = 'resolved', resolution_action = $1, reviewer = $2, note = $3, resolved_at = $4 WHERE id = $5`,
-      [res.action, res.reviewer, res.note, ts(now), id],
+      `UPDATE agent.reviews SET status = 'resolved', resolution_action = $1, reviewer = $2, reviewer_id = $3, note = $4, resolved_at = $5
+       WHERE id = $6`,
+      [res.action, res.reviewer, res.reviewerId ?? null, res.note, ts(now), id],
     );
   }
 }
@@ -491,13 +511,14 @@ function toDeadLetter(row: Row): DeadLetter {
     lastError: str(row.last_error),
     deadAt: ms(row.dead_at),
     replayedAt: msOrNull(row.replayed_at),
+    replayedBy: str(row.replayed_by),
   };
 }
 
 class PgDeadLetters implements DeadLetterRepository {
   constructor(private readonly q: Query) {}
 
-  async insert(d: Omit<DeadLetter, "id" | "replayedAt">): Promise<number> {
+  async insert(d: Omit<DeadLetter, "id" | "replayedAt" | "replayedBy">): Promise<number> {
     const { rows } = await this.q(
       `INSERT INTO messaging.dead_letters (message_id, topic, type, payload, headers, attempts, last_error, dead_at)
        VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8) RETURNING id`,
@@ -521,11 +542,11 @@ class PgDeadLetters implements DeadLetterRepository {
     return rows[0] ? toDeadLetter(rows[0]) : null;
   }
 
-  async markReplayed(id: number, now: number): Promise<boolean> {
-    const { rowCount } = await this.q(`UPDATE messaging.dead_letters SET replayed_at = $1 WHERE id = $2 AND replayed_at IS NULL`, [
-      ts(now),
-      id,
-    ]);
+  async markReplayed(id: number, now: number, by?: string): Promise<boolean> {
+    const { rowCount } = await this.q(
+      `UPDATE messaging.dead_letters SET replayed_at = $1, replayed_by = $2 WHERE id = $3 AND replayed_at IS NULL`,
+      [ts(now), by ?? null, id],
+    );
     return rowCount === 1;
   }
 }

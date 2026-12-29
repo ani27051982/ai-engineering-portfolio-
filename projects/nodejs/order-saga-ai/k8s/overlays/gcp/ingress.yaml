@@ -1,8 +1,7 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate. Everything goes to
-# the Order Operations web UI, whose nginx serves the app and proxies /api/ to order-saga-api (the
-# order API: POST /orders, GET /orders/:id, reviews, dead letters), so the API and the UI share one
-# origin and need no CORS. The API has no login, so the backend sits behind a Cloud Armor policy that
-# admits only your office or VPN ranges; put your own access control in front before widening it.
+# the sign-in gateway, which signs people in and sends /api to the order API and the rest to the web UI,
+# so they share one origin and need no CORS. A Cloud Armor policy also admits only your office or VPN
+# ranges; widen it when you open the project, here and for Keycloak.
 # GKE acts on the kubernetes.io/ingress.class annotation and ignores spec.ingressClassName.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -20,7 +19,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: order-saga-ui
+                name: gateway
                 port:
                   name: http
 ---
@@ -31,11 +30,11 @@ metadata:
 spec:
   domains: [REPLACE_WITH_HOSTNAME]
 ---
-# The UI's health check (nginx answers /healthz itself) and the Cloud Armor allow-list.
+# The health check goes through the gateway to the UI, whose nginx answers /healthz. Also the Cloud Armor allow-list.
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
-  name: order-saga-ui
+  name: gateway
 spec:
   securityPolicy:
     name: REPLACE_WITH_CLOUD_ARMOR_POLICY

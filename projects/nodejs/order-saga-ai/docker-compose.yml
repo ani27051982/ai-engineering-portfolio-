@@ -1,13 +1,15 @@
 # The full stack on one machine: Postgres (system of record), Redis (idempotency keys, order view
 # and decision caches), a single-node KRaft Kafka broker, a one-shot topic step, a one-shot
-# migration step, the order API, two workers (outbox relay plus consumer groups) and the
-# Order Operations web UI.
+# migration step, the order API, two workers (outbox relay plus consumer groups), the Order
+# Operations web UI, and in front of them the sign-in gateway with Keycloak.
 #   docker compose up --build
 #   docker compose up --build --scale worker=3       # more relay and consumer replicas
 # The demo against the same broker and Redis (in-memory SQLite, its own topic and key prefix):
 #   docker compose --profile demo run --rm demo
-# From the host: web UI on localhost:8080, API on localhost:3000, Postgres on 5432, Redis on 6379, Kafka on 9094.
-# The passwords below are local development values, not secrets.
+# Open http://localhost:8080 and sign in as vera, olga, rita, oscar, sam or nora (sign-in/sign-in.json says who may
+# do what). Their password is TEST_PASSWORD below. The API and the UI have no address of their own any more.
+# From this computer only: Keycloak on 8082, Postgres on 5432, Redis on 6379, Kafka on 9094.
+# The passwords and keys below are local development values, not secrets.
 x-topics: &topics >-
   inventory.commands payments.commands shipping.commands agent.commands saga.replies
   inventory.retry payments.retry shipping.retry issue-agent.retry saga.retry dead-letters
@@ -28,6 +30,10 @@ x-app-env: &app-env
   # The migrate service has run the migrations; the app processes do not race to do it again.
   DB_MIGRATE: "false"
   LLM_PROVIDER: ${LLM_PROVIDER:-stub}
+  # Tokens name Keycloak as the browser does; the API reads its keys over the network of Compose.
+  OIDC_ISSUER_URI: http://localhost:8082/realms/order-saga
+  OIDC_JWKS_URI: http://keycloak:8080/realms/order-saga/protocol/openid-connect/certs
+  OIDC_AUDIENCE: order-saga-api
 
 services:
   postgres:
@@ -37,7 +43,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-order_saga_local}
       POSTGRES_DB: order_saga
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -51,7 +57,7 @@ services:
     # A cache: no persistence needed, bounded memory, least-recently-used keys go first.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -77,7 +83,7 @@ services:
       # Topics are created explicitly (kafka-init below, or the app's admin client), never by a typo.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     ports:
-      - "9094:9094"
+      - "127.0.0.1:9094:9094"
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
       interval: 5s
@@ -122,8 +128,6 @@ services:
     environment:
       <<: *app-env
       PROCESS_ROLE: api
-    ports:
-      - "3000:3000"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -152,16 +156,70 @@ services:
       retries: 6
       start_period: 15s
 
-  # Order Operations web UI on http://localhost:8080; nginx proxies /api/ to api:3000.
+  # The Order Operations pages; the gateway shows them.
   ui:
     build: ./frontend
     image: order-saga-ui:local
-    ports:
-      - "8080:8080"
+
+  # Who may sign in, with which role. Its admin pages are on http://localhost:8082 (admin / admin).
+  keycloak:
+    image: keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm"]
     environment:
-      API_UPSTREAM: api:3000
+      KC_HOSTNAME: http://localhost:8082
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      TEST_PASSWORD: ${TEST_PASSWORD:-order-saga-local}
+      GATEWAY_SECRET: local-gateway-secret
+      DEMO_SHOP_SECRET: local-shop-secret
+    volumes:
+      - ./sign-in/realm-local.json:/opt/keycloak/data/import/order-saga.json:ro
+    ports:
+      - "127.0.0.1:8082:8080"
+    healthcheck:
+      # The image has no curl; bash can open the port itself.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # The only way in, on http://localhost:8080: signs people in, keeps their tokens out of the browser, limits each caller,
+  # and sends /api to the API and the rest to the pages.
+  gateway:
+    build: ../../../shared/sign-in-gateway
+    image: sign-in-gateway:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GATEWAY_NAME: order-saga-gateway
+      PUBLIC_URL: http://localhost:8080
+      OIDC_ISSUER_URI: http://localhost:8082/realms/order-saga
+      OIDC_INTERNAL_ISSUER_URI: http://keycloak:8080/realms/order-saga
+      OIDC_AUDIENCE: order-saga-api
+      OIDC_CLIENT_SECRET: local-gateway-secret
+      # Everybody can read this key here, so the gateway refuses it on a public address.
+      SESSION_KEYS: bG9jYWwtZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYi4=
+      REDIS_URL: redis://redis:6379/1
+      REDIS_PREFIX: order-saga
+      API_URL: http://api:3000
+      SCREENS_URL: http://ui:8080
+      # /health and /live are missing on purpose: they are for the inside.
+      API_PATHS: /api/me,/api/status,/api/orders,/api/orders/*,/api/catalog,/api/agent/decisions,/api/reviews,/api/reviews/*/resolve,/api/dead-letters,/api/dead-letters/*/replay,/api/messaging/stats
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
     depends_on:
+      keycloak:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
       api:
+        condition: service_healthy
+      ui:
         condition: service_healthy
 
   demo:

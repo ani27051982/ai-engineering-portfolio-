@@ -18,6 +18,9 @@ images:
   - name: order-saga-ai
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/order-saga-ai
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
   # The base calls the web UI image order-saga-ui; Terraform's repository is <slug>-ui.
   - name: order-saga-ui
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/order-saga-ai-ui
@@ -26,6 +29,8 @@ configMapGenerator:
   - name: order-saga-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
       # MSK with SASL/SCRAM over TLS (port 9096; kafka_auth_mode = "scram" in infra/terraform/aws).
       # The secret's KAFKA_* values take precedence over these. Other MSK listeners:
       #   TLS only, port 9094: KAFKA_SECURITY_PROTOCOL=SSL and no SASL settings
@@ -34,7 +39,22 @@ configMapGenerator:
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
       - KAFKA_REPLICATION_FACTOR="3"
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
+      # In front stands the ALB.
+      - TRUSTED_PROXIES=1
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
   # The API and the worker run as the workload identity's service account.
   - target:
       kind: Deployment

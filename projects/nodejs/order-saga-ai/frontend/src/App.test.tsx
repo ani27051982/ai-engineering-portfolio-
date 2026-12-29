@@ -7,6 +7,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { acceptedDecision, health, orders } from './test/fixtures';
+import { LOCAL_USER } from './lib/session';
 import { mockApi } from './test/utils';
 
 /** The router reads the location when the module loads, so each test loads a fresh App. */
@@ -18,7 +19,8 @@ async function renderAppAt(path: string) {
 }
 
 const routes = {
-  'GET /api/health': health,
+  'GET /api/me': LOCAL_USER,
+  'GET /api/status': health,
   'GET /api/orders': { orders },
   'GET /api/agent/decisions': { decisions: [acceptedDecision] },
 };

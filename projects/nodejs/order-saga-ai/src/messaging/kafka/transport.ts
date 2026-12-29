@@ -420,12 +420,12 @@ export class KafkaTransport {
    * Puts a dead letter back on its original topic once, with the schema version it had; consumers validate it again. The letter is
    * marked replayed in the same transaction as the send, so two concurrent replays send it once.
    */
-  replay(id: number): Promise<boolean> {
+  replay(id: number, by?: string): Promise<boolean> {
     const { store, clock } = this.deps;
     return store.transaction(async (tx) => {
       const letter = await tx.deadLetters.get(id);
       if (!letter || letter.replayedAt !== null) return false;
-      if (!(await tx.deadLetters.markReplayed(id, clock.now()))) return false;
+      if (!(await tx.deadLetters.markReplayed(id, clock.now(), by))) return false;
       const headers = letter.headers;
       const record = encodeMessage(
         {

@@ -16,3 +16,21 @@ data:
   DB_MIGRATE: "false"
   LLM_PROVIDER: stub
   PORT: "3000"
+  # Who may call: tokens of the realm order-saga, for this API. An overlay adds OIDC_ISSUER_URI, the realm's public name.
+  OIDC_JWKS_URI: http://keycloak.identity/realms/order-saga/protocol/openid-connect/certs
+  OIDC_AUDIENCE: order-saga-api
+---
+# The sign-in gateway of this project (shared/sign-in-gateway). An overlay adds PUBLIC_URL and OIDC_ISSUER_URI.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  GATEWAY_NAME: order-saga-gateway
+  OIDC_INTERNAL_ISSUER_URI: http://keycloak.identity/realms/order-saga
+  OIDC_AUDIENCE: order-saga-api
+  REDIS_PREFIX: order-saga
+  API_URL: http://order-saga-api
+  SCREENS_URL: http://order-saga-ui
+  # /health and /live are missing on purpose: they are for the inside.
+  API_PATHS: /api/me,/api/status,/api/orders,/api/orders/*,/api/catalog,/api/agent/decisions,/api/reviews,/api/reviews/*/resolve,/api/dead-letters,/api/dead-letters/*/replay,/api/messaging/stats

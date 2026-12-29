@@ -15,7 +15,13 @@ describe('DeadLettersPage', () => {
     let replayed = false;
     const { calls } = mockApi({
       'GET /api/dead-letters': () => ({
-        deadLetters: [{ ...deadLetter, replayedAt: replayed ? 1_797_396_500_000 : null }],
+        deadLetters: [
+          {
+            ...deadLetter,
+            replayedAt: replayed ? 1_797_396_500_000 : null,
+            replayedBy: replayed ? 'oscar' : null,
+          },
+        ],
       }),
       'POST /api/dead-letters/1/replay': () => {
         replayed = true;
@@ -28,7 +34,7 @@ describe('DeadLettersPage', () => {
     expect(screen.getByRole('link', { name: 'ord-0000000e' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Replay once' }));
     expect(confirm).toHaveBeenCalledOnce();
-    expect(await screen.findByText(/^replayed /)).toBeInTheDocument();
+    expect(await screen.findByText(/^replayed .* by oscar$/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Replay once' })).toBeDisabled();
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
   });

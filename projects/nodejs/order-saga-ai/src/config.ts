@@ -91,10 +91,21 @@ export interface KafkaSettings {
  */
 export type ProcessRole = "all" | "api" | "worker";
 
+export interface SignInSettings {
+  /** The Keycloak realm, as tokens name it. */
+  issuer: string;
+  /** Where this process reads the realm's public keys: inside a cluster, Keycloak's own Service. */
+  jwksUri: string;
+  /** Tokens for any other project are refused. */
+  audience: string;
+}
+
 export interface Settings {
   role: ProcessRole;
   port: number;
   host: string;
+  /** Sign-in is on when OIDC_ISSUER_URI and OIDC_AUDIENCE are set; without it the API serves this computer only. */
+  signIn?: SignInSettings;
   dbPath: string;
   database: DatabaseSettings;
   redis: RedisSettings;
@@ -290,6 +301,37 @@ export function loadKafkaSettings(env: Env): KafkaSettings {
   };
 }
 
+const OWN_COMPUTER = new Set(["localhost", "127.0.0.1", "::1"]);
+
+function httpUrl(name: string, value: string): URL {
+  const url = URL.parse(value);
+  if (url?.protocol !== "https:" && url?.protocol !== "http:") throw new Error(`${name} must be an http or https address, got "${value}"`);
+  return url;
+}
+
+/** OIDC_ISSUER_URI, OIDC_AUDIENCE and OIDC_JWKS_URI. Undefined when none is set: sign-in is off. */
+export function loadSignIn(env: Env): SignInSettings | undefined {
+  const issuer = env.OIDC_ISSUER_URI?.trim();
+  const audience = env.OIDC_AUDIENCE?.trim();
+  if (!issuer && !audience) return undefined;
+  if (!issuer || !audience) throw new Error("sign-in needs both OIDC_ISSUER_URI and OIDC_AUDIENCE");
+  const { protocol, hostname } = httpUrl("OIDC_ISSUER_URI", issuer);
+  if (protocol !== "https:" && !OWN_COMPUTER.has(hostname)) throw new Error("OIDC_ISSUER_URI must start with https, except on your own computer");
+  const jwksUri = env.OIDC_JWKS_URI?.trim() || `${issuer}/protocol/openid-connect/certs`;
+  httpUrl("OIDC_JWKS_URI", jwksUri);
+  return { issuer, audience, jwksUri };
+}
+
+/**
+ * Refuses to serve orders without sign-in where somebody else could reach them: on a real database,
+ * or on an address other than this computer's own. A worker serves probes only.
+ */
+export function checkOpenDoors(settings: Settings): void {
+  if (settings.signIn || settings.role === "worker") return;
+  if (settings.database.url) throw new Error("DATABASE_URL is set, so sign-in must be on: set OIDC_ISSUER_URI and OIDC_AUDIENCE (docker compose does it)");
+  if (!OWN_COMPUTER.has(settings.host)) throw new Error(`without sign-in the API serves this computer only: HOST must not be ${settings.host}`);
+}
+
 export function loadSettings(env: Env = process.env): Settings {
   const transport = selectTransport(env);
   const kafka = loadKafkaSettings(env);
@@ -299,10 +341,13 @@ export function loadSettings(env: Env = process.env): Settings {
   const redisUrl = env.REDIS_URL || undefined;
   if (redisUrl && !/^rediss?:\/\//.test(redisUrl)) throw new Error("REDIS_URL must start with redis:// or rediss:// (TLS)");
   const redisCaCert = readPem("REDIS_CA_CERT", env.REDIS_CA_CERT);
+  const role = selectRole(env);
+  const signIn = loadSignIn(env);
   return {
-    role: selectRole(env),
+    role,
     port: num(env, "PORT", 3000),
-    host: env.HOST ?? "0.0.0.0",
+    host: env.HOST ?? (signIn || role === "worker" ? "0.0.0.0" : "127.0.0.1"),
+    ...(signIn ? { signIn } : {}),
     dbPath: env.DB_PATH ?? "data/orders.db",
     database: loadDatabaseSettings(env),
     redis: {

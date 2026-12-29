@@ -1,0 +1,43 @@
+# AKS application routing with Gateway API (az aks update --enable-gateway-api --enable-app-routing-istio): the
+# managed NGINX that stood here before is out of support since November 2026. Everything goes to the sign-in
+# gateway, which signs people in and sends /api to the order API and the rest to the web UI, so they share one
+# origin and need no CORS. Only the CIDRs in azure-allowed-ip-ranges get in (your office or VPN ranges); remove
+# that annotation when you open the project, here and for Keycloak.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: order-saga
+spec:
+  gatewayClassName: approuting-istio
+  infrastructure:
+    annotations:
+      service.beta.kubernetes.io/azure-allowed-ip-ranges: REPLACE_WITH_ALLOWED_CIDRS
+  listeners:
+    - name: https
+      hostname: REPLACE_WITH_HOSTNAME
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        # The add-on copies the certificate from Key Vault with the identity of this service account.
+        options:
+          kubernetes.azure.com/tls-cert-keyvault-uri: https://REPLACE_WITH_KEY_VAULT_NAME.vault.azure.net/certificates/REPLACE_WITH_CERTIFICATE_NAME
+          kubernetes.azure.com/tls-cert-service-account: order-saga-ai
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: order-saga
+spec:
+  parentRefs:
+    - name: order-saga
+  hostnames: ["REPLACE_WITH_HOSTNAME"]
+  rules:
+    - timeouts:
+        request: 60s
+      backendRefs:
+        - name: gateway
+          port: 80

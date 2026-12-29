@@ -13,10 +13,13 @@ resources:
   - serviceaccount.yaml
   - secretstore.yaml
   - externalsecret.yaml
-  - ingress.yaml
+  - gateway.yaml
 images:
   - name: order-saga-ai
     newName: REPLACE_WITH_ACR_NAME.azurecr.io/order-saga-ai
+    newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: REPLACE_WITH_ACR_NAME.azurecr.io/sign-in-gateway
     newTag: REPLACE_WITH_IMAGE_TAG
   # The base calls the web UI image order-saga-ui; Terraform's repository is <slug>-ui.
   - name: order-saga-ui
@@ -26,6 +29,8 @@ configMapGenerator:
   - name: order-saga-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
       # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace connection
       # string (both from the runtime secret). The worker creates the eleven topics (event
       # hubs) through the Kafka admin API when the SAS rule has the Manage right
@@ -36,7 +41,22 @@ configMapGenerator:
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
       - KAFKA_REPLICATION_FACTOR="1"
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
+      # In front stands the application routing gateway.
+      - TRUSTED_PROXIES=1
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
   # The API and the worker run as the workload identity's service account.
   - target:
       kind: Deployment

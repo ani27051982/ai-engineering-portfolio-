@@ -28,7 +28,7 @@ function renderLayout() {
 
 describe('Layout', () => {
   it('shows the navigation with the active page and the API, transport and model labels', async () => {
-    mockApi({ 'GET /api/health': { ...health, transport: 'kafka', database: 'postgres' } });
+    mockApi({ 'GET /api/status': { ...health, transport: 'kafka', database: 'postgres' } });
     renderLayout();
     expect(screen.getByText('reviews page')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Review queue' })).toHaveAttribute(
@@ -43,14 +43,14 @@ describe('Layout', () => {
 
   it('shows the real provider and model when one is configured, and an unreachable API', async () => {
     mockApi({
-      'GET /api/health': { ...health, agent: { provider: 'openai', model: 'gpt-4o-mini' } },
+      'GET /api/status': { ...health, agent: { provider: 'openai', model: 'gpt-4o-mini' } },
     });
     renderLayout();
     expect(await screen.findByText('openai: gpt-4o-mini')).toBeInTheDocument();
   });
 
   it('marks the API as unreachable', async () => {
-    mockApi({ 'GET /api/health': { status: 503, body: { status: 'unavailable' } } });
+    mockApi({ 'GET /api/status': { status: 503, body: { status: 'unavailable' } } });
     renderLayout();
     expect(await screen.findByText('API unreachable')).toBeInTheDocument();
   });

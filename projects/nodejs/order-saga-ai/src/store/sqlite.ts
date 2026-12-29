@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS dead_letters (
   attempts    INTEGER NOT NULL,
   last_error  TEXT,
   dead_at     INTEGER NOT NULL,
-  replayed_at INTEGER
+  replayed_at INTEGER,
+  replayed_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS outbox (
@@ -97,7 +98,9 @@ CREATE TABLE IF NOT EXISTS orders (
   note          TEXT,
   trace_id      TEXT,
   created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
+  updated_at    INTEGER NOT NULL,
+  placed_by      TEXT,
+  placed_by_name TEXT
 );
 CREATE TABLE IF NOT EXISTS order_lines (
   order_id         TEXT NOT NULL,
@@ -193,9 +196,18 @@ CREATE TABLE IF NOT EXISTS agent_reviews (
   reviewer          TEXT,
   note              TEXT,
   created_at        INTEGER NOT NULL,
-  resolved_at       INTEGER
+  resolved_at       INTEGER,
+  reviewer_id       TEXT
 );
 `;
+
+/** Columns that a file from before sign-in does not have. */
+const ADDED = [
+  ["orders", "placed_by"],
+  ["orders", "placed_by_name"],
+  ["dead_letters", "replayed_by"],
+  ["agent_reviews", "reviewer_id"],
+] as const;
 
 /** Opens (and creates) the SQLite database with the schema above. */
 export function openDb(path = ":memory:"): DatabaseSync {
@@ -203,6 +215,10 @@ export function openDb(path = ":memory:"): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
+  for (const [table, column] of ADDED) {
+    const there = db.prepare(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`).get(table, column);
+    if (!there) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
   return db;
 }
 
@@ -215,10 +231,23 @@ class SqliteOrders implements OrdersRepository {
   async insert(o: OrderRecord, lines: Line[]): Promise<void> {
     this.db
       .prepare(
-        `INSERT INTO orders (id, customer_id, status, total_cents, payment_token, address, note, trace_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO orders (id, customer_id, status, total_cents, payment_token, address, note, trace_id, created_at, updated_at, placed_by, placed_by_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(o.id, o.customerId, o.status, o.totalCents, o.paymentToken, JSON.stringify(o.address), o.note, o.traceId, o.createdAt, o.updatedAt);
+      .run(
+        o.id,
+        o.customerId,
+        o.status,
+        o.totalCents,
+        o.paymentToken,
+        JSON.stringify(o.address),
+        o.note,
+        o.traceId,
+        o.createdAt,
+        o.updatedAt,
+        o.placedBy?.id ?? null,
+        o.placedBy?.name ?? null,
+      );
     await this.replaceLines(o.id, lines);
   }
 
@@ -234,6 +263,7 @@ class SqliteOrders implements OrdersRepository {
       address: json(r.address),
       note: str(r.note),
       traceId: str(r.trace_id),
+      placedBy: r.placed_by == null ? null : { id: String(r.placed_by), name: String(r.placed_by_name) },
       createdAt: Number(r.created_at),
       updatedAt: Number(r.updated_at),
     };
@@ -262,13 +292,22 @@ class SqliteOrders implements OrdersRepository {
     return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM orders`).get()?.n ?? 0);
   }
 
-  async list(options: { status?: string; limit: number }): Promise<OrderSummaryRecord[]> {
-    const select = `SELECT o.id, o.customer_id, o.status, s.state AS saga_state, o.total_cents, o.created_at, o.updated_at
-       FROM orders o LEFT JOIN saga_instances s ON s.order_id = o.id`;
-    const order = `ORDER BY o.created_at DESC, o.id DESC LIMIT ?`;
-    const rows = options.status
-      ? this.db.prepare(`${select} WHERE o.status = ? ${order}`).all(options.status, options.limit)
-      : this.db.prepare(`${select} ${order}`).all(options.limit);
+  async placedBy(accountId: string, orderIds: string[]): Promise<Set<string>> {
+    const rows = this.db
+      .prepare(`SELECT id FROM orders WHERE placed_by = ? AND id IN (SELECT value FROM json_each(?))`)
+      .all(accountId, JSON.stringify(orderIds));
+    return new Set(rows.map((r) => String(r.id)));
+  }
+
+  async list(options: { status?: string; placedBy?: string; limit: number }): Promise<OrderSummaryRecord[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT o.id, o.customer_id, o.status, s.state AS saga_state, o.total_cents, o.created_at, o.updated_at
+         FROM orders o LEFT JOIN saga_instances s ON s.order_id = o.id
+         WHERE (?1 IS NULL OR o.status = ?1) AND (?2 IS NULL OR o.placed_by = ?2)
+         ORDER BY o.created_at DESC, o.id DESC LIMIT ?3`,
+      )
+      .all(options.status ?? null, options.placedBy ?? null, options.limit);
     return rows.map((r) => ({
       id: String(r.id),
       customerId: String(r.customer_id),
@@ -506,10 +545,10 @@ class SqliteAgent implements AgentRepository {
     return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM agent_reviews WHERE status = 'open'`).get()?.n ?? 0);
   }
 
-  async resolveReview(id: string, res: { action: string; reviewer: string; note: string | null }, now: number): Promise<void> {
+  async resolveReview(id: string, res: { action: string; reviewer: string; reviewerId?: string; note: string | null }, now: number): Promise<void> {
     this.db
-      .prepare(`UPDATE agent_reviews SET status = 'resolved', resolution_action = ?, reviewer = ?, note = ?, resolved_at = ? WHERE id = ?`)
-      .run(res.action, res.reviewer, res.note, now, id);
+      .prepare(`UPDATE agent_reviews SET status = 'resolved', resolution_action = ?, reviewer = ?, reviewer_id = ?, note = ?, resolved_at = ? WHERE id = ?`)
+      .run(res.action, res.reviewer, res.reviewerId ?? null, res.note, now, id);
   }
 }
 
@@ -580,13 +619,14 @@ function toDeadLetter(row: Row): DeadLetter {
     lastError: str(row.last_error),
     deadAt: Number(row.dead_at),
     replayedAt: row.replayed_at == null ? null : Number(row.replayed_at),
+    replayedBy: str(row.replayed_by),
   };
 }
 
 class SqliteDeadLetters implements DeadLetterRepository {
   constructor(private readonly db: DatabaseSync) {}
 
-  async insert(d: Omit<DeadLetter, "id" | "replayedAt">): Promise<number> {
+  async insert(d: Omit<DeadLetter, "id" | "replayedAt" | "replayedBy">): Promise<number> {
     const result = this.db
       .prepare(
         `INSERT INTO dead_letters (message_id, topic, type, payload, headers, attempts, last_error, dead_at)
@@ -609,8 +649,10 @@ class SqliteDeadLetters implements DeadLetterRepository {
     return row ? toDeadLetter(row) : null;
   }
 
-  async markReplayed(id: number, now: number): Promise<boolean> {
-    const result = this.db.prepare(`UPDATE dead_letters SET replayed_at = ? WHERE id = ? AND replayed_at IS NULL`).run(now, id);
+  async markReplayed(id: number, now: number, by?: string): Promise<boolean> {
+    const result = this.db
+      .prepare(`UPDATE dead_letters SET replayed_at = ?, replayed_by = ? WHERE id = ? AND replayed_at IS NULL`)
+      .run(now, by ?? null, id);
     return Number(result.changes) === 1;
   }
 }

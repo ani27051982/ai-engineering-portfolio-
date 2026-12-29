@@ -2,6 +2,13 @@
 # replica of each process, and Postgres, Redis and Kafka as single-replica StatefulSets in the
 # same namespace. Production replaces those three with managed services and keeps the Secret
 # in a secret manager; the values below are local development values, not secrets.
+# Keycloak comes first, in its own namespace (from the root of the repository):
+#   kubectl create namespace identity
+#   kubectl -n identity create configmap realm-order-saga --from-file=order-saga.json=projects/nodejs/order-saga-ai/sign-in/realm-local.json
+#   kubectl apply -k shared/sign-in-gateway/k8s/keycloak/overlays/local
+# Then this overlay, and one port each for the browser:
+#   kubectl -n identity port-forward svc/keycloak 8082:80
+#   kubectl -n order-saga port-forward svc/gateway 8080:80
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: order-saga
@@ -11,6 +18,7 @@ resources:
   - postgres.yaml
   - redis.yaml
   - kafka.yaml
+  - network.yaml
 images:
   - name: order-saga-ai
     newName: order-saga-ai
@@ -19,7 +27,25 @@ images:
   - name: order-saga-ui
     newName: order-saga-ui
     newTag: local
+  # docker build -t sign-in-gateway:local ../../../shared/sign-in-gateway && kind load docker-image sign-in-gateway:local
+  - name: sign-in-gateway
+    newTag: local
+configMapGenerator:
+  - name: order-saga-config
+    behavior: merge
+    literals:
+      - OIDC_ISSUER_URI=http://localhost:8082/realms/order-saga
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=http://localhost:8080
+      - OIDC_ISSUER_URI=http://localhost:8082/realms/order-saga
 secretGenerator:
+  - name: gateway-secrets
+    literals:
+      - REDIS_URL=redis://redis:6379/1
+      - SESSION_KEYS=bG9jYWwtZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYi4=
+      - OIDC_CLIENT_SECRET=local-gateway-secret
   - name: order-saga-secrets
     literals:
       - DATABASE_URL=postgresql://order_saga:order_saga_local@postgres:5432/order_saga
@@ -30,6 +56,29 @@ secretGenerator:
       - POSTGRES_PASSWORD=order_saga_local
       - POSTGRES_DB=order_saga
 patches:
+  # The local realm knows the gateway by a secret, in place of the cluster's signature.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/containers/0/env
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: http://localhost:8082/realms/order-saga
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
   - path: local-pull-policy.yaml
     target:
       kind: Deployment

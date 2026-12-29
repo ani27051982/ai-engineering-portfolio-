@@ -11,7 +11,7 @@ import type { Line } from "../contracts.js";
 import type { Cache } from "../cache.js";
 import type { Clock } from "../db.js";
 import { writeOutbox } from "../messaging/outbox.js";
-import type { Store } from "../store/types.js";
+import type { Placer, Store } from "../store/types.js";
 import { storableString } from "../text.js";
 import { injectTraceparent } from "../tracing.js";
 import { orderStatus, withoutPaymentToken, type SagaOrchestrator, type SagaState } from "./saga.js";
@@ -62,6 +62,7 @@ export interface OrderView {
   lines: Line[];
   note: string | null;
   traceId: string | null;
+  placedBy: Placer | null;
   saga: {
     state: SagaState;
     completedSteps: string[];
@@ -97,9 +98,11 @@ export class OrdersService {
   /**
    * Creates the order, its saga and the saga's first command in one transaction. The Idempotency-Key
    * maps to the order it created: the same key with the same body returns that order, the same key
-   * with a different body is a conflict.
+   * with a different body is a conflict. Each account has its own keys, so nobody gets an answer
+   * about somebody else's order by guessing a key.
    */
-  async createOrder(input: CreateOrderInput, idempotencyKey: string, parent: Context): Promise<CreateOrderResult> {
+  async createOrder(input: CreateOrderInput, key: string, parent: Context, placedBy: Placer | null = null): Promise<CreateOrderResult> {
+    const idempotencyKey = placedBy ? `${placedBy.id}/${key}` : key;
     const hash = requestHash(input);
     const reservation = await this.cache.reserveIdempotencyKey(idempotencyKey, hash);
     if (reservation.kind === "done") {
@@ -111,9 +114,9 @@ export class OrdersService {
     if (reservation.kind === "in_progress") return { kind: "in_progress" };
 
     try {
-      const result = await this.createInDatabase(input, idempotencyKey, hash, parent).catch(async (err) => {
+      const result = await this.createInDatabase(input, idempotencyKey, hash, parent, placedBy).catch(async (err) => {
         if (!(err instanceof IdempotencyRace)) throw err;
-        return this.createInDatabase(input, idempotencyKey, hash, parent);
+        return this.createInDatabase(input, idempotencyKey, hash, parent, placedBy);
       });
       if (result.kind !== "conflict" && result.kind !== "in_progress") {
         await this.cache.completeIdempotencyKey(idempotencyKey, { requestHash: hash, orderId: result.orderId, traceId: result.traceId });
@@ -128,7 +131,13 @@ export class OrdersService {
     }
   }
 
-  private createInDatabase(input: CreateOrderInput, idempotencyKey: string, hash: string, parent: Context): Promise<CreateOrderResult> {
+  private createInDatabase(
+    input: CreateOrderInput,
+    idempotencyKey: string,
+    hash: string,
+    parent: Context,
+    placedBy: Placer | null,
+  ): Promise<CreateOrderResult> {
     return this.store.transaction(async (tx) => {
       const existing = await tx.orders.findIdempotencyKey(idempotencyKey);
       if (existing) {
@@ -154,6 +163,7 @@ export class OrdersService {
           address: input.shippingAddress,
           note,
           traceId,
+          placedBy,
           createdAt: now,
           updatedAt: now,
         },
@@ -189,8 +199,10 @@ export class OrdersService {
   }
 
   /** The order view, through the Redis cache when configured (invalidated by the saga after each change). */
-  getOrder(orderId: string): Promise<OrderView | null> {
-    return this.cache.orderView(orderId, () => this.loadOrder(orderId));
+  async getOrder(orderId: string): Promise<OrderView | null> {
+    const view = await this.cache.orderView(orderId, () => this.loadOrder(orderId));
+    // While a new version rolls out, a replica from before sign-in still caches views without placedBy.
+    return view && view.placedBy === undefined ? this.loadOrder(orderId) : view;
   }
 
   async loadOrder(orderId: string): Promise<OrderView | null> {
@@ -209,6 +221,7 @@ export class OrdersService {
       lines,
       note: row.note,
       traceId: row.traceId,
+      placedBy: row.placedBy,
       saga: {
         state: saga.state,
         completedSteps: saga.data.completedSteps,

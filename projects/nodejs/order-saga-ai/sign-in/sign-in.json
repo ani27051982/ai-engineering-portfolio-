@@ -1,0 +1,25 @@
+{
+  "realm": "order-saga",
+  "displayName": "Order Operations",
+  "namespace": "order-saga",
+  "audience": "order-saga-api",
+  "publicUrl": "http://localhost:8080",
+  "roles": {
+    "viewer": {"description": "Sees the overview, orders, the catalog and the agent's decisions"},
+    "order-desk": {"description": "Also places orders"},
+    "reviewer": {"description": "Also decides held orders, except the ones they placed", "secondStep": true},
+    "operator": {"description": "Also sees and replays dead letters, and sees messaging", "secondStep": true},
+    "shop": {"description": "A shop's own system: places orders and sees the ones it placed", "system": true}
+  },
+  "people": [
+    {"username": "vera", "firstName": "Vera", "lastName": "Viewer", "roles": ["viewer"]},
+    {"username": "olga", "firstName": "Olga", "lastName": "Orders", "roles": ["order-desk"]},
+    {"username": "rita", "firstName": "Rita", "lastName": "Reviewer", "roles": ["reviewer"]},
+    {"username": "oscar", "firstName": "Oscar", "lastName": "Operator", "roles": ["operator"]},
+    {"username": "sam", "firstName": "Sam", "lastName": "Both", "roles": ["order-desk", "reviewer"]},
+    {"username": "nora", "firstName": "Nora", "lastName": "Newcomer", "roles": []}
+  ],
+  "systems": [
+    {"clientId": "demo-shop", "name": "Demo shop", "roles": ["shop"]}
+  ]
+}

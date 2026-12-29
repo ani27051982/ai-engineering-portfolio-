@@ -138,6 +138,7 @@ export const cancelledOrder: OrderView = {
   lines: [{ sku: 'BOTTLE-1L', quantity: 1, unitPriceCents: 1900 }],
   note: null,
   traceId: '28b9a6d3d8bedf7d5c61895801faff0a',
+  placedBy: null,
   saga: {
     state: 'CANCELLED',
     completedSteps: [],
@@ -243,6 +244,7 @@ export const deadLetter: DeadLetter = {
   lastError: 'carrier label service unavailable',
   deadAt: 1_797_396_460_483,
   replayedAt: null,
+  replayedBy: null,
 };
 
 export const kafkaStats: MessagingStats = {

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Order Operations web UI: a static React build served by unprivileged nginx, which also reverse-proxies
-# /api/ to the backend so the browser talks to one origin (no CORS).
+# Order Operations web UI: a static React build served by unprivileged nginx. The sign-in gateway in front
+# sends /api to the backend, so the browser talks to one origin (no CORS).
 
 FROM node:22-alpine AS build
 WORKDIR /app
@@ -10,9 +10,7 @@ COPY . .
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
-# host:port of the backend API: the compose service name by default; the Service in Kubernetes.
-ENV API_UPSTREAM=api:3000
-COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY nginx/default.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 # The base image runs as the unprivileged nginx user (uid 101); nothing here needs root.
 USER 101

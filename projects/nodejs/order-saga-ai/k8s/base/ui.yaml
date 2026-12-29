@@ -1,6 +1,5 @@
-# The web UI (Order Operations): static files served by unprivileged nginx, which also proxies /api/ to
-# the order-saga-api Service, so the browser talks to one origin and the API needs no CORS. Reach it
-# with `kubectl port-forward svc/order-saga-ui 8080:80`; an Ingress, where one is added, sends / here.
+# The web UI (Order Operations): static files served by unprivileged nginx. It has no way to the API: the
+# sign-in gateway in front sends /api there and everything else here, so the browser talks to one origin.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,10 +34,6 @@ spec:
       containers:
         - name: ui
           image: order-saga-ui
-          env:
-            # host:port of the API; rendered into the nginx config at start.
-            - name: API_UPSTREAM
-              value: "order-saga-api:80"
           ports:
             - name: http
               containerPort: 8080
@@ -68,16 +63,10 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
-            # The image's entrypoint renders the config template into conf.d at start, and nginx
-            # keeps its pid and temp files in /tmp; both must be writable with a read-only root.
-            - name: nginx-conf
-              mountPath: /etc/nginx/conf.d
+            # nginx keeps its pid and temp files here.
             - name: tmp
               mountPath: /tmp
       volumes:
-        - name: nginx-conf
-          emptyDir:
-            sizeLimit: 1Mi
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi

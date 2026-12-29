@@ -4,8 +4,9 @@
 // Author: Animesh Kumar Dubey
 
 import { SpanStatusCode, type Context, type Span } from "@opentelemetry/api";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { z } from "zod";
+import { guard, onlyOwnOrders, type Authenticate } from "./auth.js";
 import { CATALOG } from "./catalog.js";
 import { redactPayload } from "./messaging/redact.js";
 import { CreateOrderSchema } from "./services/orders.js";
@@ -22,10 +23,11 @@ declare module "fastify" {
 
 const ResolveReviewSchema = z.object({
   action: z.string().min(1),
-  reviewer: storableString().min(1).max(64),
   note: storableString().max(500).optional(),
   substituteSku: storableString().optional(),
 });
+/** Without sign-in nobody is known, so the request says who decided. With it, a name in the request is ignored. */
+const UnsignedReviewSchema = ResolveReviewSchema.extend({ reviewer: storableString().min(1).max(64) });
 
 const ORDER_STATUSES = ["processing", "on_hold", "completed", "cancelled"] as const;
 
@@ -38,9 +40,10 @@ function issues(error: z.ZodError): { path: string; message: string }[] {
   return error.issues.map((i) => ({ path: i.path.join("."), message: i.message }));
 }
 
-export function buildServer(system: OrderSystem, options: { logger?: boolean } = {}): FastifyInstance {
+export function buildServer(system: OrderSystem, options: { logger?: boolean; authenticate?: Authenticate | undefined } = {}): FastifyInstance {
   const app = Fastify({ logger: options.logger ?? false });
   const tracer = system.telemetry.tracer;
+  const signIn = options.authenticate !== undefined;
 
   app.decorateRequest("otelSpan", null);
   app.decorateRequest("otelCtx", null);
@@ -58,6 +61,7 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     request.otelSpan = span;
     request.otelCtx = ctx;
   });
+  guard(app, options.authenticate ?? null);
   // No id holds a character the database cannot store; Postgres would answer such a lookup with an error.
   app.addHook("preValidation", async (request, reply) => {
     const params = Object.values((request.params ?? {}) as Record<string, string>);
@@ -71,6 +75,12 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     span.end();
   });
 
+  // Who the page is talking for. With sign-in on, a stranger gets 401 and the page offers to sign in.
+  app.get("/me", async (request) => {
+    const { name, fullName, roles } = request.actor;
+    return { signIn, name, fullName, roles };
+  });
+
   app.post("/orders", async (request, reply) => {
     const key = request.headers["idempotency-key"];
     if (typeof key !== "string" || key.length < 1 || key.length > 128) {
@@ -78,7 +88,8 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     }
     const parsed = CreateOrderSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "invalid order", issues: issues(parsed.error) });
-    const result = await system.orders.createOrder(parsed.data, key, request.otelCtx!);
+    const placedBy = signIn ? { id: request.actor.id, name: request.actor.name } : null;
+    const result = await system.orders.createOrder(parsed.data, key, request.otelCtx!, placedBy);
     if (result.kind === "in_progress") {
       return reply.code(409).send({ error: "a request with this Idempotency-Key is still being processed; retry shortly" });
     }
@@ -98,7 +109,7 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     if (status !== undefined && !(ORDER_STATUSES as readonly string[]).includes(status)) {
       return reply.code(400).send({ error: `status must be one of: ${ORDER_STATUSES.join(", ")}` });
     }
-    return { orders: await system.store.orders.list({ status, limit: query.data.limit }) };
+    return { orders: await system.store.orders.list({ status, limit: query.data.limit, placedBy: onlyOwnOrders(request.actor) }) };
   });
 
   app.get<{ Querystring: { outcome?: string; orderId?: string; limit?: string } }>("/agent/decisions", async (request, reply) => {
@@ -126,8 +137,9 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
 
   app.get<{ Params: { id: string } }>("/orders/:id", async (request, reply) => {
     const order = await system.orders.getOrder(request.params.id);
-    if (!order) return reply.code(404).send({ error: "order not found" });
-    return order;
+    const own = onlyOwnOrders(request.actor);
+    if (!order || (own !== undefined && order.placedBy?.id !== own)) return reply.code(404).send({ error: "order not found" });
+    return { ...order, placedBy: order.placedBy?.name ?? null };
   });
 
   app.get<{ Querystring: { status?: string; limit?: string } }>("/reviews", async (request, reply) => {
@@ -137,13 +149,25 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
     if (status !== "open" && status !== "resolved" && status !== "all") {
       return reply.code(400).send({ error: "status must be open, resolved or all" });
     }
-    return { reviews: await system.agent.listReviews(status === "all" ? undefined : status, query.data.limit) };
+    const reviews = await system.agent.listReviews(status === "all" ? undefined : status, query.data.limit);
+    if (!signIn) return { reviews };
+    const mine = await system.store.orders.placedBy(request.actor.id, reviews.map((r) => r.orderId));
+    return { reviews: reviews.map((r) => ({ ...r, placedByYou: mine.has(r.orderId) })) };
   });
 
   app.post<{ Params: { id: string } }>("/reviews/:id/resolve", async (request, reply) => {
-    const parsed = ResolveReviewSchema.safeParse(request.body);
+    const parsed = signIn ? ResolveReviewSchema.safeParse(request.body) : UnsignedReviewSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "invalid resolution", issues: issues(parsed.error) });
-    const result = await system.agent.resolveReview(request.params.id, parsed.data, request.otelCtx!);
+    const { id, name } = request.actor;
+    if (signIn) {
+      // Who placed an order never changes, so this needs no lock.
+      const review = await system.store.agent.review(request.params.id);
+      if (review && (await system.store.orders.placedBy(id, [review.orderId])).size > 0) {
+        return reply.code(403).send({ error: "you placed this order, so somebody else decides about it" });
+      }
+    }
+    const decision = signIn ? { ...parsed.data, reviewer: name, reviewerId: id } : (parsed.data as z.infer<typeof UnsignedReviewSchema>);
+    const result = await system.agent.resolveReview(request.params.id, decision, request.otelCtx!);
     if (!result.ok) return reply.code(result.status).send({ error: result.error });
     return result.review;
   });
@@ -159,10 +183,13 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
   app.post<{ Params: { id: string } }>("/dead-letters/:id/replay", async (request, reply) => {
     const id = Number(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: "id must be an integer" });
-    const result = await system.replayDeadLetter(id);
+    const result = await system.replayDeadLetter(id, request.actor.name);
     if (!result.ok) return reply.code(result.status).send({ error: result.error });
     return { replayed: id };
   });
+
+  // What /health says, for the page: people read it signed in, and /health stays inside.
+  app.get("/status", async (_request, reply) => healthOf(system, reply));
 
   app.get("/messaging/stats", async () => system.messagingStats());
 
@@ -178,32 +205,33 @@ export function buildServer(system: OrderSystem, options: { logger?: boolean } =
  * optional) and GET /live (liveness: the event loop answers, no dependency checks).
  */
 export function registerProbes(app: FastifyInstance, system: OrderSystem): void {
-  app.get("/health", async (_request, reply) => {
-    try {
-      const [queueDepth, outboxPending, deadLetters, openReviews, redis] = await Promise.all([
-        system.queueDepth(),
-        system.relay.pending(),
-        system.store.deadLetters.countNotReplayed(),
-        system.store.agent.countOpenReviews(),
-        system.cache.health(),
-      ]);
-      return {
-        status: "ok",
-        transport: system.transportName,
-        database: system.store.kind,
-        redis,
-        agent: { provider: system.agent.provider.name, model: system.agent.provider.model },
-        queueDepth,
-        outboxPending,
-        deadLetters,
-        openReviews,
-      };
-    } catch (err) {
-      return reply.code(503).send({ status: "unavailable", database: system.store.kind, error: (err as Error).message });
-    }
-  });
-
+  app.get("/health", async (_request, reply) => healthOf(system, reply));
   app.get("/live", async () => ({ status: "ok" }));
+}
+
+async function healthOf(system: OrderSystem, reply: FastifyReply): Promise<unknown> {
+  try {
+    const [queueDepth, outboxPending, deadLetters, openReviews, redis] = await Promise.all([
+      system.queueDepth(),
+      system.relay.pending(),
+      system.store.deadLetters.countNotReplayed(),
+      system.store.agent.countOpenReviews(),
+      system.cache.health(),
+    ]);
+    return {
+      status: "ok",
+      transport: system.transportName,
+      database: system.store.kind,
+      redis,
+      agent: { provider: system.agent.provider.name, model: system.agent.provider.model },
+      queueDepth,
+      outboxPending,
+      deadLetters,
+      openReviews,
+    };
+  } catch (err) {
+    return reply.code(503).send({ status: "unavailable", database: system.store.kind, error: (err as Error).message });
+  }
 }
 
 /** The worker's HTTP surface: probes only, no order API. */

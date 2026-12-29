@@ -16,7 +16,7 @@ import { OverviewPage } from './OverviewPage';
 describe('OrderDetailPage', () => {
   it('shows the saga timeline with failed steps and compensations, and the cancel reason', async () => {
     mockApi({
-      'GET /api/orders/ord-0000000e': cancelledOrder,
+      'GET /api/orders/ord-0000000e': { ...cancelledOrder, placedBy: 'olga' },
       'GET /api/agent/decisions': { decisions: [] },
     });
     renderPage(<OrderDetailPage />, { path: '/orders/ord-0000000e', route: '/orders/:id' });
@@ -24,6 +24,7 @@ describe('OrderDetailPage', () => {
     expect(within(timeline).getAllByRole('listitem')).toHaveLength(8);
     expect(within(timeline).getAllByText('compensation')).toHaveLength(4);
     expect(within(timeline).getByText('step failed')).toBeInTheDocument();
+    expect(screen.getByText('Placed by').nextSibling).toHaveTextContent('olga');
     expect(screen.getByText('step failed: CreateShipment was dead-lettered')).toBeInTheDocument();
     expect(
       screen.getByText('Compensated in reverse order: VoidPayment, then ReleaseInventory.'),
@@ -65,7 +66,7 @@ describe('OrderDetailPage', () => {
   it('is not misled by the shorter list another page has cached', async () => {
     const { calls } = mockApi({
       'GET /api/orders/ord-0000000d': { ...cancelledOrder, id: 'ord-0000000d' },
-      'GET /api/health': health,
+      'GET /api/status': health,
       'GET /api/orders?limit=200': { orders: [] },
       'GET /api/agent/decisions?limit=5': { decisions: [acceptedDecision] },
       'GET /api/agent/decisions?orderId=ord-0000000d&limit=200': { decisions: [escalatedDecision] },

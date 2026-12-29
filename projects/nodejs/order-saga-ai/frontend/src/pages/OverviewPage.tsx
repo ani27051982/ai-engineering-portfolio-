@@ -53,7 +53,7 @@ export function OverviewPage() {
         description="Orders move through inventory, payment and shipping as a saga. When a step fails, the issue agent proposes an action and code-side guardrails decide whether it runs or goes to a human."
       />
       {health.isPending ? (
-        <LoadingState label="Reading /health" />
+        <LoadingState label="Reading the status" />
       ) : (
         <>
           <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">

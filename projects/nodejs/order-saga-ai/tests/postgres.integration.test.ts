@@ -83,7 +83,7 @@ describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60
   it("has applied the migration once, into per-service schemas, and a second run applies nothing", async () => {
     expect(await runMigrations(DATABASE_URL!, undefined, DATABASE_CA_CERT)).toEqual([]);
     const applied = await rows<{ name: string }>(`SELECT name FROM public.pgmigrations ORDER BY id`);
-    expect(applied.map((r) => r.name)).toEqual(["001_initial-schema"]);
+    expect(applied.map((r) => r.name)).toEqual(["001_initial-schema", "002_who-did-it"]);
     const tables = await rows<{ schema: string; count: string }>(
       `SELECT table_schema AS schema, COUNT(*) AS count FROM information_schema.tables
         WHERE table_schema IN ('orders', 'inventory', 'payments', 'shipping', 'agent', 'messaging')
@@ -159,6 +159,27 @@ describe.skipIf(!DATABASE_URL)("Postgres as the system of record", { timeout: 60
     expect(decisions[0]).toMatchObject({ orderId: second, decision: { outcome: "escalated", reasons: ["low_confidence"] } });
     expect(await store.agent.decisions({ outcome: "escalated", limit: 50 })).toHaveLength(1);
     expect(await store.agent.decisions({ outcome: "accepted", limit: 50 })).toHaveLength(0);
+  });
+
+  it("keeps who placed, decided and replayed, and lists one account's orders, like SQLite", async () => {
+    const { system: pg } = await system({ broker: { maxAttempts: 1 } });
+    const placer = { id: "id-shop", name: "demo-shop" };
+    const placed = await pg.orders.createOrder(orderInput({ paymentToken: "tok_suspected_fraud" }), "k", ROOT_CONTEXT, placer);
+    const other = await place(pg, {}, "k");
+    await pg.drain();
+    const id = (placed as { orderId: string }).orderId;
+    expect((await store.orders.get(id))!.placedBy).toEqual(placer);
+    expect((await store.orders.get(other))!.placedBy).toBeNull();
+    expect((await store.orders.list({ placedBy: "id-shop", limit: 9 })).map((o) => o.id)).toEqual([id]);
+    expect(await store.orders.list({ placedBy: "id-shop", status: "completed", limit: 9 })).toEqual([]);
+    expect(await store.orders.list({ limit: 9 })).toHaveLength(2);
+    expect(await store.orders.placedBy("id-shop", [id, other])).toEqual(new Set([id]));
+    const [review] = await pg.agent.listReviews("open");
+    await pg.agent.resolveReview(review!.id, { action: "cancel_and_refund", reviewer: "rita", reviewerId: "id-rita" }, ROOT_CONTEXT);
+    expect(await rows(`SELECT reviewer, reviewer_id FROM agent.reviews`)).toEqual([{ reviewer: "rita", reviewer_id: "id-rita" }]);
+    const letter = await store.deadLetters.insert({ messageId: "m", topic: "saga.replies", type: "X", payload: {}, headers: {}, attempts: 1, lastError: null, deadAt: 1 });
+    expect(await store.deadLetters.markReplayed(letter, 2, "oscar")).toBe(true);
+    expect(await store.deadLetters.get(letter)).toMatchObject({ replayedAt: 2, replayedBy: "oscar" });
   });
 
   it("two concurrent requests with one Idempotency-Key create one order; the loser replays it", async () => {

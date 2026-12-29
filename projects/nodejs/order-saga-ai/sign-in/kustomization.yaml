@@ -1,0 +1,15 @@
+# Author: Animesh Kumar Dubey
+# The realm of this project, for the shared Keycloak in the namespace "identity". Keycloak reads it when it starts for the
+# first time, so apply it before shared/sign-in-gateway/k8s/keycloak:
+#   kubectl apply -k sign-in          # a cloud: no people, no secrets
+# On a cluster of your own, the realm with the test people:
+#   kubectl -n identity create configmap realm-order-saga --from-file=order-saga.json=sign-in/realm-local.json
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: identity
+configMapGenerator:
+  - name: realm-order-saga
+    files:
+      - order-saga.json=realm-cloud.json
+generatorOptions:
+  disableNameSuffixHash: true

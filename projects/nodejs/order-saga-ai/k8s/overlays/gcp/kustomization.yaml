@@ -19,6 +19,9 @@ images:
   - name: order-saga-ai
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/order-saga-ai
     newTag: REPLACE_WITH_IMAGE_TAG
+  - name: sign-in-gateway
+    newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/sign-in-gateway
+    newTag: REPLACE_WITH_IMAGE_TAG
   # The base calls the web UI image order-saga-ui; Terraform's repository is <slug>-ui.
   - name: order-saga-ui
     newName: <region>-docker.pkg.dev/<project-id>/REPLACE_WITH_REPOSITORY/order-saga-ai-ui
@@ -27,10 +30,29 @@ configMapGenerator:
   - name: order-saga-config
     behavior: merge
     literals:
+      # The realm as tokens name it: the public address of the shared Keycloak (shared/sign-in-gateway/k8s/keycloak).
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
       - KAFKA_BOOTSTRAP_SERVERS=bootstrap.REPLACE_WITH_CLUSTER.<region>.managedkafka.<project-id>.cloud.goog:9092
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_REPLICATION_FACTOR="3"
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - PUBLIC_URL=https://REPLACE_WITH_HOSTNAME
+      - OIDC_ISSUER_URI=https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
+      # In front stands Google's load balancer, which adds its own address too.
+      - TRUSTED_PROXIES=2
+      # Memorystore's certificate comes from a private authority, in REDIS_CA_CERT.
+      - SPRING_PROFILES_ACTIVE=redis-ca
 patches:
+  # The gateway proves itself to the realm with a token that Kubernetes signs for exactly this audience.
+  - target:
+      kind: Deployment
+      name: gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1/projected/sources/0/serviceAccountToken/audience
+        value: https://REPLACE_WITH_SIGN_IN_HOSTNAME/realms/order-saga
   # The API and the worker run as the workload identity's service account.
   - target:
       kind: Deployment
@@ -57,10 +79,10 @@ patches:
       name: order-saga-(api|worker)
   - target:
       kind: Service
-      name: order-saga-ui
+      name: gateway
     patch: |-
       - op: add
         path: /metadata/annotations
         value:
           cloud.google.com/neg: '{"ingress": true}'
-          cloud.google.com/backend-config: '{"default": "order-saga-ui"}'
+          cloud.google.com/backend-config: '{"default": "gateway"}'

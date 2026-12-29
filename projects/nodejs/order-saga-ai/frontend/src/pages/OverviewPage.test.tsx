@@ -12,7 +12,7 @@ import { OverviewPage } from './OverviewPage';
 describe('OverviewPage', () => {
   it('shows health counters, the stand-in label, status counts and the latest decisions', async () => {
     mockApi({
-      'GET /api/health': health,
+      'GET /api/status': health,
       'GET /api/orders': { orders },
       'GET /api/agent/decisions': { decisions: [acceptedDecision] },
     });
@@ -37,7 +37,7 @@ describe('OverviewPage', () => {
 
   it('invites the user to place an order when there are none', async () => {
     mockApi({
-      'GET /api/health': health,
+      'GET /api/status': health,
       'GET /api/orders': { orders: [] },
       'GET /api/agent/decisions': { decisions: [] },
     });

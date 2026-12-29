@@ -1,0 +1,350 @@
+{
+  "realm": "order-saga",
+  "displayName": "Order Operations (development only)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxFailureWaitSeconds": 900,
+  "failureFactor": 5,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "webAuthnPolicyPasswordlessPasskeysEnabled": true,
+  "webAuthnPolicyPasswordlessRpEntityName": "Order Operations",
+  "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
+  "webAuthnPolicyPasswordlessResidentKey": "required",
+  "eventsEnabled": true,
+  "eventsExpiration": 7776000,
+  "adminEventsEnabled": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "second-step",
+        "description": "Needs a passkey, or a password and a code"
+      },
+      {
+        "name": "viewer",
+        "description": "Sees the overview, orders, the catalog and the agent's decisions"
+      },
+      {
+        "name": "order-desk",
+        "description": "Also places orders"
+      },
+      {
+        "name": "reviewer",
+        "description": "Also decides held orders, except the ones they placed",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "second-step"
+          ]
+        }
+      },
+      {
+        "name": "operator",
+        "description": "Also sees and replays dead letters, and sees messaging",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "second-step"
+          ]
+        }
+      },
+      {
+        "name": "shop",
+        "description": "A shop's own system: places orders and sees the ones it placed"
+      }
+    ]
+  },
+  "scopeMappings": [
+    {
+      "client": "gateway",
+      "roles": [
+        "viewer",
+        "order-desk",
+        "reviewer",
+        "operator"
+      ]
+    },
+    {
+      "client": "demo-shop",
+      "roles": [
+        "shop"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "gateway",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "basic"
+      ],
+      "optionalClientScopes": [],
+      "redirectUris": [
+        "http://localhost:8080/auth/callback/keycloak"
+      ],
+      "webOrigins": [],
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${GATEWAY_SECRET}",
+      "name": "Sign-in gateway",
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
+            "included.custom.audience": "order-saga-api"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true"
+          }
+        },
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
+            "user.attribute": "username",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "demo-shop",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "basic"
+      ],
+      "optionalClientScopes": [],
+      "redirectUris": [],
+      "webOrigins": [],
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${DEMO_SHOP_SECRET}",
+      "name": "Demo shop",
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
+            "included.custom.audience": "order-saga-api"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true"
+          }
+        },
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
+            "user.attribute": "username",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-demo-shop",
+      "enabled": true,
+      "serviceAccountClientId": "demo-shop",
+      "realmRoles": [
+        "shop"
+      ]
+    },
+    {
+      "username": "vera",
+      "enabled": true,
+      "firstName": "Vera",
+      "lastName": "Viewer",
+      "email": "vera@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "viewer"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${TEST_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "olga",
+      "enabled": true,
+      "firstName": "Olga",
+      "lastName": "Orders",
+      "email": "olga@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "order-desk"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${TEST_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "rita",
+      "enabled": true,
+      "firstName": "Rita",
+      "lastName": "Reviewer",
+      "email": "rita@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "reviewer"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${TEST_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "oscar",
+      "enabled": true,
+      "firstName": "Oscar",
+      "lastName": "Operator",
+      "email": "oscar@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "operator"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${TEST_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "sam",
+      "enabled": true,
+      "firstName": "Sam",
+      "lastName": "Both",
+      "email": "sam@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "order-desk",
+        "reviewer"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${TEST_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "nora",
+      "enabled": true,
+      "firstName": "Nora",
+      "lastName": "Newcomer",
+      "email": "nora@example.test",
+      "emailVerified": true,
+      "realmRoles": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${TEST_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

@@ -8,6 +8,8 @@ import { render } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { vi } from 'vitest';
+import type { Me } from '../api/types';
+import { LOCAL_USER, MeContext } from '../lib/session';
 
 export interface RecordedCall {
   method: string;
@@ -62,22 +64,24 @@ export function mockApi(routes: Record<string, unknown>) {
   return { calls, fetchMock };
 }
 
-/** Renders a page inside the providers the app uses, at the given URL. */
+/** Renders a page inside the providers the app uses, at the given URL and for the given person. */
 export function renderPage(
   element: ReactElement,
-  { path = '/', route = '/' }: { path?: string; route?: string } = {},
+  { path = '/', route = '/', me = LOCAL_USER }: { path?: string; route?: string; me?: Me } = {},
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path={route} element={element} />
-          <Route path="*" element={<p>navigated away</p>} />
-        </Routes>
-      </MemoryRouter>
+      <MeContext value={me}>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path={route} element={element} />
+            <Route path="*" element={<p>navigated away</p>} />
+          </Routes>
+        </MemoryRouter>
+      </MeContext>
     </QueryClientProvider>,
   );
 }

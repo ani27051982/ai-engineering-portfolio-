@@ -7,8 +7,8 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 // The browser only ever talks to /api on its own origin. In development Vite forwards
-// /api/* to the backend (`npm run dev` in the project root listens on :3000); in the
-// container nginx does the same (nginx/default.conf.template). No CORS anywhere.
+// /api/* to the backend (`npm run dev` in the project root listens on :3000, without sign-in);
+// everywhere else the sign-in gateway does the same. No CORS anywhere.
 const apiTarget = process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:3000';
 
 export default defineConfig({

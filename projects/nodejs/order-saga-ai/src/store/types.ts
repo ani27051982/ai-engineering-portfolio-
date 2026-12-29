@@ -31,6 +31,12 @@ export class StoreUnavailable extends Error {
   }
 }
 
+/** A person or a shop: the account's id in Keycloak, and the name it had. */
+export interface Placer {
+  id: string;
+  name: string;
+}
+
 export interface OrderRecord {
   id: string;
   customerId: string;
@@ -40,6 +46,8 @@ export interface OrderRecord {
   address: Address;
   note: string | null;
   traceId: string | null;
+  /** Who placed it; null for an order from before sign-in, or without it. */
+  placedBy: Placer | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -69,8 +77,10 @@ export interface OrdersRepository {
   replaceLines(orderId: string, lines: Line[]): Promise<void>;
   updateStatus(orderId: string, status: string, totalCents: number, now: number): Promise<void>;
   count(): Promise<number>;
-  /** Newest first, optionally one status only (read-only listing for operators). */
-  list(options: { status?: string; limit: number }): Promise<OrderSummaryRecord[]>;
+  /** Newest first, optionally one status or the orders of one account only. */
+  list(options: { status?: string; placedBy?: string; limit: number }): Promise<OrderSummaryRecord[]>;
+  /** Which of these orders the account placed. */
+  placedBy(accountId: string, orderIds: string[]): Promise<Set<string>>;
   findIdempotencyKey(key: string): Promise<IdempotencyRecord | null>;
   /** False when the key already exists; the caller then reads the existing record. */
   insertIdempotencyKey(record: IdempotencyRecord, now: number): Promise<boolean>;
@@ -167,7 +177,7 @@ export interface AgentRepository {
   /** Open reviews oldest first (a work queue); resolved ones, or all, newest first. */
   reviews(options: { status?: "open" | "resolved"; limit: number }): Promise<ReviewRecord[]>;
   countOpenReviews(): Promise<number>;
-  resolveReview(id: string, resolution: { action: string; reviewer: string; note: string | null }, now: number): Promise<void>;
+  resolveReview(id: string, resolution: { action: string; reviewer: string; reviewerId?: string; note: string | null }, now: number): Promise<void>;
 }
 
 export interface OutboxRow {
@@ -198,13 +208,13 @@ export interface ProcessedRepository {
 }
 
 export interface DeadLetterRepository {
-  insert(letter: Omit<DeadLetter, "id" | "replayedAt">): Promise<number>;
+  insert(letter: Omit<DeadLetter, "id" | "replayedAt" | "replayedBy">): Promise<number>;
   /** Newest first. */
   list(limit: number): Promise<DeadLetter[]>;
   countNotReplayed(): Promise<number>;
   get(id: number): Promise<DeadLetter | null>;
-  /** Sets replayed_at once; false when the letter is unknown or was already replayed. */
-  markReplayed(id: number, now: number): Promise<boolean>;
+  /** Sets replayed_at once, and who did it; false when the letter is unknown or was already replayed. */
+  markReplayed(id: number, now: number, by?: string): Promise<boolean>;
 }
 
 /** The database-backed queue used when MESSAGE_TRANSPORT=queue (no Kafka). */

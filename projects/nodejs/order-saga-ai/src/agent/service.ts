@@ -193,7 +193,7 @@ export class IssueAgent {
   /** Records a reviewer's decision and sends it to the saga through the outbox, in one transaction. */
   resolveReview(
     id: string,
-    input: { action: string; reviewer: string; note?: string; substituteSku?: string },
+    input: { action: string; reviewer: string; reviewerId?: string; note?: string; substituteSku?: string },
     parent: Context,
   ): Promise<ResolveResult> {
     return this.store.transaction(async (tx) => {
@@ -208,7 +208,7 @@ export class IssueAgent {
       if (input.action === "substitute_item" && !offeredSubstitutes(row.context).some((o) => o.sku === input.substituteSku)) {
         return { ok: false, status: 400, error: "substitute_item needs a substituteSku from the offered substitutes" } as const;
       }
-      await tx.agent.resolveReview(id, { action: input.action, reviewer: input.reviewer, note: input.note ?? null }, this.clock.now());
+      await tx.agent.resolveReview(id, { action: input.action, reviewer: input.reviewer, reviewerId: input.reviewerId, note: input.note ?? null }, this.clock.now());
       const payload: ReviewResolved = {
         issueId: review.issueId,
         orderId: review.orderId,

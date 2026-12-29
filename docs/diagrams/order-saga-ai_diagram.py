@@ -4,10 +4,10 @@
 # Author: Animesh Kumar Dubey
 
 import sys; from PIL import Image, ImageDraw; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__))); from dlib import D, f as _f
-g=D(1800,1889,"Order Saga with a Guarded AI Issue Agent","TypeScript • Fastify • Postgres • Redis • Kafka (kafkajs) • OpenTelemetry • zod • React UI • one order from POST /orders to shipment or compensation")
+g=D(1800,2114,"Order Saga with a Guarded AI Issue Agent","TypeScript • Fastify • Postgres • Redis • Kafka (kafkajs) • OpenTelemetry • React • Keycloak sign-in • one order to shipment or compensation")
 
-# The web UI band sits on top; every band of the original drawing moves down by O.
-O=200
+# The way in sits on top; every band of the original drawing moves down by O.
+O=425
 class _Down:
     """Draws on g with every y coordinate moved down by o."""
     def __init__(s,g,o): s.g,s.o=g,o
@@ -18,23 +18,31 @@ class _Down:
     def foot(s,y,*a): s.g.foot(y+s.o,*a)
 h=_Down(g,O)
 
-g.band("Web UI (frontend/): React app served by unprivileged nginx; one origin, so the API needs no CORS",140,320,1)
+g.band("Way in: people sign in with Keycloak; the gateway keeps their token and the browser holds only a cookie",140,543,1)
 Y0,Y1=170,305
-g.box(40,Y0,520,Y1,"Order Operations UI",["React 19, Vite, TanStack Query; orders,","saga timeline with compensations, place","order, issue agent, reviews, dead letters"],'blue',w=4)
-g.box(580,Y0,1040,Y1,"nginx (UI container)",["serves the build with SPA fallback","and security headers; proxies /api/","to the API (API_UPSTREAM)"],'gray')
-g.box(1100,Y0,1760,Y1,"Read-only listings added for the UI",["GET /orders, /agent/decisions, /catalog,","beside /orders/:id, /reviews, /dead-letters,","/messaging/stats; the UI never reads a database"],'green')
-g.arrow([(520,237),(578,237)],"/api",(527,205))
-g.arrow([(1040,237),(1098,237)])
+g.box(40,Y0,520,Y1,"Order Operations UI",["React 19, Vite, TanStack Query; shows","what the person's role may do: orders,","reviews, dead letters, messaging"],'blue',w=4)
+g.box(620,Y0,1130,Y1,"Sign-in gateway",["Java, Spring Cloud Gateway; sessions","sealed in Redis, limits per caller,","circuit breaker, anti-forgery check"],'green',w=4)
+g.box(1230,Y0,1760,Y1,"Keycloak, realm order-saga",["passkey, or password and code; roles","viewer, order-desk, reviewer, operator,","and shop for other systems"],'green')
+g.arrow([(520,237),(618,237)],"cookie",(536,205))
+g.arrow([(1130,237),(1228,237)],"sign-in",(1146,205),both=True)
+Y0,Y1=390,525
+g.box(40,Y0,400,Y1,"A shop's system",["its own client and token;","places orders and sees the","ones it placed"],'gray')
+g.box(620,Y0,960,Y1,"nginx (UI container)",["serves the build and the","security headers; has no","way to the API"],'gray')
+g.box(1060,Y0,1760,Y1,"Token and role check (src/auth.ts)",["every route has an entry in one permission table; a reviewer","never decides an order they placed; each order, decision","and replay keeps who did it"],'green',w=4)
+g.arrow([(400,457),(470,457),(470,345),(660,345),(660,307)],"own token",(480,400))
+g.arrow([(790,305),(790,388)],"pages",(802,346))
+g.arrow([(1095,305),(1095,388)],"/api, with the caller's token",(1107,350))
+g.arrow([(1640,305),(1640,388)],"public keys",(1530,350))
 
-h.band("API process (PROCESS_ROLE=api): orders and the outbox",140,320,0)
+h.band("",140,320,0); h.text((330,148),"API process (PROCESS_ROLE=api): orders and the outbox",font=_f(18,True),fill=(75,85,99))
 h.band("Kafka transport (database queue offline)",340,560,1)
 h.band("",580,780,0); h.text((638,588),"Worker processes (PROCESS_ROLE=worker)",font=_f(18,True),fill=(75,85,99))
 h.band("Order issue agent",800,1005,1)
-h.band("Data stores: Postgres is the system of record when DATABASE_URL is set; Redis is optional and falls back to it",1050,1250,0)
-h.band("Deployment (not run here: no Docker daemon or cluster)",1290,1432,1)
+h.band("Data stores: Postgres is the system of record when DATABASE_URL is set; orders also work without Redis",1050,1250,0)
+h.band("Deployment (docs/deployment.png shows it in a cloud)",1290,1432,1)
 
 Y0,Y1=170,305
-h.box(40,Y0,310,Y1,"Client",["POST /orders with","Idempotency-Key (the","UI sends one too)"],'gray')
+h.box(40,Y0,310,Y1,"POST /orders",["with an Idempotency-","Key; each account has","its own keys"],'gray')
 h.box(370,Y0,800,Y1,"Orders service",["key reserved in Redis (SET NX EX);","order, saga state and first command","in one Postgres transaction"],'blue',w=4,step=1)
 h.box(860,Y0,1230,Y1,"Outbox table",["messaging.outbox: unpublished","events, each with the W3C","traceparent of its span"],'amber',step=2)
 h.box(1290,Y0,1760,Y1,"Outbox relay (workers)",["SELECT ... FOR UPDATE SKIP LOCKED,","schema check, idempotent producer","(acks=all), mark rows after the ack"],'amber',step=3)
@@ -69,7 +77,7 @@ h.arrow([(1660,835),(1660,767)],"action",(1574,795))
 
 Y0,Y1=1087,1235
 h.box(40,Y0,620,Y1,"Postgres (node-pg-migrate)",["schemas orders, inventory, payments, shipping,","agent, messaging; jsonb, CHECK constraints,","partial indexes on open and unpublished rows"],'blue',w=4)
-h.box(680,Y0,1220,Y1,"Redis (optional)",["saga:idem:<key>  reservation, then outcome","saga:order:<id>:v / :view:<v>  30 s views","saga:decision:<issue>  agent decisions"],'red')
+h.box(680,Y0,1220,Y1,"Redis",["saga:idem:<key>  reservation, then outcome","saga:order:<id>:v / :view:<v>  30 s views","saga:decision:<issue>  agent decisions"],'red')
 h.box(1280,Y0,1760,Y1,"SQLite (offline default)",["node:sqlite, same repository","interfaces; unit tests, npm run","demo and a plain npm start"],'gray')
 
 # Who uses the stores: the services write their own rows; decisions go to Postgres, then Redis.
@@ -82,9 +90,9 @@ Y0,Y1=1327,1390
 h.box(40,Y0,560,Y1,"Docker",[],'gray')
 h.text((190,Y0+18),"API and UI images, non-root",font=_f(19),fill=(75,85,99))
 h.box(620,Y0,1200,Y1,"compose",[],'gray')
-h.text((775,Y0+18),"api, 2 workers, ui, postgres, redis, kafka",font=_f(19),fill=(75,85,99))
+h.text((775,Y0+18),"gateway, keycloak, api, 2 workers, ui, data",font=_f(17),fill=(75,85,99))
 h.box(1260,Y0,1760,Y1,"Kubernetes",[],'gray')
-h.text((1448,Y0+18),"base (api, worker, ui), kind",font=_f(19),fill=(75,85,99))
+h.text((1448,Y0+18),"gateway, api, worker, ui",font=_f(19),fill=(75,85,99))
 
 h.arrow([(560,1358),(618,1358)],dash=True); h.text((566,1332),"images",font=_f(14),fill=(75,85,99))
 h.arrow([(300,1390),(300,1415),(1500,1415),(1500,1392)],dash=True); h.text((1512,1398),"images",font=_f(17),fill=(75,85,99))
@@ -94,15 +102,16 @@ h.arrow([(900,1270),(900,1237)],dash=True)
 h.foot(1450,"1 order + saga  •  2 outbox  •  3 relay  •  4 Kafka topics  •  5 consumer groups  •  6 saga step  •  7 issue  •  8 LLM  •  9 guardrails  •  10 decision",
        "One trace per order through traceparent headers  •  replies go through the outbox too  •  MESSAGE_TRANSPORT=queue runs the same code on a database queue",
        "Malformed or out-of-policy agent output becomes escalate_to_human; the saga only runs the action the guardrails allow",
-       "Synthetic catalog of a fictional outdoor shop. 166 offline tests and 66 integration tests (Postgres 55, Redis 5, Kafka 5, all three 1) pass locally; 48 UI tests.")
+       "Synthetic catalog of a fictional outdoor shop. 195 offline tests and 67 integration tests (Postgres 56, Redis 5, Kafka 5, all three 1) pass locally; 60 UI and 11 browser tests.")
 # Drawn last so the bands below do not cover it.
-g.arrow([(700,305),(700,368)],"HTTP /api",(712,318))
-g.key([('blue',"main steps of the order flow: UI, orders, Kafka topics, saga, Postgres"),('amber',"outbox and issues"),
-       ('teal',"Kafka consumers"),('red',"retries, guardrails, Redis"),('purp',"LLM"),('green',"read-only listings and the agent's decision"),
-       ('gray',"clients, nginx, step services, SQLite, deployment"),('band',"layer")],
+g.arrow([(1410,525),(1410,556),(175,556),(175,170+O-2)],"allowed calls only",(1100,559))
+g.key([('blue',"main steps of the order flow: UI, orders, Kafka topics, saga, Postgres"),('green',"sign-in, and the agent's decision"),
+       ('amber',"outbox and issues"),('teal',"Kafka consumers"),('red',"retries, guardrails, Redis"),('purp',"LLM"),
+       ('gray',"other callers, nginx, step services, SQLite, deployment"),('band',"layer")],
       [('solid',"request, message or data"),('both',"messages both ways"),('dash',"deployment (images, what it runs), or the offline default")])
-# The Kubernetes base runs the API, the workers and the UI: lines in added white space on the right.
-im=Image.new('RGB',(g.img.width+80,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
-g.arrow([(1760,1558),(1812,1558),(1812,230),(1782,230)],"runs",(1822,1330),dash=True)
-for y in (430,890,1112): g.arrow([(1812,y),(1782,y)],dash=True)
+# The Kubernetes base runs every process, and the gateway keeps its sessions in Redis: lines in added white space on the right.
+im=Image.new('RGB',(g.img.width+130,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
+g.arrow([(1760,1358+O),(1812,1358+O),(1812,230),(1782,230)],"runs",(1822,1130+O),dash=True)
+for y in (230+O,690+O,912+O): g.arrow([(1812,y),(1782,y)],dash=True)
+g.arrow([(1130,280),(1180,280),(1180,326),(1876,326),(1876,1068+O),(1250,1068+O),(1250,1161+O),(1222,1161+O)],"sessions",(1590,1046+O),both=True)
 g.save(sys.argv[1])

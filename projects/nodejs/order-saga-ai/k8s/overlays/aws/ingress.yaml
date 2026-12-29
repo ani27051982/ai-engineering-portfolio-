@@ -1,8 +1,7 @@
-# AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM. Everything goes to
-# the Order Operations web UI, whose nginx serves the app and proxies /api/ to order-saga-api (the
-# order API: POST /orders, GET /orders/:id, reviews, dead letters), so the API and the UI share one
-# origin and need no CORS. The API has no login, so the ALB only admits the CIDRs in inbound-cidrs
-# (your office or VPN ranges); put your own access control in front before widening it.
+# AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM. Everything goes to the
+# sign-in gateway, which signs people in and sends /api to the order API and the rest to the web UI, so
+# they share one origin and need no CORS. The ALB also admits only the CIDRs in inbound-cidrs (your
+# office or VPN ranges); remove that annotation when you open the project, here and for Keycloak.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -13,6 +12,7 @@ metadata:
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    # Through the gateway to the UI: healthy when the page can be shown.
     alb.ingress.kubernetes.io/healthcheck-path: /healthz
     alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
 spec:
@@ -25,6 +25,6 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: order-saga-ui
+                name: gateway
                 port:
                   name: http

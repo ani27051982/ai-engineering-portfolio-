@@ -20,6 +20,7 @@ import {
 } from '../components/ui';
 import { formatDateTime, humanize } from '../lib/format';
 import { GUARDRAIL_REASONS } from '../lib/saga';
+import { useMe } from '../lib/session';
 
 const REVIEWER_KEY = 'order-ops.reviewer';
 
@@ -114,7 +115,11 @@ function ReviewItem({ review }: { review: Review }) {
           </dd>
         </div>
       </dl>
-      {review.status === 'open' ? (
+      {review.status === 'open' && review.placedByYou ? (
+        <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+          You placed this order, so another reviewer decides about it.
+        </p>
+      ) : review.status === 'open' ? (
         <ResolveForm review={review} />
       ) : (
         <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
@@ -130,6 +135,7 @@ function ReviewItem({ review }: { review: Review }) {
 
 function ResolveForm({ review }: { review: Review }) {
   const queryClient = useQueryClient();
+  const me = useMe();
   const [action, setAction] = useState(review.allowedActions[0] ?? '');
   const [reviewer, setReviewer] = useState(() => sessionStorage.getItem(REVIEWER_KEY) ?? '');
   const [note, setNote] = useState('');
@@ -139,14 +145,14 @@ function ResolveForm({ review }: { review: Review }) {
     mutationFn: () =>
       api.resolveReview(review.id, {
         action,
-        reviewer: reviewer.trim(),
+        ...(me.signIn ? {} : { reviewer: reviewer.trim() }),
         ...(note.trim() ? { note: note.trim() } : {}),
         ...(action === 'substitute_item' && substituteSku.trim()
           ? { substituteSku: substituteSku.trim() }
           : {}),
       }),
     onSuccess: async () => {
-      sessionStorage.setItem(REVIEWER_KEY, reviewer.trim());
+      if (!me.signIn) sessionStorage.setItem(REVIEWER_KEY, reviewer.trim());
       await queryClient.invalidateQueries({ queryKey: ['reviews'] });
       await queryClient.invalidateQueries({ queryKey: keys.order(review.orderId) });
       await queryClient.invalidateQueries({ queryKey: keys.health });
@@ -179,18 +185,25 @@ function ResolveForm({ review }: { review: Review }) {
           ))}
         </select>
       </Field>
-      <Field label="Reviewer">
-        <input
-          className={inputClass}
-          value={reviewer}
-          required
-          maxLength={64}
-          placeholder="ops-sam"
-          onChange={(e) => {
-            setReviewer(e.target.value);
-          }}
-        />
-      </Field>
+      {me.signIn ? (
+        <div className="text-sm">
+          <p className="font-medium text-slate-700">Reviewer</p>
+          <p className="mt-2 text-slate-900">{me.fullName}</p>
+        </div>
+      ) : (
+        <Field label="Reviewer">
+          <input
+            className={inputClass}
+            value={reviewer}
+            required
+            maxLength={64}
+            placeholder="ops-sam"
+            onChange={(e) => {
+              setReviewer(e.target.value);
+            }}
+          />
+        </Field>
+      )}
       {action === 'substitute_item' ? (
         <Field label="Substitute SKU" hint="Must be one of the offered substitutes.">
           <input
@@ -216,7 +229,7 @@ function ResolveForm({ review }: { review: Review }) {
       <div className="flex items-end">
         <Button
           type="submit"
-          disabled={resolve.isPending || !reviewer.trim() || !action}
+          disabled={resolve.isPending || !(me.signIn || reviewer.trim()) || !action}
           className="w-full"
         >
           {resolve.isPending ? 'Resolving...' : 'Resolve'}

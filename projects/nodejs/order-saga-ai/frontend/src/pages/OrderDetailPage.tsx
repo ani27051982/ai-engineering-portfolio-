@@ -86,6 +86,7 @@ export function OrderDetailPage() {
           <Card title="Summary">
             <dl className="space-y-2 text-sm">
               <Row label="Customer" value={<span className="font-mono">{o.customerId}</span>} />
+              {o.placedBy && <Row label="Placed by" value={o.placedBy} />}
               <Row label="Total" value={formatCents(o.totalCents)} />
               <Row
                 label="Completed steps"

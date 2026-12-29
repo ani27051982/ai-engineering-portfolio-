@@ -34,6 +34,8 @@ export interface DeadLetter extends Message {
   lastError: string | null;
   deadAt: number;
   replayedAt: number | null;
+  /** The user name of whoever replayed it. */
+  replayedBy: string | null;
 }
 
 /** Test and demo knobs. Off by default. */
@@ -154,10 +156,10 @@ export class Broker {
   }
 
   /** Puts a dead letter back on its topic with a fresh attempt count. Returns false if unknown or already replayed. */
-  replayDeadLetter(id: number): Promise<boolean> {
+  replayDeadLetter(id: number, by?: string): Promise<boolean> {
     return this.store.transaction(async (tx) => {
       const letter = await tx.deadLetters.get(id);
-      if (!letter || !(await tx.deadLetters.markReplayed(id, this.clock.now()))) return false;
+      if (!letter || !(await tx.deadLetters.markReplayed(id, this.clock.now(), by))) return false;
       await this.publish(letter);
       return true;
     });

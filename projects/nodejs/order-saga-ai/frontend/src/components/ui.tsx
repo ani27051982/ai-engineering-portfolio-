@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import type { ReactNode } from 'react';
-import { ApiError } from '../api/http';
+import { UNREACHABLE } from '../api/http';
 
 export type Tone = 'neutral' | 'blue' | 'green' | 'amber' | 'red' | 'violet';
 
@@ -141,13 +141,13 @@ export function LoadingState({ label = 'Loading' }: { label?: string }) {
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const message = error instanceof Error ? error.message : 'Something went wrong';
-  const offline = error instanceof ApiError && (error.status === 0 || error.status >= 502);
+  const offline = message === UNREACHABLE;
   return (
     <div
       role="alert"
       className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
     >
-      <p className="font-medium">{offline ? 'The API is not reachable' : 'The request failed'}</p>
+      <p className="font-medium">{offline ? UNREACHABLE : 'The request failed'}</p>
       <p className="mt-1">
         {offline
           ? 'Start the backend (npm run dev in the project directory) or check the API container, then retry.'

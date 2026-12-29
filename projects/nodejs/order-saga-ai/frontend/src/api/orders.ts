@@ -10,6 +10,7 @@ import type {
   DecisionRecord,
   DeadLetter,
   Health,
+  Me,
   MessagingStats,
   OrderStatus,
   OrderSummary,
@@ -35,7 +36,10 @@ interface DecisionFilter {
 const LIST_LIMIT = 200;
 
 export const api = {
-  health: () => getJson<Health>('/health'),
+  me: () => getJson<Me>('/me'),
+  /** Ends the session here and in Keycloak; the gateway answers, not the API. */
+  signOut: () => request('/auth/sign-out', { method: 'POST' }, ''),
+  health: () => getJson<Health>('/status'),
   orders: (params: { status?: OrderStatus; limit?: number } = {}) =>
     getJson<{ orders: OrderSummary[] }>(`/orders${query(params)}`).then((r) => r.orders),
   order: (id: string) => getJson<OrderView>(`/orders/${encodeURIComponent(id)}`),
@@ -82,6 +86,7 @@ export const api = {
 
 /** Query keys in one place so mutations can invalidate exactly what they change. */
 export const keys = {
+  me: ['me'] as const,
   health: ['health'] as const,
   orders: (status?: OrderStatus) => ['orders', status ?? 'all'] as const,
   order: (id: string) => ['order', id] as const,

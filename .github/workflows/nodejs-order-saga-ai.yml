@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "projects/nodejs/order-saga-ai/**"
+      - "shared/sign-in-gateway/**"
       - ".github/workflows/nodejs-order-saga-ai.yml"
   pull_request:
     paths:
       - "projects/nodejs/order-saga-ai/**"
+      - "shared/sign-in-gateway/**"
       - ".github/workflows/nodejs-order-saga-ai.yml"
   workflow_dispatch:
 
@@ -145,12 +147,46 @@ jobs:
         run: docker build -t order-saga-ui:ci frontend
       - name: Check the compose file
         run: docker compose config --quiet
+      - name: The realm files are up to date
+        run: python3 ../../../shared/sign-in-gateway/keycloak/make_realm.py sign-in/sign-in.json --check
       - name: Render the Kubernetes manifests
         run: |
+          kubectl kustomize sign-in > /dev/null
           for overlay in base overlays/local overlays/aws overlays/azure overlays/gcp; do
             kubectl kustomize "k8s/$overlay" > /dev/null
             echo "k8s/$overlay renders"
           done
+
+  # The whole stack as docker compose starts it, with the gateway and Keycloak: every role signs in with a browser.
+  sign-in:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: projects/nodejs/order-saga-ai/frontend/package-lock.json
+      - name: Install the browser
+        working-directory: projects/nodejs/order-saga-ai/frontend
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Build and start the stack
+        run: docker compose up --build --detach --wait --wait-timeout 600 gateway worker
+      - name: Every role signs in and does what it may
+        working-directory: projects/nodejs/order-saga-ai/frontend
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-artifacts
+          path: projects/nodejs/order-saga-ai/frontend/e2e/artifacts
+          if-no-files-found: ignore
+      - name: Show the logs
+        if: failure()
+        run: docker compose ps --all && docker compose logs --tail 200
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes
 
   # The coverage badges: the API's and the UI's line coverage, and both added together for
   # the README. Each module's job already failed if it was below 90%.

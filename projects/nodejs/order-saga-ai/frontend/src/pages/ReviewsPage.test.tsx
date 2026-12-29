@@ -53,6 +53,32 @@ describe('ReviewsPage', () => {
     expect(sessionStorage.getItem('order-ops.reviewer')).toBe('ops-sam');
   });
 
+  it('decides as whoever is signed in, and offers nothing for an order they placed', async () => {
+    const own = { ...openReview, id: 'rev-own', placedByYou: true };
+    const { calls } = mockApi({
+      'GET /api/reviews': { reviews: [{ ...openReview, placedByYou: false }, own] },
+      'POST /api/reviews/rev-ecf7618b/resolve': openReview,
+    });
+    const me = {
+      signIn: true,
+      name: 'rita',
+      fullName: 'Rita Reviewer',
+      roles: ['reviewer' as const],
+    };
+    renderPage(<ReviewsPage />, { path: '/reviews', route: '/reviews', me });
+    const form = await screen.findByRole('form', { name: 'Resolve rev-ecf7618b' });
+    expect(screen.getAllByRole('form')).toHaveLength(1);
+    expect(within(form).getByText('Rita Reviewer')).toBeInTheDocument();
+    expect(within(form).queryByRole('textbox', { name: 'Reviewer' })).not.toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'Review rev-own' })).toHaveTextContent(
+      'You placed this order, so another reviewer decides about it.',
+    );
+    await userEvent.click(within(form).getByRole('button', { name: 'Resolve' }));
+    await screen.findByRole('button', { name: 'Resolve' });
+    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ action: 'retry_payment' });
+    expect(sessionStorage.getItem('order-ops.reviewer')).toBeNull();
+  });
+
   it('shows the server error when the resolution is refused', async () => {
     mockApi({
       'GET /api/reviews': { reviews: [openReview] },

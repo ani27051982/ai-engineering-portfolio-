@@ -279,7 +279,7 @@ export class OrderSystem {
    * for it: run later, it would charge, reserve or ship for an order that has moved on. Should the
    * order move on between this check and the command, the saga undoes the late effect.
    */
-  async replayDeadLetter(id: number): Promise<ReplayResult> {
+  async replayDeadLetter(id: number, by?: string): Promise<ReplayResult> {
     const letter = await this.store.deadLetters.get(id);
     if (!letter) return { ok: false, status: 404, error: "dead letter not found" };
     if (letter.replayedAt === null && letter.topic !== TOPICS.saga) {
@@ -290,7 +290,7 @@ export class OrderSystem {
         return { ok: false, status: 409, error: `not replayed: ${why}` };
       }
     }
-    const replayed = this.settings.transport === "kafka" ? await (await this.kafka()).replay(id) : await this.broker.replayDeadLetter(id);
+    const replayed = this.settings.transport === "kafka" ? await (await this.kafka()).replay(id, by) : await this.broker.replayDeadLetter(id, by);
     return replayed ? { ok: true } : { ok: false, status: 409, error: "dead letter already replayed" };
   }
 
