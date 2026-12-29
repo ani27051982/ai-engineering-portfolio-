@@ -7,10 +7,13 @@ package embed
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"math"
+	"net/http"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/bucket"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/httpx"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/textproc"
 )
 
@@ -19,6 +22,17 @@ type Embedder interface {
 	Name() string
 	Dim() int
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+// ErrDimension marks vectors of another size than the index has: the model or
+// EMBEDDING_DIM is wrong, not the text.
+var ErrDimension = errors.New("unexpected vector dimension")
+
+// Misconfigured reports whether err would fail every text alike: a refused API
+// key, an unknown model or URL, or vectors of the wrong size.
+func Misconfigured(err error) bool {
+	return errors.Is(err, ErrDimension) || httpx.IsAPIError(err, http.StatusUnauthorized) ||
+		httpx.IsAPIError(err, http.StatusForbidden) || httpx.IsAPIError(err, http.StatusNotFound)
 }
 
 // Hashing is the offline stand-in: a bag of stemmed words and word bigrams,

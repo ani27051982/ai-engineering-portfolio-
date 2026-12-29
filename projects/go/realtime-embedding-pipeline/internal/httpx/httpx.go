@@ -91,7 +91,13 @@ func (p Poster) PostJSON(ctx context.Context, url string, headers map[string]str
 			return apiErr
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out); err != nil {
-			return retry.Permanent(fmt.Errorf("decode response: %w", err))
+			err = fmt.Errorf("decode response: %w", err)
+			var syntax *json.SyntaxError
+			var typ *json.UnmarshalTypeError
+			if ctx.Err() != nil || errors.As(err, &syntax) || errors.As(err, &typ) {
+				return retry.Permanent(err)
+			}
+			return err // the answer broke off on the way
 		}
 		return nil
 	})

@@ -29,6 +29,20 @@ export class ApiError extends Error {
   }
 }
 
+/** A 503 of /readyz is an answer, not an error: it says which check failed. */
+export async function getReadiness<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await send(path, { signal: signal ?? null });
+  if (res.status === 503) {
+    const body: unknown = await res
+      .clone()
+      .json()
+      .catch(() => null);
+    if (typeof body === 'object' && body !== null && 'checks' in body) return body as T;
+  }
+  if (!res.ok) throw await toApiError(res);
+  return (await res.json()) as T;
+}
+
 /** The Go API answers every error with {"error": code, "message": text, "request_id"}. */
 interface ErrorBody {
   error?: unknown;
@@ -64,7 +78,7 @@ export async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, message, opts);
 }
 
-export async function request(path: string, init: RequestInit = {}): Promise<Response> {
+async function send(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
   const key = getApiKey();
@@ -76,6 +90,11 @@ export async function request(path: string, init: RequestInit = {}): Promise<Res
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new ApiError(0, 'The API is not reachable. Is the backend running?');
   }
+  return res;
+}
+
+export async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const res = await send(path, init);
   if (!res.ok) throw await toApiError(res);
   return res;
 }

@@ -47,6 +47,8 @@ type Kafka struct {
 	ReplicationFactor  int
 	PublishTimeout     time.Duration
 	CreateTopics       bool
+	// Compression is the producers' codec: lz4 by default; Azure Event Hubs accepts only gzip or none.
+	Compression string
 }
 
 // Enabled reports whether a broker list is configured.
@@ -278,6 +280,7 @@ func Load(get func(string) string) (Config, error) {
 		ReplicationFactor:  r.integer("KAFKA_REPLICATION_FACTOR", 1, 1, 10),
 		PublishTimeout:     r.duration("KAFKA_PUBLISH_TIMEOUT", 10*time.Second),
 		CreateTopics:       r.boolean("KAFKA_CREATE_TOPICS", false),
+		Compression:        r.oneOf("KAFKA_COMPRESSION", "lz4", "none", "gzip", "snappy", "lz4", "zstd"),
 	}
 
 	c.Pipeline = Pipeline{

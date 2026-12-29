@@ -9,6 +9,8 @@ package stream_test
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -136,5 +138,31 @@ func TestDeadLetterTopicKeepsHeaders(t *testing.T) {
 		if r.Headers[name] != v {
 			t.Fatalf("header %s = %q, want %q", name, r.Headers[name], v)
 		}
+	}
+}
+
+func TestRecordsNearTheBrokersLimit(t *testing.T) {
+	k := testenv.Kafka(t, 2)
+	ctx := context.Background()
+	big, tooBig := make([]byte, 1_040_000), make([]byte, 1_048_000)
+	_, _ = rand.Read(big) // does not compress
+	_, _ = rand.Read(tooBig)
+	for _, codec := range []string{"lz4", "gzip", "none", "snappy", "zstd"} {
+		k.Compression = codec
+		prod, err := stream.NewKafkaProducer(k, "it-"+codec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// an upstream producer can write this record, so its dead letter must fit too
+		if err := prod.Produce(ctx, stream.Record{Topic: k.DLTTopic(), Key: []byte("demo/TCK-1"), Value: big,
+			Headers: map[string]string{stream.DLTReason: "poison"}}); err != nil {
+			t.Errorf("%s: 1,040,000 bytes: %v", codec, err)
+		}
+		err = prod.Produce(ctx, stream.Record{Topic: k.DLTTopic(), Key: []byte("demo/TCK-2"), Value: tooBig},
+			stream.Record{Topic: k.UpdatedTopic(), Key: []byte("demo/TCK-2"), Value: []byte("{}")})
+		if !errors.Is(err, stream.ErrTooLarge) {
+			t.Errorf("%s: 1,048,000 bytes: %v, want ErrTooLarge", codec, err)
+		}
+		prod.Close()
 	}
 }

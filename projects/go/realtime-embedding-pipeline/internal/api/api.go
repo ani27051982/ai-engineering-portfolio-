@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -31,6 +32,8 @@ import (
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/ratelimit"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/stats"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/store"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/stream"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/textproc"
 )
 
 // Info describes the running configuration for /v1/stats and the UI.
@@ -106,19 +109,30 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	checks := map[string]string{}
 	ok := true
-	check := func(name string, err error) {
+	// the reason goes to the log: a driver's error names hosts, users and databases,
+	// and this route needs no API key
+	check := func(name string, err error) bool {
 		if err != nil {
-			checks[name], ok = err.Error(), false
+			s.Log.Warn("readiness check failed", "check", name, "err", err)
+			checks[name] = "unavailable"
+			return false
+		}
+		checks[name] = "ok"
+		return true
+	}
+	ok = check("store", s.Store.Ping(ctx))
+	if s.Ready != nil {
+		if err := s.Ready(ctx); err != nil {
+			checks["pipeline"], ok = err.Error(), false
 		} else {
-			checks[name] = "ok"
+			checks["pipeline"] = "ok"
 		}
 	}
-	check("store", s.Store.Ping(ctx))
 	if s.Redis != nil {
-		check("redis", s.Redis.Ping(ctx).Err())
-	}
-	if s.Ready != nil {
-		check("pipeline", s.Ready(ctx))
+		// reported, but not required: without Redis every route still works
+		rctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+		defer cancel()
+		check("redis", s.Redis.Ping(rctx).Err())
 	}
 	code := http.StatusOK
 	if !ok {
@@ -259,7 +273,9 @@ func (s *Server) auth(next http.Handler) http.Handler {
 
 func (s *Server) limit(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		d, err := s.Limiter.Allow(r.Context(), tenantOf(r))
+		lctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		d, err := s.Limiter.Allow(lctx, tenantOf(r))
+		cancel()
 		if err != nil {
 			// fail open: a limiter outage must not take the API down
 			s.Log.Warn("rate limiter unavailable; allowing the request", "err", err)
@@ -478,6 +494,16 @@ func (s *Server) dlq(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []domain.DeadLetter{}
 	}
+	for i := range list { // rows written by an earlier version were stored as they came
+		d := &list[i]
+		d.Payload = textproc.RedactJSON(d.Payload)
+		d.ErrorMessage, _ = textproc.Redact(d.ErrorMessage)
+		d.Key, _ = textproc.Redact(d.Key)
+		if msg, ok := d.Headers[stream.DLTErrorMessage]; ok {
+			d.Headers = maps.Clone(d.Headers)
+			d.Headers[stream.DLTErrorMessage], _ = textproc.Redact(msg)
+		}
+	}
 	writeJSON(w, http.StatusOK, DLQList{DeadLetters: list, IncludesUnattributed: op})
 }
 
@@ -494,7 +520,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	info := s.Info
 	switch {
 	case s.Redis != nil:
-		got, err := stats.ReadRedis(r.Context(), s.Redis, s.RedisPrefix, 30*time.Second, now)
+		rctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		got, err := stats.ReadRedis(rctx, s.Redis, s.RedisPrefix, 30*time.Second, now)
+		cancel()
 		if err != nil {
 			s.Log.Warn("pipeline stats unavailable in Redis", "err", err)
 		}

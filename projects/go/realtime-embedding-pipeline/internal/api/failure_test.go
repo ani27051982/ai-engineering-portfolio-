@@ -8,14 +8,21 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/chunk"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/config"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/domain"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/embcache"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/embed"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/metrics"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/query"
@@ -151,9 +158,60 @@ func TestReadiness(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable || body["ready"] != false || checks["pipeline"] != "poll loop stalled" || checks["store"] != "ok" {
 		t.Fatalf("not ready: %d %v", resp.StatusCode, body)
 	}
-	srv = failingServer(t, failingStore{Store: memstore.New(), err: errors.New("down")}, nil)
-	if resp, body := do(t, srv, "GET", "/readyz", "", ""); resp.StatusCode != http.StatusServiceUnavailable || body["ready"] != false {
+	srv = failingServer(t, failingStore{Store: memstore.New(), err: errors.New("failed to connect to user=emb host=db.internal")}, nil)
+	resp, body = do(t, srv, "GET", "/readyz", "", "")
+	checks, _ = body["checks"].(map[string]any)
+	if resp.StatusCode != http.StatusServiceUnavailable || body["ready"] != false || checks["store"] != "unavailable" {
 		t.Fatalf("store down: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestARedisOutageKeepsTheAPIInService(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := redis.NewClient(&redis.Options{Addr: ln.Addr().String()})
+	ln.Close()
+	defer c.Close()
+	keys, _ := config.ParseAPIKeys(demoKey + "=demo")
+	st := memstore.New()
+	s := &Server{Store: st, Limiter: &ratelimit.Redis{Client: c, Prefix: "t:", Rate: 1, Burst: 1}, Metrics: metrics.New(),
+		Log: slog.New(slog.DiscardHandler), APIKeys: keys, Redis: c, RedisPrefix: "t:",
+		Query: &query.Service{Store: st, Embedder: embed.Hashing{D: 384}, Cache: &embcache.Redis{Client: c, Prefix: "t:", TTL: time.Hour},
+			Chunker: chunk.Chunker{MaxTokens: 60}}}
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	resp, body := do(t, srv, "GET", "/readyz", "", "")
+	checks, _ := body["checks"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || body["ready"] != true || checks["redis"] != "unavailable" || checks["store"] != "ok" {
+		t.Fatalf("readyz: %d %v", resp.StatusCode, body)
+	}
+	for range 2 { // the limiter fails open, although its burst is one
+		if resp, body := do(t, srv, "POST", "/v1/search", demoKey, `{"query":"charged twice"}`); resp.StatusCode != http.StatusOK {
+			t.Fatalf("search: %d %v", resp.StatusCode, body)
+		}
+	}
+	if resp, _ := do(t, srv, "GET", "/v1/stats", demoKey, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("stats: %d", resp.StatusCode)
+	}
+}
+
+func TestDeadLettersOfAnEarlierVersionAreRedactedWhenShown(t *testing.T) {
+	st := memstore.New()
+	_ = st.AddDeadLetter(context.Background(), domain.DeadLetter{TenantID: "demo", Topic: "t", Reason: "max-attempts", Stage: "embed",
+		Payload: `{"after":{"body":"mail jo@example.com"}}`, ErrorMessage: "bad jo@example.com", Headers: map[string]string{"dlt-error-message": "bad jo@example.com"}})
+	srv := failingServer(t, st, nil)
+	req, _ := http.NewRequest("GET", srv.URL+"/v1/dlq", nil)
+	req.Header.Set("X-API-Key", demoKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(b), "example.com") || !strings.Contains(string(b), "[EMAIL]") {
+		t.Fatalf("%d %s", resp.StatusCode, b)
 	}
 }
 

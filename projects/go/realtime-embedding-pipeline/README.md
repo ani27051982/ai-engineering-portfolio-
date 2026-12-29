@@ -14,7 +14,7 @@
 
 A reference implementation of a streaming indexer written the way a Go data service is usually run in production: one static binary, franz-go for Kafka, pgx for PostgreSQL, `log/slog`, configuration from the environment, Prometheus metrics, graceful shutdown with a drain, and every external dependency behind a small interface with an in-memory implementation next to the real one.
 
-The setting is the support desk of Fieldnote, a fictional project-planning SaaS. Tickets and knowledge articles change all day in the desk's database; every change arrives on Kafka as a Debezium-style change event (`emb.cdc.events`, keyed by tenant and entity). The pipeline turns each event into a fresh, searchable vector within milliseconds: it validates and decodes the event, drops redelivered duplicates and stale out-of-order versions, redacts personal data in code, enriches the text with a summary, a category and a sentiment (an LLM, or a deterministic stand-in), chunks it, embeds the chunks in batches under a provider token budget with a Redis embedding cache, and upserts entity and chunk vectors into PostgreSQL with pgvector, idempotently by entity id and version (a delete removes the vectors and keeps a tombstone). Every successful write is announced on `emb.index.updated`; every record that cannot be processed lands on `emb.cdc.events.dlt` with the failure in its headers. Offsets are committed only up to the last contiguous record whose write or dead letter is done, so a crash replays work rather than losing it.
+The setting is the support desk of Fieldnote, a fictional project-planning SaaS. Tickets and knowledge articles change all day in the desk's database; every change arrives on Kafka as a Debezium-style change event (`emb.cdc.events`, keyed by tenant and entity). The pipeline turns each event into a fresh, searchable vector within milliseconds: it validates and decodes the event, drops redelivered duplicates and stale out-of-order versions, redacts personal data in code, enriches the text with a summary, a category and a sentiment (an LLM, or a deterministic stand-in), chunks it, embeds the chunks in batches under a provider token budget with a Redis embedding cache, and upserts entity and chunk vectors into PostgreSQL with pgvector, idempotently by entity id and version (a delete removes the vectors and the text, also from the version history, and keeps a tombstone). Every successful write is announced on `emb.index.updated`, after a crash or a broker outage too; every record that cannot be processed lands on `emb.cdc.events.dlt` with the failure in its headers. Offsets are committed only up to the last contiguous record whose write or dead letter is done, so a crash replays work rather than losing it.
 
 A query API on top of the index serves semantic search with filters, similar tickets, suggested knowledge articles with a cited suggested reply (RAG over the articles), version history, live pipeline statistics (throughput and event-to-searchable lag p50, p95 and p99) and a dead-letter browser. Redis holds the embedding cache, the dedup window, a shared per-tenant rate limit (a Lua token bucket) and the live statistics of every pipeline instance.
 
@@ -44,17 +44,17 @@ flowchart LR
 
     subgraph PIPE["embedpipe pipeline (group emb-indexer)<br/>lanes by partition, bounded channels = backpressure"]
         DEC["1 decode + validate<br/>JSON Schema cdc.event.v1"]
-        DED["2 dedup + ordering<br/>event id window (Redis),<br/>version arbiter"]
+        DED["2 dedup + ordering<br/>event window (Redis),<br/>version arbiter"]
         ENR["3 enrich<br/>PII redacted in code first,<br/>summary, category, sentiment<br/>(LLM or stand-in, schema-checked)"]
         CHK["4 chunk<br/>120 tokens, 20 overlap"]
         EMB["5 batch embed<br/>batch 64, linger 10 ms,<br/>token bucket, Redis cache"]
     end
     CDC --> DEC --> DED --> ENR --> CHK --> EMB
     EMB --> UPS["6 upsert<br/>entity + chunk vectors,<br/>only if version is newer;<br/>delete = tombstone"]
-    UPS --> PG[("PostgreSQL + pgvector<br/>entities, entity_chunks (HNSW),<br/>entity_versions, dead_letters")]
+    UPS --> PG[("PostgreSQL + pgvector<br/>entities, entity_chunks (HNSW),<br/>entity_versions, dead_letters,<br/>index_announcements")]
     UPS -->|"after the write"| UPD[["emb.index.updated"]]
     DEC -->|"poison"| DLT[["emb.cdc.events.dlt<br/>dlt-* headers, 28 days"]]
-    EMB -->|"retries exhausted"| DLT
+    EMB -->|"refused, or retries exhausted"| DLT
     DLT --> PG
     UPS --> CMT["8 commit offsets<br/>contiguous done records only"]
     PIPE -->|"lag + stage histograms"| ST[("Redis DB<br/>emb:stats:*, emb:ec:*,<br/>emb:dedup:*, emb:rl:*")]
@@ -87,11 +87,13 @@ flowchart LR
 - **Ordering by partition, concurrency by lane.** Records are keyed `tenant/entity`, so every change to one ticket lands on one partition in order. Partitions are spread over lanes (`partition mod PIPELINE_LANES`); each lane is its own chain of stages connected by bounded channels, so partitions run in parallel while every record of a partition passes every stage in offset order. Enrichment, the slow stage with a real model, runs `ENRICH_CONCURRENCY` calls at once inside a lane and re-sequences the results.
 - **Backpressure all the way to the broker.** A full channel blocks the stage before it, back to the poll loop, which stops polling. Measured below: offered 1,000 events per second against a 1,000,000 tokens-per-minute embedding budget, the pipeline sustained 462 events per second, lag grew, and nothing was dropped.
 - **At-least-once delivery with an idempotent sink.** Offsets are committed every `COMMIT_INTERVAL` up to the end of the contiguous run of records that are written or dead-lettered, never past a record still in flight. A redelivered record is harmless: the write is conditional on the stored version being older (in one transaction, and safe under concurrent writers to the same entity), so replays and stale versions change nothing. Exactly-once Kafka transactions were not needed for that.
-- **Two kinds of duplicate.** A redelivered event (same event id) is dropped by a dedup window in Redis (`DEDUP_WINDOW`, one hour) before any model is called; a stale version (an upstream replaying an old snapshot, new event id, older version) is dropped by the version arbiter, first against what the pipeline has seen and finally in the database.
-- **Failures are classified.** A record that cannot be decoded or fails its JSON Schema is poison and goes to the dead-letter topic at once. An embedding failure is retried with jittered exponential backoff (`RETRY_MAX_ATTEMPTS`, `RETRY_BASE`, `RETRY_MAX`) and dead-lettered after the last attempt (`max-attempts`) or at once when the error is permanent (`non-retriable`). An enrichment failure never blocks indexing: the record is indexed with the stand-in enrichment, marked as a fallback and counted. A store or producer outage is not a record's fault, so the pipeline stops without committing and the records are redelivered after restart.
-- **Guardrails in code, not in the prompt.** Emails, phone numbers, card numbers and IP addresses are redacted before any model sees the text and before it is embedded; a model's enrichment must be one JSON object that validates against `schemas/enrichment.v1.json`, and its summary is redacted again. The suggested reply may cite only the articles it was given; a reply that cites anything else is rejected and the extractive stand-in answers instead, marked as a fallback.
-- **Batching and a budget for the embedding provider.** Chunks are embedded in batches of up to `EMBED_BATCH_SIZE`, waiting at most `EMBED_LINGER` to fill one; a token bucket holds the call rate under `EMBED_TOKENS_PER_MINUTE`; a cache keyed by the embedder and the SHA-256 of the text (Redis, 24 hours, with an in-process LRU in front) skips text that has been embedded before, which is common when only a ticket's status changes.
-- **Lag as a first-class SLO.** Event-to-searchable lag (source timestamp to the commit of the index write) and per-stage latency are recorded in mergeable log-bucket histograms; every pipeline instance publishes its own to Redis, and `/v1/stats` merges them, so p50, p95 and p99 are correct across replicas. The same values are Prometheus histograms.
+- **Two kinds of duplicate.** A redelivered event (same entity and event id) is dropped by a dedup window in Redis (`DEDUP_WINDOW`, one hour) before any model is called; a stale version (an upstream replaying an old snapshot, new event id, older version) is dropped by the version arbiter, first against what the pipeline has seen and finally in the database. An event that ended as a dead letter is in neither memory, so it can be sent again.
+- **Failures are classified.** A record that cannot be decoded or fails its JSON Schema is poison and goes to the dead-letter topic at once. An embedding failure is retried with jittered exponential backoff (`RETRY_MAX_ATTEMPTS`, `RETRY_BASE`, `RETRY_MAX`) and dead-lettered after the last attempt (`max-attempts`) or at once when the error is permanent (`non-retriable`). Records share provider calls: when a call is refused, its texts are tried again in halves, so only the record with the refused text is dead-lettered. A refused API key, an unknown model, vectors of the wrong size, or a provider that refuses a harmless test text as well are no record's fault and stop the pipeline. A value that PostgreSQL can never store is a dead letter too, not an outage. An enrichment failure never blocks indexing: the record is indexed with the stand-in enrichment, marked as a fallback and counted. A store or producer outage is not a record's fault, so the pipeline stops without committing and the records are redelivered after restart. Redis is optional everywhere: without it the pipeline and the API run on, start, and stay ready, without the cache, the dedup window, the shared rate limit and the statistics (after a failed call the pipeline asks it again ten seconds later).
+- **Guardrails in code, not in the prompt.** Emails, phone numbers, card numbers and IP addresses are redacted before any model sees the text and before it is embedded, tags and product names included (see the limits of redaction below); a model's enrichment must be one JSON object that validates against `schemas/enrichment.v1.json`, and its summary is redacted again. The suggested reply may cite only the articles it was given; a reply that cites anything else is rejected and the extractive stand-in answers instead, marked as a fallback.
+- **Batching and a budget for the embedding provider.** Chunks are embedded in batches of up to `EMBED_BATCH_SIZE`, waiting at most `EMBED_LINGER` to fill one; a token bucket holds the call rate of each process under `EMBED_TOKENS_PER_MINUTE` (with several replicas, set the provider's limit divided by their number; the API embeds queries too); a cache keyed by the embedder and the SHA-256 of the text (Redis, 24 hours; an in-process LRU without Redis) skips text that has been embedded before, which is common when only a ticket's status changes.
+- **Filters and the vector index.** pgvector's HNSW scan returns the nearest chunks of all tenants, and PostgreSQL applies the tenant and the filters afterwards, so a small tenant or a narrow filter could come back short. The query lets pgvector 0.8 or newer go on scanning, and when too few rows still come back it runs once more without the vector index, exactly.
+- **Lag as a first-class SLO.** Event-to-searchable lag (source timestamp to the commit of the index write) and per-stage latency are recorded in mergeable log-bucket histograms; every pipeline instance publishes its own to Redis, and `/v1/stats` merges them, so p50, p95 and p99 are merged across replicas (from 15% wide buckets, so a percentile can read up to 15% high). The same values are Prometheus histograms.
+- **What redaction does not find.** It knows formats, not meaning: card numbers of 13 to 19 digits that pass the Luhn check (also next to other digits, with spaces, dots or dashes in groups of three or more), phone numbers with a plus and country code, ten-digit numbers grouped 3-3-4 or 5-5, IPv4 and IPv6 addresses, and mail addresses in Latin, Greek or Cyrillic letters. Names, postal addresses, national numbers in other groupings, account numbers, and anything spelled out are not found. The other way round, ten digits in a row or in two groups of five count as a phone number unless a word such as "order" or "invoice" comes directly before them (two ZIP codes or a time in seconds may be replaced), and about one in ten unrelated numbers with the length and the first digits of a card passes the Luhn check. Dates and years are kept.
 - **Stand-ins are honest.** The hashing embedder is lexical, the enricher is rules and the answerer copies sentences from the article it cites. The API, the UI and the evaluation say so everywhere they appear.
 
 ## Quick start
@@ -193,9 +195,9 @@ The Fieldnote Index Console (`frontend/`) is a separate deployable that uses onl
 | Ticket detail | The indexed text after PII redaction, the enrichment (summary, category, sentiment, source and model, redaction counts, fallback marker), similar tickets, suggested articles with the suggested reply and its citations, and the version history (create, update, delete, with event ids and times). |
 | Suggest | Title and description of a new ticket go to `POST /v1/suggest`; shows the ranked articles and the cited suggested reply, or says that no article is close enough. |
 | Dead letters | `/v1/dlq`: reason, stage, error, attempts and the original topic, partition and offset of every dead-lettered record of the tenant; operator tenants (`EMB_OPERATOR_TENANTS`) also see records that could not be attributed to a tenant (poison). |
-| Settings | The API key (which selects the tenant), kept in `sessionStorage` for the tab and sent as `X-API-Key`, never stored in the build; and the backend's readiness checks. |
+| Settings | The API key (which selects the tenant), kept in `sessionStorage` for the tab and sent as `X-API-Key`, never stored in the build (changing it drops everything loaded with the previous key); and the backend's readiness checks. |
 
-Every screen has loading, empty and error states (including rate limiting with `Retry-After`); when the API is down the UI says so instead of showing anything made up. In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy from `/api/` to `API_UPSTREAM`. `docker compose up --build` serves it on http://localhost:3000. No screenshots are included: there was no browser on the machine this was built on.
+Every screen has loading, empty and error states (including rate limiting with `Retry-After`); when the API is down the UI says so instead of showing anything made up. In the container, `nginxinc/nginx-unprivileged` serves the build on port 8080 as uid 101 with a strict Content-Security-Policy and other security headers, gzip, long-lived caching for hashed assets, the single-page-app fallback, and a reverse proxy to `API_UPSTREAM` for `/api/v1/` and `/api/readyz` only, so the API's `/metrics` is not public. `docker compose up --build` serves it on http://localhost:3000. No screenshots are included: there was no browser on the machine this was built on.
 
 ## API
 
@@ -203,7 +205,7 @@ Every `/v1` route needs `X-API-Key`; the key selects the tenant (keys are config
 
 | Method and path | What it does |
 |---|---|
-| `GET /healthz`, `GET /readyz` | Liveness; readiness with each dependency's check (store, Redis). |
+| `GET /healthz`, `GET /readyz` | Liveness; readiness with each dependency's check: 503 while the store does not answer; Redis is reported but not required. The reason of a failure is in the log only. |
 | `GET /metrics` | Prometheus metrics. |
 | `GET /v1/stats` | The merged statistics of every live pipeline instance (throughput, lag and stage percentiles, outcome counters, cache hit rate), the tenant's index counts, and the wiring. |
 | `POST /v1/search` | `{"query", "k", "filter": {"kinds", "category", "sentiment", "from", "to"}}`: chunk-level vector search, one hit per entity, with the best chunk as the snippet. |
@@ -213,7 +215,7 @@ Every `/v1` route needs `X-API-Key`; the key selects the tenant (keys are config
 | `GET /v1/tickets/{id}/similar` | `?k=`: nearest tickets by entity vector. |
 | `GET /v1/tickets/{id}/suggestions` | `?k=`: nearest knowledge articles and a suggested reply that cites them. |
 | `POST /v1/suggest` | `{"title", "body", "k"}`: the same for a ticket that does not exist yet. |
-| `GET /v1/dlq` | `?limit=`: the tenant's dead letters. |
+| `GET /v1/dlq` | `?limit=`: the tenant's dead letters, with personal data redacted. |
 
 ## CLI
 
@@ -246,10 +248,10 @@ Measured here on the seed-7 stream (tenant `demo`: 334 live tickets, 24 live art
 |---|---|---|---|---|---|
 | Similar tickets | pipeline, in memory | 1.000 | 1.000 | 1.000 | 0.997 |
 | Similar tickets | random baseline | 0.057 | 0.225 | 0.132 | 0.052 |
-| Article suggestions | pipeline, in memory | 0.988 | 1.000 | 0.9935 | 0.200 |
+| Article suggestions | pipeline, in memory | 0.994 | 1.000 | 0.9965 | 0.200 |
 | Article suggestions | random baseline | 0.036 | 0.222 | 0.115 | 0.044 |
 
-The same stream run through Kafka into PostgreSQL with pgvector (HNSW, `ef_search` 100) gave the same scores: similar tickets hit@1 1.000 and P@5 0.997, articles hit@1 0.988 and MRR@10 0.9935.
+The same stream run through Kafka into PostgreSQL with pgvector (HNSW, `ef_search` 100) gave the same scores: similar tickets hit@1 1.000 and P@5 0.997, articles hit@1 0.994 and MRR@10 0.9965.
 
 These numbers are high because the synthetic tickets about one issue share template phrasing, which a lexical embedder matches easily. They show that the pipeline indexes the right text and that search, filters and the neighbour queries work end to end; they are not a measure of a real embedding model on real tickets. CI gates on them (`--min-similar-hit5 0.9 --min-similar-p5 0.8 --min-article-hit1 0.9`, and the system must beat the random baseline) so that a regression in chunking, enrichment, redaction or search shows up as a failed build.
 
@@ -261,9 +263,9 @@ These numbers are high because the synthetic tickets about one issue share templ
 | `emb.index.updated` | `tenant/entity_id` | 6 | 7 days | the pipeline, after each index write | downstream systems (none in this project) |
 | `emb.cdc.events.dlt` | original key | 1 | 28 days | the pipeline | operators; the pipeline also records each dead letter in PostgreSQL for `/v1/dlq` |
 
-- **Payloads** are JSON with a schema per topic in `schemas/` (`cdc.event.v1`, `index.updated.v1`); every record carries headers `event-type`, `schema-version`, `content-type`, `producer` and `tenant-id`. The change event is a Debezium-style envelope (`op` c, u, d or r; `before`, `after`, `source.ts_ms`) with an event id and the entity's version.
-- **Dead-letter headers**: `dlt-reason` (`poison`, `non-retriable`, `max-attempts`, `panic`), `dlt-stage`, `dlt-error-type`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group`, `dlt-failed-at`. The original key, value and headers are kept.
-- **Producers** are idempotent with `acks=all` and lz4 compression; the dead letter and the `index.updated` event are produced before the offset is committed.
+- **Payloads** are JSON with a schema per topic in `schemas/` (`cdc.event.v1`, `index.updated.v1`); every record carries headers `event-type`, `schema-version`, `content-type`, `producer` and `tenant-id`. The change event is a Debezium-style envelope (`op` c, u, d, or r for a row of the initial snapshot, which is indexed as a create; `before`, `after`, `source.ts_ms`) with an event id and the entity's version.
+- **Dead-letter headers**: `dlt-reason` (`poison`, `non-retriable`, `max-attempts`, `panic`), `dlt-stage`, `dlt-error-type`, `dlt-error-message`, `dlt-attempts`, `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-consumer-group`, `dlt-failed-at`. The original key, value and headers are kept, so the record can be sent again; a value too large for the topic is cut and marked with `dlt-value-truncated` and `dlt-original-value-size` (the original is at the position the headers name).
+- **Producers** are idempotent with `acks=all` and lz4 compression (`KAFKA_COMPRESSION`; Azure Event Hubs accepts only `gzip` or `none`, and the Azure overlay sets `gzip`); the dead letter and the `index.updated` event are produced before the offset is committed.
 - **Consumer**: cooperative-sticky rebalancing; on revoke, records of the revoked partitions are dropped from the lanes and their last done positions committed; manual commits only.
 - **Topics** are created by `embedpipe topics` (or the compose and Kubernetes jobs), never by broker auto-creation; `KAFKA_CREATE_TOPICS=true` makes the pipeline create them at start.
 - **Security**: `KAFKA_SECURITY_PROTOCOL` `PLAINTEXT`, `SSL`, `SASL_PLAINTEXT` or `SASL_SSL`; SASL `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512` or `OAUTHBEARER` (token read from `KAFKA_SASL_OAUTH_TOKEN_FILE` on every connection); a custom CA with `KAFKA_TLS_CA_FILE`.
@@ -276,8 +278,9 @@ PostgreSQL (migrations embedded in the binary, applied by `embedpipe migrate` or
 |---|---|
 | `entities` | One row per ticket or article and tenant: current version, deleted flag, text after redaction, labels, enrichment (summary, category, sentiment, and a JSON column with source, model, redaction counts and any error), content hash, embedder, the entity vector (`vector(384)`, HNSW cosine) and timestamps. Primary key `(tenant_id, entity_id)`. |
 | `entity_chunks` | The chunks of each entity with their vectors (HNSW cosine) and filter columns (kind, category, sentiment, updated_at). Replaced in the same transaction as the entity. |
-| `entity_versions` | Every applied version: op, event id, source time. |
-| `dead_letters` | Every dead-lettered record (unique by topic, partition and offset). |
+| `entity_versions` | Every applied version: op, event id, source time, and the title and summary until the entity is deleted. |
+| `index_announcements` | Index writes whose `emb.index.updated` is not confirmed yet: written in the transaction of the index write, removed after the produce. |
+| `dead_letters` | Every dead-lettered record (unique by topic, partition and offset) for the browser: the first 8,000 bytes of the value, with personal data redacted (the topic keeps the original for its 28 days). A record whose key and value name different tenants is shown to operators only. The table has no retention of its own: delete old rows by `failed_at`; rows written before redaction was added hold the original text and are redacted only when shown. |
 | `index_meta`, `schema_migrations` | The embedder and dimension the index was built with (a mismatch refuses to start), and the applied migrations. |
 
 Redis (`REDIS_KEY_PREFIX`, default `emb:`):
@@ -285,7 +288,7 @@ Redis (`REDIS_KEY_PREFIX`, default `emb:`):
 | Key | What it holds |
 |---|---|
 | `emb:ec:<sha256(embedder, text)>` | A cached embedding, 24 hours (`EMBED_CACHE_TTL`). |
-| `emb:dedup:<event id>` | A seen event id, for `DEDUP_WINDOW`. |
+| `emb:dedup:<tenant>/<entity>:<event id>` | A seen event, for `DEDUP_WINDOW` (event ids are unique only within their source). |
 | `emb:rl:<tenant>` | The tenant's token bucket (a Lua script refills and takes atomically). |
 | `emb:stats:<instance>`, `emb:stats:instances` | Each pipeline instance's counters and histograms, and a sorted set of live instances by last report. |
 
@@ -302,7 +305,7 @@ Everything is read from the environment; the defaults run the whole service offl
 | Variable | Default | Meaning |
 |---|---|---|
 | `EMB_HTTP_ADDR`, `EMB_PIPELINE_ADDR` | `:8080`, `:9090` | API listener; pipeline health and metrics listener. |
-| `EMB_API_KEYS` | (none) | `key=tenant,...`; required for `serve` except with `--demo`. |
+| `EMB_API_KEYS` | (none) | `key=tenant,...`; required for `serve`. |
 | `EMB_OPERATOR_TENANTS` | (none) | Tenants that may see unattributed dead letters. |
 | `EMB_CORS_ORIGINS` | (none) | Allowed origins, if the UI is served from another origin. |
 | `EMB_SHUTDOWN_TIMEOUT`, `DRAIN_TIMEOUT` | `20s`, `30s` | HTTP shutdown; pipeline drain before the final commit. |
@@ -313,10 +316,10 @@ Everything is read from the environment; the defaults run the whole service offl
 | `REDIS_URL`, `REDIS_KEY_PREFIX`, `REDIS_CA_CERT` | (in process), `emb:`, (none) | |
 | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_CLIENT_ID`, `KAFKA_TOPIC_PREFIX`, `KAFKA_CONSUMER_GROUP` | (none), `embedpipe`, `emb.`, `emb-indexer` | |
 | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SASL_OAUTH_TOKEN_FILE`, `KAFKA_TLS_CA_FILE` | `PLAINTEXT` | See Kafka design. |
-| `KAFKA_PARTITIONS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS`, `KAFKA_PUBLISH_TIMEOUT` | `6`, `1`, `false`, `10s` | |
+| `KAFKA_PARTITIONS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS`, `KAFKA_PUBLISH_TIMEOUT`, `KAFKA_COMPRESSION` | `6`, `1`, `false`, `10s`, `lz4` | Compression: `none`, `gzip`, `lz4`, `snappy` or `zstd`. |
 | `PIPELINE_LANES`, `PIPELINE_STAGE_BUFFER`, `ENRICH_CONCURRENCY` | `4`, `64`, `4` | Parallelism and channel depth (the backpressure point). |
 | `EMBED_BATCH_SIZE`, `EMBED_LINGER`, `SINK_BATCH`, `COMMIT_INTERVAL` | `64`, `10ms`, `64`, `1s` | |
-| `EMBED_TOKENS_PER_MINUTE`, `EMBED_CACHE_TTL`, `EMBED_CACHE_SIZE` | `1000000`, `24h`, `50000` | Provider budget; Redis TTL; in-process LRU entries. |
+| `EMBED_TOKENS_PER_MINUTE`, `EMBED_CACHE_TTL`, `EMBED_CACHE_SIZE` | `1000000`, `24h`, `50000` | Provider budget per process; Redis TTL; in-process LRU entries. |
 | `RETRY_MAX_ATTEMPTS`, `RETRY_BASE`, `RETRY_MAX` | `5`, `100ms`, `5s` | |
 | `DEDUP_WINDOW`, `CHUNK_MAX_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `STATS_INTERVAL` | `1h`, `120`, `20`, `2s` | |
 | `ENRICH_PROVIDER`, `LLM_PROVIDER` | stand-in, or the provider whose key is set | `standin`, `openai` or `anthropic` for enrichment and the answerer. |
@@ -357,7 +360,7 @@ In every cloud overlay the Ingress sends `/v1` to the API and everything else to
 |---|---|
 | `k8s/overlays/local` (kind) | Namespace with the restricted Pod Security Standard, in-cluster PostgreSQL (pgvector), Redis and single-node Kafka, a topics Job, a generator Job, a generated `emb-secrets` with local-only values, one replica of each. `kind load docker-image realtime-embedding-pipeline:local realtime-embedding-pipeline-ui:local`, then `kubectl apply -k k8s/overlays/local`; `kubectl port-forward svc/emb-ui 3000:80` for the UI. |
 | `k8s/overlays/aws` | ECR images, IRSA (`eks.amazonaws.com/role-arn`), ALB Ingress with ACM (health checks on `/readyz` and `/healthz`), External Secrets from AWS Secrets Manager into `emb-secrets` (RDS for PostgreSQL with `sslmode=require`, ElastiCache with `rediss://`, Amazon MSK over TLS with SASL/SCRAM-SHA-512 on 9096; a commented patch switches to TLS-only on 9094), replication factor 3. IAM authentication on 9098 is not implemented. |
-| `k8s/overlays/azure` | ACR images, Microsoft Entra Workload ID (`azure.workload.identity/client-id` on the ServiceAccount, `azure.workload.identity/use: "true"` on the backend pods), the application routing ingress, External Secrets from Key Vault (Azure Database for PostgreSQL Flexible Server with `sslmode=require`, Azure Cache for Redis on `rediss://...:6380`, Event Hubs on `:9093` with `SASL_SSL` and `PLAIN`, user `$ConnectionString`). |
+| `k8s/overlays/azure` | ACR images, Microsoft Entra Workload ID (`azure.workload.identity/client-id` on the ServiceAccount, `azure.workload.identity/use: "true"` on the backend pods), the application routing ingress, External Secrets from Key Vault (Azure Database for PostgreSQL Flexible Server with `sslmode=require`, Azure Cache for Redis on `rediss://...:6380`, Event Hubs on `:9093` with `SASL_SSL`, `PLAIN` and gzip, user `$ConnectionString`). |
 | `k8s/overlays/gcp` | Artifact Registry images, Workload Identity (`iam.gke.io/gcp-service-account`), GCE Ingress with a ManagedCertificate and a BackendConfig per backend, External Secrets from Secret Manager (Cloud SQL over private IP, with a commented Cloud SQL Auth Proxy sidecar patch; Memorystore with `REDIS_CA_CERT`), and Google Managed Service for Apache Kafka on `bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092` with `SASL_SSL` and `OAUTHBEARER`: a small native sidecar refreshes a Google access token from the metadata server into a shared in-memory volume, and the pipeline reads it on each connection. |
 
 Placeholders are written as `REPLACE_WITH_...` or `<...>`. The cloud infrastructure these overlays expect (cluster, registry, database, cache, Kafka, identities and the runtime secret) is created by the Terraform in [`../../../infra/terraform/`](../../../infra/terraform/); the overlays use this project's name, `realtime-embedding-pipeline`, as the namespace and ServiceAccount, so that name has to be in the Terraform `projects` list.
@@ -383,14 +386,14 @@ sh scripts/ci-kafka-e2e.sh                   # the end-to-end run over Kafka tha
 cd frontend && npm ci && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
 ```
 
-Counted from the code: **109 offline tests plus 11 subtests**. The `integration` build tag adds **15 tests plus 9 subtests**, for 124 tests and 20 subtests in all. An earlier set of 80 and 13 tests passed, the first with `-race`, the second against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Kafka 3.9.0 on localhost. The web UI has **28 Vitest tests in 6 files**, all passing, run in jsdom with the API mocked at the network layer by MSW using payloads recorded from this service.
+Counted from the code: **140 offline tests plus 15 subtests**. The `integration` build tag adds **19 tests plus 13 subtests**, for 159 tests and 28 subtests in all; they pass with `-race` against PostgreSQL 16 with pgvector 1.0.0, Redis 7 and Kafka 3.9.0 on localhost. The web UI has **31 Vitest tests in 6 files**, all passing, run in jsdom with the API mocked at the network layer by MSW using payloads recorded from this service.
 
 What they cover:
 
 - **Unit tests**: redaction, chunking (budgets, overlap, offsets), the hashing embedder, the token bucket, the embedding cache, the dedup window, retries and error classification, the enricher (schema validation of model output, fallback, re-redaction) and the answerer (citations checked against the sources given), the OpenAI and Anthropic adapters against `httptest` servers, configuration validation, JSON Schemas, the generator's determinism and labels, the offset tracker (contiguous commits, revokes), the evaluation metrics.
-- **Pipeline tests** over the in-memory bus: the full seed-7 stream indexed with the end offsets committed, versions applied in order with duplicates and stale versions skipped, deletes removed from search, PII redacted before indexing, poison records dead-lettered with their headers and shown by the browser, transient embedding errors retried and permanent ones dead-lettered, a store outage that stops the pipeline without committing, idempotent redelivery after a crash, a revoke that drains, commits and resumes, lag measurement, the offset tracker (commits stop at the first unfinished offset; an empty revoke does not wait for other partitions), and the shared store conformance suite against the memory store.
-- **API and CLI tests** over a real HTTP server: authentication and tenant selection, search and entities, similar tickets and suggestions, stats and the dead-letter browser, rate limiting with `Retry-After` and CORS; the CLI's usage errors, generate, replay and search, the evaluation gate, a small bench, and `serve` refusing to start without API keys.
-- **Integration tests** (`-tags integration`), each isolated in its own PostgreSQL schema, Redis key prefix, Kafka topics and consumer group, all removed afterwards: the store conformance suite, idempotent migrations and the embedder check on pgvector, concurrent writers of different versions of one entity (the newest always wins), the Redis embedding cache, dedup window and rate limit (one bucket shared by two limiter instances), produce, consume, commit and resume and the dead-letter headers on a real broker, and the pipeline wired as in production (`app.New`) over Kafka, PostgreSQL and Redis: end to end, a store outage after which the next group member redoes the work, and two members rebalancing without losing records.
+- **Pipeline tests** over the in-memory bus: the full seed-7 stream indexed with the end offsets committed, versions applied in order with duplicates and stale versions skipped, deletes removed from search, PII redacted before indexing, poison records dead-lettered with their headers and shown by the browser, transient embedding errors retried and permanent ones dead-lettered, a store outage that stops the pipeline without committing, idempotent redelivery after a crash, one refused text that does not take its neighbours along, a dead letter sent again, an announcement made up for after an outage of its topic, a dead letter too large for its topic, a misconfigured provider that stops the pipeline, a dedup window whose host vanished, a revoke that drains, commits and resumes, lag measurement, the offset tracker (commits stop at the first unfinished offset; an empty revoke does not wait for other partitions), and the shared store conformance suite against the memory store.
+- **API and CLI tests** over a real HTTP server: authentication and tenant selection, search and entities, similar tickets and suggestions, stats and the dead-letter browser, rate limiting with `Retry-After` and CORS, a Redis outage; the CLI's usage errors, generate, replay and search, the evaluation gate, a small bench, and `serve` refusing to start without API keys.
+- **Integration tests** (`-tags integration`), each isolated in its own PostgreSQL schema, Redis key prefix, Kafka topics and consumer group, all removed afterwards: the store conformance suite, idempotent migrations and the embedder check on pgvector, full results for a small tenant and a narrow filter, data that PostgreSQL refuses, concurrent writers of different versions of one entity (the newest always wins), the Redis embedding cache, dedup window and rate limit (one bucket shared by two limiter instances), produce, consume, commit and resume and the dead-letter headers on a real broker, records near the broker's size limit with every codec, and the pipeline wired as in production (`app.New`) over Kafka, PostgreSQL and Redis: end to end, a store outage after which the next group member redoes the work, and two members rebalancing without losing records.
 - **End to end over Kafka** (`scripts/ci-kafka-e2e.sh`): migrate, create topics, produce the seed-7 stream, run `embedpipe pipeline` until every event is processed, check that exactly the poison records were dead-lettered, stop it with SIGTERM (exit 0), start it again and check that nothing is reprocessed, then evaluate on PostgreSQL with the quality gate. Measured here: 1,152 of 1,152 events processed (1,082 upserted, 15 deleted, 28 duplicates and 25 stale versions skipped, 2 dead-lettered, which were the 2 poison records), 0 records on the second start, and the evaluation scores above; 12.5 seconds in all.
 
 The CI workflow (`.github/workflows/go-realtime-embedding-pipeline.yml`) runs four jobs: tests (gofmt, vet, staticcheck, race tests, build, the smoke run with the quality gate and a short bench), integration (PostgreSQL with pgvector, Redis and Kafka as service containers, the integration tests and the end-to-end script), the web UI (lint, format, typecheck, tests, build) and containers (both images, `docker compose config` and every kustomize overlay).
@@ -401,9 +404,9 @@ Everything below was measured by running the code here, on a shared 4-CPU machin
 
 | Measurement | Result |
 |---|---|
-| Tests (earlier run) | 80 offline tests + 9 subtests; 13 integration tests + 9 subtests; 0 failures |
-| Web UI | 28 Vitest tests, 0 failures; production build 390 kB of JavaScript (120 kB gzipped) and 20 kB of CSS |
-| Search quality (seed 7, memory and PostgreSQL) | similar tickets hit@1 1.000, P@5 0.997; article suggestions hit@1 0.988, MRR@10 0.9935 (random: 0.057 and 0.036) |
+| Tests | 140 offline tests + 15 subtests; 19 integration tests + 13 subtests; 0 failures |
+| Web UI | 31 Vitest tests, 0 failures; production build 390 kB of JavaScript (120 kB gzipped) and 20 kB of CSS |
+| Search quality (seed 7, memory and PostgreSQL) | similar tickets hit@1 1.000, P@5 0.997; article suggestions hit@1 0.994, MRR@10 0.9965 (random: 0.057 and 0.036) |
 | Steady load, 200 events/s for 2,000 events (`make bench`) | event-to-searchable lag p50 11.6 ms, p95 13.3 ms, p99 13.3 ms, max 15.1 ms |
 | Backlog of 5,371 events, 1,000,000 tokens/min budget | 11.5 s, 467 events/s, bound by the embedding budget (batch embed p95 662 ms waiting on the token bucket) |
 | Backlog of 5,371 events, budget lifted (`--embed-tpm 100000000 --rate 0`) | 0.35 s, 15,353 events/s; another run gave 0.77 s, 6,993 events/s (shared machine) |
@@ -415,7 +418,7 @@ The bench stream of 2,000 tickets has 5,371 events, including 94 duplicates, 103
 ## Limitations and next steps
 
 - The default embedder, enricher and answerer are stand-ins. The hashing embedder is lexical and the synthetic tickets share template phrasing, which makes the evaluation favourable; the rule-based sentiment is crude (a billing complaint that opens with thanks is labelled positive). Real model quality, latency and cost were not measured; `emb_llm_tokens_total` and `emb_stage_duration_seconds{stage="enrich"}` are the metrics to watch when a model is switched on.
-- An embedding provider outage dead-letters records after the retries are spent rather than pausing consumption behind a circuit breaker; a breaker, and a tool to redrive the dead-letter topic, are the next steps.
+- An embedding provider outage dead-letters records after the retries are spent rather than pausing consumption behind a circuit breaker; a breaker, and a tool to redrive the dead-letter topic, are the next steps. Until then, a dead-lettered event can be sent again as it is.
 - Delivery is at least once with an idempotent sink, not Kafka exactly-once transactions; `emb.index.updated` may be published twice for one version after a crash.
 - Amazon MSK IAM authentication (port 9098) is not implemented; the AWS overlay uses SASL/SCRAM. The GCP OAUTHBEARER token sidecar and every cloud overlay were rendered with `kubectl kustomize` but never applied to a real cluster.
 - Changing the embedding model or dimension needs a re-index into a fresh database; there is no online migration between embedders.
@@ -451,7 +454,7 @@ docs/architecture.png   the diagram (source: docs/diagrams/realtime-embedding-pi
 
 ## Built with AI assistance
 
-Every command and number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data: the offline and integration tests, the end-to-end run over Kafka, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: the Docker image builds (backend and web UI), docker compose and any Kubernetes deployment (there was no Docker daemon or cluster; the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
+Every command and number in this README (test counts aside) was produced by running the code in this repository locally on the synthetic data: the offline and integration tests, the end-to-end run over Kafka, the benchmarks, the evaluation in memory and on PostgreSQL, the HTTP walkthrough and the web UI's lint, tests and build, against a local PostgreSQL 16 with pgvector 0.6.0 and later 1.0.0, Redis 7 and Apache Kafka 3.9.0. Both images were built and started. Not run here: the whole docker compose stack and any Kubernetes deployment (the compose file was checked with `docker compose config` and every kustomize overlay was rendered with `kubectl kustomize`), and any real OpenAI or Anthropic API call.
 
 ## License
 

@@ -17,7 +17,9 @@ import (
 
 // Chunker packs whole sentences into chunks of at most MaxTokens estimated
 // tokens, repeating up to Overlap tokens of trailing sentences at the start of
-// the next chunk. A sentence longer than MaxTokens is split on words.
+// the next chunk. A sentence longer than MaxTokens is split on words, and a word
+// longer than that (a pasted base64 block, or Chinese and Japanese text, which
+// have no spaces) between characters.
 type Chunker struct {
 	MaxTokens int
 	Overlap   int
@@ -75,6 +77,15 @@ func splitLong(s string, maxTok int) []string {
 	var out []string
 	var cur []string
 	for _, w := range words {
+		for textproc.EstimateTokens(w) > maxTok {
+			if len(cur) > 0 {
+				out = append(out, strings.Join(cur, " "))
+				cur = nil
+			}
+			head := textproc.CutBytes(w, 4*maxTok) // EstimateTokens counts 4 bytes per token
+			out = append(out, head)
+			w = w[len(head):]
+		}
 		cand := strings.Join(append(cur, w), " ")
 		if textproc.EstimateTokens(cand) > maxTok && len(cur) > 0 {
 			out = append(out, strings.Join(cur, " "))

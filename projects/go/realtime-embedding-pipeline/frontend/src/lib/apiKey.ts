@@ -27,11 +27,12 @@ export function setApiKey(value: string): void {
   });
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls listener after every change of the key; returns how to stop. */
+export function subscribeApiKey(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
 export function useApiKey(): string {
-  return useSyncExternalStore(subscribe, getApiKey, () => '');
+  return useSyncExternalStore(subscribeApiKey, getApiKey, () => '');
 }

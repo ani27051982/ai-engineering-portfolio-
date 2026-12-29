@@ -79,6 +79,9 @@ func validFilter(f domain.Filter) error {
 	return nil
 }
 
+// cacheTimeout bounds each call to the embedding cache, which only saves work.
+const cacheTimeout = time.Second
+
 // embedTexts embeds through the cache.
 func (s *Service) embedTexts(ctx context.Context, texts []string) ([][]float32, error) {
 	keys := make([]string, len(texts))
@@ -87,9 +90,11 @@ func (s *Service) embedTexts(ctx context.Context, texts []string) ([][]float32, 
 	}
 	got := map[string][]float32{}
 	if s.Cache != nil {
-		if m, err := s.Cache.GetMany(ctx, keys); err == nil {
+		cctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+		if m, err := s.Cache.GetMany(cctx, keys); err == nil {
 			got = m
 		}
+		cancel()
 	}
 	var miss []string
 	var missIdx []int
@@ -116,7 +121,9 @@ func (s *Service) embedTexts(ctx context.Context, texts []string) ([][]float32, 
 			fresh[keys[i]] = vs[j]
 		}
 		if s.Cache != nil {
-			_ = s.Cache.SetMany(ctx, fresh)
+			cctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+			_ = s.Cache.SetMany(cctx, fresh)
+			cancel()
 		}
 	}
 	return out, nil

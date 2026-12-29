@@ -82,7 +82,9 @@ func TestRevokedPartitionsRefuseRecordsAndAbandonedOnesBlockTheCommit(t *testing
 	}
 	tr.forget([]stream.TP{tp})
 	tr.assign([]stream.TP{tp})
-	if !tr.add(rec(2, 1)) {
+	again := []stream.Record{rec(2, 1)}
+	tr.stamp(again)
+	if !tr.add(again[0]) {
 		t.Fatal("reassigned partition refuses the redelivery from the committed offset")
 	}
 }
@@ -95,7 +97,41 @@ func TestEmptyRevokeDoesNotWaitForOtherPartitions(t *testing.T) {
 	if time.Since(start) > 100*time.Millisecond {
 		t.Fatal("an empty revoke waited for unrelated in-flight records")
 	}
-	if p.tr.isRevoked(stream.TP{Topic: "t", Partition: 0}) {
+	if p.tr.isRevoked(rec(0, 0)) {
 		t.Fatal("an empty revoke revoked a partition")
+	}
+}
+
+func TestLeftoversOfAnEarlierAssignmentAreNotTakenForTheNewOne(t *testing.T) {
+	tr := newTracker()
+	tp := stream.TP{Topic: "t", Partition: 4}
+	poll := []stream.Record{rec(4, 0), rec(4, 1), rec(4, 2)}
+	tr.stamp(poll)
+	tr.add(poll[0]) // in the stages when the partition is taken away
+	tr.revoke([]stream.TP{tp})
+	tr.forget([]stream.TP{tp})
+	tr.assign([]stream.TP{tp}) // and given back while the same poll is still being handed out
+	if tr.add(poll[1]) {
+		t.Fatal("a leftover of the old assignment was accepted: the redelivered offsets 0 and 1 would be refused")
+	}
+	if !tr.isRevoked(poll[0]) {
+		t.Fatal("the old copy still counts as current")
+	}
+	again := []stream.Record{rec(4, 0), rec(4, 1), rec(4, 2)}
+	tr.stamp(again)
+	for _, r := range again {
+		if !tr.add(r) {
+			t.Fatalf("redelivered offset %d refused", r.Offset)
+		}
+	}
+	tr.done(poll[0]) // the old copy finishing says nothing about the new one
+	if c := tr.committable(); len(c) != 0 {
+		t.Fatalf("committable %v", c)
+	}
+	for _, r := range again {
+		tr.done(r)
+	}
+	if got := tr.committable()[tp].Next; got != 3 {
+		t.Fatalf("next %d, want 3", got)
 	}
 }

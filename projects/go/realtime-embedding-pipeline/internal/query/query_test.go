@@ -128,6 +128,11 @@ func TestLLMAnswerCitationsAreChecked(t *testing.T) {
 			t.Errorf("%s: %+v", bad, a)
 		}
 	}
+	// the articles do not answer the ticket: the prompt asks for no citation, so none is needed
+	if a := mk(`{"answer":"The articles do not cover this.","citations":[]}`); a.Fallback || a.StandIn ||
+		a.Text != "The articles do not cover this." || len(a.Citations) != 0 {
+		t.Errorf("honest answer: %+v", a)
+	}
 	if a := (Extractive{}).Answer(context.Background(), Question{}, nil); len(a.Citations) != 0 || a.Text == "" {
 		t.Fatal("no-source answer")
 	}

@@ -1,6 +1,6 @@
 // Author: Animesh Kumar Dubey
 
-// Package dedup remembers the event ids the pipeline has applied, for a time
+// Package dedup remembers the events the pipeline has applied, for a time
 // window, so a redelivered or re-sent event is skipped before it costs an
 // enrichment call. An id is marked only after the index write, so a crash
 // between the two never loses an event: it is simply processed again, and the
@@ -15,10 +15,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Window is a set of recently applied event ids.
+// Key names one event: event ids are only unique within the source table they
+// come from, so the entity (tenant/entity id) is part of it.
+func Key(entity, eventID string) string { return entity + ":" + eventID }
+
+// Window is a set of recently applied events (see Key).
 type Window interface {
-	Seen(ctx context.Context, eventID string) (bool, error)
-	Mark(ctx context.Context, eventIDs ...string) error
+	Seen(ctx context.Context, key string) (bool, error)
+	Mark(ctx context.Context, keys ...string) error
 	Kind() string
 }
 

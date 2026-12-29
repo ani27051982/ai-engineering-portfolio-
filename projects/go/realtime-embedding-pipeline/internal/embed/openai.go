@@ -64,7 +64,7 @@ func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error)
 			return nil, retry.Permanent(fmt.Errorf("openai embeddings: bad index %d", d.Index))
 		}
 		if len(d.Embedding) != o.D {
-			return nil, retry.Permanent(fmt.Errorf("openai embeddings: dimension %d, want %d", len(d.Embedding), o.D))
+			return nil, retry.Permanent(fmt.Errorf("openai embeddings: %w: %d, want %d", ErrDimension, len(d.Embedding), o.D))
 		}
 		out[d.Index] = Normalize(d.Embedding)
 	}

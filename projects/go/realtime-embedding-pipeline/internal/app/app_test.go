@@ -162,28 +162,33 @@ func TestBuildLoadsTheSnapshotAndChecksTheEmbedder(t *testing.T) {
 }
 
 func TestOpenRedisErrors(t *testing.T) {
-	ctx := context.Background()
 	dir := t.TempDir()
 	notPEM := filepath.Join(dir, "ca.pem")
 	_ = os.WriteFile(notPEM, []byte("hello"), 0o600)
-	if _, err := OpenRedis(ctx, "http://nope", ""); err == nil || !strings.Contains(err.Error(), "REDIS_URL") {
+	if _, err := OpenRedis("http://nope", ""); err == nil || !strings.Contains(err.Error(), "REDIS_URL") {
 		t.Fatalf("bad url: %v", err)
 	}
-	if _, err := OpenRedis(ctx, "rediss://127.0.0.1:1/0", filepath.Join(dir, "missing.pem")); err == nil || !strings.Contains(err.Error(), "REDIS_CA_CERT") {
+	if _, err := OpenRedis("rediss://127.0.0.1:1/0", filepath.Join(dir, "missing.pem")); err == nil || !strings.Contains(err.Error(), "REDIS_CA_CERT") {
 		t.Fatalf("missing ca: %v", err)
 	}
-	if _, err := OpenRedis(ctx, "rediss://127.0.0.1:1/0", notPEM); err == nil || !strings.Contains(err.Error(), "no certificate") {
+	if _, err := OpenRedis("rediss://127.0.0.1:1/0", notPEM); err == nil || !strings.Contains(err.Error(), "no certificate") {
 		t.Fatalf("bad ca: %v", err)
 	}
+}
+
+func TestBuildStartsWithoutRedis(t *testing.T) {
+	ctx := context.Background()
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := ln.Addr().String()
 	ln.Close()
-	if _, err := OpenRedis(ctx, "redis://"+addr+"/0", ""); err == nil || !strings.Contains(err.Error(), "redis:") {
-		t.Fatalf("closed port: %v", err)
-	}
 	cfg := cfgFrom(t, map[string]string{"REDIS_URL": "redis://" + addr + "/0"})
-	if _, err := Build(ctx, cfg, quiet, Options{}); err == nil {
-		t.Fatal("Build with an unreachable Redis")
+	a, err := Build(ctx, cfg, quiet, Options{})
+	if err != nil {
+		t.Fatalf("an unreachable Redis stopped the start: %v", err)
+	}
+	defer a.Close()
+	if a.Redis == nil || a.Limiter.Kind() != "redis" {
+		t.Fatal("Redis must be used again as soon as it answers")
 	}
 	if a, err := Build(ctx, cfg, quiet, Options{NoRedis: true}); err != nil || a.Redis != nil {
 		t.Fatalf("NoRedis: %v", err)

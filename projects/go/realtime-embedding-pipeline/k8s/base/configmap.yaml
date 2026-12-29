@@ -25,6 +25,8 @@ data:
   ENRICH_CONCURRENCY: "4"
   EMBED_BATCH_SIZE: "64"
   EMBED_LINGER: 10ms
+  # Per process, and the API pods embed queries too: with a paid provider set its limit
+  # divided by the most pods that can run (2 pipeline + up to 6 API).
   EMBED_TOKENS_PER_MINUTE: "1000000"
   COMMIT_INTERVAL: 1s
   DRAIN_TIMEOUT: 30s

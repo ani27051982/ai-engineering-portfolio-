@@ -455,10 +455,17 @@ func TestRevokeDrainsCommitsAndResumes(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	newest := map[string]int64{}
+	for _, e := range ds.Events {
+		var env domain.Envelope
+		if json.Unmarshal(e.Value, &env) == nil && env.Key() == e.Key {
+			newest[e.Key] = max(newest[e.Key], env.Version)
+		}
+	}
 	for key := range ds.Labels.Kind {
 		tenant, id := splitKey(key)
-		if _, err := r.store.Get(context.Background(), tenant, id); err != nil {
-			t.Fatalf("%s missing after the rebalance: %v", key, err)
+		if got, err := r.store.Get(context.Background(), tenant, id); err != nil || got.Version != newest[key] {
+			t.Fatalf("%s is at version %d after the rebalance, want %d (%v)", key, got.Version, newest[key], err)
 		}
 	}
 }

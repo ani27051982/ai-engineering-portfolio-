@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgvector/pgvector-go"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/domain"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/migrate"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/retry"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/store"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/migrations"
 )
@@ -28,6 +30,28 @@ import (
 type Store struct {
 	Pool     *pgxpool.Pool
 	EfSearch int
+}
+
+// opTimeout bounds every query and every index write. A database host that
+// vanishes without closing its connections would otherwise block the caller for
+// as long as the kernel keeps retransmitting.
+const opTimeout = 30 * time.Second
+
+// permanent marks an error that the same record would cause again: PostgreSQL
+// refused the data itself (class 22, data exception, and 23, constraint
+// violation; 54, a value over a server limit). Everything else, a lost
+// connection, a failover, a full disk, a deadlock, is the database's state.
+// 22000 stays retryable: pgvector reports vectors of the wrong dimension with it,
+// which is a configuration mistake and not the record's.
+func permanent(err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && len(pe.Code) == 5 && pe.Code != "22000" {
+		switch pe.Code[:2] {
+		case "22", "23", "54":
+			return retry.Permanent(err)
+		}
+	}
+	return err
 }
 
 var _ store.Store = (*Store)(nil)
@@ -54,6 +78,9 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 		cfg.ConnConfig.RuntimeParams["search_path"] = o.Schema + ",public"
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "embedpipe"
+	if cfg.ConnConfig.ConnectTimeout == 0 {
+		cfg.ConnConfig.ConnectTimeout = 10 * time.Second
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: %w", err)
@@ -85,7 +112,11 @@ func (s *Store) Migrate(ctx context.Context) ([]int, error) {
 func (s *Store) Kind() string { return "postgres" }
 
 // Ping implements store.Store.
-func (s *Store) Ping(ctx context.Context) error { return s.Pool.Ping(ctx) }
+func (s *Store) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	return s.Pool.Ping(ctx)
+}
 
 // Close implements store.Store.
 func (s *Store) Close() { s.Pool.Close() }
@@ -153,11 +184,13 @@ func nullTime(t time.Time) any {
 // Apply implements store.Store.
 func (s *Store) Apply(ctx context.Context, rec domain.IndexRecord) (domain.ApplyResult, error) {
 	if rec.TenantID == "" || rec.EntityID == "" || rec.Version < 1 {
-		return domain.ApplyResult{}, errors.New("pgstore: record without tenant, entity id or version")
+		return domain.ApplyResult{}, retry.Permanent(errors.New("pgstore: record without tenant, entity id or version"))
 	}
 	if !rec.Deleted() && len(rec.Chunks) != len(rec.Vectors) {
-		return domain.ApplyResult{}, fmt.Errorf("pgstore: %d chunks but %d vectors", len(rec.Chunks), len(rec.Vectors))
+		return domain.ApplyResult{}, retry.Permanent(fmt.Errorf("pgstore: %d chunks but %d vectors", len(rec.Chunks), len(rec.Vectors)))
 	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	var res domain.ApplyResult
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		var prev int64
@@ -179,7 +212,9 @@ func (s *Store) Apply(ctx context.Context, rec domain.IndexRecord) (domain.Apply
 			tag, err := tx.Exec(ctx, `INSERT INTO entities (tenant_id, entity_id, kind, version, deleted, source_ts)
 				VALUES ($1, $2, $3, $4, true, $5)
 				ON CONFLICT (tenant_id, entity_id) DO UPDATE SET version = excluded.version, deleted = true,
-					embedding = NULL, chunk_count = 0, source_ts = excluded.source_ts, indexed_at = now()
+					embedding = NULL, chunk_count = 0, source_ts = excluded.source_ts, indexed_at = now(),
+					title = '', body = '', product = '', status = '', priority = '', channel = '', tags = '{}',
+					category = '', sentiment = '', summary = '', enrichment = '{}', content_hash = '', embedder = ''
 				WHERE entities.version < excluded.version`,
 				rec.TenantID, rec.EntityID, rec.Kind, rec.Version, rec.SourceTime)
 			if err != nil || tag.RowsAffected() == 0 {
@@ -190,10 +225,18 @@ func (s *Store) Apply(ctx context.Context, rec domain.IndexRecord) (domain.Apply
 				rec.TenantID, rec.EntityID); err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO entity_versions (tenant_id, entity_id, version, op, event_id, source_ts)
+			// what the deleted text said goes from the history too; its versions, labels and times stay
+			if _, err := tx.Exec(ctx, `UPDATE entity_versions SET title = '', summary = ''
+				WHERE tenant_id = $1 AND entity_id = $2 AND (title <> '' OR summary <> '')`,
+				rec.TenantID, rec.EntityID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO entity_versions (tenant_id, entity_id, version, op, event_id, source_ts)
 				VALUES ($1, $2, $3, 'd', $4, $5) ON CONFLICT DO NOTHING`,
-				rec.TenantID, rec.EntityID, rec.Version, rec.EventID, rec.SourceTime)
-			return err
+				rec.TenantID, rec.EntityID, rec.Version, rec.EventID, rec.SourceTime); err != nil {
+				return err
+			}
+			return announce(ctx, tx, rec)
 		}
 		st, e := rec.State, rec.Enrichment
 		enr, err := json.Marshal(map[string]any{"source": e.Source, "model": e.Model, "pii": e.PII, "error": e.Error})
@@ -248,21 +291,62 @@ func (s *Store) Apply(ctx context.Context, rec domain.IndexRecord) (domain.Apply
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO entity_versions (tenant_id, entity_id, version, op, title, status, category,
+		if _, err := tx.Exec(ctx, `INSERT INTO entity_versions (tenant_id, entity_id, version, op, title, status, category,
 				sentiment, summary, content_hash, event_id, source_ts)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING`,
 			rec.TenantID, rec.EntityID, rec.Version, rec.Op, st.Title, st.Status, e.Category, e.Sentiment, e.Summary,
-			rec.ContentHash, rec.EventID, rec.SourceTime)
-		return err
+			rec.ContentHash, rec.EventID, rec.SourceTime); err != nil {
+			return err
+		}
+		return announce(ctx, tx, rec)
 	})
 	if err != nil {
-		return domain.ApplyResult{}, fmt.Errorf("pgstore: apply %s v%d: %w", rec.EntityID, rec.Version, err)
+		return domain.ApplyResult{}, fmt.Errorf("pgstore: apply %s v%d: %w", rec.EntityID, rec.Version, permanent(err))
 	}
 	return res, nil
 }
 
+// announce notes, in the transaction of the write, that it must be published.
+func announce(ctx context.Context, tx pgx.Tx, rec domain.IndexRecord) error {
+	_, err := tx.Exec(ctx, `INSERT INTO index_announcements (tenant_id, entity_id, version, event)
+		VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, entity_id, version) DO UPDATE SET event = excluded.event`,
+		rec.TenantID, rec.EntityID, rec.Version, rec.Announcement(time.Now()))
+	return err
+}
+
+// Unannounced implements store.Store.
+func (s *Store) Unannounced(ctx context.Context, tenant, id string) ([]domain.Announcement, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	rows, err := s.Pool.Query(ctx, `SELECT event FROM index_announcements WHERE tenant_id = $1 AND entity_id = $2
+		ORDER BY version`, tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[domain.Announcement])
+}
+
+// Announced implements store.Store in one statement.
+func (s *Store) Announced(ctx context.Context, as ...domain.Announcement) error {
+	if len(as) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	tenants, ids, versions := make([]string, len(as)), make([]string, len(as)), make([]int64, len(as))
+	for i, a := range as {
+		tenants[i], ids[i], versions[i] = a.TenantID, a.EntityID, a.Version
+	}
+	_, err := s.Pool.Exec(ctx, `DELETE FROM index_announcements a
+		USING unnest($1::text[], $2::text[], $3::bigint[]) AS d(tenant_id, entity_id, version)
+		WHERE a.tenant_id = d.tenant_id AND a.entity_id = d.entity_id AND a.version <= d.version`, tenants, ids, versions)
+	return err
+}
+
 // Version implements store.Store.
 func (s *Store) Version(ctx context.Context, tenant, id string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	var v int64
 	err := s.Pool.QueryRow(ctx, `SELECT version FROM entities WHERE tenant_id = $1 AND entity_id = $2`, tenant, id).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -301,11 +385,16 @@ func scanEntity(row pgx.Row) (domain.Entity, error) {
 	if len(e.Tags) == 0 {
 		e.Tags = nil
 	}
+	if e.Deleted { // a replica of the previous version may have left the text in the row
+		e.EraseText()
+	}
 	return e, nil
 }
 
 // Get implements store.Store.
 func (s *Store) Get(ctx context.Context, tenant, id string) (domain.Entity, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	e, err := scanEntity(s.Pool.QueryRow(ctx, `SELECT `+entityCols+` FROM entities WHERE tenant_id = $1 AND entity_id = $2`, tenant, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e, domain.ErrNotFound
@@ -315,6 +404,8 @@ func (s *Store) Get(ctx context.Context, tenant, id string) (domain.Entity, erro
 
 // EntityVector implements store.Store.
 func (s *Store) EntityVector(ctx context.Context, tenant, id string) ([]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	var v pgvector.Vector
 	err := s.Pool.QueryRow(ctx, `SELECT embedding FROM entities
 		WHERE tenant_id = $1 AND entity_id = $2 AND NOT deleted AND embedding IS NOT NULL`, tenant, id).Scan(&v)
@@ -326,6 +417,8 @@ func (s *Store) EntityVector(ctx context.Context, tenant, id string) ([]float32,
 
 // History implements store.Store (newest first).
 func (s *Store) History(ctx context.Context, tenant, id string, limit int) ([]domain.VersionEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	if limit <= 0 {
 		limit = 100
 	}
@@ -346,6 +439,13 @@ func (s *Store) History(ctx context.Context, tenant, id string, limit int) ([]do
 	if err != nil {
 		return nil, err
 	}
+	erased := false
+	for i := range out { // newest first; a delete by a replica of the previous version left the older text
+		if erased {
+			out[i].Title, out[i].Summary = "", ""
+		}
+		erased = erased || out[i].Op == domain.OpDelete
+	}
 	if len(out) == 0 {
 		if _, err := s.Get(ctx, tenant, id); err != nil {
 			return nil, err
@@ -356,6 +456,8 @@ func (s *Store) History(ctx context.Context, tenant, id string, limit int) ([]do
 
 // List implements store.Store (newest updated first).
 func (s *Store) List(ctx context.Context, tenant string, q domain.ListQuery) ([]domain.Entity, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	where := `tenant_id = $1 AND ($2 = '' OR kind = $2) AND ($3 OR NOT deleted)`
 	var total int
 	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM entities WHERE `+where, tenant, q.Kind, q.IncludeDeleted).Scan(&total); err != nil {
@@ -405,32 +507,64 @@ func filterSQL(a string, f domain.Filter, args []any) (string, []any) {
 	return " AND " + strings.Join(conds, " AND "), args
 }
 
-// SearchChunks implements store.Store: an HNSW scan of the chunks (filters
-// applied in the scan), then the best chunk per entity.
+// score is the cosine similarity of col to the query vector $2. A vector without
+// content (a text of stopwords only, with the hashing embedder) has no direction:
+// its distance is NaN, which JSON cannot carry, and its similarity counts as 0.
+func score(col string) string {
+	return "coalesce(nullif(1 - (" + col + " <=> $2), 'NaN'), 0)"
+}
+
+// twice runs an approximate search and, when it returns fewer than want rows, the
+// same search exactly. The HNSW scan returns about hnsw.ef_search nearest rows of
+// all tenants and PostgreSQL applies the tenant and the filters afterwards, so a
+// small tenant or a narrow filter can come back short or empty although enough
+// rows match. The exact run cannot use the vector index; it finds the tenant's
+// rows through the ordinary indexes.
+func (s *Store) twice(ctx context.Context, want int, query func(tx pgx.Tx) (rows int, err error)) error {
+	return s.withEf(ctx, max(s.EfSearch, want), func(tx pgx.Tx) error {
+		n, err := query(tx)
+		if err != nil || n >= want {
+			return err
+		}
+		// the other settings are the defaults; were they off too, the planner could still take the vector index
+		if _, err := tx.Exec(ctx, `SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = on;
+			SET LOCAL enable_seqscan = on; SET LOCAL enable_sort = on`); err != nil {
+			return err
+		}
+		_, err = query(tx)
+		return err
+	})
+}
+
+// SearchChunks implements store.Store: the nearest chunks that pass the filter,
+// then the best chunk per entity.
 func (s *Store) SearchChunks(ctx context.Context, tenant string, vec []float32, f domain.Filter, k, candidates int) ([]domain.Hit, error) {
 	candidates = max(candidates, k)
 	cond, args := filterSQL("c", f, []any{tenant, pgvector.NewVector(vec), candidates})
 	q := `SELECT c.entity_id, c.ord, c.content, c.score, e.kind, e.title, e.category, e.sentiment, e.status, e.summary,
 			e.version, coalesce(e.updated_at, 'epoch'::timestamptz)
-		FROM (SELECT c.tenant_id, c.entity_id, c.ord, c.content, 1 - (c.embedding <=> $2) AS score
+		FROM (SELECT c.tenant_id, c.entity_id, c.ord, c.content, ` + score("c.embedding") + ` AS score
 		      FROM entity_chunks c WHERE c.tenant_id = $1` + cond + `
 		      ORDER BY c.embedding <=> $2 LIMIT $3) c
 		JOIN entities e ON e.tenant_id = c.tenant_id AND e.entity_id = c.entity_id AND NOT e.deleted
 		ORDER BY c.score DESC, c.entity_id, c.ord`
 	var hits []domain.Hit
-	err := s.withEf(ctx, max(s.EfSearch, candidates), func(tx pgx.Tx) error {
+	err := s.twice(ctx, candidates, func(tx pgx.Tx) (int, error) {
+		hits = nil
 		rows, err := tx.Query(ctx, q, args...)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		defer rows.Close()
+		n := 0
 		seen := map[string]bool{}
 		for rows.Next() {
+			n++
 			var h domain.Hit
 			var content string
 			if err := rows.Scan(&h.EntityID, &h.ChunkOrd, &content, &h.Score, &h.Kind, &h.Title, &h.Category,
 				&h.Sentiment, &h.Status, &h.Summary, &h.Version, &h.UpdatedAt); err != nil {
-				return err
+				return n, err
 			}
 			if seen[h.EntityID] || len(hits) >= k {
 				continue
@@ -440,7 +574,7 @@ func (s *Store) SearchChunks(ctx context.Context, tenant string, vec []float32, 
 			h.UpdatedAt = utc(h.UpdatedAt)
 			hits = append(hits, h)
 		}
-		return rows.Err()
+		return n, rows.Err()
 	})
 	return hits, err
 }
@@ -456,15 +590,16 @@ func utc(t time.Time) time.Time {
 func (s *Store) SearchEntities(ctx context.Context, tenant string, vec []float32, f domain.Filter, k int) ([]domain.Hit, error) {
 	cond, args := filterSQL("e", f, []any{tenant, pgvector.NewVector(vec), k})
 	q := `SELECT e.entity_id, e.kind, e.title, e.category, e.sentiment, e.status, e.summary, e.version,
-			coalesce(e.updated_at, 'epoch'::timestamptz), 1 - (e.embedding <=> $2),
+			coalesce(e.updated_at, 'epoch'::timestamptz), ` + score("e.embedding") + `,
 			coalesce((SELECT content FROM entity_chunks c WHERE c.tenant_id = e.tenant_id AND c.entity_id = e.entity_id AND c.ord = 0), e.summary)
 		FROM entities e WHERE e.tenant_id = $1 AND NOT e.deleted AND e.embedding IS NOT NULL` + cond + `
 		ORDER BY e.embedding <=> $2, e.entity_id LIMIT $3`
 	var hits []domain.Hit
-	err := s.withEf(ctx, max(s.EfSearch, k), func(tx pgx.Tx) error {
+	err := s.twice(ctx, k, func(tx pgx.Tx) (int, error) {
+		hits = nil
 		rows, err := tx.Query(ctx, q, args...)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		defer rows.Close()
 		for rows.Next() {
@@ -472,21 +607,28 @@ func (s *Store) SearchEntities(ctx context.Context, tenant string, vec []float32
 			var text string
 			if err := rows.Scan(&h.EntityID, &h.Kind, &h.Title, &h.Category, &h.Sentiment, &h.Status, &h.Summary,
 				&h.Version, &h.UpdatedAt, &h.Score, &text); err != nil {
-				return err
+				return len(hits), err
 			}
 			h.Snippet = store.Snippet(text)
 			h.UpdatedAt = utc(h.UpdatedAt)
 			hits = append(hits, h)
 		}
-		return rows.Err()
+		return len(hits), rows.Err()
 	})
 	return hits, err
 }
 
 // withEf runs fn in a read-only transaction with hnsw.ef_search set for it.
+// pgvector 0.8 and newer can go on scanning while the filters leave too few rows
+// (up to hnsw.max_scan_tuples; off by default in 0.8); older versions cannot.
 func (s *Store) withEf(ctx context.Context, ef int, fn func(pgx.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL hnsw.ef_search = %d", min(ef, 1000))); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT set_config('hnsw.ef_search', $1, true),
+			CASE WHEN string_to_array(extversion, '.')::int[] >= '{0,8}'
+				THEN set_config('hnsw.iterative_scan', 'strict_order', true) END
+			FROM pg_extension WHERE extname = 'vector'`, fmt.Sprint(min(ef, 1000))); err != nil {
 			return err
 		}
 		return fn(tx)
@@ -495,6 +637,9 @@ func (s *Store) withEf(ctx context.Context, ef int, fn func(pgx.Tx) error) error
 
 // AddDeadLetter implements store.Store.
 func (s *Store) AddDeadLetter(ctx context.Context, dl domain.DeadLetter) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	dl = store.CleanDeadLetter(dl)
 	headers, err := json.Marshal(dl.Headers)
 	if err != nil {
 		return err
@@ -511,12 +656,14 @@ func (s *Store) AddDeadLetter(ctx context.Context, dl domain.DeadLetter) error {
 			stage = excluded.stage, error_type = excluded.error_type, error_message = excluded.error_message,
 			attempts = excluded.attempts, payload = excluded.payload, headers = excluded.headers, failed_at = excluded.failed_at`,
 		dl.TenantID, dl.EntityID, dl.Topic, dl.Partition, dl.Offset, dl.Key, dl.Reason, dl.Stage, dl.ErrorType,
-		dl.ErrorMessage, dl.Attempts, strings.ToValidUTF8(dl.Payload, "?"), headers, failed)
-	return err
+		dl.ErrorMessage, dl.Attempts, dl.Payload, headers, failed)
+	return permanent(err)
 }
 
 // DeadLetters implements store.Store.
 func (s *Store) DeadLetters(ctx context.Context, tenant string, withUnattributed bool, limit int) ([]domain.DeadLetter, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	if limit <= 0 {
 		limit = 100
 	}
@@ -542,6 +689,8 @@ func (s *Store) DeadLetters(ctx context.Context, tenant string, withUnattributed
 
 // Stats implements store.Store.
 func (s *Store) Stats(ctx context.Context, tenant string) (domain.StoreStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	var st domain.StoreStats
 	err := s.Pool.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE kind = 'ticket' AND NOT deleted),

@@ -1,7 +1,7 @@
 // Author: Animesh Kumar Dubey
 
 // One function per route of the Go API (internal/api/api.go).
-import { getJSON, postJSON } from './client';
+import { getJSON, getReadiness, postJSON } from './client';
 import type {
   DLQList,
   Entity,
@@ -20,7 +20,7 @@ import type {
 const enc = encodeURIComponent;
 
 export const api = {
-  readiness: (signal?: AbortSignal) => getJSON<Readiness>('/readyz', signal),
+  readiness: (signal?: AbortSignal) => getReadiness<Readiness>('/readyz', signal),
   stats: (signal?: AbortSignal) => getJSON<StatsResponse>('/v1/stats', signal),
   search: (req: SearchRequest, signal?: AbortSignal) =>
     postJSON<SearchResponse>('/v1/search', req, signal),

@@ -30,6 +30,7 @@ configMapGenerator:
   - name: emb-config
     behavior: merge
     literals:
+      - KAFKA_COMPRESSION=gzip            # Event Hubs refuses every other codec
       - KAFKA_CREATE_TOPICS=true
       - KAFKA_REPLICATION_FACTOR=1        # Event Hubs replicates internally
       - "REDIS_KEY_PREFIX=emb:"

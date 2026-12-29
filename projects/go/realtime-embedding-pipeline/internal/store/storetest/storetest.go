@@ -5,13 +5,16 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/chunk"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/domain"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/embed"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/retry"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/store"
 )
 
@@ -132,6 +135,17 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 				t.Fatal("deleted ticket still searchable")
 			}
 		}
+		// nothing of the text is left, in the entity or in its history
+		if e.Title+e.Body+e.Product+e.Summary+e.ContentHash != "" || len(e.Tags) != 0 || len(e.PII) != 0 {
+			t.Fatalf("the tombstone still holds text: %+v", e)
+		}
+		h, err := s.History(ctx, "demo", "TCK-000001", 10)
+		if err != nil || len(h) != 2 || h[0].Op != domain.OpDelete || h[0].Status+h[0].Category+h[0].Title != "" {
+			t.Fatalf("history after a delete %+v %v", h, err)
+		}
+		if h[1].Title+h[1].Summary != "" || h[1].Category != "billing" {
+			t.Fatalf("the history still holds text: %+v", h[1])
+		}
 		// an older create arriving after the delete changes nothing
 		if res, _ := s.Apply(ctx, Rec(t, "demo", "TCK-000001", domain.KindTicket, 1, "x", "y z", "billing", "neutral", base)); res.Applied {
 			t.Fatal("stale create resurrected a deleted entity")
@@ -250,6 +264,83 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		}
 		if st, _ := s.Stats(ctx, "demo"); st.DeadLetters != 2 {
 			t.Fatalf("stats %+v", st)
+		}
+	})
+	t.Run("DeadLettersOfAnyBytes", func(t *testing.T) {
+		s := newStore(t)
+		avro := "\x00\x00\x00\x00\x07\xffé"
+		if err := s.AddDeadLetter(ctx, domain.DeadLetter{TenantID: "demo", EntityID: avro, Topic: "emb.cdc.events", Offset: 9, Key: avro,
+			Reason: "poison", Stage: "decode", ErrorType: "poison", ErrorMessage: "bad " + avro, Payload: avro,
+			Headers: map[string]string{"x-" + avro: avro}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.DeadLetters(ctx, "demo", false, 10)
+		if err != nil || len(got) != 1 || !strings.HasSuffix(got[0].Payload, "\x07\uFFFDé") || !strings.HasPrefix(got[0].Key, "\uFFFD") {
+			t.Fatalf("%+v %v", got, err)
+		}
+	})
+	t.Run("WritesStayUnannouncedUntilConfirmed", func(t *testing.T) {
+		s := newStore(t)
+		r1 := Rec(t, "demo", "TCK-000020", domain.KindTicket, 1, "Export fails", "The CSV export times out.", "data", "negative", base)
+		d2 := Del("demo", "TCK-000020", domain.KindTicket, 2)
+		apply(t, s, r1, d2, r1) // the last one is stale and announces nothing
+		got, err := s.Unannounced(ctx, "demo", "TCK-000020")
+		if err != nil || len(got) != 2 || got[0].Version != 1 || got[1].Version != 2 || got[1].Op != domain.OpDelete {
+			t.Fatalf("unannounced %+v %v", got, err)
+		}
+		want := r1.Announcement(got[0].IndexedAt)
+		if got[0] != want || got[0].IndexedAt.IsZero() {
+			t.Fatalf("announcement\n got  %+v\n want %+v", got[0], want)
+		}
+		if err := s.Announced(ctx, got[0], domain.Announcement{TenantID: "other", EntityID: "TCK-000020", Version: 9}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := s.Unannounced(ctx, "demo", "TCK-000020"); len(got) != 1 || got[0].Version != 2 {
+			t.Fatalf("after confirming version 1: %+v", got)
+		}
+		if err := s.Announced(ctx, got[1]); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := s.Unannounced(ctx, "demo", "TCK-000020"); len(got) != 0 {
+			t.Fatalf("after confirming version 2: %+v", got)
+		}
+	})
+	t.Run("ImpossibleRecordsArePermanentErrors", func(t *testing.T) {
+		s := newStore(t)
+		r := Rec(t, "demo", "TCK-000030", domain.KindTicket, 1, "a", "b c.", "data", "neutral", base)
+		r.Vectors = nil
+		if _, err := s.Apply(ctx, r); !retry.IsPermanent(err) {
+			t.Fatalf("chunks without vectors: %v", err)
+		}
+		if _, err := s.Apply(ctx, domain.IndexRecord{}); !retry.IsPermanent(err) {
+			t.Fatalf("no ids: %v", err)
+		}
+	})
+	t.Run("AVectorWithoutDirectionHasSimilarityZero", func(t *testing.T) {
+		s := newStore(t)
+		// only stopwords: the hashing embedder gives the zero vector
+		apply(t, s, Rec(t, "demo", "TCK-000040", domain.KindTicket, 1, "Hello", "Hello thanks.", "other", "neutral", base),
+			Rec(t, "demo", "TCK-000041", domain.KindTicket, 1, "Card charged", "Card charged twice.", "billing", "neutral", base))
+		for _, q := range []string{"card charged", "hello"} {
+			chunks, err := s.SearchChunks(ctx, "demo", vec(t, q), domain.Filter{}, 5, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entities, err := s.SearchEntities(ctx, "demo", vec(t, q), domain.Filter{}, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, hits := range [][]domain.Hit{chunks, entities} {
+				if len(hits) != 2 {
+					t.Fatalf("%q: %d hits, want 2", q, len(hits))
+				}
+				if _, err := json.Marshal(hits); err != nil {
+					t.Fatalf("%q: the answer cannot be sent: %v", q, err)
+				}
+			}
+			if q != "hello" && (chunks[0].EntityID != "TCK-000041" || chunks[1].Score != 0) {
+				t.Fatalf("%q: %+v", q, chunks)
+			}
 		}
 	})
 	t.Run("Stats", func(t *testing.T) {

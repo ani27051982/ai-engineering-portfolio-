@@ -51,7 +51,7 @@ replay: generate
 smoke: replay
 	EMB_SNAPSHOT_FILE=reports/index.snapshot.json $(BIN) search --query "invoice charged twice" --k 3
 	EMB_SNAPSHOT_FILE=reports/index.snapshot.json $(BIN) eval --use-store \
-	  --min-similar-hit5 0.8 --min-similar-p5 0.6 --min-article-hit1 0.8 --json reports/eval.json
+	  --min-similar-hit5 0.9 --min-similar-p5 0.8 --min-article-hit1 0.9 --json reports/eval.json
 
 # Throughput and event-to-searchable lag, in memory (backlog and steady phases).
 bench: build

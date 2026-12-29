@@ -16,7 +16,8 @@ import (
 )
 
 // Histogram bounds: bucket i holds values in (lo*f^(i-1), lo*f^i] milliseconds,
-// from 0.1 ms to about 2.6 hours with 7.5% wide buckets.
+// from 0.1 ms to about 1.4 hours. A bucket is 15% wide and a percentile is its
+// upper bound, so a percentile can read up to 15% high.
 const (
 	histLo      = 0.1
 	histFactor  = 1.15

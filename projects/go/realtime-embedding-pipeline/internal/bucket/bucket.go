@@ -45,8 +45,10 @@ func PerMinute(tokensPerMinute int) *Bucket {
 	return New(rate, max(int(rate), 1))
 }
 
-// Reserve takes n tokens (n is capped at the burst) and returns how long the
-// caller must wait before using them.
+// Reserve takes n tokens and returns how long the caller must wait before using
+// them. A request larger than the burst waits for a full bucket only, but all
+// its tokens are charged: the balance goes negative and the callers after it
+// wait until the debt is paid, so the average rate holds.
 func (b *Bucket) Reserve(n int) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -55,17 +57,18 @@ func (b *Bucket) Reserve(n int) time.Duration {
 		b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rate)
 	}
 	b.last = now
-	b.tokens -= min(float64(n), b.burst)
-	if b.tokens >= 0 {
+	missing := min(float64(n), b.burst) - b.tokens
+	b.tokens -= float64(n)
+	if missing <= 0 {
 		return 0
 	}
-	return time.Duration(-b.tokens / b.rate * float64(time.Second))
+	return time.Duration(missing / b.rate * float64(time.Second))
 }
 
 // cancel returns n reserved tokens (the wait was abandoned).
 func (b *Bucket) cancel(n int) {
 	b.mu.Lock()
-	b.tokens = min(b.burst, b.tokens+min(float64(n), b.burst))
+	b.tokens = min(b.burst, b.tokens+float64(n))
 	b.mu.Unlock()
 }
 

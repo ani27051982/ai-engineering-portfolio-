@@ -57,3 +57,19 @@ func TestCancelledWaitReturnsTokens(t *testing.T) {
 		t.Fatal("per minute burst")
 	}
 }
+
+func TestALargeBatchIsPaidInFull(t *testing.T) {
+	b := PerMinute(60_000) // 1,000 tokens per second, one second of burst
+	fake(b)
+	if d := b.Reserve(4000); d != 0 {
+		t.Fatalf("waited %v on a full bucket", d)
+	}
+	if d := b.Reserve(1); d < 3*time.Second || d > 3100*time.Millisecond {
+		t.Fatalf("the call after a batch of 4,000 tokens waits %v, want about 3 s", d)
+	}
+	b.cancel(1)
+	b.cancel(4000)
+	if got := b.Available(); got != 1000 {
+		t.Fatalf("available %v after both were cancelled", got)
+	}
+}

@@ -79,10 +79,18 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opt Options
 		return nil, err
 	}
 	if cfg.RedisURL != "" && !opt.NoRedis {
-		if a.Redis, err = OpenRedis(ctx, cfg.RedisURL, cfg.RedisCACert); err != nil {
+		if a.Redis, err = OpenRedis(cfg.RedisURL, cfg.RedisCACert); err != nil {
 			a.Close()
 			return nil, err
 		}
+		// Redis only saves work (cache, dedup window) and shares limits and
+		// statistics: a process that starts while it is away runs without it, and
+		// uses it as soon as it answers
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := a.Redis.Ping(pctx).Err(); err != nil {
+			log.Warn("Redis does not answer; starting without the cache, the dedup window, the shared rate limit and the statistics", "err", err)
+		}
+		cancel()
 	}
 	p := cfg.Pipeline
 	if a.Redis != nil {
@@ -163,8 +171,9 @@ func (a *App) openStore(ctx context.Context, opt Options) (store.Store, error) {
 		Migrate: a.Cfg.DBMigrate, EfSearch: a.Cfg.HNSWEfSearch})
 }
 
-// OpenRedis connects to url (redis:// or rediss://), trusting caFile when given.
-func OpenRedis(ctx context.Context, url, caFile string) (redis.UniversalClient, error) {
+// OpenRedis returns a client for url (redis:// or rediss://), trusting caFile when
+// given. It connects on first use, and again after an outage.
+func OpenRedis(url, caFile string) (redis.UniversalClient, error) {
 	opt, err := redis.ParseURL(url)
 	if err != nil {
 		return nil, fmt.Errorf("REDIS_URL: %w", err)
@@ -180,14 +189,8 @@ func OpenRedis(ctx context.Context, url, caFile string) (redis.UniversalClient, 
 		}
 		opt.TLSConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, ServerName: opt.TLSConfig.ServerName}
 	}
-	c := redis.NewClient(opt)
-	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := c.Ping(pctx).Err(); err != nil {
-		_ = c.Close()
-		return nil, fmt.Errorf("redis: %w", err)
-	}
-	return c, nil
+	opt.ContextTimeoutEnabled = true // the callers' deadlines also end a read from a host that vanished
+	return redis.NewClient(opt), nil
 }
 
 // PipelineConfig is the pipeline's configuration for consumer group group.

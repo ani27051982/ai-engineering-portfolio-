@@ -8,6 +8,7 @@ package store
 
 import (
 	"context"
+	"strings"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/domain"
 )
@@ -21,8 +22,17 @@ type Store interface {
 	CheckEmbedder(ctx context.Context, name string, dim int) error
 	// Apply writes one entity version. It is idempotent by entity id and
 	// version: a version at or below the stored one changes nothing and
-	// returns Applied false. A delete leaves a tombstone that keeps the version.
+	// returns Applied false. A delete leaves a tombstone that keeps the version
+	// and erases the text of the entity and of its earlier versions. A record the
+	// store can never accept is a permanent error (retry.IsPermanent); any other
+	// error means the store is unavailable. An applied write stays in Unannounced
+	// until Announced confirms it.
 	Apply(ctx context.Context, rec domain.IndexRecord) (domain.ApplyResult, error)
+	// Unannounced lists the entity's writes that were applied but not confirmed as
+	// published, oldest first.
+	Unannounced(ctx context.Context, tenant, entityID string) ([]domain.Announcement, error)
+	// Announced confirms that the writes (and any older one of the same entity) are published.
+	Announced(ctx context.Context, as ...domain.Announcement) error
 	// Version returns the stored version of an entity (0 when unknown).
 	Version(ctx context.Context, tenant, entityID string) (int64, error)
 	Get(ctx context.Context, tenant, entityID string) (domain.Entity, error)
@@ -42,6 +52,25 @@ type Store interface {
 	Stats(ctx context.Context, tenant string) (domain.StoreStats, error)
 	Ping(ctx context.Context) error
 	Close()
+}
+
+// CleanDeadLetter makes a dead letter storable whatever the record held: a
+// poison record can be binary, and PostgreSQL text takes neither invalid UTF-8
+// nor NUL characters. Both become the replacement character.
+func CleanDeadLetter(d domain.DeadLetter) domain.DeadLetter {
+	for _, s := range []*string{&d.TenantID, &d.EntityID, &d.Topic, &d.Key, &d.Reason, &d.Stage, &d.ErrorType, &d.ErrorMessage, &d.Payload} {
+		*s = cleanText(*s)
+	}
+	h := make(map[string]string, len(d.Headers))
+	for k, v := range d.Headers {
+		h[cleanText(k)] = cleanText(v)
+	}
+	d.Headers = h
+	return d
+}
+
+func cleanText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
 // Snippet is the text shown for a hit: the chunk, cut to 280 characters.

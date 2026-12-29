@@ -116,3 +116,18 @@ func TestTypedSettingsReportBadValues(t *testing.T) {
 		t.Fatalf("%v %+v", err, c)
 	}
 }
+
+func TestKafkaCompression(t *testing.T) {
+	load := func(v string) (Config, error) {
+		return Load(func(k string) string { return map[string]string{"KAFKA_COMPRESSION": v}[k] })
+	}
+	if c, err := load(""); err != nil || c.Kafka.Compression != "lz4" {
+		t.Fatalf("default %q %v", c.Kafka.Compression, err)
+	}
+	if c, err := load("gzip"); err != nil || c.Kafka.Compression != "gzip" {
+		t.Fatalf("gzip: %q %v", c.Kafka.Compression, err)
+	}
+	if _, err := load("brotli"); err == nil {
+		t.Fatal("unknown codec accepted")
+	}
+}

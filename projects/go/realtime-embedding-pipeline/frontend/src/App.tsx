@@ -4,7 +4,7 @@
 // Author: Animesh Kumar Dubey
 
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   createBrowserRouter,
   createMemoryRouter,
@@ -13,6 +13,7 @@ import {
 } from 'react-router';
 
 import { Layout } from './components/Layout';
+import { getApiKey, subscribeApiKey } from './lib/apiKey';
 import { makeQueryClient } from './lib/queryClient';
 import { DashboardPage } from './pages/DashboardPage';
 import { DLQPage } from './pages/DLQPage';
@@ -47,6 +48,15 @@ export function App({ initialPath, client }: { initialPath?: string; client?: Qu
       ? createMemoryRouter(routes, { initialEntries: [initialPath] })
       : createBrowserRouter(routes),
   );
+  // The key selects the tenant: what was loaded with one key must not be shown with the next.
+  useEffect(() => {
+    let last = getApiKey();
+    return subscribeApiKey(() => {
+      if (getApiKey() === last) return;
+      last = getApiKey();
+      void queryClient.resetQueries();
+    });
+  }, [queryClient]);
   return (
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

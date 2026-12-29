@@ -8,6 +8,7 @@ package chunk
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/domain"
 )
@@ -78,5 +79,24 @@ func TestContentHashAndEmbedText(t *testing.T) {
 	}
 	if EmbedText("Title", domain.Chunk{Text: "body"}) != "Title\nbody" {
 		t.Fatal("embed text")
+	}
+}
+
+func TestTextWithoutSpacesIsSplitBetweenCharacters(t *testing.T) {
+	for name, text := range map[string]string{"base64": strings.Repeat("QUJD", 5000), "japanese": strings.Repeat("請求書が二重です", 800)} {
+		cs := Chunker{MaxTokens: 120, Overlap: 20}.Split("Please see: " + text + " thanks")
+		var back strings.Builder
+		for _, c := range cs {
+			if c.Tokens > 120 {
+				t.Fatalf("%s: a chunk of %d tokens", name, c.Tokens)
+			}
+			if !utf8.ValidString(c.Text) {
+				t.Fatalf("%s: a character was cut in two", name)
+			}
+			back.WriteString(c.Text)
+		}
+		if !strings.Contains(back.String(), text) {
+			t.Fatalf("%s: text was lost", name)
+		}
 	}
 }

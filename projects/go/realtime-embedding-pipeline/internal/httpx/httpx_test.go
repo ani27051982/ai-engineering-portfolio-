@@ -49,3 +49,21 @@ func TestServerErrorsExhaustRetries(t *testing.T) {
 		t.Fatalf("%v after %d calls", err, calls.Load())
 	}
 }
+
+func TestAnAnswerThatBreaksOffIsTriedAgain(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "11") // the connection closes after 5
+			_, _ = w.Write([]byte(`{"ok"`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	p := Poster{Retry: retry.Policy{MaxAttempts: 3, Base: time.Millisecond, Max: time.Millisecond}}
+	var out struct{ OK bool }
+	if err := p.PostJSON(context.Background(), srv.URL, nil, struct{}{}, &out); err != nil || !out.OK {
+		t.Fatalf("%v after %d calls", err, calls.Load())
+	}
+}

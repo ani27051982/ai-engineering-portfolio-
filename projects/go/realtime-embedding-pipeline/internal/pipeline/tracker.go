@@ -38,9 +38,38 @@ type partition struct {
 	dirty    bool // next changed since the last commit
 	revoked  bool // records of this partition are no longer accepted
 	inflight int
+	// assignment counts the assignments of partitions to this member. A record
+	// polled under an earlier one is not of this state: its offset says nothing
+	// about what the current assignment has read.
+	assignment int64
 }
 
 func newTracker() *tracker { return &tracker{parts: map[stream.TP]*partition{}} }
+
+// stamp marks just polled records with the current assignment of their
+// partition. A rebalance can take a partition away and give it back while the
+// records of one poll are still being handed out; the leftovers of the old
+// assignment must then not be mistaken for records of the new one, which reads
+// again from the committed offset.
+func (t *tracker) stamp(recs []stream.Record) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range recs {
+		recs[i].Assignment = 0
+		if p := t.parts[recs[i].TP()]; p != nil {
+			recs[i].Assignment = p.assignment
+		}
+	}
+}
+
+// partOf returns the state r belongs to, or nil when its partition is unknown or
+// was assigned again since r was polled.
+func (t *tracker) partOf(r stream.Record) *partition {
+	if p := t.parts[r.TP()]; p != nil && p.assignment == r.Assignment {
+		return p
+	}
+	return nil
+}
 
 // add registers a polled record. It returns false when the partition has been
 // revoked (the record belongs to the next owner) or the offset is not newer
@@ -54,7 +83,7 @@ func (t *tracker) add(r stream.Record) bool {
 		p = &partition{}
 		t.parts[tp] = p
 	}
-	if p.revoked {
+	if p.revoked || p.assignment != r.Assignment {
 		return false
 	}
 	if n := len(p.entries); n > 0 && r.Offset <= p.entries[n-1].offset {
@@ -73,7 +102,7 @@ func (t *tracker) add(r stream.Record) bool {
 func (t *tracker) done(r stream.Record) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p := t.parts[r.TP()]
+	p := t.partOf(r)
 	if p == nil {
 		return
 	}
@@ -101,7 +130,7 @@ func (t *tracker) done(r stream.Record) {
 func (t *tracker) abandon(r stream.Record) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p := t.parts[r.TP()]
+	p := t.partOf(r)
 	if p == nil {
 		return
 	}
@@ -114,12 +143,13 @@ func (t *tracker) abandon(r stream.Record) {
 	p.inflight--
 }
 
-// isRevoked reports whether records of tp are being given up.
-func (t *tracker) isRevoked(tp stream.TP) bool {
+// isRevoked reports whether r is being given up: its partition was taken away,
+// or taken away and assigned again since r was polled.
+func (t *tracker) isRevoked(r stream.Record) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p := t.parts[tp]
-	return p != nil && p.revoked
+	p := t.parts[r.TP()]
+	return p != nil && (p.revoked || p.assignment != r.Assignment)
 }
 
 // committable returns the positions that changed since the last commit,
@@ -175,7 +205,11 @@ func (t *tracker) forget(tps []stream.TP) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, tp := range tps {
-		t.parts[tp] = &partition{revoked: true}
+		var a int64
+		if p := t.parts[tp]; p != nil {
+			a = p.assignment
+		}
+		t.parts[tp] = &partition{revoked: true, assignment: a}
 	}
 }
 
@@ -184,8 +218,10 @@ func (t *tracker) assign(tps []stream.TP) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, tp := range tps {
-		if p := t.parts[tp]; p == nil || p.revoked {
+		if p := t.parts[tp]; p == nil {
 			t.parts[tp] = &partition{}
+		} else if p.revoked {
+			t.parts[tp] = &partition{assignment: p.assignment + 1}
 		}
 	}
 }

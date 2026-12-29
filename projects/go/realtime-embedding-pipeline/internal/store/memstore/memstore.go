@@ -19,6 +19,7 @@ import (
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/domain"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/embed"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/retry"
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/store"
 )
 
@@ -28,6 +29,8 @@ type row struct {
 	Chunks  []domain.Chunk        `json:"chunks,omitempty"`
 	Vectors [][]float32           `json:"vectors,omitempty"`
 	History []domain.VersionEntry `json:"history"`
+	// Pending are the writes whose announcement is not confirmed yet.
+	Pending []domain.Announcement `json:"pending,omitempty"`
 }
 
 type state struct {
@@ -73,10 +76,10 @@ func (s *Store) CheckEmbedder(_ context.Context, name string, dim int) error {
 // Apply implements store.Store.
 func (s *Store) Apply(_ context.Context, rec domain.IndexRecord) (domain.ApplyResult, error) {
 	if rec.TenantID == "" || rec.EntityID == "" || rec.Version < 1 {
-		return domain.ApplyResult{}, errors.New("memstore: record without tenant, entity id or version")
+		return domain.ApplyResult{}, retry.Permanent(errors.New("memstore: record without tenant, entity id or version"))
 	}
 	if !rec.Deleted() && len(rec.Chunks) != len(rec.Vectors) {
-		return domain.ApplyResult{}, fmt.Errorf("memstore: %d chunks but %d vectors", len(rec.Chunks), len(rec.Vectors))
+		return domain.ApplyResult{}, retry.Permanent(fmt.Errorf("memstore: %d chunks but %d vectors", len(rec.Chunks), len(rec.Vectors)))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -96,7 +99,7 @@ func (s *Store) Apply(_ context.Context, rec domain.IndexRecord) (domain.ApplyRe
 	if rec.Deleted() {
 		r.Entity.TenantID, r.Entity.EntityID, r.Entity.Kind = rec.TenantID, rec.EntityID, rec.Kind
 		r.Entity.Version, r.Entity.Deleted = rec.Version, true
-		r.Entity.ChunkCount = 0
+		r.eraseDeleted()
 		r.Entity.SourceTime, r.Entity.IndexedAt = rec.SourceTime, now
 		r.Vector, r.Chunks, r.Vectors = nil, nil, nil
 	} else {
@@ -115,11 +118,38 @@ func (s *Store) Apply(_ context.Context, rec domain.IndexRecord) (domain.ApplyRe
 		Status: r.Entity.Status, Category: r.Entity.Category, Sentiment: r.Entity.Sentiment, Summary: r.Entity.Summary,
 		ContentHash: r.Entity.ContentHash, EventID: rec.EventID, SourceTime: rec.SourceTime, AppliedAt: now,
 		LagMS: now.Sub(rec.SourceTime).Milliseconds()})
-	if rec.Deleted() {
-		h := &r.History[len(r.History)-1]
-		h.Summary, h.ContentHash = "", ""
-	}
+	r.Pending = append(r.Pending, rec.Announcement(now))
 	return domain.ApplyResult{Applied: true, Previous: prev}, nil
+}
+
+// eraseDeleted removes the text of a deleted entity and of its earlier versions.
+func (r *row) eraseDeleted() {
+	r.Entity.EraseText()
+	for i := range r.History {
+		r.History[i].Title, r.History[i].Summary = "", ""
+	}
+}
+
+// Unannounced implements store.Store.
+func (s *Store) Unannounced(_ context.Context, tenant, id string) ([]domain.Announcement, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if r := s.st.Rows[domain.Key(tenant, id)]; r != nil {
+		return slices.Clone(r.Pending), nil
+	}
+	return nil, nil
+}
+
+// Announced implements store.Store.
+func (s *Store) Announced(_ context.Context, as ...domain.Announcement) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range as {
+		if r := s.st.Rows[domain.Key(a.TenantID, a.EntityID)]; r != nil {
+			r.Pending = slices.DeleteFunc(r.Pending, func(p domain.Announcement) bool { return p.Version <= a.Version })
+		}
+	}
+	return nil
 }
 
 // Version implements store.Store.
@@ -283,6 +313,7 @@ func (s *Store) SearchEntities(_ context.Context, tenant string, vec []float32, 
 
 // AddDeadLetter implements store.Store.
 func (s *Store) AddDeadLetter(_ context.Context, dl domain.DeadLetter) error {
+	dl = store.CleanDeadLetter(dl)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.st.DeadLetters {
@@ -391,6 +422,17 @@ func (s *Store) Load(path string) error {
 	}
 	if st.Rows == nil {
 		st.Rows = map[string]*row{}
+	}
+	for _, r := range st.Rows { // a snapshot of an earlier version kept the text of what was deleted
+		if r.Entity.Deleted {
+			r.Entity.EraseText()
+		}
+		erased := false
+		for i := len(r.History) - 1; i >= 0; i-- {
+			if erased = erased || r.History[i].Op == domain.OpDelete; erased {
+				r.History[i].Title, r.History[i].Summary = "", ""
+			}
+		}
 	}
 	s.mu.Lock()
 	s.st = st

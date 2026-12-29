@@ -72,7 +72,7 @@ func TestAnthropicMessagesRetriesOverloadAndParses(t *testing.T) {
 		}
 		var req anthropicRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Model != "claude-sonnet-5-5" || req.System != "sys" || req.MaxTokens != 1024 {
+		if req.Model != "claude-sonnet-5-5" || req.System != "sys" || req.MaxTokens != 1024+4096 {
 			t.Errorf("request %+v", req)
 		}
 		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"x\":1}"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`))

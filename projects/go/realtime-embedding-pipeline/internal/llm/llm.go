@@ -128,6 +128,11 @@ func (o *OpenAI) Complete(ctx context.Context, req Request) (Response, error) {
 // AnthropicVersion is the anthropic-version header sent with every request.
 const AnthropicVersion = "2023-06-01"
 
+// thinkingRoom is added to every Messages request's max_tokens. Current Claude
+// models think before they answer unless told otherwise, and max_tokens caps the
+// thinking and the answer together: a limit sized for the answer alone cuts it off.
+const thinkingRoom = 4096
+
 // Anthropic calls POST {BaseURL}/v1/messages.
 type Anthropic struct {
 	BaseURL string
@@ -168,7 +173,7 @@ func (a *Anthropic) Complete(ctx context.Context, req Request) (Response, error)
 	err := a.Poster.PostJSON(ctx, strings.TrimRight(a.BaseURL, "/")+"/v1/messages", map[string]string{
 		"x-api-key":         a.APIKey,
 		"anthropic-version": AnthropicVersion,
-	}, anthropicRequest{Model: a.Model, System: req.System, MaxTokens: maxTok,
+	}, anthropicRequest{Model: a.Model, System: req.System, MaxTokens: maxTok + thinkingRoom,
 		Messages: []openAIMessage{{Role: "user", Content: req.User}}}, &out)
 	if err != nil {
 		return Response{}, fmt.Errorf("anthropic: %w", err)

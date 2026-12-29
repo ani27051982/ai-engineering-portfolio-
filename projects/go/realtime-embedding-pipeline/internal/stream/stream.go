@@ -23,10 +23,13 @@ type Record struct {
 	Partition   int32
 	Offset      int64
 	LeaderEpoch int32
-	Key         []byte
-	Value       []byte
-	Headers     map[string]string
-	Timestamp   time.Time
+	// Assignment is set by the pipeline: which assignment of the partition the
+	// record was polled under (see the tracker).
+	Assignment int64
+	Key        []byte
+	Value      []byte
+	Headers    map[string]string
+	Timestamp  time.Time
 }
 
 // TP is a topic partition.
@@ -67,6 +70,10 @@ type Producer interface {
 // ErrClosed is returned by Poll after Close.
 var ErrClosed = errors.New("stream: source closed")
 
+// ErrTooLarge is returned by Produce when a record is larger than the client or
+// the topic accepts. Producing the same record again cannot succeed.
+var ErrTooLarge = errors.New("stream: record too large for the topic")
+
 // Header names of every record and the dead-letter headers.
 const (
 	HeaderEventType     = "event-type"
@@ -85,6 +92,9 @@ const (
 	DLTOffset       = "dlt-original-offset"
 	DLTGroup        = "dlt-consumer-group"
 	DLTFailedAt     = "dlt-failed-at"
+	// Set when the original value did not fit on the dead-letter topic and was cut.
+	DLTValueTruncated = "dlt-value-truncated"
+	DLTValueSize      = "dlt-original-value-size"
 )
 
 // PartitionFor maps a key to a partition (FNV-1a). Kafka's default

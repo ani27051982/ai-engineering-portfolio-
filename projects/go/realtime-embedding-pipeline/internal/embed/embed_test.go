@@ -8,6 +8,7 @@ package embed
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -89,5 +90,19 @@ func TestOpenAINameAndDim(t *testing.T) {
 	}
 	if v, err := o.Embed(t.Context(), nil); err != nil || v != nil {
 		t.Fatal(v, err)
+	}
+}
+
+func TestMisconfiguredIsAboutTheProviderNotTheText(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		if !Misconfigured(retry.Permanent(&httpx.APIError{Status: status})) {
+			t.Errorf("HTTP %d", status)
+		}
+	}
+	if !Misconfigured(fmt.Errorf("openai: %w", ErrDimension)) {
+		t.Error("wrong dimension")
+	}
+	if Misconfigured(&httpx.APIError{Status: 400}) || Misconfigured(&httpx.APIError{Status: 503}) || Misconfigured(nil) {
+		t.Error("a refused text or an outage is not a wrong configuration")
 	}
 }

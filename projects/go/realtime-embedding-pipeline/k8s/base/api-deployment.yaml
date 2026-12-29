@@ -73,7 +73,7 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
             failureThreshold: 30
-          # Ready only while Postgres and Redis answer (/readyz runs every check).
+          # Ready while Postgres answers; /readyz also reports Redis, which is optional.
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10

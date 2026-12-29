@@ -20,7 +20,7 @@ X4=[(40,420),(470,850),(900,1280),(1330,1760)]
 g.band("Web UI (frontend/): React app on unprivileged nginx; one origin, so the API needs no CORS",140,328,1)
 Y0,Y1=172,313
 box(40,Y0,620,Y1,"Fieldnote Index Console",["React 19, Vite, TanStack Query: live","dashboard (polls /v1/stats every 2 s),","search, ticket detail, dead letters"],'blue',w=4)
-box(680,Y0,1180,Y1,"nginx (UI container)",["serves the build with SPA fallback","and a strict CSP; proxies /api/ to","the API (API_UPSTREAM)"],'gray')
+box(680,Y0,1180,Y1,"nginx (UI container)",["serves the build with SPA fallback","and a strict CSP; proxies /api/v1/","to the API (API_UPSTREAM)"],'gray')
 box(1240,Y0,1760,Y1,"Ticket detail",["similar tickets, suggested articles","with a cited answer ([n] links),","version history with lag per version"],'gray')
 g.arrow([(620,238),(678,238)],"/api",(626,206))
 g.arrow([(1240,238),(1182,238)],"/api",(1196,206))
@@ -40,7 +40,7 @@ Y0,Y1=682,835
 box(X[0][0],Y0,X[0][1],Y1,"Decode",["JSON Schema v1, key","must match the body;","poison: dead letter"],'teal',step=1)
 box(X[1][0],Y0,X[1][1],Y1,"Dedup and order",["event id window (Redis),","newer version wins;","stale and dupes skipped"],'teal',step=2)
 box(X[2][0],Y0,X[2][1],Y1,"LLM enrichment",["summary, category,","sentiment as strict JSON;","PII redacted first"],'amber',w=4,step=3)
-box(X[3][0],Y0,X[3][1],Y1,"Chunk",["sentence-aware chunks,","120 tokens, overlap 20;","content hash per chunk"],'teal',step=4)
+box(X[3][0],Y0,X[3][1],Y1,"Chunk",["sentence-aware chunks,","120 tokens, overlap 20;","content hash per entity"],'teal',step=4)
 box(X[4][0],Y0,X[4][1],Y1,"Batch embed",["64 texts or 10 ms linger;","token bucket per minute;","cache skips known text"],'amber',w=4,step=5)
 for i in range(4): g.arrow([(X[i][1],758),(X[i+1][0]-2,758)])
 
@@ -70,13 +70,13 @@ g.arrow([(X[2][1],1292),(X[3][0]-2,1292)])
 g.band("Stores and deployment",1436,1636,0)
 Y0,Y1=1468,1621
 box(X4[0][0],Y0,X4[0][1],Y1,"Kubernetes",["API (HPA 2 to 6), pipeline,","UI, migrate init, PDBs;","kind, EKS, AKS, GKE"],'gray')
-box(X4[1][0],Y0,X4[1][1],Y1,"Redis",["emb:ec:<sha256(model, text)>,","emb:dedup:<event id>,","emb:rl:<tenant>, emb:stats:*"],'red')
+box(X4[1][0],Y0,X4[1][1],Y1,"Redis",["emb:ec:<sha256(model, text)>,","emb:dedup:<entity>:<event id>,","emb:rl:<tenant>, emb:stats:*"],'red')
 box(X4[2][0],Y0,X4[2][1],Y1,"In-memory store",["exact cosine, same","contract; JSON snapshot;","tests, replay, bench"],'green')
-box(X4[3][0],Y0,X4[3][1],Y1,"PostgreSQL + pgvector",["entities, entity_chunks","(HNSW), entity_versions,","dead_letters; migrations"],'green',w=4)
+box(X4[3][0],Y0,X4[3][1],Y1,"PostgreSQL + pgvector",["entities, entity_chunks","(HNSW), entity_versions,","announcements, dead_letters"],'green',w=4)
 
 g.foot(1656,"UI over HTTPS /api  •  1 decode  •  2 dedup  •  3 enrich  •  4 chunk  •  5 embed  •  6 upsert  •  7 dead letter  •  8 commit  •  9 search",
        "Each partition maps to one lane, so an entity's events stay in order while partitions run concurrently; an offset is committed only after its record is done",
-       "Measured: lag p50 11.6 ms, p95 13.3 ms at 200 events/s; similar-ticket hit@5 1.000, article hit@1 0.988",
+       "Measured: lag p50 11.6 ms, p95 13.3 ms at 200 events/s; similar-ticket hit@5 1.000, article hit@1 0.994",
        "In memory with offline stand-ins on 4 CPUs; the same quality on PostgreSQL + pgvector through Kafka (scripts/ci-kafka-e2e.sh). Tests: see README.")
 # ---- lines between the bands, drawn after every band so no band covers them ---------------
 line=lambda p: g.d.line(p,fill=(120,130,145),width=4,joint='curve')
@@ -88,9 +88,13 @@ g.arrow([(40,1545),(10,1545),(10,362),(875,362),(875,516),(898,516)],"runs",(24,
 g.arrow([(800,362),(800,315)],dash=True)
 g.arrow([(10,790),(38,790)],dash=True)
 g.arrow([(1620,835),(1620,922)],"vectors",(1632,860))
-g.arrow([(540,835),(540,922)],"poison or retries exhausted",(272,856))
+# poison and refused texts; a value PostgreSQL refuses goes there from step 6 (rare, not drawn)
+line([(1520,835),(1520,872),(198,872),(198,835)])
+g.arrow([(540,872),(540,922)])
+g.d.text((214,846),"poison",font=_f(18),fill=(75,85,99))
+g.d.text((1204,846),"refused, or retries exhausted",font=_f(18),fill=(75,85,99))
 # Redis: the dedup window and the stats snapshots
-g.arrow([(680,835),(680,864),(738,864),(738,1466)],"event ids",(750,866))
+g.arrow([(680,835),(680,852),(738,852),(738,1466)],"event ids",(750,846))
 line([(280,1077),(280,1130),(738,1130)])
 g.d.text((400,1133),"stats snapshots",font=_f(18),fill=(75,85,99))
 # upsert, dead letters and commits report counts and lag

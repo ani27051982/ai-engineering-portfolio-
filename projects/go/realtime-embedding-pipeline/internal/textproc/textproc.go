@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var stopwords = map[string]bool{}
@@ -99,82 +100,13 @@ func Truncate(s string, n int) string {
 	return strings.TrimRight(cut, " ,;:") + "..."
 }
 
-// PII types replaced by Redact.
-const (
-	PIIEmail = "email"
-	PIICard  = "card"
-	PIIIP    = "ip"
-	PIIPhone = "phone"
-)
-
-var (
-	emailRE = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
-	cardRE  = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
-	ipRE    = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	phoneRE = regexp.MustCompile(`(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)|\b\d{3})[ .-]?\d{3}[ .-]?\d{4}\b`)
-)
-
-// Redact replaces e-mail addresses, payment card numbers (Luhn checked), IPv4
-// addresses and phone numbers with [EMAIL], [CARD], [IP] and [PHONE], and
-// counts the replacements by type. It runs in code before any text reaches a
-// model, an embedding or the index, whatever the enrichment provider says.
-func Redact(text string) (string, map[string]int) {
-	counts := map[string]int{}
-	text = emailRE.ReplaceAllStringFunc(text, func(string) string { counts[PIIEmail]++; return "[EMAIL]" })
-	text = cardRE.ReplaceAllStringFunc(text, func(m string) string {
-		if !luhn(m) {
-			return m
-		}
-		counts[PIICard]++
-		return "[CARD]"
-	})
-	text = ipRE.ReplaceAllStringFunc(text, func(m string) string {
-		for _, part := range strings.Split(m, ".") {
-			if len(part) > 1 && part[0] == '0' || atoi(part) > 255 {
-				return m
-			}
-		}
-		counts[PIIIP]++
-		return "[IP]"
-	})
-	text = phoneRE.ReplaceAllStringFunc(text, func(string) string { counts[PIIPhone]++; return "[PHONE]" })
-	if len(counts) == 0 {
-		counts = nil
+// CutBytes shortens s to at most n bytes without splitting a character.
+func CutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return text, counts
-}
-
-// ContainsPII reports whether Redact would change text.
-func ContainsPII(text string) bool {
-	_, c := Redact(text)
-	return len(c) > 0
-}
-
-func luhn(s string) bool {
-	sum, n, double := 0, 0, false
-	for i := len(s) - 1; i >= 0; i-- {
-		c := s[i]
-		if c < '0' || c > '9' {
-			continue
-		}
-		d := int(c - '0')
-		if double {
-			d *= 2
-			if d > 9 {
-				d -= 9
-			}
-		}
-		sum += d
-		n++
-		double = !double
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
-	return n >= 13 && n <= 19 && sum%10 == 0
-}
-
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		n = n*10 + int(c-'0')
-	}
-	return n
+	return s[:n]
 }

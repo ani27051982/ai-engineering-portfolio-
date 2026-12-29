@@ -23,6 +23,7 @@ const (
 	OpCreate = "c"
 	OpUpdate = "u"
 	OpDelete = "d"
+	OpRead   = "r" // a row read by the initial snapshot; indexed as a create
 )
 
 // Enrichment sources.
@@ -145,6 +146,31 @@ type IndexRecord struct {
 // Deleted reports whether the record removes the entity.
 func (r IndexRecord) Deleted() bool { return r.Op == OpDelete }
 
+// Announcement is what downstream systems are told about one index write
+// (emb.index.updated). The store keeps it with the write until it is published.
+type Announcement struct {
+	TenantID   string    `json:"tenant_id"`
+	EntityID   string    `json:"entity_id"`
+	Kind       string    `json:"kind"`
+	Version    int64     `json:"version"`
+	Op         string    `json:"op"`
+	EventID    string    `json:"event_id"` // of the change event
+	Chunks     int       `json:"chunks"`
+	Embedder   string    `json:"embedder"`
+	Enrichment string    `json:"enrichment"`
+	Category   string    `json:"category,omitempty"`
+	Sentiment  string    `json:"sentiment,omitempty"`
+	SourceTime time.Time `json:"source_time"`
+	IndexedAt  time.Time `json:"indexed_at"`
+}
+
+// Announcement describes the write of r, done at the given time.
+func (r IndexRecord) Announcement(at time.Time) Announcement {
+	return Announcement{TenantID: r.TenantID, EntityID: r.EntityID, Kind: r.Kind, Version: r.Version, Op: r.Op,
+		EventID: r.EventID, Chunks: len(r.Chunks), Embedder: r.Embedder, Enrichment: r.Enrichment.Source,
+		Category: r.Enrichment.Category, Sentiment: r.Enrichment.Sentiment, SourceTime: r.SourceTime, IndexedAt: at.UTC()}
+}
+
 // ApplyResult is what applying an IndexRecord did.
 type ApplyResult struct {
 	// Applied is false when the store already had this or a newer version.
@@ -180,6 +206,13 @@ type Entity struct {
 	UpdatedAt        time.Time      `json:"updated_at"`
 	SourceTime       time.Time      `json:"source_time"`
 	IndexedAt        time.Time      `json:"indexed_at"`
+}
+
+// EraseText removes everything a deleted entity's row said, and keeps what the
+// tombstone needs: the ids, the kind, the version and the times.
+func (e *Entity) EraseText() {
+	*e = Entity{TenantID: e.TenantID, EntityID: e.EntityID, Kind: e.Kind, Version: e.Version, Deleted: e.Deleted,
+		CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt, SourceTime: e.SourceTime, IndexedAt: e.IndexedAt}
 }
 
 // VersionEntry is one applied version in an entity's history.

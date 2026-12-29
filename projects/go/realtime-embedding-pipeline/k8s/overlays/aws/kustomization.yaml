@@ -23,10 +23,10 @@ resources:
   - ingress.yaml
 images:
   - name: realtime-embedding-pipeline
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/realtime-embedding-pipeline
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/realtime-embedding-pipeline
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: realtime-embedding-pipeline-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/realtime-embedding-pipeline-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/realtime-embedding-pipeline-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: emb-config

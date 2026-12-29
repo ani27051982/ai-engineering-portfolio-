@@ -25,6 +25,7 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 
 	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/config"
+	"github.com/ani27051982/ai-engineering-portfolio-/projects/go/realtime-embedding-pipeline/internal/retry"
 )
 
 // ClientOpts translates the Kafka configuration (brokers, TLS, SASL) into
@@ -38,7 +39,13 @@ func ClientOpts(k config.Kafka, clientSuffix string) ([]kgo.Opt, error) {
 		kgo.SeedBrokers(k.Brokers...),
 		kgo.ClientID(k.ClientID + "-" + clientSuffix),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.ProducerBatchCompression(kgo.Lz4Compression(), kgo.NoCompression()),
+		kgo.ProducerBatchCompression(compression(k.Compression), kgo.NoCompression()),
+		// a record that an upstream producer could write should also fit when it goes
+		// to the dead-letter topic: near the broker's default message.max.bytes
+		// (1,048,588), and below 1,046,528 bytes for a whole request, above which
+		// Azure Event Hubs closes the connection. Larger ones give ErrTooLarge.
+		kgo.ProducerBatchMaxBytes(1_045_000),
+		kgo.BrokerMaxWriteBytes(1_046_528),
 		kgo.RecordDeliveryTimeout(k.PublishTimeout),
 	}
 	if k.TLS() {
@@ -80,6 +87,21 @@ func ClientOpts(k config.Kafka, clientSuffix string) ([]kgo.Opt, error) {
 	return opts, nil
 }
 
+// compression maps KAFKA_COMPRESSION to franz-go's codec (lz4 when unset).
+func compression(name string) kgo.CompressionCodec {
+	switch name {
+	case "none":
+		return kgo.NoCompression()
+	case "gzip":
+		return kgo.GzipCompression()
+	case "snappy":
+		return kgo.SnappyCompression()
+	case "zstd":
+		return kgo.ZstdCompression()
+	}
+	return kgo.Lz4Compression()
+}
+
 // KafkaProducer is a Producer on a franz-go client.
 type KafkaProducer struct{ Client *kgo.Client }
 
@@ -113,7 +135,8 @@ func fromKgo(kr *kgo.Record) Record {
 	return r
 }
 
-// Produce implements Producer: all records in one ProduceSync, waiting for every ack.
+// Produce implements Producer: all records in one ProduceSync, waiting for every
+// ack. It returns ErrTooLarge (permanent) only when no record failed otherwise.
 func (p *KafkaProducer) Produce(ctx context.Context, recs ...Record) error {
 	if len(recs) == 0 {
 		return nil
@@ -122,7 +145,17 @@ func (p *KafkaProducer) Produce(ctx context.Context, recs ...Record) error {
 	for i, r := range recs {
 		krs[i] = toKgo(r)
 	}
-	return p.Client.ProduceSync(ctx, krs...).FirstErr()
+	var tooLarge error
+	for _, res := range p.Client.ProduceSync(ctx, krs...) {
+		switch {
+		case res.Err == nil:
+		case errors.Is(res.Err, kerr.MessageTooLarge) || errors.Is(res.Err, kerr.RecordListTooLarge):
+			tooLarge = retry.Permanent(fmt.Errorf("%w: %w", ErrTooLarge, res.Err))
+		default:
+			return res.Err
+		}
+	}
+	return tooLarge
 }
 
 // Close flushes and closes the client.
@@ -135,6 +168,9 @@ func (p *KafkaProducer) Close() { p.Client.Close() }
 // pipeline has drained and committed them.
 type KafkaSource struct {
 	Client *kgo.Client
+	// MaxPoll bounds the records one Poll returns (default 500); the rest stay
+	// buffered in the client for the next one.
+	MaxPoll int
 	// PollTimeout bounds one poll so an idle consumer still loops. Default 1s.
 	PollTimeout time.Duration
 
@@ -197,7 +233,11 @@ func (s *KafkaSource) Poll(ctx context.Context) ([]Record, error) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	fetches := s.Client.PollFetches(pctx)
+	maxPoll := s.MaxPoll
+	if maxPoll <= 0 {
+		maxPoll = 500
+	}
+	fetches := s.Client.PollRecords(pctx, maxPoll)
 	if fetches.IsClientClosed() {
 		return nil, ErrClosed
 	}

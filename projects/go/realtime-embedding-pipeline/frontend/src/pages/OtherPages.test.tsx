@@ -4,10 +4,13 @@
 // Author: Animesh Kumar Dubey
 
 import { screen } from '@testing-library/react';
+import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { getApiKey } from '../lib/apiKey';
+import { entityList } from '../test/fixtures';
 import { renderApp } from '../test/render';
+import { server } from '../test/server';
 
 describe('SuggestPage', () => {
   it('suggests articles for a new ticket with a cited answer', async () => {
@@ -52,6 +55,52 @@ describe('SettingsPage', () => {
     expect(sessionStorage.getItem('embedpipe-console.api-key')).toBe('dev-key-0001');
     expect(localStorage.length).toBe(0);
     expect(await screen.findByText('Ready')).toBeInTheDocument();
+  });
+
+  it('shows which check fails when the API is up but not ready', async () => {
+    server.use(
+      http.get('/api/readyz', () =>
+        HttpResponse.json(
+          { ready: false, checks: { store: 'unavailable', redis: 'ok' } },
+          { status: 503 },
+        ),
+      ),
+    );
+    renderApp('/settings');
+    expect(await screen.findByText('Not ready')).toBeInTheDocument();
+    expect(screen.getByText('unavailable')).toBeInTheDocument();
+  });
+
+  it('says that the API is not reachable when the proxy answers for it', async () => {
+    server.use(http.get('/api/readyz', () => new HttpResponse('Bad Gateway', { status: 503 })));
+    renderApp('/settings');
+    expect(await screen.findByText('The API is not reachable.')).toBeInTheDocument();
+  });
+});
+
+describe('changing the API key', () => {
+  it('shows nothing of the previous tenant', async () => {
+    const { user } = renderApp('/entities');
+    expect(await screen.findByText('Transfer workspace ownership')).toBeInTheDocument();
+    server.use(
+      http.get('/api/v1/entities', async ({ request }) => {
+        if (request.headers.get('X-API-Key') !== 'second-key') return HttpResponse.json(entityList);
+        await delay('infinite');
+        return HttpResponse.json(entityList);
+      }),
+    );
+    const open = async (name: string) => {
+      const [link] = screen.getAllByRole('link', { name });
+      if (link) await user.click(link);
+    };
+    await open('Settings');
+    const key = screen.getByLabelText('Key');
+    await user.clear(key);
+    await user.type(key, 'second-key');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await open('Tickets and articles');
+    expect(screen.getByRole('heading', { name: 'Tickets and articles' })).toBeInTheDocument();
+    expect(screen.queryByText('Transfer workspace ownership')).not.toBeInTheDocument();
   });
 });
 
