@@ -401,12 +401,19 @@ class GatewayTest {
         Browser browser = signedIn(someone());
         var page = browser.call("GET", "/auth/sign-out", null, "Accept", "text/html");
         assertThat(page.body()).contains("<h1>Sign out?</h1>", browser.cookie("XSRF-TOKEN"));
+        assertThat(page.headers().firstValue("Referrer-Policy")).as("the button names this site as its origin")
+                .contains("same-origin");
         KEYCLOAK.mood = "broken";
         var out = browser.call("POST", "/auth/sign-out", "_csrf=" + browser.cookie("XSRF-TOKEN"), "Accept", "text/html",
                 "Content-Type", "application/x-www-form-urlencoded");
-        assertThat(Browser.location(out)).isEqualTo("/");
+        assertThat(out.body()).contains("<h1>You are signed out</h1>", "close the browser too", "/auth/sign-in");
         Browser second = browser();
         KEYCLOAK.mood = "ok";
+        browser = signedIn(someone());
+        browser.get("/auth/sign-out");
+        out = browser.call("POST", "/auth/sign-out", "_csrf=" + browser.cookie("XSRF-TOKEN"), "Accept", "text/html",
+                "Content-Type", "application/x-www-form-urlencoded");
+        assertThat(out.body()).contains("You are signed out").doesNotContain("close the browser");
         second.get("/api/v1/me");
         second.signIn(someone(), "/");
         KEYCLOAK.mood = "broken";

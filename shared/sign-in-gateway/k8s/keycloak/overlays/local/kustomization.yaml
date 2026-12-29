@@ -24,6 +24,11 @@ secretGenerator:
       - TEST_PASSWORD=local-development-only
       - GATEWAY_SECRET=local-gateway-secret
       - DEMO_SHOP_SECRET=local-shop-secret
+      - BLUE_HERON_BOOKS_SECRET=local-merchant-secret
+      - COBALT_CYCLES_SECRET=local-merchant-secret
+      - ACME_BOOKS_SECRET=local-merchant-secret
+      - NIMBUS_CAFE_SECRET=local-merchant-secret
+      - DEMO_ROBOT_SECRET=local-demo-robot-secret
 patches:
   - target:
       kind: ConfigMap
@@ -34,6 +39,12 @@ patches:
         value: http://localhost:8082
       - op: replace
         path: /data/ORDER_SAGA_URL
+        value: http://localhost:8080
+      - op: replace
+        path: /data/PAYMENTS_LEDGER_JAVA_URL
+        value: http://localhost:8080
+      - op: replace
+        path: /data/PAYMENTS_LEDGER_PYTHON_URL
         value: http://localhost:8080
   - target:
       kind: Deployment

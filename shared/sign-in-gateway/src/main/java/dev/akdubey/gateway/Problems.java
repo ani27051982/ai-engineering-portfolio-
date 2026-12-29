@@ -34,6 +34,8 @@ final class Problems {
     static Mono<Void> page(ServerWebExchange exchange, HttpStatus status, String title, String body) {
         HttpHeaders headers = exchange.getResponse().getHeaders();
         headers.setContentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8));
+        // With no-referrer, a browser would send the button of the sign-out page with "Origin: null".
+        headers.set("Referrer-Policy", "same-origin");
         headers.set("Content-Security-Policy",
                 "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
         return send(exchange.getResponse(), status, """

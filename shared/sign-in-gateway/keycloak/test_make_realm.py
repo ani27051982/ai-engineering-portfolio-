@@ -31,6 +31,14 @@ class MakeRealm(unittest.TestCase):
         self.assertEqual(cloud["sslRequired"], "all")
         self.assertEqual(len(local["users"]), 3)
 
+    def test_a_system_for_one_computer_stays_out_of_the_cloud(self):
+        project = json.loads(self.source.read_text())
+        project["systems"].append({"clientId": "demo-robot", "name": "Robot", "roles": ["finance"], "localOnly": True})
+        self.source.write_text(json.dumps(project))
+        local, cloud = self.made()
+        self.assertIn("service-account-demo-robot", [user["username"] for user in local["users"]])
+        self.assertNotIn("demo-robot", json.dumps(cloud))
+
     def test_only_important_roles_need_the_second_step(self):
         for realm in self.made():
             composite = [role["name"] for role in realm["roles"]["realm"] if role.get("composite")]

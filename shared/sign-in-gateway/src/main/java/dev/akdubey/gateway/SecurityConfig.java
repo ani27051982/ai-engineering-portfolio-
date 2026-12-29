@@ -3,6 +3,7 @@ package dev.akdubey.gateway;
 
 import java.util.Locale;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.security.autoconfigure.actuate.web.reactive.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -119,7 +120,9 @@ public class SecurityConfig {
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
                 .authorizeExchange(paths -> {
                     paths.pathMatchers("/fallback/**").denyAll().pathMatchers(API).authenticated()
-                            .pathMatchers("/auth/**").permitAll();
+                            .pathMatchers("/auth/**").permitAll()
+                            // On the port for the inside, which has no way in from outside. Kubernetes and Docker ask here.
+                            .matchers(EndpointRequest.toAnyEndpoint()).permitAll();
                     if (settings.screensNeedSession()) {
                         paths.anyExchange().authenticated();
                     } else {

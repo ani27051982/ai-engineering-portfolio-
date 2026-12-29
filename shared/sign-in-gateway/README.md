@@ -27,6 +27,7 @@ One way in for the projects that have people in front of them. It signs people i
 | `GET /auth/sign-in?returnTo=/orders` | Goes to Keycloak and comes back to that page. Only paths on this site are accepted |
 | `POST /auth/sign-out` | Ends the session here and in Keycloak. Needs the anti-forgery header |
 | `GET /auth/sign-out` | The same with a button, for screens without a script of their own, such as Streamlit |
+| `GET /auth/healthz` | Says "ok" to a load balancer, without a session |
 | `/api/**` | The project's API, without the `/api`. Only the routes in `API_PATHS` exist |
 | everything else | The project's screens |
 
@@ -88,7 +89,7 @@ mvn verify                                             # needs Docker, for Redis
 cd keycloak && python3 -m unittest test_make_realm.py  # the realm files
 ```
 
-52 tests cover 99.6% of the lines and every branch. They run the gateway with a real Redis and with a Keycloak that can be told to fail, and once more with a real Keycloak 26.8.4 and both realm files: sign-in, renewal, sign-out, the second step with a code, and the signed proofs of the gateway and of another system.
+54 tests cover 99.6% of the lines and every branch. They run the gateway with a real Redis and with a Keycloak that can be told to fail, and once more with a real Keycloak 26.8.4 and both realm files: sign-in, renewal, sign-out, the second step with a code, and the signed proofs of the gateway and of another system.
 
 Tried here, by hand: the Keycloak image with a read-only file system and PostgreSQL, a gateway that proved itself with a service account token from a real Kubernetes 1.35 API server, and the manifests against that server. Not tried: a real AWS, Azure or Google Cloud.
 

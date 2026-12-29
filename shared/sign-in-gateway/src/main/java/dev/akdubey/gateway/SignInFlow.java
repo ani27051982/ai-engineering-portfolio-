@@ -64,6 +64,12 @@ public class SignInFlow {
                 "Sign-in is not available right now. Try again shortly."));
     }
 
+    /** For load balancers that ask on the public port. Whether the gateway may get requests is decided on the inside. */
+    @GetMapping(value = "/auth/healthz", produces = MediaType.TEXT_PLAIN_VALUE)
+    Mono<String> healthz() {
+        return Mono.just("ok");
+    }
+
     @GetMapping("/auth/failed")
     Mono<Void> failed(ServerWebExchange exchange) {
         count("failed");
@@ -113,11 +119,17 @@ public class SignInFlow {
         return Mono.defer(() -> tell(filter.getExchange()));
     }
 
-    /** A script reads the answer; a form goes on to the start page. */
+    /**
+     * A script reads the answer; after a form there is a page. It does not lead on by itself: browsers stop a form
+     * whose way ends at another address, such as Keycloak's.
+     */
     private Mono<Void> tell(ServerWebExchange exchange) {
         count("signed-out");
         if (exchange.getRequest().getHeaders().getAccept().contains(MediaType.TEXT_HTML)) {
-            return redirect(exchange.getResponse(), "/");
+            String elsewhere = Boolean.FALSE.equals(exchange.getAttribute(COMPLETE))
+                    ? "<p>The sign-in page could not be told. On a shared computer, close the browser too.</p>" : "";
+            return Problems.page(exchange, HttpStatus.OK, "You are signed out",
+                    elsewhere + "<p><a href=\"" + SIGN_IN + "\">Sign in again</a></p>");
         }
         ServerHttpResponse response = exchange.getResponse();
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);

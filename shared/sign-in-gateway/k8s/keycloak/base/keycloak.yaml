@@ -113,6 +113,12 @@ spec:
               - configMap:
                   name: realm-order-saga
                   optional: true
+              - configMap:
+                  name: realm-payments-ledger-java
+                  optional: true
+              - configMap:
+                  name: realm-payments-ledger-python
+                  optional: true
 ---
 apiVersion: v1
 kind: Service
@@ -150,8 +156,10 @@ spec:
   policyTypes: ["Ingress"]
   ingress:
     # The load balancer, which passes on the sign-in pages only, and the gateways and APIs of the projects.
+    # The load balancers of AWS and Google Cloud ask the pods themselves for their health, on the management port.
     - ports:
         - port: http
+        - port: management
     - from:
         - podSelector:
             matchLabels:

@@ -3,7 +3,7 @@ kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server (sslmode=require), Azure Cache for Redis
 # (TLS on 6380, rediss://) and Event Hubs through its Kafka endpoint (9093). Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/azure output -json workloads | jq '."order-saga-ai"'
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads | jq '."order-saga-ai"'
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server. Namespace and service
 # account are the ones Terraform federates: order-saga / order-saga-ai.
 namespace: order-saga

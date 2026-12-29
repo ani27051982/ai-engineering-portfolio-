@@ -3,7 +3,7 @@ kind: Kustomization
 # GKE with Cloud SQL for PostgreSQL (private IP, sslmode=require), Memorystore for Redis (TLS; the
 # server CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka. Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/gcp output -json workloads | jq '."order-saga-ai"'
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads | jq '."order-saga-ai"'
 # (gsa_email, secret_id), project_id, region and the Artifact Registry repository. Namespace and
 # service account are the ones Terraform binds: order-saga / order-saga-ai. The worker
 # creates the eleven topics on start (KAFKA_CREATE_TOPICS=true in the base) with three replicas.

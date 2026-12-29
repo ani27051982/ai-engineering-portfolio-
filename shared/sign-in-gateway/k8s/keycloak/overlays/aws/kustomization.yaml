@@ -9,5 +9,5 @@ resources:
   - ingress.yaml
 images:
   - name: sign-in-keycloak
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/sign-in-keycloak
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/sign-in-keycloak
     newTag: REPLACE_WITH_IMAGE_TAG

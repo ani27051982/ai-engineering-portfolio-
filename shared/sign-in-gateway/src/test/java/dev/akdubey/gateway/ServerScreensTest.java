@@ -45,6 +45,8 @@ class ServerScreensTest {
                     })).bindNow();
     @Value("${local.server.port}")
     private int port;
+    @Value("${local.management.port}")
+    private int insidePort;
     @Autowired
     private Settings settings;
 
@@ -74,6 +76,20 @@ class ServerScreensTest {
         assertThat(SEEN.getFirst()).as("this server calls the API with it").contains("session=" + browser.cookie("session"));
         assertThat(browser.get("/api/v1/things").statusCode()).isEqualTo(200);
         assertThat(SEEN.getLast()).isEqualTo("v1/things null");
+    }
+
+    @Test
+    void theHealthChecksNeedNoSignInButOnlyOnThePortForTheInside() throws Exception {
+        assertThat(new Browser(insidePort).get("/actuator/health/readiness").body()).contains("UP");
+        assertThat(Browser.location(new Browser(port).get("/actuator/health/readiness"))).startsWith("/auth/sign-in");
+        assertThat(SEEN).isEmpty();
+    }
+
+    @Test
+    void aLoadBalancerGetsAnAnswerWithoutASession() throws Exception {
+        Browser browser = new Browser(port);
+        assertThat(browser.get("/auth/healthz").body()).isEqualTo("ok");
+        assertThat(browser.cookie("session")).isNull();
     }
 
     private String talk(Browser browser, String origin) {

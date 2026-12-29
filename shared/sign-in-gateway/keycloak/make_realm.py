@@ -6,7 +6,8 @@
 
 realm-local.json is for one computer: test people, whose shared password everybody can read, and http.
 realm-cloud.json has no people and no secrets. The gateway and the systems prove who they are with signed tokens, and
-roles that move money or decide something need a second step.
+roles that move money or decide something need a second step. A system marked "localOnly", such as the robot that runs
+a demo, is left out of it.
 
 Keycloak fills in the ${...} values when it reads a file: TEST_PASSWORD and one secret per client for realm-local.json;
 KUBERNETES_URL, the address of each project (such as ORDER_SAGA_URL) and one JWKS address per system for realm-cloud.json.
@@ -121,7 +122,8 @@ def second_step_flow() -> dict:
 
 
 def realm(project: dict, cloud: bool) -> dict:
-    roles, systems = project["roles"], project.get("systems", [])
+    roles = project["roles"]
+    systems = [one for one in project.get("systems", []) if not (cloud and one.get("localOnly"))]
     public = f"${{{env_name(project['realm'])}_URL}}" if cloud else project["publicUrl"]
     people_roles = [name for name, role in roles.items() if not role.get("system")]
     made = {
