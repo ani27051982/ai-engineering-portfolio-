@@ -1,4 +1,4 @@
-# Managed Kafka settings for regrag-config (a plain ConfigMap in the base). The runtime secret's
+# Managed Kafka settings and the trusted proxies for regrag-config (a plain ConfigMap in the base). The runtime secret's
 # KAFKA_* and REDIS_URL values take precedence over these (the Secret comes after the ConfigMap in
 # envFrom).
 #
@@ -17,3 +17,6 @@ data:
   KAFKA_REPLICATION_FACTOR: "3"
   # MSK has topic auto-creation off: the regrag-kafka-topics Job creates the three topics.
   KAFKA_CREATE_TOPICS: "true"
+  # The ALB's subnets: from these addresses uvicorn takes the caller's address out of
+  # X-Forwarded-For, so that the ask limit counts each caller and not the load balancer.
+  FORWARDED_ALLOW_IPS: "REPLACE_WITH_ALB_SUBNET_CIDRS"

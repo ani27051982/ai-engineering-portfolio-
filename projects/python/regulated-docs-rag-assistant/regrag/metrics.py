@@ -17,6 +17,11 @@ from collections import defaultdict
 BUCKETS_MS = (1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000)
 
 
+def _num(v: float) -> str:
+    """Every digit: ``:g`` keeps only six, so a counter above a million would move in steps."""
+    return str(int(v)) if float(v).is_integer() else repr(float(v))
+
+
 def _labels(labels: tuple[tuple[str, str], ...]) -> str:
     if not labels:
         return ""
@@ -60,14 +65,14 @@ class Metrics:
                 lines.append(f"# HELP {name} {self._help.get(name, '')}".rstrip())
                 lines.append(f"# TYPE {name} counter")
                 for key, v in sorted(self._counters[name].items()):
-                    lines.append(f"{name}{_labels(key)} {v:g}")
+                    lines.append(f"{name}{_labels(key)} {_num(v)}")
             for name in sorted(self._hist):
                 lines.append(f"# HELP {name} {self._help.get(name, '')}".rstrip())
                 lines.append(f"# TYPE {name} histogram")
                 for key, s in sorted(self._hist[name].items()):
                     for i, b in enumerate(BUCKETS_MS):
-                        lines.append(f"{name}_bucket{_labels(key + (('le', str(b)),))} {s[i]:g}")
-                    lines.append(f"{name}_bucket{_labels(key + (('le', '+Inf'),))} {s[-1]:g}")
-                    lines.append(f"{name}_sum{_labels(key)} {s[-2]:g}")
-                    lines.append(f"{name}_count{_labels(key)} {s[-1]:g}")
+                        lines.append(f"{name}_bucket{_labels(key + (('le', str(b)),))} {_num(s[i])}")
+                    lines.append(f"{name}_bucket{_labels(key + (('le', '+Inf'),))} {_num(s[-1])}")
+                    lines.append(f"{name}_sum{_labels(key)} {_num(round(s[-2], 3))}")
+                    lines.append(f"{name}_count{_labels(key)} {_num(s[-1])}")
         return "\n".join(lines) + "\n"

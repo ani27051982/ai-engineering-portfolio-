@@ -10,7 +10,8 @@ import java.util.Map;
 
 /**
  * Anthropic Messages API over plain HTTP ({@code POST {base}/v1/messages}, {@code anthropic-version: 2023-06-01}),
- * temperature 0. The reply is the concatenation of the text blocks. No vendor SDK.
+ * without a temperature, which the current models refuse. The reply is the concatenation of the text blocks (thinking
+ * blocks may come before them). A reply that was refused or cut off is a failure. No vendor SDK.
  *
  * @author Animesh Kumar Dubey
  */
@@ -43,7 +44,7 @@ public final class AnthropicChat implements ChatModel {
     @Override
     public String complete(String system, String user) {
         ObjectNode body = JSON.createObjectNode().put("model", model).put("max_tokens", maxTokens)
-                .put("temperature", 0).put("system", system);
+                .put("system", system);
         body.putArray("messages").addObject().put("role", "user").put("content", user);
         HttpTransport.Response response;
         try {
@@ -56,13 +57,23 @@ public final class AnthropicChat implements ChatModel {
             throw new LlmException("anthropic returned HTTP " + response.status());
         }
         try {
+            JsonNode reply = JSON.readTree(response.body());
+            String stopReason = reply.path("stop_reason").asText("");
+            if (stopReason.equals("refusal") || stopReason.equals("max_tokens")) {
+                throw new LlmException("anthropic stopped without a usable answer: " + stopReason);
+            }
             StringBuilder text = new StringBuilder();
-            for (JsonNode block : JSON.readTree(response.body()).path("content")) {
+            for (JsonNode block : reply.path("content")) {
                 if ("text".equals(block.path("type").asText())) {
                     text.append(block.path("text").asText());
                 }
             }
+            if (text.toString().isBlank()) {
+                throw new LlmException("anthropic response has no text");
+            }
             return text.toString();
+        } catch (LlmException e) {
+            throw e;
         } catch (Exception e) {
             throw new LlmException("anthropic response is not JSON");
         }

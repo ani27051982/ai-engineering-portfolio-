@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import jsonschema
+from confluent_kafka import KafkaError, KafkaException
 
 from .config import PROJECT_ROOT, KafkaSettings
 
@@ -52,9 +54,10 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def answer_event(topic: str, audit: dict) -> tuple[str, str, dict, dict]:
-    """(topic, key, payload, headers) for one audit record. The event id is derived from the
-    request id, so writing the same audit twice yields the same event id."""
+def answer_event(topic: str, audit: dict,
+                 schema_dir: Path | str = PROJECT_ROOT / "schemas") -> tuple[str, str, dict, dict]:
+    """(topic, key, payload, headers) for one audit record, checked against its schema. The event
+    id is derived from the request id, so writing the same audit twice yields the same event id."""
     cited = audit.get("citations") or []
     retrieved = [r["chunk_id"] for r in audit.get("retrieved") or []]
     payload = {
@@ -76,11 +79,13 @@ def answer_event(topic: str, audit: dict) -> tuple[str, str, dict, dict]:
         "corpus_version": audit.get("corpus_version") or "",
         "question_sha256": audit["question_sha256"],
     }
+    validate_event(payload, schema_dir)
     headers = {"event_type": "answer.recorded", "schema_version": "1", "request_id": audit["request_id"]}
     return topic, audit["request_id"], payload, headers
 
 
-def corpus_event(topic: str, doc, action: str) -> tuple[str, str, dict, dict]:
+def corpus_event(topic: str, doc, action: str,
+                 schema_dir: Path | str = PROJECT_ROOT / "schemas") -> tuple[str, str, dict, dict]:
     payload = {
         "event_id": f"doc:{doc.doc_id}:{doc.version}:{doc.sha256[:16]}:{action}",
         "event_type": "document.indexed",
@@ -94,6 +99,7 @@ def corpus_event(topic: str, doc, action: str) -> tuple[str, str, dict, dict]:
         "sha256": doc.sha256,
         "chunks": len(doc.chunks),
     }
+    validate_event(payload, schema_dir)
     return topic, doc.doc_id, payload, {"event_type": "document.indexed", "schema_version": "1"}
 
 
@@ -109,7 +115,10 @@ def producer_config(k: KafkaSettings) -> dict[str, Any]:
         "acks": "all",
         "max.in.flight.requests.per.connection": 5,
         "linger.ms": 5,
-        "compression.type": "zstd",
+        "compression.type": k.compression,
+        # a record that was not acknowledged leaves the producer's queue: the outbox row is still
+        # there and is produced again, so keeping both would send it twice
+        "message.timeout.ms": max(int(k.publish_timeout_s * 1000), 1000),
         **k.security_config(),
     }
 
@@ -126,15 +135,26 @@ def consumer_config(k: KafkaSettings) -> dict[str, Any]:
     }
 
 
-def ensure_topics(k: KafkaSettings, admin=None) -> list[str]:
-    """Create the topics if missing. Returns the names created."""
-    from confluent_kafka.admin import AdminClient, NewTopic
+def missing_topics(k: KafkaSettings, admin=None) -> list[str]:
+    from confluent_kafka.admin import AdminClient
 
     admin = admin or AdminClient({"bootstrap.servers": k.bootstrap_servers, **k.security_config()})
     existing = set(admin.list_topics(timeout=10).topics)
-    wanted = [NewTopic(t, num_partitions=k.partitions, replication_factor=k.replication_factor,
-                       config={"cleanup.policy": "delete", "retention.ms": str(14 * 24 * 3600 * 1000)})
-              for t in k.topics if t not in existing]
+    return [t for t in k.topics if t not in existing]
+
+
+def ensure_topics(k: KafkaSettings, admin=None) -> list[str]:
+    """Create the topics if missing: the dead-letter topic with one partition and 28 days of
+    retention, the others with ``partitions`` and 14 days. Returns the names created."""
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    admin = admin or AdminClient({"bootstrap.servers": k.bootstrap_servers, **k.security_config()})
+    day_ms = 24 * 3600 * 1000
+    wanted = [NewTopic(t, num_partitions=1 if t == k.answers_dlt else k.partitions,
+                       replication_factor=k.replication_factor,
+                       config={"cleanup.policy": "delete",
+                               "retention.ms": str((28 if t == k.answers_dlt else 14) * day_ms)})
+              for t in missing_topics(k, admin)]
     created = []
     for topic, fut in admin.create_topics(wanted).items() if wanted else []:
         try:
@@ -167,8 +187,42 @@ class PublishError(RuntimeError):
     pass
 
 
+class RecordTooLargeError(PublishError):
+    """The producer or the broker refuses a record of this size, however often it is sent."""
+
+
+def _too_large(err) -> bool:
+    return isinstance(err, KafkaError) and err.code() == KafkaError.MSG_SIZE_TOO_LARGE
+
+
+def _deliver(producer, records: list[tuple[str, bytes | None, bytes | None, list[tuple[str, bytes]]]],
+             timeout_s: float) -> None:
+    """Produce all, flush, and check every delivery report: a record whose delivery failed also
+    leaves the queue, so an empty queue alone does not mean that the broker has it."""
+    errors: list = []
+
+    def on_delivery(err, _msg) -> None:
+        if err is not None:
+            errors.append(err)
+
+    try:
+        for topic, key, value, headers in records:
+            producer.produce(topic, key=key, value=value, headers=headers, on_delivery=on_delivery)
+            producer.poll(0)
+        # a little longer than message.timeout.ms, so an expired record is reported here
+        remaining = producer.flush(timeout_s + 1)
+    except (KafkaException, BufferError) as exc:
+        kind = RecordTooLargeError if exc.args and _too_large(exc.args[0]) else PublishError
+        raise kind(f"produce failed: {exc}") from exc
+    if remaining:
+        raise PublishError(f"{remaining} records not delivered within {timeout_s}s")
+    if errors:
+        kind = RecordTooLargeError if _too_large(errors[0]) else PublishError
+        raise kind(f"delivery failed: {errors[0]}")
+
+
 class KafkaPublisher:
-    """Synchronous publish of a batch: produce all, flush, check every delivery report."""
+    """Synchronous publish of a batch, see ``_deliver``."""
 
     def __init__(self, k: KafkaSettings, producer=None) -> None:
         if producer is None:
@@ -179,21 +233,9 @@ class KafkaPublisher:
         self.timeout = k.publish_timeout_s
 
     def publish(self, records: list[tuple[str, str, dict, dict]]) -> None:
-        errors: list[str] = []
-
-        def on_delivery(err, _msg) -> None:
-            if err is not None:
-                errors.append(str(err))
-
-        for topic, key, payload, headers in records:
-            self.producer.produce(topic, key=key.encode(), value=json.dumps(payload).encode(),
-                                  headers=[(k, v.encode()) for k, v in headers.items()], on_delivery=on_delivery)
-            self.producer.poll(0)
-        remaining = self.producer.flush(self.timeout)
-        if remaining:
-            raise PublishError(f"{remaining} records not delivered within {self.timeout}s")
-        if errors:
-            raise PublishError(f"delivery failed: {errors[0]}")
+        _deliver(self.producer, [(topic, key.encode(), json.dumps(payload).encode(),
+                                  [(k, v.encode()) for k, v in headers.items()])
+                                 for topic, key, payload, headers in records], self.timeout)
 
     def close(self) -> None:
         self.producer.flush(self.timeout)
@@ -226,6 +268,12 @@ class OutboxRelay:
             except PublishError as exc:
                 log.error("outbox relay failed, will retry", extra={"fields": {"error": str(exc)}})
                 n = 0
+            except Exception as exc:  # noqa: BLE001 - only an unreachable database is waited out
+                if not is_outage(exc):
+                    raise
+                log.error("outbox relay cannot reach the database, will retry",
+                          extra={"fields": {"error": type(exc).__name__}})
+                n = 0
             if n == 0:
                 time.sleep(poll_interval_s)
 
@@ -235,12 +283,33 @@ def backoff_ms(attempt: int, base_ms: int, max_ms: int) -> int:
     return min(max_ms, base_ms * (2 ** max(attempt - 1, 0)))
 
 
+# SQLSTATE classes that say something about the database and nothing about the record: connection
+# (08), rollback (40), access rule or missing table (42), resources (53), not in the right state
+# (55), shutdown or cancel (57), system error (58)
+_OUTAGE_CLASSES = ("08", "40", "42", "53", "55", "57", "58")
+
+
+def is_outage(exc: BaseException) -> bool:
+    """True when the store could not be used at all, False when it refused this record."""
+    import psycopg
+
+    if isinstance(exc, psycopg.Error):
+        state = exc.sqlstate
+        if state is None:  # no answer from a server: connection lost, pool timeout
+            return isinstance(exc, psycopg.OperationalError | psycopg.InterfaceError)
+        return state[:2] in _OUTAGE_CLASSES or state == "25006"  # read only: a failover is under way
+    return isinstance(exc, ConnectionError | TimeoutError)
+
+
 class StatsConsumer:
     """Aggregates answers.v1 into per-document statistics.
 
     For each record: decode and validate (a poison record goes to the DLT at once), apply it to
-    the store (idempotent on event_id), retry a failed write with backoff up to ``max_attempts``
-    and then send it to the DLT, and commit the offset only after the record was handled."""
+    the store (idempotent on event_id), and commit the offset only after the record was handled.
+    A write the store refuses is retried with backoff up to ``max_attempts`` and then sent to the
+    DLT. A database that cannot be reached is waited out: capped backoff, no attempt used up, the
+    partitions paused but still polled so that the group keeps this member, and a stop request
+    ends the wait without a commit."""
 
     def __init__(self, k: KafkaSettings, store, consumer=None, dlt_producer=None,
                  sleep: Callable[[float], None] = time.sleep,
@@ -255,36 +324,88 @@ class StatsConsumer:
 
             dlt_producer = Producer(producer_config(k))
         self.consumer, self.dlt = consumer, dlt_producer
+        self._backlog: deque = deque()  # records handed out while a database outage was waited out
+        self._waited = False  # the partitions are paused
         self.stats = {"consumed": 0, "applied": 0, "duplicates": 0, "dead_lettered": 0, "retries": 0}
 
     def _dead_letter(self, msg, reason: str, attempts: int) -> None:
-        headers = list(msg.headers() or []) + [
-            ("dlt.reason", reason[:500].encode()), ("dlt.attempts", str(attempts).encode()),
+        # the reason may quote the record, half surrogate pairs included
+        notes = [
+            ("dlt.reason", reason[:500].encode("utf-8", "replace")), ("dlt.attempts", str(attempts).encode()),
             ("dlt.source", f"{msg.topic()}/{msg.partition()}/{msg.offset()}".encode())]
-        self.dlt.produce(self.k.answers_dlt, key=msg.key(), value=msg.value(), headers=headers)
-        if self.dlt.flush(self.k.publish_timeout_s):
-            raise PublishError("dead-letter record not delivered")
+        timeout = self.k.publish_timeout_s
+        try:
+            try:
+                _deliver(self.dlt, [(self.k.answers_dlt, msg.key(), msg.value(), list(msg.headers() or []) + notes)],
+                         timeout)
+            except RecordTooLargeError:
+                # retrying would block the partition for ever: send the notes alone; dlt.source says
+                # where the whole record is as long as the topic keeps it
+                notes.append(("dlt.truncated", b"key, value and headers left out: too large"))
+                _deliver(self.dlt, [(self.k.answers_dlt, None, None, notes)], timeout)
+        except PublishError as exc:
+            # the caller must not commit: the record would be lost without a trace
+            raise PublishError(f"dead-letter record not delivered: {exc}") from exc
         self.stats["dead_lettered"] += 1
         log.error("record sent to the dead-letter topic", extra={"fields": {
             "reason": reason[:200], "attempts": attempts, "offset": msg.offset(), "partition": msg.partition()}})
 
-    def handle(self, msg) -> str:
-        """Process one record; returns applied, duplicate or dead_lettered. Never raises for a
-        bad record, so the partition keeps moving."""
+    def _wait(self, seconds: float) -> None:
+        """Back off during an outage without leaving the group: a paused partition returns no
+        records, but polling it keeps the membership alive and lets a rebalance happen."""
+        while seconds > 0:
+            self.consumer.pause(self.consumer.assignment())
+            msg = self.consumer.poll(0)
+            if msg is not None and not msg.error():
+                self._backlog.append(msg)  # from a partition assigned a moment ago
+            step = min(seconds, 0.5)
+            self.sleep(step)
+            seconds -= step
+
+    def handle(self, msg, stop: Callable[[], bool] = lambda: False, heartbeat: Heartbeat | None = None) -> str:
+        """Process one record; returns applied, duplicate, dead_lettered, or stopped (not handled,
+        do not commit). Never raises for a bad record, so the partition keeps moving."""
+        heartbeat = heartbeat or Heartbeat()
         self.stats["consumed"] += 1
         try:
             payload = json.loads(msg.value())
+            if not isinstance(payload, dict) or payload.get("event_type") != "answer.recorded":
+                raise ValueError("not an answer.recorded event")
             validate_event(payload, self.schema_dir)
-        except (ValueError, TypeError, jsonschema.ValidationError) as exc:
+        except Exception as exc:  # noqa: BLE001 - whatever decoding raises, the record is the reason
             self._dead_letter(msg, f"invalid: {type(exc).__name__}: {str(exc)[:200]}", 0)
             return "dead_lettered"
+        try:
+            return self._apply(msg, payload, stop, heartbeat)
+        finally:
+            if self._waited:
+                self.consumer.resume(self.consumer.assignment())
+                self._waited = False
+
+    def _apply(self, msg, payload: dict, stop: Callable[[], bool], heartbeat: Heartbeat) -> str:
         attempt = 0
+        outages = 0
         while True:
             attempt += 1
             try:
                 applied = self.store.apply_answer_event(payload["event_id"], payload)
                 break
-            except Exception as exc:  # noqa: BLE001 - a store failure is retried, then dead-lettered
+            except Exception as exc:  # noqa: BLE001 - refused writes are retried, then dead-lettered
+                if is_outage(exc):
+                    attempt -= 1
+                    outages += 1
+                    wait = backoff_ms(min(outages, 20), self.k.retry_backoff_ms, self.k.retry_backoff_max_ms)
+                    self.stats["retries"] += 1
+                    log.warning("database unreachable, waiting", extra={"fields": {
+                        "tries": outages, "backoff_ms": wait, "error": type(exc).__name__}})
+                    heartbeat.beat()
+                    if stop():
+                        return "stopped"
+                    self._waited = True
+                    self._wait(wait / 1000.0)
+                    if stop():
+                        return "stopped"
+                    continue
                 if attempt >= self.k.max_attempts:
                     self._dead_letter(msg, f"failed: {type(exc).__name__}: {exc}", attempt)
                     return "dead_lettered"
@@ -306,7 +427,7 @@ class StatsConsumer:
         try:
             while not stop():
                 heartbeat.beat()
-                msg = self.consumer.poll(1.0)
+                msg = self._backlog.popleft() if self._backlog else self.consumer.poll(1.0)
                 if msg is None:
                     if idle_timeout_s is not None and time.monotonic() - idle_since > idle_timeout_s:
                         break
@@ -314,9 +435,15 @@ class StatsConsumer:
                 if msg.error():
                     log.warning("consumer error", extra={"fields": {"error": str(msg.error())}})
                     continue
-                self.handle(msg)
+                if self.handle(msg, stop, heartbeat) == "stopped":
+                    break
                 # commit after the database write (or after the DLT write) of this record
-                self.consumer.commit(message=msg, asynchronous=False)
+                try:
+                    self.consumer.commit(message=msg, asynchronous=False)
+                except KafkaException as exc:
+                    # the partition moved to another member meanwhile: it reads the record again
+                    # and finds the event id
+                    log.warning("offset not committed", extra={"fields": {"error": str(exc)}})
                 handled += 1
                 idle_since = time.monotonic()
                 if max_records is not None and handled >= max_records:

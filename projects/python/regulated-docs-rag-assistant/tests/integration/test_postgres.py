@@ -1,10 +1,14 @@
 # Integration tests against a real PostgreSQL 16 with pgvector: migrations, the corpus round
 # trip, SQL ranking (full-text search and HNSW) against the in-process ranking, audit and
-# outbox in one transaction, idempotent statistics, uploads and an evaluation on Postgres.
+# outbox in one transaction, idempotent statistics, uploads, several replicas on one database, a
+# database that does not answer and an evaluation on Postgres.
 #
 # Author: Animesh Kumar Dubey
 
 import json
+import socket
+import threading
+import time
 from datetime import date
 
 import psycopg
@@ -17,7 +21,7 @@ from regrag.events import answer_event
 from regrag.migrate import applied_versions, migrate
 from regrag.pgstore import PgStore
 
-from ..conftest import GOLDEN
+from ..conftest import CORPUS, GOLDEN
 from .conftest import pg_settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres]
@@ -149,6 +153,116 @@ def test_a_second_replica_sees_an_upload_without_restarting(pg_url, pg_schema):
     b.store.close()
 
 
+def _retention_v2(section: str) -> str:
+    """The committed retention policy v2.0, published again with one more section."""
+    return (CORPUS / "data-retention-policy-v2.md").read_text(encoding="utf-8") + section
+
+
+def test_a_ranking_with_chunks_of_another_replicas_upload_loads_them(pg_url, pg_schema):
+    a = _assistant(pg_url, pg_schema)
+    b = _assistant(pg_url, pg_schema, search_backend="postgres")
+    b.sync_interval_s = 3600.0  # b does not look at the revision by itself during this test
+    b._synced_at = time.monotonic()
+    a.ingest_text(_retention_v2("\n## 9 Drone footage\n\nDrone footage of the warehouse is kept for 40 days "
+                                "under the retention schedule.\n"), "v2.md")
+    res = b.ask("How long is drone footage of the warehouse kept under the retention schedule?")
+    assert not res["refused"] and "40 days" in res["answer"]
+    assert b.audit(res["request_id"])["corpus_version"] == a.corpus_version
+    a.store.close()
+    b.store.close()
+
+
+def test_every_upload_of_another_replica_is_loaded_not_only_the_first(pg_url, pg_schema):
+    a = _assistant(pg_url, pg_schema)
+    b = _assistant(pg_url, pg_schema, search_backend="postgres")
+    b.sync_interval_s = 3600.0
+    b._synced_at = time.monotonic()
+    first = "\n## 9 Drone footage\n\nDrone footage is kept for 40 days.\n"
+    second = first + "\n## 10 Satellite images\n\nSatellite images are kept for 50 days.\n"
+    for extra, chunk in ((first, "9:1"), (second, "10:1")):
+        a.ingest_text(_retention_v2(extra), "v2.md")
+        found = [r["chunk_id"] for r in b.search("drone footage satellite images", 10)["results"]]
+        assert f"data-retention-policy:2.0:{chunk}" in found
+    a.store.close()
+    b.store.close()
+
+
+def test_chunks_that_cannot_be_loaded_are_left_out_of_the_ranking(pg_url, pg_schema):
+    a = _assistant(pg_url, pg_schema)
+    b = _assistant(pg_url, pg_schema, search_backend="postgres")
+    b.sync_interval_s = 3600.0
+    b._synced_at = time.monotonic()
+    a.ingest_text(_retention_v2("\n## 9 Drone footage\n\nDrone footage is kept for 40 days.\n"), "v2.md")
+    b.store.load_documents = lambda: ([], {}, None)
+    found = [r["chunk_id"] for r in b.search("drone footage retention", 10)["results"]]
+    assert found and "data-retention-policy:2.0:9:1" not in found
+    a.store.close()
+    b.store.close()
+
+
+def test_a_folder_reindex_keeps_the_uploads_of_every_replica(pg_url, pg_schema):
+    a = _assistant(pg_url, pg_schema)
+    b = _assistant(pg_url, pg_schema)
+    v3 = (CORPUS / "data-retention-policy-v2.md").read_text(encoding="utf-8").replace(
+        "version: 2.0", "version: 3.0").replace("2025-01-15", "2025-06-01")
+    a.ingest_text(v3, "v3.md")
+    assert b.ingest_folder()["changed"] == 0
+    for replica in (a, b):
+        replica.sync(force=True)
+        force = {d["version"]: d["in_force"] for d in replica.documents() if d["doc_id"] == "data-retention-policy"}
+        assert force == {"1.0": False, "2.0": False, "3.0": True}
+    a.store.close()
+    b.store.close()
+
+
+def test_uploads_of_two_replicas_at_once_all_arrive(pg_url, pg_schema):
+    replicas = [_assistant(pg_url, pg_schema) for _ in range(2)]
+    text = ("---\ndoc_id: note-{n}\ntitle: Note {n}\nversion: 1.0\neffective_date: 2025-03-01\nowner: MLRO\n"
+            "supersedes:\n---\n\n## 1 Scope\n\nSanctions lists are refreshed nightly, note {n}.\n")
+
+    def upload(i):
+        for n in range(5):
+            replicas[i].ingest_text(text.format(n=10 * i + n), "note.md")
+
+    threads = [threading.Thread(target=upload, args=(i,)) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    for r in replicas:
+        r.sync(force=True)
+        assert len(r.docs) == 19
+    assert replicas[0].corpus_version == replicas[1].corpus_version
+    for r in replicas:
+        r.store.close()
+
+
+def test_a_reembedding_that_lost_the_race_writes_nothing(pg_url, pg_schema):
+    a = _assistant(pg_url, pg_schema)
+    docs, vectors, _ = a.store.load_documents()
+    before = a.store.corpus_revision()
+    a.ingest_text(_retention_v2("\n## 9 Drones\n\nDrone footage is kept for 40 days.\n"), "v2.md")
+    assert a.store.replace_corpus(docs, vectors, "other", {}, before) is False
+    _, now, embedder = a.store.load_documents()
+    assert "data-retention-policy:2.0:9:1" in now and embedder == a.embedder.name
+    a.store.close()
+
+
+def test_a_database_that_does_not_answer_costs_seconds_not_half_a_minute(pg_url, pg_schema):
+    a = _assistant(pg_url, pg_schema)
+    # a host that accepts connections and never answers, as behind a broken load balancer
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        host, port = silent.getsockname()
+        a.store.pool.close()
+        a.store.pool = type(a.store.pool)(f"postgresql://x:x@{host}:{port}/x", min_size=0, max_size=2, open=True,
+                                          timeout=a.store.pool.timeout, kwargs={"connect_timeout": 2})
+        t0 = time.monotonic()
+        with pytest.raises(psycopg.OperationalError):
+            a.ask("How often are critical vendors reviewed?")
+        assert time.monotonic() - t0 < 12 and a.ready()[0] is False
+        a.store.pool.close(timeout=1)
+
+
 def test_evaluation_on_postgres(pg_url, pg_schema):
     base = pg_settings(pg_url, pg_schema)
     a = build_eval_assistant(base, "good", backend="postgres")
@@ -157,6 +271,19 @@ def test_evaluation_on_postgres(pg_url, pg_schema):
     assert report["retrieval"]["dense"]["recall@5"] > 0.8
     assert report["answers"]["refusal_recall"] > 0.9
     a.store.close()
+
+
+def test_an_evaluation_never_sees_the_corpus_of_an_earlier_one(pg_url, pg_schema, tmp_path):
+    one = tmp_path / "corpus"
+    one.mkdir()
+    (one / "a.md").write_text((CORPUS / "complaints-handling.md").read_text(encoding="utf-8"), encoding="utf-8")
+    for changes in ({}, {"corpus_dir": one}, {"chunk_max_words": 60}):
+        base = pg_settings(pg_url, pg_schema, **changes)
+        stored = build_eval_assistant(base, "good", backend="postgres")
+        fresh = build_eval_assistant(base, "good")
+        assert stored.corpus_version == fresh.corpus_version
+        assert sorted(stored.index.chunks) == sorted(fresh.index.chunks)
+        stored.store.close()
 
 
 def test_cli_migrate_then_stats(pg_url, pg_schema, monkeypatch, capsys):

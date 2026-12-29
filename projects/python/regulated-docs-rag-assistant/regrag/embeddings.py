@@ -33,6 +33,13 @@ class Embedder(Protocol):
     def embed(self, texts: list[str]) -> np.ndarray: ...
 
 
+def embed_query(embedder: Embedder, text: str) -> np.ndarray:
+    """The vector of one question. A provider that embeds questions and documents differently
+    has its own ``embed_query``."""
+    own = getattr(embedder, "embed_query", None)
+    return own(text) if own is not None else embedder.embed([text])[0]
+
+
 class EmbeddingError(RuntimeError):
     pass
 
@@ -114,7 +121,8 @@ class OpenAIEmbedder:
 
 class VoyageEmbedder:
     """Voyage AI embeddings (the provider Anthropic recommends; Anthropic has no embeddings
-    endpoint of its own). ``output_dimension`` must be one the model supports."""
+    endpoint of its own). ``output_dimension`` must be one the model supports (``VOYAGE_DIMS``).
+    Questions are sent with ``input_type`` query, the corpus with document."""
 
     def __init__(self, api_key: str, model: str, base_url: str, dim: int = 512, timeout: float = 60.0,
                  transport: httpx.BaseTransport | None = None) -> None:
@@ -125,6 +133,9 @@ class VoyageEmbedder:
             base_url=base_url, timeout=timeout, transport=transport,
             headers={"Authorization": f"Bearer {api_key}"},
         )
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return self.embed([text], input_type="query")[0]
 
     def embed(self, texts: list[str], input_type: str = "document") -> np.ndarray:
         if not texts:

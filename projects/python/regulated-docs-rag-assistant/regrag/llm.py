@@ -51,8 +51,11 @@ class OpenAIChat:
 
 
 class AnthropicChat:
+    """``temperature`` is left out because current models refuse it with HTTP 400. ``max_tokens``
+    also has to cover the model's thinking, which is on by default."""
+
     def __init__(self, api_key: str, model: str = "claude-sonnet-5-5", base_url: str = "https://api.anthropic.com",
-                 timeout: float = 60.0, transport: httpx.BaseTransport | None = None, max_tokens: int = 1024) -> None:
+                 timeout: float = 60.0, transport: httpx.BaseTransport | None = None, max_tokens: int = 8000) -> None:
         self.name = f"anthropic:{model}"
         self.model = model
         self.max_tokens = max_tokens
@@ -63,7 +66,6 @@ class AnthropicChat:
         body = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "temperature": 0,
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
@@ -74,7 +76,12 @@ class AnthropicChat:
         if r.status_code != 200:
             raise LLMError(f"Anthropic returned HTTP {r.status_code}")
         try:
-            blocks = r.json()["content"]
-            return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            reply = r.json()
+            text = "".join(b.get("text", "") for b in reply["content"] if b.get("type") == "text")
+            reason = str(reply.get("stop_reason"))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise LLMError("malformed Anthropic response") from exc
+        # a refusal, or a reply cut off by max_tokens, is not an answer even when some text came
+        if reason in ("refusal", "max_tokens") or not text.strip():
+            raise LLMError(f"Anthropic gave no usable text (stop_reason {reason[:40]})")
+        return text

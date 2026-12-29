@@ -1,4 +1,4 @@
-# Managed Kafka settings for regrag-config (a plain ConfigMap in the base). The runtime secret's
+# Managed Kafka settings and the trusted proxies for regrag-config (a plain ConfigMap in the base). The runtime secret's
 # KAFKA_* and REDIS_URL values take precedence over these (the Secret comes after the ConfigMap in
 # envFrom).
 #
@@ -14,3 +14,6 @@ data:
   KAFKA_SASL_MECHANISM: "PLAIN"
   KAFKA_REPLICATION_FACTOR: "3"
   KAFKA_CREATE_TOPICS: "true"
+  # Google's load balancer ranges and the Ingress's own external address: from these uvicorn takes
+  # the caller's address out of X-Forwarded-For, so that the ask limit counts each caller.
+  FORWARDED_ALLOW_IPS: "130.211.0.0/22,35.191.0.0/16,REPLACE_WITH_INGRESS_IP"

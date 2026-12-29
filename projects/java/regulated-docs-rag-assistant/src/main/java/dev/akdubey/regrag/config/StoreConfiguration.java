@@ -84,8 +84,8 @@ public class StoreConfiguration {
         }
 
         @Bean
-        DocumentStore documentStore(JdbcTemplate jdbc) {
-            return new JdbcDocumentStore(jdbc);
+        DocumentStore documentStore(JdbcTemplate jdbc, TransactionTemplate tx) {
+            return new JdbcDocumentStore(jdbc, tx);
         }
 
         @Bean

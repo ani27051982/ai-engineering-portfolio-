@@ -4,10 +4,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import dev.akdubey.regrag.TestEngines;
+import java.time.Clock;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -19,6 +24,16 @@ import org.springframework.test.web.servlet.MockMvc;
 @SpringBootTest(properties = {"regrag.ask-rate-limit-per-minute=2", "regrag.pipeline.generator=extractive"})
 @AutoConfigureMockMvc
 class RateLimitApiTest {
+
+    /** A clock that stands still: with the real one the third ask may fall into the next minute's window. */
+    @TestConfiguration
+    static class FixedClock {
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return TestEngines.CLOCK;
+        }
+    }
 
     @Autowired
     MockMvc mvc;

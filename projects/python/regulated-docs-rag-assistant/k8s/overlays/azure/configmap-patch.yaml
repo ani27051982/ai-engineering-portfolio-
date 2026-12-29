@@ -1,4 +1,4 @@
-# Managed Kafka settings for regrag-config (a plain ConfigMap in the base). The runtime secret's
+# Managed Kafka settings and the trusted proxies for regrag-config (a plain ConfigMap in the base). The runtime secret's
 # KAFKA_* and REDIS_URL values take precedence over these (the Secret comes after the ConfigMap in
 # envFrom).
 #
@@ -17,3 +17,7 @@ data:
   KAFKA_SECURITY_PROTOCOL: "SASL_SSL"
   KAFKA_SASL_MECHANISM: "PLAIN"
   KAFKA_CREATE_TOPICS: "false"
+  KAFKA_COMPRESSION: "gzip"           # Event Hubs accepts only gzip or none, not the default zstd
+  # The pod range of the ingress controller: from these addresses uvicorn takes the caller's address
+  # out of X-Forwarded-For, so that the ask limit counts each caller and not the ingress.
+  FORWARDED_ALLOW_IPS: "REPLACE_WITH_INGRESS_POD_CIDR"

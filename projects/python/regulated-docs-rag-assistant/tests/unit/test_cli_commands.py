@@ -14,10 +14,11 @@ import confluent_kafka.admin
 import pytest
 
 from regrag import cli
+from regrag.assistant import Assistant
 from regrag.events import answer_event
 from regrag.store import MemoryStore
 
-from ..conftest import CORPUS, FIXTURES, ROOT
+from ..conftest import CORPUS, FIXTURES, ROOT, offline_settings
 
 
 @pytest.fixture
@@ -145,15 +146,25 @@ def fake_kafka(env):
 # ---- corpus, upload, audit -----------------------------------------------------------------
 
 
-def test_ingest_loads_or_reindexes(env, capsys):
+def test_ingest_indexes_the_folder(env, capsys):
     assert cli.main(["ingest"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["note"] == "corpus loaded" and out["documents"] == 9
+    assert out == out | {"documents": 9, "changed": 9, "store": "memory", "stored_documents": 9}
     assert cli.main(["ingest", str(CORPUS)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["documents"] == 9 and out["chunks"] > 9 and out["embedder"] == "hashing-stand-in-384"
     assert cli.main(["ingest", str(ROOT / "schemas")]) == 1
     assert "no Markdown documents" in capsys.readouterr().err
+
+
+def test_ingest_brings_new_files_into_a_store_that_already_holds_documents(shared_store, env, capsys, tmp_path):
+    Assistant(offline_settings(), store=shared_store).ingest_folder()
+    text = (CORPUS / "kyc-cdd-policy.md").read_text(encoding="utf-8").replace("version: 3.1", "version: 3.2")
+    (tmp_path / "kyc-cdd-policy-v3.2.md").write_text(text, encoding="utf-8")
+    env.setenv("CORPUS_DIR", str(tmp_path))
+    assert cli.main(["ingest"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == out | {"documents": 1, "changed": 1, "stored_documents": 10}
 
 
 def test_upload_adds_a_version(env, capsys, tmp_path):
@@ -166,7 +177,7 @@ def test_upload_adds_a_version(env, capsys, tmp_path):
     bad = tmp_path / "bad.md"
     bad.write_text("no front matter here", encoding="utf-8")
     assert cli.main(["upload", str(bad)]) == 1
-    assert "cannot parse bad.md" in capsys.readouterr().err
+    assert "cannot parse the document" in capsys.readouterr().err
 
 
 def test_audit_finds_the_request(shared_store, capsys):
@@ -270,6 +281,20 @@ def test_relay_needs_a_database_and_publishes_the_outbox_once(fake_kafka, shared
     assert producer.conf["enable.idempotence"] is True
     assert [(r[0], r[1]) for r in producer.records] == [("regrag-py.answers.v1", R1.encode())]
     assert shared_store.outbox_pending() == 0 and FakeAdmin.created  # topics were created first
+
+
+def test_every_command_closes_the_store_it_opened(fake_kafka, shared_store, capsys):
+    """An open connection pool keeps its threads, and the process, alive for another 20 seconds."""
+    closed = []
+    shared_store.close = lambda: closed.append(1)
+    assert cli.main(["stats"]) == 0 and len(closed) == 1
+    fake_kafka.setenv("DATABASE_URL", "postgresql://unused/db")
+
+    def fail(_limit):
+        raise ValueError("a bug")
+
+    shared_store.fetch_outbox = fail
+    assert cli.main(["relay", "--once"]) == 1 and len(closed) == 2
 
 
 def test_relay_loop_runs_until_stopped(fake_kafka, shared_store, tmp_path):

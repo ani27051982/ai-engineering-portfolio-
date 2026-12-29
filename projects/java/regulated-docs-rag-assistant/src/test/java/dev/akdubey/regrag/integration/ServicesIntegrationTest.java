@@ -19,15 +19,22 @@ import dev.akdubey.regrag.retrieval.ChunkIndex;
 import dev.akdubey.regrag.retrieval.RankedChunk;
 import dev.akdubey.regrag.retrieval.RetrievalMode;
 import dev.akdubey.regrag.store.JdbcStatsStore;
+import java.util.HashMap;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -141,10 +148,10 @@ class ServicesIntegrationTest {
     @Autowired
     AnswerCache answerCache;
 
-    private JsonNode ask(String question, String requestId) throws Exception {
+    private JsonNode ask(String question) throws Exception {
         String body = json.writeValueAsString(Map.of("question", question));
         return json.readTree(mvc.perform(post("/v1/ask").contentType(MediaType.APPLICATION_JSON).content(body)
-                .header("X-Request-Id", requestId)).andExpect(status().isOk()).andReturn().getResponse()
+                .header("X-Request-Id", "it-" + RUN + "-same-id")).andExpect(status().isOk()).andReturn().getResponse()
                 .getContentAsString());
     }
 
@@ -186,8 +193,8 @@ class ServicesIntegrationTest {
 
     @Test
     void askIsAuditedPublishedThroughTheOutboxAndCountedOnce() throws Exception {
-        String id = "it-" + RUN + "-ask-1";
-        JsonNode first = ask("What makes an incident severity 1?", id);
+        JsonNode first = ask("What makes an incident severity 1?");
+        String id = first.path("request_id").asText();
         assertThat(first.path("refused").asBoolean()).isFalse();
         assertThat(first.path("cached").asBoolean()).isFalse();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE request_id = ?", Long.class, id))
@@ -201,9 +208,12 @@ class ServicesIntegrationTest {
                 Long.class, first.path("citations").get(0).path("doc_id").asText());
         assertThat(cited).isEqualTo(1);
 
-        // the same question again is served from Redis and still audited under its own request id
-        JsonNode second = ask("what makes an incident  severity 1?", "it-" + RUN + "-ask-2");
+        // the same question again, with the same X-Request-Id, is served from Redis and still audited under its own id
+        JsonNode second = ask("what makes an incident  severity 1?");
         assertThat(second.path("cached").asBoolean()).isTrue();
+        assertThat(second.path("request_id").asText()).isNotEqualTo(id);
+        assertThat(jdbc.queryForObject("SELECT cached FROM audit_log WHERE request_id = ?", Boolean.class,
+                second.path("request_id").asText())).isTrue();
         assertThat(redis.keys(PREFIX + "ans:*")).isNotEmpty();
 
         // redelivery of an already applied event changes nothing
@@ -214,8 +224,8 @@ class ServicesIntegrationTest {
 
     @Test
     void refusalsAreCountedByReasonAndPersonalDataNeverReachesTheTables() throws Exception {
-        String id = "it-" + RUN + "-pii-1";
-        JsonNode r = ask("Please refund the customer with IBAN GB82 WEST 1234 5698 7654 32", id);
+        JsonNode r = ask("Please refund the customer with IBAN GB82 WEST 1234 5698 7654 32");
+        String id = r.path("request_id").asText();
         assertThat(r.path("refusal_reason").asText()).isEqualTo("PII_DETECTED");
         String stored = jdbc.queryForObject("SELECT question FROM audit_log WHERE request_id = ?", String.class, id);
         assertThat(stored).doesNotContain("WEST").contains("[REDACTED:IBAN]");
@@ -253,6 +263,44 @@ class ServicesIntegrationTest {
                 Long.class)).isZero();
     }
 
+    /** Both fit the answers topic, but not the dead-letter topic: one compressed, one with an error text per item. */
+    @Test
+    void poisonMessagesTooLargeForTheDeadLetterTopicDoNotBlockThePartition() throws Exception {
+        Map<String, String> poison = Map.of("big-" + RUN, "{\"event_id\":\"" + "x".repeat(1_500_000) + "\"}",
+                "many-" + RUN, "{\"event_id\":\"many\",\"retrieved\":[" + "{},".repeat(20_000) + "{}]}");
+        Properties p = new Properties();
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
+        p.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "gzip");
+        p.put(ProducerConfig.MAX_REQUEST_SIZE_CONFIG, 3_000_000);
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(p, new StringSerializer(),
+                new StringSerializer())) {
+            for (Map.Entry<String, String> e : poison.entrySet()) {
+                producer.send(new ProducerRecord<>(TOPIC, 0, e.getKey(), e.getValue())).get(10, TimeUnit.SECONDS);
+            }
+        }
+        p.put(ConsumerConfig.GROUP_ID_CONFIG, "regrag-java-it-big-" + RUN);
+        p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        Map<String, ConsumerRecord<String, String>> found = new HashMap<>();
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(p, new StringDeserializer(),
+                new StringDeserializer())) {
+            consumer.subscribe(List.of(DLT));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (found.size() < 2 && System.nanoTime() < deadline) {
+                for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofMillis(500))) {
+                    if (poison.containsKey(rec.key())) {
+                        found.put(rec.key(), rec);
+                    }
+                }
+            }
+        }
+        assertThat(found.keySet()).isEqualTo(poison.keySet());
+        // the value is left out, and the headers say where the record is
+        assertThat(found.get("big-" + RUN).value()).isNull();
+        assertThat(found.get("big-" + RUN).headers().lastHeader("regrag-value-omitted")).isNotNull();
+        assertThat(found.get("big-" + RUN).headers().lastHeader("kafka_dlt-original-offset")).isNotNull();
+        assertThat(found.get("many-" + RUN).value()).isEqualTo(poison.get("many-" + RUN));
+    }
+
     @Test
     void redisEmbeddingCacheAndRateLimiterRoundTrip() {
         String prefix = PREFIX + "unit:";
@@ -261,7 +309,8 @@ class ServicesIntegrationTest {
         cache.put("k1", v);
         assertThat(cache.get("k1")).containsExactly(v);
         assertThat(cache.get("missing")).isNull();
-        RedisRateLimiter limiter = new RedisRateLimiter(redis, prefix, 2, Clock.systemUTC());
+        RedisRateLimiter limiter = new RedisRateLimiter(redis, prefix, 2,
+                Clock.fixed(Instant.now(), ZoneOffset.UTC)); // a new minute would open a new window
         assertThat(limiter.allow("client")).isTrue();
         assertThat(limiter.allow("client")).isTrue();
         assertThat(limiter.allow("client")).isFalse();

@@ -84,3 +84,34 @@ def test_metrics_render():
     assert 'regrag_ask_latency_ms_bucket{mode="hybrid",le="5"} 1' in text
     assert 'regrag_ask_latency_ms_bucket{mode="hybrid",le="2"} 0' in text
     assert 'regrag_ask_latency_ms_count{mode="hybrid"} 1' in text
+
+
+def test_answer_key_depends_on_the_settings():
+    c = Cache(FakeRedis())
+    a, b = (c.answer_key("q", "2026-01-01", "hybrid", "v1", settings) for settings in ("aaa", "bbb"))
+    assert a != b
+
+
+def test_an_unreadable_cached_answer_is_a_miss():
+    c = Cache(FakeRedis())
+    c.client.data["k"] = "{broken"
+    assert c.get_answer("k") is None and c.stats["errors"] == 1
+
+
+def test_local_limiter_counts_each_window_on_its_own(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr("regrag.cache.time.time", lambda: now[0])
+    local = LocalRateLimiter()
+    for n in range(10_050):  # many other clients do not reset anybody's count
+        local.allow(f"ip:{n}", 1, 60)
+    assert local.allow("ip:0", 1, 60) == (False, 0)
+    now[0] += 60
+    assert local.allow("ip:0", 1, 60) == (True, 0) and len(local._counts) == 1
+
+
+def test_metrics_keep_every_digit():
+    m = Metrics()
+    m.inc("c", value=1234568)
+    m.observe("h", 1234567.25)
+    text = m.render()
+    assert "\nc 1234568\n" in text and "h_sum 1234567.25" in text

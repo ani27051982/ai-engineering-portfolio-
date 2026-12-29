@@ -17,6 +17,9 @@ spring:
     default-property-inclusion: always
     serialization:
       write-dates-as-timestamps: false
+    # A misspelt field ("documnet") must not be read as an empty request.
+    deserialization:
+      fail-on-unknown-properties: true
 
 management:
   endpoints:
@@ -34,7 +37,7 @@ management:
 logging:
   pattern:
     # Every line carries the request id (MDC); LOGGING_STRUCTURED_FORMAT_CONSOLE=logstash switches to JSON lines.
-    level: "%5p [request_id=%X{request_id:-}]"
+    level: "%5p [request_id=%X{request_id:-} correlation_id=%X{correlation_id:-}]"
   level:
     dev.akdubey.regrag: INFO
 
@@ -43,6 +46,7 @@ regrag:
   golden-path: ${REGRAG_GOLDEN_PATH:data/eval/golden.jsonl}
   ask-rate-limit-per-minute: ${REGRAG_ASK_RATE_LIMIT:120}
   audit-memory-limit: 10000
+  # The same values as EngineSettings.defaults(), which the eval gate measures (PipelineDefaultsTest compares them).
   pipeline:
     ask-mode: ${REGRAG_ASK_MODE:hybrid}
     # auto: Anthropic with ANTHROPIC_API_KEY, else OpenAI with OPENAI_API_KEY, else the extractive stand-in.
@@ -57,9 +61,10 @@ regrag:
     chunk-max-words: 160
     chunk-overlap-sentences: 1
   embedding:
-    # hashing is the offline stand-in; openai and voyage call their embedding endpoints (vector(384) column).
+    # hashing is the offline stand-in; openai and voyage call their embedding endpoints. Voyage has 256, 512, 1024 or
+    # 2048 dimensions. Postgres stores vector(384), so with DATABASE_URL only 384 works (hashing or openai).
     provider: ${REGRAG_EMBEDDER:hashing}
-    dimensions: 384
+    dimensions: ${REGRAG_EMBEDDING_DIMENSIONS:384}
   cache:
     answer-ttl: 5m
     embedding-ttl: 24h
@@ -75,9 +80,11 @@ regrag:
     consumer-enabled: ${REGRAG_CONSUMER_ENABLED:true}
     relay-enabled: ${REGRAG_RELAY_ENABLED:true}
     outbox-poll-interval: 500ms
+    # A record that fails: 3 retries, then the dead-letter topic. A database that is down is waited out instead.
     max-retries: 3
     retry-initial-interval: 200ms
     retry-max-interval: 2s
+    outage-retry-max-interval: 10s
     outbox-batch: 100
   postgres:
     hnsw-ef-search: 100

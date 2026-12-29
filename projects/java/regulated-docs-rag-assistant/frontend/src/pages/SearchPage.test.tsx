@@ -59,10 +59,33 @@ describe('SearchPage', () => {
     expect(sent).toEqual({ query: 'record retention', mode: 'bm25', k: 3, as_of: '2025-01-31' });
     const row = within(table).getAllByRole('row')[1];
     if (!row) throw new Error('no hit row');
-    // Not the fused order, so no RRF score; the dense ranker did not return this section.
+    // Not the fused order, so no RRF score; and the dense ranker did not run at all.
     expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('-');
-    expect(row).toHaveTextContent('not in top 50');
+    expect(row).toHaveTextContent('not run');
+    expect(row).not.toHaveTextContent('not in top 50');
     expect(screen.queryByText(/offline stand-in/)).not.toBeInTheDocument();
+  });
+
+  it('tells a ranker that failed from one that did not find the section', async () => {
+    const [hit] = searchResponse.hits;
+    if (!hit) throw new Error('no hit in the fixture');
+    let note: string | null = null;
+    server.use(
+      http.post('/api/v1/search', () =>
+        HttpResponse.json({
+          ...searchResponse,
+          ranking_note: note,
+          hits: [{ ...hit, dense: null }],
+        }),
+      ),
+    );
+    const { user } = renderApp('/search');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText('not in top 50')).toBeInTheDocument();
+    note = 'the embedding service failed, so the sections are ranked by keywords only';
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText(/ranked by keywords only/)).toBeInTheDocument();
+    expect(screen.getByText('not run')).toBeInTheDocument();
   });
 
   it('does not search for a blank query', async () => {

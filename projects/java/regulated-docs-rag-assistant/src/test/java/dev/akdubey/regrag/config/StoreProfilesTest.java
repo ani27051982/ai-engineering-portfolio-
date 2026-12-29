@@ -107,6 +107,23 @@ class StoreProfilesTest {
     }
 
     @Test
+    void aPlusInAPasswordStaysAndErrorsNeverShowThePassword() {
+        assertThat(StoreProfiles.redisProperties("rediss://:ab+cd=@h.internal:6380/0"))
+                .containsEntry("regrag.derived.redis.password", "ab+cd=");
+        assertThat(StoreProfiles.databaseProperties("postgresql://u:p+q%2B@db:5432/gw"))
+                .containsEntry("regrag.derived.datasource.password", "p+q+");
+        assertThatThrownBy(() -> StoreProfiles.redisProperties("redis://my_redis:6379/1"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("REDIS_URL has no valid host");
+        for (String url : new String[] {"rediss://:s3cret/part=@h:6380/0", "redis://:s3cret@h:6379/zero",
+                "redis://:s3cret part@h:6379/0"}) {
+            assertThatThrownBy(() -> StoreProfiles.redisProperties(url)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("REDIS_URL").hasMessageNotContaining("s3cret").hasNoCause();
+        }
+        assertThatThrownBy(() -> StoreProfiles.databaseProperties("postgresql://u:s3cret^x@db:5432/gw"))
+                .hasMessageContaining("DATABASE_URL").hasMessageNotContaining("s3cret").hasNoCause();
+    }
+
+    @Test
     void kafkaSecurityAndRedisCaReachTheEnvironment() {
         MockEnvironment env = new MockEnvironment()
                 .withProperty("REDIS_URL", "rediss://:token@10.0.0.3:6378/4")

@@ -14,9 +14,12 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
 KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
+KAFKA_COMPRESSIONS = ("none", "gzip", "snappy", "lz4", "zstd")
 ASK_MODES = ("hybrid", "bm25", "dense")
 GENERATORS = ("auto", "extractive", "misattributing", "openai", "anthropic")
 EMBEDDERS = ("hashing", "openai", "voyage")
+VOYAGE_DIMS = (256, 512, 1024, 2048)  # the sizes voyage-3.5-lite offers; none fits vector(384)
+ASK_K = 5  # chunks retrieved per question; the generator reads the top ANSWER_TOP_N of them
 SEARCH_BACKENDS = ("memory", "postgres")
 
 
@@ -66,6 +69,7 @@ class KafkaSettings:
     sasl_username: str = ""
     sasl_password: str = field(default="", repr=False)
     ssl_ca_location: str = ""
+    compression: str = "zstd"  # Azure Event Hubs accepts only gzip or none
     replication_factor: int = 1
     partitions: int = 3
     create_topics: bool = True
@@ -173,10 +177,35 @@ class Settings:
             raise ConfigError(f"GENERATOR must be one of {', '.join(GENERATORS)}")
         if self.embedder not in EMBEDDERS:
             raise ConfigError(f"EMBEDDINGS_PROVIDER must be one of {', '.join(EMBEDDERS)}")
+        for name, chosen, provider, key in (
+            ("LLM_PROVIDER", self.generator, "anthropic", self.anthropic_api_key),
+            ("LLM_PROVIDER", self.generator, "openai", self.openai_api_key),
+            ("EMBEDDINGS_PROVIDER", self.embedder, "openai", self.openai_api_key),
+            ("EMBEDDINGS_PROVIDER", self.embedder, "voyage", self.voyage_api_key),
+        ):
+            if chosen == provider and not key:
+                raise ConfigError(f"{name}={provider} needs {provider.upper()}_API_KEY")
+        if self.embedder == "voyage":
+            sizes = ", ".join(map(str, VOYAGE_DIMS))
+            if self.database_url:
+                raise ConfigError("EMBEDDINGS_PROVIDER=voyage works only in memory (without DATABASE_URL): the "
+                                  f"database stores vector(384) and Voyage offers {sizes} dimensions")
+            if self.embedding_dim not in VOYAGE_DIMS:
+                raise ConfigError(f"EMBEDDING_DIM must be one of {sizes} with EMBEDDINGS_PROVIDER=voyage")
         if not 0.0 <= self.min_support <= 1.0:
             raise ConfigError("MIN_SUPPORT must be between 0 and 1")
         if not 0.0 < self.citation_support <= 1.0:
             raise ConfigError("CITATION_SUPPORT must be above 0 and at most 1")
+        if not 1 <= self.answer_top_n <= ASK_K:
+            raise ConfigError(f"ANSWER_TOP_N must be between 1 and {ASK_K}")
+        if self.rrf_k < 1:
+            raise ConfigError("RRF_K must be at least 1")
+        if self.candidates < 1:
+            raise ConfigError("RETRIEVAL_CANDIDATES must be at least 1")
+        if self.chunk_overlap_sentences < 0:
+            raise ConfigError("CHUNK_OVERLAP_SENTENCES must be 0 or more")
+        if self.ask_rate_window_s < 1:
+            raise ConfigError("ASK_RATE_WINDOW_S must be at least 1")
         if self.chunk_max_words < 20:
             raise ConfigError("CHUNK_MAX_WORDS must be at least 20")
         if self.embedding_dim < 8:
@@ -197,6 +226,8 @@ class Settings:
             raise ConfigError("KAFKA_REPLICATION_FACTOR must be at least 1")
         if k.max_attempts < 1:
             raise ConfigError("KAFKA_MAX_ATTEMPTS must be at least 1")
+        if k.compression not in KAFKA_COMPRESSIONS:
+            raise ConfigError(f"KAFKA_COMPRESSION must be one of {', '.join(KAFKA_COMPRESSIONS)}")
         return self
 
 
@@ -211,6 +242,7 @@ def load_settings() -> Settings:
         sasl_username=_env("KAFKA_SASL_USERNAME"),
         sasl_password=_env("KAFKA_SASL_PASSWORD"),
         ssl_ca_location=_env("KAFKA_SSL_CA_LOCATION"),
+        compression=_env("KAFKA_COMPRESSION", "zstd").lower(),
         replication_factor=_int("KAFKA_REPLICATION_FACTOR", 1),
         partitions=_int("KAFKA_PARTITIONS", 3),
         create_topics=_bool("KAFKA_CREATE_TOPICS", True),
@@ -222,7 +254,8 @@ def load_settings() -> Settings:
     )
     openai_key = _env("OPENAI_API_KEY")
     anthropic_key = _env("ANTHROPIC_API_KEY")
-    default_embedder = "openai" if openai_key else "hashing"
+    # an API key alone never moves the embeddings: that would re-embed the stored corpus
+    embedder = _env("EMBEDDINGS_PROVIDER", "hashing").lower()
     settings = Settings(
         corpus_dir=Path(_env("CORPUS_DIR", str(PROJECT_ROOT / "data" / "corpus"))),
         golden_path=Path(_env("GOLDEN_PATH", str(PROJECT_ROOT / "data" / "eval" / "golden.jsonl"))),
@@ -241,8 +274,8 @@ def load_settings() -> Settings:
         ask_mode=_env("ASK_MODE", "hybrid").lower(),
         search_backend=_env("SEARCH_BACKEND", "memory").lower(),
         generator=_env("LLM_PROVIDER", "auto").lower(),
-        embedder=_env("EMBEDDINGS_PROVIDER", default_embedder).lower(),
-        embedding_dim=_int("EMBEDDING_DIM", 384),
+        embedder=embedder,
+        embedding_dim=_int("EMBEDDING_DIM", 512 if embedder == "voyage" else 384),
         openai_api_key=openai_key,
         openai_model=_env("OPENAI_MODEL", "gpt-4o-mini"),
         openai_base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),

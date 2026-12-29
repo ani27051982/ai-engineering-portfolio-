@@ -28,7 +28,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    # Every key has a TTL (answers 5 minutes, embeddings 24 hours, rate-limit windows 1 minute): no persistence.
+    # Every key has a TTL (answers 5 minutes, embeddings 24 hours, rate-limit windows 2 minutes): no persistence.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
     ports:
       - "6379:6379"

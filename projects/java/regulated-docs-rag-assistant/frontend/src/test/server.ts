@@ -6,7 +6,7 @@
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 
-import { answer, chunk, evalReport, refusal, searchResponse } from './fixtures';
+import { answer, chunk, degradedReport, evalReport, refusal, searchResponse } from './fixtures';
 
 export const handlers = [
   http.post('/api/v1/ask', async ({ request }) => {
@@ -30,10 +30,7 @@ export const handlers = [
   ),
   http.post('/api/v1/eval/run', async ({ request }) => {
     const body = (await request.json()) as { config: string };
-    return HttpResponse.json({
-      ...evalReport,
-      config: { ...evalReport.config, name: body.config },
-    });
+    return HttpResponse.json(body.config === 'degraded' ? degradedReport : evalReport);
   }),
 ];
 

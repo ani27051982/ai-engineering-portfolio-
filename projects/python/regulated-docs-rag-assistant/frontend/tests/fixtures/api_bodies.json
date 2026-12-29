@@ -144,7 +144,7 @@
   "text": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. A review refreshes the identity documents if they have expired, repeats sanctions and adverse media screening and confirms that the account activity matches the stated purpose. An overdue review blocks new outgoing payments after a 30 day grace period."
  },
  "ask_answered": {
-  "request_id": "a0fe4690d3564270ad5e72eeffc6751c",
+  "request_id": "57ca405d280c4984a75916a52ffd5afd",
   "answer": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. [kyc-cdd-policy §3.2]",
   "refused": false,
   "refusal_reason": null,
@@ -176,6 +176,7 @@
     "kept": true
    }
   ],
+  "removed_sentences": 0,
   "retrieval": [
    {
     "rank": 1,
@@ -273,37 +274,43 @@
     "text": "The firm will not open an account when identity cannot be verified, when a customer appears on a sanctions list or when the customer refuses to provide information required by this policy. Existing relationships are exited when the risk can no longer be managed. Decisions to exit are recorded with the reason, and staff must not tell the customer that a suspicious activity report has been considered or filed."
    }
   ],
-  "latency_ms": 2.83,
+  "latency_ms": 2.793,
   "mode": "hybrid",
-  "as_of": "2026-12-17",
+  "as_of": "2026-12-27",
   "support": 1.0,
   "generator": "extractive-stand-in",
   "corpus_version": "efd1862e9126a8de",
-  "cache": null
+  "cache": null,
+  "citation_check": true,
+  "ranking_note": null
  },
  "ask_refused": {
-  "request_id": "cc27e7a6148e4384b9f7724a1ebb4622",
+  "request_id": "dfc87ad900014d158bcaeaf6c58d7f02",
   "answer": "This needs a decision or advice from a qualified person, such as the Compliance team or Legal. I can only quote what the policies say.",
   "refused": true,
   "refusal_reason": "REQUIRES_PROFESSIONAL_ADVICE",
   "refusal_detail": "the question asks for advice or a case decision",
   "citations": [],
   "sentences": [],
+  "removed_sentences": 0,
   "retrieval": [],
-  "latency_ms": 0.07,
+  "latency_ms": 0.062,
   "mode": "hybrid",
-  "as_of": "2026-12-17",
+  "as_of": "2026-12-27",
   "support": null,
   "generator": "extractive-stand-in",
   "corpus_version": "efd1862e9126a8de",
-  "cache": null
+  "cache": null,
+  "citation_check": true,
+  "ranking_note": null
  },
  "search_hybrid": {
   "query": "chargeback time limit",
   "mode": "hybrid",
   "k": 5,
-  "as_of": "2026-12-17",
+  "as_of": "2026-12-27",
   "backend": "memory",
+  "ranking_note": null,
   "results": [
    {
     "rank": 1,
@@ -395,14 +402,15 @@
     "text": "The Customer Operations team analyses complaints every month to find recurring causes. Themes that affect more than 20 customers in a month are escalated to the Conduct Risk Committee with a proposed fix. The analysis is also used to update staff training and customer communications."
    }
   ],
-  "latency_ms": 0.602
+  "latency_ms": 0.442
  },
  "search_bm25": {
   "query": "chargeback time limit",
   "mode": "bm25",
   "k": 5,
-  "as_of": "2026-12-17",
+  "as_of": "2026-12-27",
   "backend": "memory",
+  "ranking_note": null,
   "results": [
    {
     "rank": 1,
@@ -469,14 +477,15 @@
     "text": "The monitoring system runs automated scenarios on every transaction within one hour of settlement. The scenarios cover rapid movement of funds, where money received is sent out again within 48 hours, structuring of cash deposits just below reporting limits, payments to or from high risk third countries, and sudden increases in volume compared with the customer's previous 90 days. Each scenario produces an alert with a score between 0 and 100."
    }
   ],
-  "latency_ms": 0.169
+  "latency_ms": 0.139
  },
  "search_dense": {
   "query": "chargeback time limit",
   "mode": "dense",
   "k": 5,
-  "as_of": "2026-12-17",
+  "as_of": "2026-12-27",
   "backend": "memory",
+  "ranking_note": null,
   "results": [
    {
     "rank": 1,
@@ -559,15 +568,15 @@
     "text": "For a business customer the firm verifies the registered name, registration number, registered office and the nature of the business. Every ultimate beneficial owner who holds more than 25 percent of the shares or voting rights must be identified and verified as if they were a retail customer. The firm also records the names of all directors and checks them against sanctions lists. A business account is approved by a second reviewer in the onboarding team before it is activated."
    }
   ],
-  "latency_ms": 0.359
+  "latency_ms": 0.328
  },
  "audit_recent": [
   {
-   "request_id": "cc27e7a6148e4384b9f7724a1ebb4622",
-   "created_at": "2026-12-17T13:43:21.608036+00:00",
+   "request_id": "dfc87ad900014d158bcaeaf6c58d7f02",
+   "created_at": "2026-12-27T17:22:44.213280+00:00",
    "question": "Should we refund this customer's disputed payment?",
    "question_sha256": "dbcacc1d56bb7bda4cae9d90c8b7368eb3353c46851168db09e9c8bcf6c39c84",
-   "as_of": "2026-12-17",
+   "as_of": "2026-12-27",
    "mode": "hybrid",
    "answer": "This needs a decision or advice from a qualified person, such as the Compliance team or Legal. I can only quote what the policies say.",
    "refused": true,
@@ -575,19 +584,22 @@
    "refusal_detail": "the question asks for advice or a case decision",
    "citations": [],
    "sentences": [],
+   "removed_sentences": 0,
+   "citation_check": true,
+   "ranking_note": null,
    "retrieved": [],
    "support": null,
-   "latency_ms": 0.07,
+   "latency_ms": 0.062,
    "generator": "extractive-stand-in",
    "corpus_version": "efd1862e9126a8de",
    "cache": null
   },
   {
-   "request_id": "a0fe4690d3564270ad5e72eeffc6751c",
-   "created_at": "2026-12-17T13:43:21.546822+00:00",
+   "request_id": "57ca405d280c4984a75916a52ffd5afd",
+   "created_at": "2026-12-27T17:22:44.204520+00:00",
    "question": "How often are high risk customers reviewed?",
    "question_sha256": "42d98287f9f6c626da98be36e49b405285102aeb00aa85c520e6e4b421ce4e98",
-   "as_of": "2026-12-17",
+   "as_of": "2026-12-27",
    "mode": "hybrid",
    "answer": "High risk customers are reviewed every 12 months, medium risk customers every 24 months and low risk customers every 36 months. [kyc-cdd-policy §3.2]",
    "refused": false,
@@ -620,6 +632,9 @@
      "kept": true
     }
    ],
+   "removed_sentences": 0,
+   "citation_check": true,
+   "ranking_note": null,
    "retrieved": [
     {
      "chunk_id": "kyc-cdd-policy:3.1:3.2:1",
@@ -648,7 +663,7 @@
     }
    ],
    "support": 1.0,
-   "latency_ms": 2.83,
+   "latency_ms": 2.793,
    "generator": "extractive-stand-in",
    "corpus_version": "efd1862e9126a8de",
    "cache": null
@@ -746,8 +761,8 @@
    "REQUIRES_PROFESSIONAL_ADVICE": 4
   },
   "latency_ms": {
-   "p50": 0.705,
-   "p95": 0.981
+   "p50": 0.78,
+   "p95": 1.035
   },
   "items": [
    {

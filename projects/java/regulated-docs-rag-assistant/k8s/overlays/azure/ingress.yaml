@@ -1,11 +1,17 @@
-# AKS application routing add-on (managed NGINX). /v1 goes to the API (
-# call); everything else goes to the web UI, whose nginx proxies /api/ to the API itself.
+# AKS application routing add-on (managed NGINX). /v1 goes to the API; everything else goes to the web UI,
+# whose nginx proxies /api/ to the API itself. The API has no login of its own, so NGINX only admits the
+# CIDRs in whitelist-source-range (your office or VPN ranges); put your own access control in front before
+# widening it.
+# Nothing here creates the TLS secret regrag-java-tls: create it from your certificate,
+#   kubectl -n regrag-java create secret tls regrag-java-tls --cert=<file> --key=<file>
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: regrag-java
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

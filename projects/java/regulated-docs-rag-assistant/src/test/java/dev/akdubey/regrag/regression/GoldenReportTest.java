@@ -27,7 +27,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * for the default and the degraded configuration must match the committed files exactly. Any change to the
  * tokenizer, chunker, rankers, guards, generator or citation checker shows up here as a reviewable diff.
  *
- * <p>Regenerate after an intended change with {@code make regen-golden}, that is
+ * <p>Regenerate after an intended change with {@code make goldens}, that is
  * {@code mvn -B test -Dtest=GoldenReportTest -Dregrag.regenerateGoldens=true}, and review the JSON diff.
  *
  * @author Animesh Kumar Dubey

@@ -16,3 +16,21 @@ export const refusal = refusalJson as AskResponse;
 export const searchResponse = searchJson as SearchResponse;
 export const chunk: ChunkView = chunkJson;
 export const evalReport = evalJson as unknown as EvalReport;
+/** The degraded configuration's own settings and answer metrics (the rest is the default report's). */
+export const degradedReport: EvalReport = {
+  ...evalReport,
+  config: {
+    ...evalReport.config,
+    name: 'degraded',
+    ask_mode: 'bm25',
+    generator: 'misattributing-stand-in',
+    citation_check: false,
+  },
+  answer: {
+    ...evalReport.answer,
+    citation_precision: 0.9107,
+    citation_recall: 0.8947,
+    hallucination_rate_pre: 0.1528,
+    hallucination_rate_residual: 0.1528,
+  },
+};

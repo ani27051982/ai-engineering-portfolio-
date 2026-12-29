@@ -14,9 +14,21 @@ def test_refusal_labels_and_chips(bodies):
 
 def test_sentence_and_retrieval_rows(bodies):
     rows = views.sentence_rows(bodies["ask_answered"])
-    assert rows and rows[0]["supported"] and rows[0]["kept"]
+    assert rows and rows[0]["supported"] and rows[0]["sentence"].startswith("High risk customers")
     r = views.retrieval_rows(bodies["ask_answered"])
     assert r[0]["chunk"] == "kyc-cdd-policy:3.1:3.2:1" and r[0]["bm25 rank"] is not None
+
+
+def test_answer_notes_say_what_the_reader_should_know(bodies):
+    answer = bodies["ask_answered"]
+    assert views.answer_notes(answer) == []
+    answer |= {"removed_sentences": 1, "citation_check": False, "ranking_note": "ranked by keywords only"}
+    assert views.answer_notes(answer) == [
+        "1 sentence removed by the citation check.",
+        "The citation check is off: sentences and citations are shown as generated.",
+        "ranked by keywords only",
+    ]
+    assert views.answer_notes({"removed_sentences": 2}) == ["2 sentences removed by the citation check."]
 
 
 def test_rank_comparison_covers_all_retrievers(bodies):

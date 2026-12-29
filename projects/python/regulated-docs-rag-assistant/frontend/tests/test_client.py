@@ -43,3 +43,12 @@ def test_errors_carry_status_and_detail():
         with pytest.raises(ApiError) as e:
             c.health()
         assert e.value.unreachable
+
+
+def test_validation_errors_become_one_readable_line():
+    with respx.mock(base_url=BASE) as mock:
+        detail = [{"type": "string_too_long", "loc": ["body", "question"], "msg": "at most 2000 characters"}]
+        mock.post("/v1/ask").respond(422, json={"detail": detail})
+        with pytest.raises(ApiError) as e:
+            RagClient(BASE).ask("q")
+    assert e.value.message == "HTTP 422: body.question: at most 2000 characters"

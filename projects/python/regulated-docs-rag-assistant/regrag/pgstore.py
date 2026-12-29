@@ -28,12 +28,18 @@ from psycopg_pool import ConnectionPool
 from .config import ConfigError
 from .corpus import Document, in_force, parse_document
 from .migrate import check_schema_name, migrate, set_search_path
-from .retrieval import InMemoryIndex
-from .store import OutboxEvent, doc_stat_deltas
+from .retrieval import InMemoryIndex, StaleIndexError
+from .store import EmbedderMismatchError, OutboxEvent, doc_stat_deltas
 from .text import tokenize
 
 log = logging.getLogger("regrag.pgstore")
 VECTOR_DIM = 384  # the vector(384) column of migration 001
+POOL_TIMEOUT_S = 3.0  # how long a request waits for a connection when the database is away
+STATEMENT_TIMEOUT_MS = 30_000
+# A host that vanishes without closing its connections is noticed after seconds, not hours.
+# A setting in DATABASE_URL wins over these.
+_CONNECT_DEFAULTS = {"connect_timeout": 5, "keepalives_idle": 10, "keepalives_interval": 5,
+                     "keepalives_count": 3, "tcp_user_timeout": 10_000}
 
 
 class PgStore:
@@ -49,14 +55,18 @@ class PgStore:
             if applied:
                 log.info("migrations applied", extra={"fields": {"applied": [f"{m.version:03d}_{m.name}"
                                                                             for m in applied]}})
+        given = psycopg.conninfo.conninfo_to_dict(settings.database_url)
         self.pool = ConnectionPool(settings.database_url, min_size=settings.db_pool_min,
                                    max_size=settings.db_pool_max, configure=self._configure, open=True,
-                                   name="regrag")
+                                   name="regrag", timeout=POOL_TIMEOUT_S,
+                                   check=ConnectionPool.check_connection,
+                                   kwargs={k: v for k, v in _CONNECT_DEFAULTS.items() if k not in given})
         self.pool.wait(timeout=30)
 
     def _configure(self, conn: psycopg.Connection) -> None:
         register_vector(conn)
         set_search_path(conn, self.schema)
+        conn.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
         conn.commit()
 
     def close(self) -> None:
@@ -96,36 +106,56 @@ class PgStore:
         # two replicas seeding an empty database at once would otherwise collide on primary keys
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (zlib.crc32(f"regrag-corpus:{self.schema}".encode()),))
 
-    def replace_corpus(self, docs, vectors, embedder, events) -> None:
+    @staticmethod
+    def _touch_corpus(cur, embedder: str) -> None:
+        # clock_timestamp(), not now(): now() is the transaction's start, so a writer that waited
+        # for the lock would set an older time than the writer before it
+        cur.execute("UPDATE corpus_state SET embedder = %s, updated_at = clock_timestamp() WHERE id = 1", (embedder,))
+
+    def replace_corpus(self, docs, vectors, embedder, events, expected) -> bool:
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             self._lock_corpus(cur)
+            if self._revision(cur) != expected:
+                return False
             cur.execute("DELETE FROM documents")
             for d in docs:
                 self._insert_doc(cur, d, d.body, vectors)
-            cur.execute("UPDATE corpus_state SET embedder = %s, updated_at = now() WHERE id = 1", (embedder,))
-            self._outbox(cur, events)
-
-    def upsert_document(self, doc, vectors, embedder, events) -> bool:
-        with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            self._lock_corpus(cur)
-            row = cur.execute("SELECT sha256 FROM documents WHERE doc_key = %s", (doc.key,)).fetchone()
-            if row and row[0] == doc.sha256:
-                return False
-            if row:
-                cur.execute("DELETE FROM documents WHERE doc_key = %s", (doc.key,))
-            self._insert_doc(cur, doc, doc.body, vectors)
-            cur.execute("UPDATE corpus_state SET embedder = %s, updated_at = now() WHERE id = 1", (embedder,))
-            self._outbox(cur, events)
+            self._touch_corpus(cur, embedder)
+            self._outbox(cur, list(events.values()))
             return True
 
+    def upsert_documents(self, docs, vectors, embedder, events) -> list[str]:
+        with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            self._lock_corpus(cur)
+            stored = dict(cur.execute("SELECT doc_key, sha256 FROM documents").fetchall())
+            changed = [d for d in docs if stored.get(d.key) != d.sha256]
+            if not changed:
+                return []
+            made_by = cur.execute("SELECT embedder FROM corpus_state WHERE id = 1").fetchone()[0]
+            if stored and made_by != embedder:
+                raise EmbedderMismatchError(made_by or "none", embedder)
+            for d in changed:
+                if d.key in stored:
+                    cur.execute("DELETE FROM documents WHERE doc_key = %s", (d.key,))
+                self._insert_doc(cur, d, d.body, vectors)
+            self._touch_corpus(cur, embedder)
+            self._outbox(cur, [events[d.key] for d in changed if d.key in events])
+            return [d.key for d in changed]
+
+    @staticmethod
+    def _revision(cur) -> str:
+        return cur.execute("SELECT updated_at::text FROM corpus_state WHERE id = 1").fetchone()[0]
+
     def corpus_revision(self) -> str:
-        # every corpus write sets updated_at = now() (its transaction's start time) under the lock
+        # every corpus write moves updated_at, under the lock and in its own transaction
         with self.pool.connection() as conn:
-            return conn.execute("SELECT updated_at::text FROM corpus_state WHERE id = 1").fetchone()[0]
+            return self._revision(conn)
 
     def load_documents(self):
         s = self.settings
-        with self.pool.connection() as conn:
+        with self.pool.connection() as conn, conn.transaction():
+            # one snapshot for the three reads, so a write in between cannot split them
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             rows = conn.execute("SELECT body, source FROM documents ORDER BY doc_key").fetchall()
             vec_rows = conn.execute("SELECT chunk_id, embedding FROM chunks").fetchall()
             embedder = conn.execute("SELECT embedder FROM corpus_state WHERE id = 1").fetchone()[0]
@@ -135,7 +165,7 @@ class PgStore:
             docs.append(d)
         vectors = {cid: _as_array(v) for cid, v in vec_rows}
         # a chunking setting changed since ingestion: the stored chunk ids no longer match
-        if any(c.chunk_id not in vectors for d in docs for c in d.chunks):
+        if {c.chunk_id for d in docs for c in d.chunks} != set(vectors):
             return docs, {}, None
         return docs, vectors, embedder
 
@@ -235,9 +265,19 @@ class PgIndex(InMemoryIndex):
     def __init__(self, docs, embedder, *, store: PgStore, **kwargs: Any) -> None:
         super().__init__(docs, embedder, **kwargs)
         self.store = store
+        self.drop_unknown = False  # set on a copy when a reload did not help: rank only what is loaded
 
     def _keys(self, as_of: date) -> list[str]:
         return sorted(in_force(self.docs, as_of))
+
+    def _known(self, ranking: list[tuple[str, float]]) -> list[tuple[str, float]]:
+        """The tables may already hold chunks of a version that another replica re-published;
+        their text is not in this process yet."""
+        if any(cid not in self.chunks for cid, _ in ranking):
+            if not self.drop_unknown:
+                raise StaleIndexError("the database holds chunks this process has not loaded")
+            return [(cid, score) for cid, score in ranking if cid in self.chunks]
+        return ranking
 
     def lexical_ranking(self, query: str, as_of: date, limit: int) -> list[tuple[str, float]]:
         tsq = to_tsquery_any(tokenize(query))
@@ -248,7 +288,7 @@ class PgIndex(InMemoryIndex):
                 "SELECT chunk_id, ts_rank_cd(tsv, q) AS score FROM chunks, to_tsquery('simple', %s) q"
                 " WHERE doc_key = ANY(%s) AND tsv @@ q ORDER BY score DESC, chunk_id LIMIT %s",
                 (tsq, self._keys(as_of), limit)).fetchall()
-        return [(cid, float(score)) for cid, score in rows]
+        return self._known([(cid, float(score)) for cid, score in rows])
 
     def dense_ranking(self, qvec: np.ndarray, as_of: date, limit: int) -> list[tuple[str, float]]:
         vec = np.asarray(qvec, dtype=np.float32)
@@ -260,4 +300,4 @@ class PgIndex(InMemoryIndex):
         out = [(cid, float(score)) for cid, score in rows if score > 0]
         # the index orders by distance only; apply the shared tie break (chunk id) afterwards
         out.sort(key=lambda x: (-round(x[1], 9), x[0]))
-        return out
+        return self._known(out)

@@ -88,7 +88,7 @@ describe('AskPage', () => {
     expect(within(panel).getByText('kyc-cdd-policy:3.1:4.1:1')).toBeInTheDocument();
   });
 
-  it('marks unsupported sentences, plain markers and a cached answer', async () => {
+  it('marks unsupported sentences when the check is off, plain markers and a cached answer', async () => {
     const [sentence] = answer.sentences;
     if (!sentence) throw new Error('no sentence in the fixture');
     server.use(
@@ -99,6 +99,7 @@ describe('AskPage', () => {
           generator_stand_in: false,
           citations: [],
           retrieval: [],
+          citation_check: false,
           sentences: [{ ...sentence, markers: ['[unknown §9]'], supported: false }],
         }),
       ),
@@ -110,8 +111,42 @@ describe('AskPage', () => {
     expect(within(text).getByText('[unknown §9]')).toBeInTheDocument();
     expect(within(text).queryByRole('button')).not.toBeInTheDocument();
     expect(within(text).getByText('unsupported')).toBeInTheDocument();
+    expect(screen.getByText(/citation check is switched off/)).toBeInTheDocument();
     expect(screen.getByText('cached')).toBeInTheDocument();
     expect(screen.queryByText(/offline stand-in/)).not.toBeInTheDocument();
     expect(screen.queryByText('Retrieved sections')).not.toBeInTheDocument();
+  });
+
+  it('never shows a sentence that failed the check, and says how many were removed', async () => {
+    const [sentence] = answer.sentences;
+    if (!sentence) throw new Error('no sentence in the fixture');
+    const invented = {
+      ...sentence,
+      text: 'Every client receives a free toaster.',
+      supported: false,
+    };
+    let removed = 1;
+    server.use(
+      http.post('/api/v1/ask', () =>
+        HttpResponse.json({
+          ...answer,
+          sentences: [sentence, invented],
+          removed_sentences: removed,
+          ranking_note: 'the embedding service failed, so the sections are ranked by keywords only',
+        }),
+      ),
+    );
+    const { user } = renderApp('/');
+    await user.type(screen.getByLabelText('Question'), 'x');
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByTestId('answer')).toHaveTextContent('every 12 months');
+    expect(screen.queryByText(/toaster/)).not.toBeInTheDocument();
+    expect(screen.getByText('1 sentence removed by the citation check.')).toBeInTheDocument();
+    expect(screen.getByText(/ranked by keywords only/)).toBeInTheDocument();
+    removed = 2;
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(
+      await screen.findByText('2 sentences removed by the citation check.'),
+    ).toBeInTheDocument();
   });
 });

@@ -1,7 +1,8 @@
-# AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM, routing to the pod IPs.
-# /v1 goes to the API (health check /readyz);
-# everything else goes to the web UI, whose nginx proxies /api/ to the API itself and whose
-# Service sets its own health check (/healthz).
+# AWS Load Balancer Controller: an ALB with TLS from ACM, routing to the pod IPs. /v1 goes to the API
+# (health check /readyz); everything else goes to the web UI, whose nginx proxies /api/ to the API itself
+# and whose Service sets its own health check (/healthz). The API has no login of its own, so the ALB only
+# admits the CIDRs in inbound-cidrs (your office or VPN ranges); put your own access control in front
+# before widening it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
@@ -15,6 +16,7 @@ metadata:
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /readyz
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: alb
   rules:

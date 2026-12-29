@@ -27,4 +27,14 @@ public record SentenceCheck(
         validChunkIds = List.copyOf(validChunkIds);
         supportingChunkIds = List.copyOf(supportingChunkIds);
     }
+
+    /**
+     * The sentence as the reader gets it: only the markers whose chunk supports it. A marker for a section that was
+     * not retrieved, or that says something else, would be an invented citation next to a checked one.
+     */
+    public SentenceCheck withSupportingMarkersOnly() {
+        List<Marker> good = markers.stream().distinct().filter(m -> supportingChunkIds.stream()
+                .anyMatch(id -> id.startsWith(m.docId() + ":") && id.split(":")[2].equals(m.section()))).toList();
+        return new SentenceCheck(text, good, supported, supportingChunkIds, supportingChunkIds, bestOverlap, issue);
+    }
 }

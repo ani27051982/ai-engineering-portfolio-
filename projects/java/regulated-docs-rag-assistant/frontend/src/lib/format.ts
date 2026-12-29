@@ -10,7 +10,7 @@ export const REFUSAL_LABELS: Record<RefusalReason, string> = {
   REQUIRES_PROFESSIONAL_ADVICE: 'Needs professional advice',
   OUT_OF_SCOPE: 'Outside the policy library',
   NO_EVIDENCE: 'No supporting evidence',
-  UNSUPPORTED_ANSWER: 'Answer could not be supported',
+  UNSUPPORTED_ANSWER: 'No supported answer',
 };
 
 export function refusalLabel(reason: RefusalReason | null): string {

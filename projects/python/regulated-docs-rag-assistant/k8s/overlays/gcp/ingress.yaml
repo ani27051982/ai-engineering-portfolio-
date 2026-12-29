@@ -10,13 +10,17 @@ spec:
 ---
 # Health checks on the pods' own endpoints. The API gets a 120 s backend timeout (evaluation
 # runs, answers from a hosted model); the UI 3600 s, because the backend timeout also caps how
-# long Streamlit's websocket stays open.
+# long Streamlit's websocket stays open. The API and the UI have no login of their own, so both sit
+# behind a Cloud Armor policy that admits only your office or VPN ranges; put your own access control
+# in front before widening it.
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
   name: regrag-api
 spec:
   timeoutSec: 120
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /readyz
@@ -28,6 +32,8 @@ metadata:
   name: regrag-ui
 spec:
   timeoutSec: 3600
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /_stcore/health

@@ -14,8 +14,9 @@ from .client import ApiError, RagClient
 
 def client() -> RagClient:
     base = os.getenv("API_BASE_URL", "http://localhost:8000")
-    key = st.session_state.get("api_key") or os.getenv("REGRAG_API_KEY") or None
-    return RagClient(base, key)
+    # the API's own setting may list several keys (one per client); a request carries one
+    from_env = next((k.strip() for k in os.getenv("REGRAG_API_KEY", "").split(",") if k.strip()), None)
+    return RagClient(base, st.session_state.get("api_key") or from_env)
 
 
 def sidebar() -> None:
@@ -26,13 +27,17 @@ def sidebar() -> None:
             st.caption(f"store {h['store']}, search {h['search_backend']}, generator {h['generator']}")
         except ApiError as exc:
             st.error("API offline" if exc.unreachable else f"API error: {exc.message}")
-        st.text_input("API key (only for re-index and evaluation)", key="api_key", type="password")
+        st.text_input("API key (for the audit log and evaluation runs)", key="api_key", type="password")
         st.caption("Synthetic policies of a fictional firm. Answers quote policy text; they are not advice.")
+
+
+def stop_with(exc: ApiError) -> None:
+    st.error("API offline: start it with `make run`." if exc.unreachable else f"Request failed: {exc.message}")
+    st.stop()
 
 
 def read_or_stop(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except ApiError as exc:
-        st.error("API offline: start it with `make run`." if exc.unreachable else f"Request failed: {exc.message}")
-        st.stop()
+        stop_with(exc)

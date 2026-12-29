@@ -31,8 +31,8 @@ import java.util.Map;
  * </pre>
  *
  * {@code run} prints a metrics table and writes the JSON report. {@code gate} compares a report (or a fresh run)
- * with the baseline and exits 1 when it fails, 0 when it passes, 2 on a usage error. The generator defaults to
- * the configuration's own (extractive stand-in, or the misattributing stand-in for degraded); a real model is only
+ * with the baseline and exits 1 when it fails, 0 when it passes, 2 when the two cannot be compared or on an
+ * error. The generator defaults to the configuration's own (extractive stand-in, or the misattributing stand-in for degraded); a real model is only
  * used with {@code --generator anthropic|openai} and its API key.
  *
  * @author Animesh Kumar Dubey
@@ -96,7 +96,7 @@ public final class EvalCli {
             }
             EvalGate.Verdict verdict = EvalGate.check(report, baseline);
             verdict.lines().forEach(out::println);
-            return verdict.passed() ? 0 : 1;
+            return !verdict.comparable() ? 2 : verdict.passed() ? 0 : 1;
         } catch (IOException | RuntimeException e) {
             out.println("eval failed: " + e.getMessage());
             return 2;
@@ -110,7 +110,7 @@ public final class EvalCli {
                 settings.generator().equals("auto") ? "extractive" : settings.generator());
         RagEngine engine = new RagEngine(settings, new HashingEmbedder(384), new InMemoryChunkIndex(),
                 Generators.create(generatorName, System::getenv, new JdkHttpTransport()), EmbeddingCache.NONE,
-                Clock.systemDefaultZone());
+                Clock.systemUTC());
         engine.load(CorpusLoader.loadFolder(Path.of(opts.getOrDefault("corpus", "data/corpus"))));
         List<GoldenItem> items = GoldenItem.load(Path.of(opts.getOrDefault("golden", "data/eval/golden.jsonl")),
                 mapper());

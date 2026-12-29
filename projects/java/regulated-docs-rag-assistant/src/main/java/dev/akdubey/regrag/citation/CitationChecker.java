@@ -14,9 +14,9 @@ import java.util.Set;
 
 /**
  * Checks every answer sentence against the chunks it cites, as {@code data/SPEC.md} defines it. A marker is valid
- * only if it names the section of a chunk that was retrieved for this request (a model cannot cite what it was not
- * shown). A sentence is supported by a valid chunk when at least {@code threshold} (0.6) of the sentence's distinct
- * terms occur in the chunk's text.
+ * only if it names the section of a chunk that was retrieved for this request (all {@code askK} of them, although the
+ * model is shown only the best {@code answerTopN}). A sentence is supported by a valid chunk when at least
+ * {@code threshold} (0.6) of the sentence's distinct terms occur in the chunk's text.
  *
  * <p>This is a lexical entailment heuristic, not a model: it accepts a verbatim or lightly reworded quote and
  * rejects a sentence that cites the wrong section, but it can be fooled by a sentence that reuses the chunk's words

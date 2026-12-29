@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.akdubey.regrag.corpus.Chunk;
 import dev.akdubey.regrag.policy.RefusalReason;
 import dev.akdubey.regrag.retrieval.RankedChunk;
+import dev.akdubey.regrag.text.Sentences;
+import dev.akdubey.regrag.text.Texts;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -66,12 +68,12 @@ public final class LlmGenerator implements AnswerGenerator {
             raw = model.complete(SYSTEM_PROMPT, userPrompt(question, hits));
         } catch (ChatModel.LlmException e) {
             log.warn("model call failed: generator={} error=\"{}\"", name(), e.getMessage());
-            return Generated.refuse(RefusalReason.UNSUPPORTED_ANSWER, "model call failed");
+            return Generated.modelFailure("model call failed");
         }
         Optional<Generated> parsed = parse(raw);
         if (parsed.isEmpty()) {
             log.warn("malformed model output: generator={}", name());
-            return Generated.refuse(RefusalReason.UNSUPPORTED_ANSWER, "malformed model output");
+            return Generated.modelFailure("malformed model output");
         }
         return parsed.get();
     }
@@ -124,7 +126,14 @@ public final class LlmGenerator implements AnswerGenerator {
                 }
                 markers.add(m.get());
             }
-            out.add(new AnswerSentence(Marker.strip(t.asText()), markers));
+            if (!Texts.storable(t.asText())) {
+                return Optional.empty(); // the audit record could not hold it
+            }
+            // Each sentence is checked on its own, or a supported one would carry an invented one with it.
+            Sentences.split(Marker.strip(t.asText())).forEach(part -> out.add(new AnswerSentence(part, markers)));
+        }
+        if (out.isEmpty() && !root.path("refused").asBoolean() && !sentences.isEmpty()) {
+            return Optional.empty(); // nothing but markers: not an answer, and not a refusal either
         }
         if (root.path("refused").asBoolean() || out.isEmpty()) {
             return Optional.of(Generated.refuse(RefusalReason.NO_EVIDENCE, "the model found no answer in the sources"));

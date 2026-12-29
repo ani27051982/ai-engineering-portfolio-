@@ -15,13 +15,17 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.stereotype.Service;
 
 /**
  * {@code POST /v1/eval/run}: runs the golden set on a fresh in-memory engine over the corpus currently loaded, with
  * the stand-in generators, so an eval from the UI never calls a paid model and never touches the audit trail or the
- * caches. The last report is kept for {@code GET /v1/eval/last}.
+ * caches. It measures the named configuration of {@link EngineSettings}, as the CI gate does, not changes made under
+ * {@code regrag.pipeline}. The last report is kept for {@code GET /v1/eval/last}.
  *
  * @author Animesh Kumar Dubey
  */
@@ -34,6 +38,12 @@ public class EvalService {
     private final HttpTransport transport;
     private final Clock clock;
     private final AtomicReference<Map<String, Object>> last = new AtomicReference<>();
+    /**
+     * One run at a time, on a thread of its own: requests run on virtual threads, and a computation of seconds would
+     * keep the carrier (there is one per CPU) from every other request, the liveness probe included.
+     */
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("eval").factory());
 
     public EvalService(RagEngine live, RegragProperties props, ObjectMapper json, HttpTransport transport,
             Clock clock) {
@@ -44,7 +54,18 @@ public class EvalService {
         this.clock = clock;
     }
 
-    public synchronized Map<String, Object> run(String config, int k) {
+    public Map<String, Object> run(String config, int k) {
+        try {
+            return worker.submit(() -> evaluate(config, k)).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while the evaluation ran", e);
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+        }
+    }
+
+    private Map<String, Object> evaluate(String config, int k) {
         EngineSettings settings = EngineSettings.named(config);
         String generator = settings.generator().equals("auto") ? "extractive" : settings.generator();
         RagEngine engine = new RagEngine(settings, new HashingEmbedder(384), new InMemoryChunkIndex(),

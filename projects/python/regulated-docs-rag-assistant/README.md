@@ -15,9 +15,9 @@
 
 A reference implementation of a question answering assistant over versioned policy documents, with an evaluation harness that gates changes. The corpus is nine synthetic Markdown policies of a fictional payments firm, Northwind Payments Ltd (KYC, AML monitoring, data retention in two versions, complaints, outsourcing, incident notification, card disputes, record keeping). Every document has front matter (`doc_id`, `version`, `effective_date`, `supersedes`) and numbered sections, so an answer can cite `[data-retention-policy §2.1]` and a question can be asked "as of" a date: the assistant answers from the version in force on that day.
 
-Retrieval is hybrid: a hand written BM25 index and a dense index over a deterministic hashing embedder, fused by Reciprocal Rank Fusion (k = 60). The answer path refuses with a structured reason code when it should not answer: personal data in the question (`PII_DETECTED`, never echoed or stored), a request for advice or a decision on a case (`REQUIRES_PROFESSIONAL_ADVICE`), a question outside the domain (`OUT_OF_SCOPE`), weak evidence (`NO_EVIDENCE`), or an answer whose sentences all failed the citation check (`UNSUPPORTED_ANSWER`). Every sentence of an answer must cite a retrieved chunk and share enough content words with it; sentences that do not are removed before the answer leaves the service. Everything runs offline with stand-ins that are labelled as stand-ins (`hashing-stand-in-384`, `extractive-stand-in`); OpenAI or Anthropic models switch on with an API key and are only ever tested against mocked transports.
+Retrieval is hybrid: a hand written BM25 index and a dense index over a deterministic hashing embedder, fused by Reciprocal Rank Fusion (k = 60). The answer path refuses with a structured reason code when it should not answer: personal data in the question (`PII_DETECTED`, never echoed or stored), a request for advice or a decision on a case (`REQUIRES_PROFESSIONAL_ADVICE`), a question outside the domain (`OUT_OF_SCOPE`), weak evidence (`NO_EVIDENCE`), or no answer that the cited text supports, because every sentence failed the citation check or the model could not be used (`UNSUPPORTED_ANSWER`). Every sentence of an answer must cite a retrieved chunk and share enough content words with it; sentences that do not are removed before the answer leaves the service, and the response only says how many there were. Everything runs offline with stand-ins that are labelled as stand-ins (`hashing-stand-in-384`, `extractive-stand-in`); OpenAI or Anthropic models switch on with an API key and are only ever tested against mocked transports.
 
-The evaluation harness is the core of the project. A golden set of 79 questions (62 answerable with their relevant chunk ids and key facts, 17 that must be refused with an expected reason) drives `python -m regrag eval run`, which reports recall@1/3/5/10, precision@5, MRR and nDCG@10 for BM25 alone, dense alone and hybrid, and then answer metrics: citation precision and recall, citation coverage, hallucination rate before and after the citation check, refusal precision and recall, false refusals and key fact recall. `python -m regrag eval gate` compares a run with `baselines/baseline.json` and exits non-zero when recall@5 drops by more than 0.02, the residual hallucination rate rises by more than 0.02, or refusal recall drops at all. CI runs the gate twice: the good configuration must pass and a deliberately degraded one (BM25 only, a generator that cites the wrong chunk, citation check off) must fail.
+The evaluation harness is the core of the project. A golden set of 79 questions (62 answerable with their relevant chunk ids and key facts, 17 that must be refused with an expected reason) drives `python -m regrag eval run`, which reports recall@1/3/5/10, precision@5, MRR and nDCG@10 for BM25 alone, dense alone and hybrid, and then answer metrics: citation precision and recall, citation coverage, hallucination rate before and after the citation check, refusal precision and recall, false refusals and key fact recall. `python -m regrag eval gate` compares a run with `baselines/baseline.json` and fails (exit 1) when recall@5 or key fact recall drops by more than 0.02, when the hallucination rate before or after the citation check or the false refusal rate rises by more than 0.02, or when refusal recall drops at all; a report on another golden set or corpus cannot be compared (exit 2). CI runs the gate twice: the good configuration must pass and a deliberately degraded one (BM25 only, a generator that cites the wrong chunk, citation check off) must fail.
 
 With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record: document versions with their Markdown, chunks with a `vector(384)` column behind an HNSW index and a `tsvector` behind a GIN index, the audit log, a transactional outbox and the statistics read model. `SEARCH_BACKEND=postgres` then runs both retrievers in SQL. With `REDIS_URL` set, Redis caches answers and query embeddings and holds the rate limit counters; it fails open. With `KAFKA_BOOTSTRAP_SERVERS` set, every answer's audit row and its `regrag-py.answers.v1` event are written in one Postgres transaction, an outbox relay publishes the events with an idempotent producer, and a stats consumer aggregates them per document with retries and a dead-letter topic. A Streamlit web UI (`frontend/`) asks questions with clickable citation chips, compares BM25, dense and fused rankings and shows the evaluation report. A multi-stage Dockerfile, docker compose for the whole stack and kustomize manifests (`k8s/base` plus `local`, `aws`, `azure` and `gcp` overlays) are included.
 
@@ -45,7 +45,7 @@ flowchart LR
     GUARD -->|"personal data"| R1["refuse PII_DETECTED"]
     GUARD -->|"advice or a case decision"| R2["refuse REQUIRES_PROFESSIONAL_ADVICE"]
     GUARD -->|"not about the domain"| R3["refuse OUT_OF_SCOPE"]
-    GUARD -->|"ok"| CACHE{"Redis answer cache<br/>corpus version +<br/>sha256(question, as_of, mode)"}
+    GUARD -->|"ok"| CACHE{"Redis answer cache<br/>corpus version +<br/>sha256(question, as_of, mode, settings)"}
     CACHE -->|"hit"| RESP
     CACHE -->|"miss"| BM25["BM25<br/>own or ts_rank_cd"]
     CACHE -->|"miss"| DENSE["dense<br/>numpy or pgvector"]
@@ -56,7 +56,7 @@ flowchart LR
     GATE -->|"yes"| GEN["generate<br/>extractive stand-in<br/>or LLM, JSON, cite or refuse"]
     GEN --> CHECK{"citation check<br/>retrieved chunk +<br/>overlap >= 0.6"}
     CHECK -->|"nothing left"| R5["refuse UNSUPPORTED_ANSWER"]
-    CHECK -->|"supported sentences"| RESP["answer with<br/>[doc_id §section]"]
+    CHECK -->|"supported sentences,<br/>supporting markers"| RESP["answer with<br/>[doc_id §section]"]
 
     RESP --> AUD["audit row + outbox row<br/>one transaction"]
     AUD --> RELAY["outbox relay<br/>idempotent, acks=all"]
@@ -77,20 +77,20 @@ flowchart LR
 
 ## Design decisions
 
-* **Versions are first class.** A document version is `doc_id:version` with an `effective_date` and an optional `supersedes`. On a date, the version in force for each `doc_id` is the one with the latest `effective_date` not after that date. Superseded versions stay indexed and are filtered at query time, so `as_of: 2024-06-01` answers "five years" from the retention policy v1.0 and today's date answers "seven years" from v2.0. A version whose effective date is still ahead is not in force either.
+* **Versions are first class.** A document version is `doc_id:version` with an `effective_date` and an optional `supersedes`. On a date, the version in force for each `doc_id` is the one with the latest `effective_date` not after that date. A version named by the `supersedes` of a version that has taken effect is out of force as well, also when the newer one has another `doc_id` (a renamed policy), so two contradicting policies are not both cited; a `supersedes` that names an unknown version is accepted, because files may arrive in any order. The exact rules are in `data/SPEC.md`. "Today" is the date in UTC: a version takes effect at 00:00 UTC, whatever the office's time zone. Superseded versions stay indexed and are filtered at query time, so `as_of: 2024-06-01` answers "five years" from the retention policy v1.0 and today's date answers "seven years" from v2.0. A version whose effective date is still ahead is not in force either.
 * **Chunks never cross a section.** A section of at most 160 words is one chunk; a longer section is packed sentence by sentence with a one sentence overlap inside the section. The chunk id `doc_id:version:section:n` is stable and is what the golden set labels, so the ids are part of the contract with the Java build. Every section of the committed corpus fits in one chunk, so `n` is always 1 here and the overlap path is covered by unit tests only.
 * **BM25 written by hand, the same in both languages.** Okapi BM25 with `k1 = 1.2`, `b = 0.75` and the Lucene idf `ln(1 + (N - df + 0.5) / (df + 0.5))` over a small, explicit tokenizer (lower case, stopwords, a light suffix stripper). The section heading and the document title are indexed with the body. `data/SPEC.md` spells out each step so the Java build gets the same scores.
-* **An honest stand-in embedder.** `hashing-stand-in-384` hashes word unigrams and character trigrams (weight 0.5) with FNV-1a 32 bit into 384 signed dimensions and L2 normalises. It captures surface overlap only, which is why dense alone loses to BM25 on this corpus (see the evaluation). OpenAI or Voyage embeddings switch on with `EMBEDDINGS_PROVIDER` and a key; the store records which embedder built its vectors and re-embeds when it changes.
+* **An honest stand-in embedder.** `hashing-stand-in-384` hashes word unigrams and character trigrams (weight 0.5) with FNV-1a 32 bit into 384 signed dimensions and L2 normalises. It captures surface overlap only, which is why dense alone loses to BM25 on this corpus (see the evaluation). OpenAI or Voyage embeddings switch on with `EMBEDDINGS_PROVIDER` and a key (a key alone never moves the embeddings); the store records which embedder built its vectors and re-embeds at start when it changes. Voyage offers 256, 512, 1024 or 2048 dimensions, none of which fits the `vector(384)` column, so it works only in memory and is refused together with `DATABASE_URL`. When the embedding service fails, hybrid mode ranks by keywords alone and says so in `ranking_note`; dense mode answers 503.
 * **Fusion by rank.** BM25 scores and cosine similarities live on different scales, so hybrid mode sums `1 / (60 + rank)` over the top 50 candidates of each retriever, ties broken by chunk id. Every hit carries its fused score and each retriever's rank and raw score, so the search debug view can explain a ranking.
-* **Refuse before generating, in a fixed order.** The guard runs first and in this order: personal data (card numbers that pass a Luhn check, IBANs, UK National Insurance numbers, email addresses, phone numbers), advice or case decisions, then scope (no term of the regulated payments domain). Personal data is never echoed: the refusal names only the kind (`CARD_NUMBER`) and the audit log stores a redacted question plus its hash. Then retrieval runs and the evidence gate computes, for each of the top 3 chunks, the idf weighted share of the question's terms found in it; below `MIN_SUPPORT` (0.5) the answer is `NO_EVIDENCE`. Generic question words such as "long" or "often" are excluded from that share, because they carry a high idf in a policy corpus and caused false refusals (see `data/CHANGES.txt`).
-* **Citations are checked, not trusted.** The generator must put `[doc_id §section]` after every sentence. The checker keeps a sentence only if each marker names a retrieved chunk and the sentence shares at least 60 percent of its content words with a cited chunk (`CITATION_SUPPORT`). Unsupported sentences are removed (`CITATION_CHECK=true`); if none remain the answer becomes `UNSUPPORTED_ANSWER`. The hallucination rate is measured on the generator's output before this step and again after it.
+* **Refuse before generating, in a fixed order.** The guard runs first and in this order: personal data (card numbers that pass a Luhn check, also with an expiry date or a reference beside them, IBANs, UK National Insurance numbers, email addresses, phone numbers), advice or case decisions, then scope (no term of the regulated payments domain). Personal data is never echoed: the refusal names only the kind (`CARD_NUMBER`) and the audit log stores the redacted question and the hash of that redacted text (a hash of the original would let a phone or card number be found by trying them all). Then retrieval runs and the evidence gate computes, for each of the top 3 chunks, the idf weighted share of the question's terms found in it; below `MIN_SUPPORT` (0.5) the answer is `NO_EVIDENCE`. Generic question words such as "long" or "often" are excluded from that share, because they carry a high idf in a policy corpus and caused false refusals (see `data/CHANGES.txt`).
+* **Citations are checked, not trusted.** The generator must put `[doc_id §section]` after every sentence. The checker keeps a sentence only if a marker names a retrieved chunk that shares at least 60 percent of the sentence's content words (`CITATION_SUPPORT`), and it drops every other marker of that sentence, so an invented citation never reaches the reader. Unsupported sentences are removed (`CITATION_CHECK=true`); their text is not in the response, only their number (`removed_sentences`). If none remain the answer becomes `UNSUPPORTED_ANSWER`. With the check switched off, the response says `citation_check: false`. The hallucination rate is measured on the generator's output before this step and again after it.
 * **Extractive stand-in generator, and a deliberately bad one.** Without a model key, `extractive-stand-in` returns the sentence or two from the top chunks that best cover the question, verbatim, each with its marker. It cannot invent text, so its hallucination rate is 0 by construction and the citation check has nothing to remove with it. `misattributing-stand-in` exists to test the harness: it writes the same sentences but cites the top chunk for every one of them, which is the kind of error a real model makes.
-* **Real models through a narrow interface.** `OpenAIChat` (chat completions) and `AnthropicChat` (messages) are plain `httpx` clients with a system prompt that requires cite-or-refuse and a JSON output with `answer`, `sentences` and `refuse`. Malformed or empty JSON becomes a refusal. Both are tested only against `httpx.MockTransport`; no real model is called anywhere in this repository.
-* **Postgres when configured, memory by default.** `open_store` returns `PgStore` when `DATABASE_URL` is set and `MemoryStore` otherwise, with the same methods. `PgStore` uses a `psycopg_pool` pool, parameterised SQL and one transaction per write under an advisory lock, so two replicas seeding an empty database cannot collide. Each document version keeps its Markdown, and the in-memory document list (needed for versions and section text) is rebuilt from it. When several API replicas share one database, each checks `corpus_state.updated_at` at most every 2 seconds and reloads when another replica changed the corpus.
+* **Real models through a narrow interface.** `OpenAIChat` (chat completions) and `AnthropicChat` (messages) are plain `httpx` clients with a system prompt that requires cite-or-refuse and a JSON output with `refused` and `sentences`, each with its `citations`. Malformed output, a failed call, a refusal by the model and a reply cut off by the token limit become a refusal that names the model as the reason and is never cached. Both are tested only against `httpx.MockTransport`; no real model is called anywhere in this repository.
+* **Postgres when configured, memory by default.** `open_store` returns `PgStore` when `DATABASE_URL` is set and `MemoryStore` otherwise, with the same methods. `PgStore` uses a `psycopg_pool` pool, parameterised SQL and one transaction per write under an advisory lock, so two replicas seeding an empty database cannot collide. A folder re-index adds or replaces the versions in the folder and leaves every other version alone, so an upload is never lost. Each document version keeps its Markdown, and the in-memory document list (needed for versions and section text) is rebuilt from it. When several API replicas share one database, each checks `corpus_state.updated_at` at most every 2 seconds and reloads when another replica changed the corpus; a SQL ranking that names a chunk the replica has not loaded makes it reload at once. A request waits at most 3 seconds for a database connection.
 * **Retrieval in SQL.** With `SEARCH_BACKEND=postgres` the keyword side is `ts_rank_cd` over a `terms` column built from the project's own tokens with the `simple` text search configuration (so Postgres does not stem differently), queried with OR, and the dense side is `ORDER BY embedding <=> $q` served by HNSW with `hnsw.ef_search` set to `HNSW_EF_SEARCH` (100, above the 50 candidates). Both rankings go through the same RRF in Python. `ts_rank_cd` is not BM25, and the evaluation reports the difference.
-* **Redis for speed, never for correctness.** Answers are cached under the corpus version plus `sha256(question | as_of | mode)`, so a corpus change makes every old key unreachable. Query embeddings are cached per embedder. `/v1/ask` is rate limited per client with a fixed window counter. Every Redis call has a short timeout and fails open: with Redis down the API answers uncached and unlimited and counts the errors.
+* **Redis for speed, never for correctness.** Answers are cached under the corpus version plus `sha256(question | as_of | mode | settings)`, where `settings` stands for the generator, the thresholds, the citation check, the chunking and the embedder, so a corpus or settings change makes every old key unreachable. Query embeddings are cached per embedder. `/v1/ask` is rate limited with a fixed window counter per configured API key, or per address for callers without one; everybody who uses the web UI shares the UI's key or address. Every Redis call has a short timeout (0.5 s to connect, 0.25 s to answer) and fails open: with Redis down the API answers uncached and unlimited, counts the errors and stays ready (`/readyz` reports Redis but does not depend on it).
 * **Audit and events agree.** The audit row and the `answers.v1` event are inserted in the same transaction, and the outbox relay publishes later. There is no window where the API answered, the audit says so, and the event is lost (or the reverse). Details in [Kafka design](#kafka-design).
-* **Writes need a key when one is configured.** `POST /v1/ingest` and `POST /v1/eval/run` require `X-API-Key` (compared in constant time against the comma separated `REGRAG_API_KEY`) when it is set. With no key configured, as in the offline quick start, they are open; compose, the kind overlay and the cloud secrets all set one.
+* **There is no login; know who can reach what.** `POST /v1/ingest`, `POST /v1/eval/run` and the audit reads require `X-API-Key` (compared in constant time against the comma separated `REGRAG_API_KEY`) when it is set. With no key configured, as in the offline quick start, they are open; compose, the kind overlay and the cloud secrets all set one. Questions, searches, documents, statistics and `/metrics` are open to whoever can reach the API. In Kubernetes the web UI sends the key for every visitor, so whoever can open the UI can read the audit log and start evaluation runs. The cloud overlays therefore admit only the address ranges you name (see [Run on AWS, Azure or Google Cloud](#run-on-aws-azure-or-google-cloud)); put a real login in front before you widen them.
 
 ## Quick start
 
@@ -233,7 +233,7 @@ How to read this honestly:
 
 * The good configuration's hallucination rate is 0 because the extractive stand-in copies sentences verbatim; it says nothing about a real model. The degraded run shows what the metric and the gate catch: 15.28 percent of its sentences cite a chunk that does not support them, and with the check off they all reach the user.
 * The degraded run's citation precision is higher (0.9107), because it always cites the top ranked chunk, which is usually relevant, even for sentences taken from another chunk. Citation precision alone would have rated the broken generator better; the hallucination rate is what exposes it.
-* The gate fails the degraded configuration only on the residual hallucination rate (0.0000 to 0.1528). Its recall@5 check passes, because BM25 alone has a higher recall@5 (0.9597) than the hybrid baseline (0.9435).
+* The gate fails the degraded configuration on the hallucination rate before and after the check (both 0.0000 to 0.1528; with the check off they are the same number). Its recall@5 check passes, because BM25 alone has a higher recall@5 (0.9597) than the hybrid baseline (0.9435).
 * 6 of 62 answerable questions are refused: three paraphrases whose relevant chunk is not retrieved (q57, q58, q59) and three whose chunk is in the top 5 but scores under the 0.5 evidence threshold (q02, q27, q41). 9 answers miss at least one key fact, mostly because the extractive stand-in picks a neighbouring sentence of the right section (for example q04, q30, q49). One unanswerable question is answered: "Which cloud provider hosts the core ledger?" (u05) matches the outsourcing policy well enough to pass the gate.
 
 **The gate:**
@@ -243,19 +243,27 @@ make gate
 # gate for configuration good: PASSED
 #   ok   recall@5 (hybrid vs baseline hybrid)         baseline 0.9435  current 0.9435  (drop <= 0.02)
 #   ok   hallucination_rate_residual                  baseline 0.0000  current 0.0000  (rise <= 0.02)
+#   ok   hallucination_rate_pre                       baseline 0.0000  current 0.0000  (rise <= 0.02)
 #   ok   refusal_recall                               baseline 0.9412  current 0.9412  (no drop)
+#   ok   false_refusal_rate                           baseline 0.0968  current 0.0968  (rise <= 0.02)
+#   ok   key_fact_recall                              baseline 0.7538  current 0.7538  (drop <= 0.02)
 make gate-degraded
 # gate for configuration degraded: FAILED
 #   ok   recall@5 (bm25 vs baseline hybrid)           baseline 0.9435  current 0.9597  (drop <= 0.02)
 #   FAIL hallucination_rate_residual                  baseline 0.0000  current 0.1528  (rise <= 0.02)
+#   FAIL hallucination_rate_pre                       baseline 0.0000  current 0.1528  (rise <= 0.02)
 #   ok   refusal_recall                               baseline 0.9412  current 0.9412  (no drop)
+#   ok   false_refusal_rate                           baseline 0.0968  current 0.0968  (rise <= 0.02)
+#   ok   key_fact_recall                              baseline 0.7538  current 0.7538  (drop <= 0.02)
 ```
+
+With the citation check on, the residual rate is 0 by construction, whatever the generator writes; the rate before the check, the false refusals and the key facts are what catch a generator that invents text or gets the numbers wrong (tested with three such generators). When the golden set or the corpus differs from the baseline's, the gate says that the reports cannot be compared and ends with exit code 2.
 
 Each report compares the recall@5 of its own answer mode with the baseline's. `make goldens` rewrites the baseline and the regression fixtures after an intended change; review the diff before committing it.
 
 ### The same evaluation on PostgreSQL
 
-`make eval-pg` ingests the corpus into a separate schema (`regrag_eval`) and runs both retrievers in SQL:
+`make eval-pg` loads the corpus into a separate schema (`regrag_eval`), replacing what an earlier run left there, and runs both retrievers in SQL:
 
 | Mode | recall@1 | recall@3 | recall@5 | recall@10 | MRR | nDCG@10 |
 |------|---------:|---------:|---------:|----------:|----:|--------:|
@@ -270,9 +278,11 @@ Answers on Postgres: citation precision 0.8793, citation recall 0.9107, refusal 
 ```bash
 export ANTHROPIC_API_KEY=...          # or OPENAI_API_KEY=...
 export LLM_PROVIDER=anthropic         # auto (default): Anthropic if its key is set, then OpenAI, else the stand-in
-export EMBEDDINGS_PROVIDER=openai     # optional, needs OPENAI_API_KEY; re-embeds the corpus
-python -m regrag eval run --config good
+export EMBEDDINGS_PROVIDER=openai     # optional, needs OPENAI_API_KEY; the default stays the local stand-in
+python -m regrag eval run --config service
 ```
+
+`service` keeps the generator, retrieval mode and citation check of the environment; `good` and `degraded` always use the offline stand-ins, whatever keys are set. `eval gate --config service` compares the model with the committed baseline.
 
 Default models: `claude-sonnet-5-5` and `gpt-4o-mini` (`ANTHROPIC_MODEL`, `OPENAI_MODEL`). Not run here: this repository never calls a real model, so no numbers for one are reported.
 
@@ -291,7 +301,7 @@ python -m regrag migrate
 # schema regrag_demo: 3 migrations applied, 3 new
 python -m regrag topics
 # topics: regrag-py.answers.v1, regrag-py.answers.v1.dlt, regrag-py.corpus.v1 (created now: ...)
-python -m regrag ingest                     # "store": "postgres", "search_backend": "postgres", 9 documents, 71 chunks
+python -m regrag ingest                     # "documents": 9, "chunks": 71, "changed": 9, "store": "postgres", "stored_documents": 9
 python -m regrag ask "How soon must a personal data breach be reported to the regulator?"
 # ... support 0.6645, 10.1 ms
 python -m regrag ask "How soon must a personal data breach be reported to the regulator?" --json
@@ -313,16 +323,16 @@ A cached answer still writes its own audit row and event, so the statistics coun
 
 ## Web UI
 
-`frontend/` is a Streamlit app (a separate image) with four pages. It talks to the API over HTTP only (`API_BASE_URL`, default `http://localhost:8000`; an optional `REGRAG_API_KEY` for uploads and evaluation runs).
+`frontend/` is a Streamlit app (a separate image) with four pages. It talks to the API over HTTP only (`API_BASE_URL`, default `http://localhost:8000`; an optional `REGRAG_API_KEY`, or a key typed in the sidebar, for the audit log and evaluation runs).
 
-* **Ask**: question, retrieval mode and an optional past date to answer as of. The answer shows each sentence with citation chips; a chip opens the cited section's full text (`GET /v1/documents/{doc_id}/versions/{version}/sections/{section}`). A refusal shows its reason code and detail. The retrieval list and the request id (for the audit) are underneath.
+* **Ask**: question, retrieval mode and an optional past date to answer as of. The answer shows each sentence with citation chips; a chip opens the cited section's full text (`GET /v1/documents/{doc_id}/versions/{version}/sections/{section}`). A refusal shows its reason code and detail, and notes say when sentences were removed, the check is off or the ranking used keywords only. The retrieval list and the request id (for the audit) are underneath.
 * **Search debug**: one query run in all three modes, a table of each chunk's rank in BM25, dense and the fused list, a note when a chunk in one retriever's top k did not make the fused top k, and the fused results with each retriever's score.
 * **Evaluation**: runs `POST /v1/eval/run` for the good or degraded configuration (nothing is written to the audit log) and shows the retrieval table, the answer metrics and a per-question table filtered by outcome (answered, answered with missing facts, correct refusal, false refusal, missed refusal).
-* **Documents and audit**: every version with `in_force` on a chosen date, the recent audit log (request, question, refusal reason, cited chunks) and the per-document statistics built from the `answers.v1` events. Uploads go through `POST /v1/ingest` or `python -m regrag upload`.
+* **Documents and audit**: every version with `in_force` on a chosen date, the recent audit log (request, question, refusal reason, cited chunks; needs the key when one is configured) and the per-document statistics built from the `answers.v1` events. The UI has no upload: new versions go through `POST /v1/ingest` or `python -m regrag upload`.
 
 ```bash
 make ui-install ui      # http://localhost:8501, with the API from `make run`
-make ui-test            # 16 tests: AppTest page tests and view and client tests, API mocked with respx
+make ui-test            # 23 tests: AppTest page tests and view and client tests, API mocked with respx
 ```
 
 The page tests run each page with `streamlit.testing.v1.AppTest` against recorded API bodies in `frontend/tests/fixtures/api_bodies.json`, which `make ui-fixtures` captures from the real API app (in process, with FastAPI's TestClient) so the mock stays in step with it.
@@ -351,7 +361,7 @@ Migrations are numbered SQL files in `regrag/migrations/`, applied in order, eac
 | `emb:<embedder>:<sha256>` | query vector | `CACHE_EMBEDDING_TTL_S` (1 day) |
 | `rl:<client>:<window>` | fixed window counter for `/v1/ask` | the window |
 
-`ASK_RATE_LIMIT` (120) requests per `ASK_RATE_WINDOW_S` (60) per client; over the limit the API returns 429 with `Retry-After`. Without `REDIS_URL` the same limiter runs in process.
+`ASK_RATE_LIMIT` (120) requests per `ASK_RATE_WINDOW_S` (60) per client, which is a configured API key or, without a valid one, the caller's address; over the limit the API returns 429 with `Retry-After`. Without `REDIS_URL` the same limiter runs in process. Behind a proxy the address is the proxy's unless uvicorn trusts it: the cloud overlays set `FORWARDED_ALLOW_IPS` for that.
 
 ## Kafka design
 
@@ -369,7 +379,7 @@ Kafka carries facts that Postgres already committed; it is never the only copy. 
 
 **Producer.** `acks=all` and `enable.idempotence=true`, so a record counts as written only when all in-sync replicas have it and the producer's own retries cannot duplicate or reorder within a partition. Keys keep everything about one request, or one document, in one partition and in order.
 
-**Consumer.** The stats consumer runs with `enable.auto.commit=false` and commits each record synchronously after its database transaction, which applies the counters and inserts the `event_id` into `processed_events`. A redelivered record finds its id and is counted as a duplicate, so the statistics are exactly once even though delivery is at least once. A record that is not JSON or violates its schema goes to the dead-letter topic at once; a failing database write is retried with exponential backoff (200 ms, 400 ms, ... capped at 5 s) and after `KAFKA_MAX_ATTEMPTS` (3) goes to the dead-letter topic. The dead-letter record keeps the original key, value and headers and adds `dlt.reason`, `dlt.attempts` and `dlt.source` (topic/partition/offset). Its offset is then committed, so one bad record never blocks the partition.
+**Consumer.** The stats consumer runs with `enable.auto.commit=false` and commits each record synchronously after its database transaction, which applies the counters and inserts the `event_id` into `processed_events`. A redelivered record finds its id and is counted as a duplicate, so the statistics are exactly once even though delivery is at least once. A record that is not JSON or violates its schema goes to the dead-letter topic at once; a write that the database refuses is retried with exponential backoff (200 ms, 400 ms, ... capped at 5 s) and after `KAFKA_MAX_ATTEMPTS` (3) goes to the dead-letter topic. A database that cannot be reached is different: the consumer waits with the same capped backoff, uses up no attempt and keeps its place in the group, so an outage sends no good event to the dead letters. The dead-letter record keeps the original key, value and headers and adds `dlt.reason`, `dlt.attempts` and `dlt.source` (topic/partition/offset). Its offset is committed only after the broker confirmed the dead-letter record, so one bad record neither blocks the partition nor disappears. A record that is too large for the dead-letter topic is represented by its `dlt.*` headers alone, with `dlt.truncated`; `dlt.source` says where the original is. `python -m regrag topics` creates the dead-letter topic with 1 partition and 28 days of retention, the others with 3 partitions and 14 days. Records are compressed with zstd (`KAFKA_COMPRESSION`); the Azure overlay sets gzip, the only compression that Event Hubs accepts.
 
 **Schemas.** `schemas/answers.v1.json` and `schemas/corpus.v1.json` (JSON Schema 2020-12) are checked when the event is built and when it is consumed. The version is in the topic name; a breaking change would ship as `answers.v2` next to `v1`. An answer event carries the event id, request id, time, as_of, mode, whether it was refused and why, the top document, the cited documents and chunk ids, the retrieved chunk ids, latency, generator and corpus version, never the question's text.
 
@@ -377,7 +387,7 @@ Kafka carries facts that Postgres already committed; it is never the only copy. 
 
 ## Run on Docker and Kubernetes
 
-Not run here: there is no Docker daemon or Kubernetes cluster in the build environment. CI builds both images, smoke tests them, checks the compose file and renders every kustomize overlay.
+Both images were built and smoke tested locally, the compose file was checked with `docker compose config` and every kustomize overlay was rendered. The whole compose stack and a Kubernetes cluster were not run. CI builds both images, smoke tests them, checks the compose file and renders every overlay.
 
 ### Docker
 
@@ -394,7 +404,7 @@ The API image is multi-stage (`python:3.13.5-slim-bookworm`), runs as uid 10001 
 docker compose up --build    # API :8000, UI :8501
 ```
 
-Services: `postgres` (pgvector/pgvector:pg16), `redis`, `kafka` (KRaft), `kafka-init` (creates the three topics), `db-init` (migrate and ingest), `api` (`SEARCH_BACKEND=postgres`), `relay`, `stats-consumer` and `ui`.
+Services: `postgres` (pgvector/pgvector:pg16), `redis`, `kafka` (KRaft), `kafka-init` (creates the three topics), `db-init` (migrate, then add or replace the policy versions in the image), `api` (`SEARCH_BACKEND=postgres`), `relay`, `stats-consumer` and `ui`.
 
 ### Kubernetes (kustomize)
 
@@ -409,25 +419,25 @@ kubectl -n regrag port-forward svc/regrag-ui 8501:80
 
 ### Run on AWS, Azure or Google Cloud
 
-`k8s/overlays/aws` (EKS, RDS for PostgreSQL, ElastiCache with TLS, MSK with SASL/SCRAM), `azure` (AKS, Azure Database for PostgreSQL, Azure Cache for Redis, Event Hubs through its Kafka endpoint) and `gcp` (GKE, Cloud SQL with an optional Auth Proxy sidecar, Memorystore, Managed Service for Apache Kafka with SASL/PLAIN) add a ServiceAccount for workload identity, a SecretStore and ExternalSecret that write `regrag-secrets` from the cloud secret manager, a topic Job (`python -m regrag topics`), Kafka and TLS settings and the cloud's ingress. Replace every `REPLACE_WITH_...` and `<...>` placeholder first. The comments point at the repository's `infra/terraform` outputs; for those to exist, `regulated-docs-rag-assistant` has to be added to the Terraform `projects` list (and `regrag` to its namespace map), which this project does not change.
+`k8s/overlays/aws` (EKS, RDS for PostgreSQL, ElastiCache with TLS, MSK with SASL/SCRAM), `azure` (AKS, Azure Database for PostgreSQL, Azure Cache for Redis, Event Hubs through its Kafka endpoint) and `gcp` (GKE, Cloud SQL with an optional Auth Proxy sidecar, Memorystore, Managed Service for Apache Kafka with SASL/PLAIN) add a ServiceAccount for workload identity, a SecretStore and ExternalSecret that write `regrag-secrets` from the cloud secret manager, a topic Job (`python -m regrag topics`), Kafka and TLS settings and the cloud's ingress. Neither the API nor the UI has a login, so each overlay admits only the address ranges you put in: `inbound-cidrs` on the AWS load balancer, a Cloud Armor policy on both Google Cloud backends, `whitelist-source-range` on both Azure ingresses. Replace every `REPLACE_WITH_...` and `<...>` placeholder first. The API seeds an empty database by itself; after a release that brings new policy versions, send `POST /v1/ingest` with `{}` (or run `python -m regrag ingest`), because these overlays have no seed Job. The comments point at the repository's `infra/terraform` outputs; for those to exist, `regulated-docs-rag-assistant` has to be added to the Terraform `projects` list (and `regrag` to its namespace map), which this project does not change.
 
 ## API
 
 | Method and path | Purpose |
 |-----------------|---------|
 | `GET /healthz` | liveness and configuration summary |
-| `GET /readyz` | 200 when the index is loaded and Postgres and Redis (if configured) answer, else 503 |
+| `GET /readyz` | 200 when the index is loaded and Postgres (if configured) answers, else 503; Redis is reported in `checks` and never decides |
 | `GET /metrics` | Prometheus text: ask counts by outcome and reason, ask and HTTP latency histograms, HTTP requests, searches, ingests |
-| `POST /v1/ingest` | `{}` re-indexes `CORPUS_DIR`; `{"document": "<markdown>", "filename": "x.md"}` adds or replaces one version (`created: false` for the same bytes); key required when configured |
+| `POST /v1/ingest` | `{}` or no body adds or replaces the versions in `CORPUS_DIR` and keeps every other version (`changed` counts them); `{"document": "<markdown>", "filename": "x.md"}` adds or replaces one version (`created: false` for the same bytes); an unknown field is refused; key required when configured |
 | `GET /v1/documents?as_of=` | versions with `in_force` on that date |
 | `GET /v1/documents/{doc_id}/versions/{version}/sections/{section}` | one section's text, for citation chips |
 | `POST /v1/search` | `{query, k (1-50), mode: hybrid, bm25 or dense, as_of?}`; refuses personal data with 400 |
-| `POST /v1/ask` | `{question, as_of?, mode?}` returns `{request_id, answer, citations: [{doc_id, version, section, chunk_id, quote, ...}], refused, refusal_reason, refusal_detail, sentences, retrieval, support, latency_ms, cache}`; `X-Request-ID` header; 429 over the rate limit |
-| `GET /v1/audit`, `GET /v1/audit/{request_id}` | recent audit records, one record |
+| `POST /v1/ask` | `{question, as_of?, mode?}` returns `{request_id, answer, citations: [{doc_id, version, section, chunk_id, quote, ...}], refused, refusal_reason, refusal_detail, sentences, removed_sentences, citation_check, ranking_note, retrieval, support, latency_ms, cache}`; the request id is always made by the server and also sent as the `X-Request-ID` header (the caller's own `X-Request-ID` only goes into the log lines as `correlation_id`); 429 over the rate limit |
+| `GET /v1/audit`, `GET /v1/audit/{request_id}` | recent audit records, one record; key required when configured |
 | `GET /v1/stats` | per-document and per-reason statistics |
 | `POST /v1/eval/run` | `{config: good or degraded, k}` returns the evaluation report; key required when configured |
 
-Bad input returns 400 with a `detail` message (an unknown mode, a malformed date, an unparseable upload).
+Every error is `{"detail": ...}` and never repeats the input. A body that does not fit the table (an unknown field or mode, a malformed date, a question over 2,000 characters) returns 422. 400 is for an upload that cannot be parsed or does not follow `data/SPEC.md` to the letter (`effective_date` as `YYYY-MM-DD`, `supersedes` as `doc_id:version`), personal data in a search, text with a NUL character or half a surrogate pair, and years before 1900. A body over 1 MB returns 413, an upload to a store whose vectors came from another embedder 409, and a database or embedding service that cannot be reached 503.
 
 ## CLI
 
@@ -441,16 +451,17 @@ Environment variables, all optional:
 |----------|---------|---------|
 | `DATABASE_URL`, `DB_SCHEMA` | unset, `public` | Postgres store; unset means in memory |
 | `SEARCH_BACKEND` | `memory` | `postgres` runs both retrievers in SQL (needs `DATABASE_URL`) |
-| `REDIS_URL`, `REDIS_PREFIX`, `REDIS_CA_CERT` | unset, `regrag:` | caches and rate limit; `rediss://` with a CA for TLS |
+| `REDIS_URL`, `REDIS_PREFIX`, `REDIS_CA_CERT` | unset, `regrag:` | caches and rate limit; `rediss://` for TLS, with the CA as a file path or as the PEM text itself |
 | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC_PREFIX` | unset, `regrag-py` | outbox events; unset means stats in process |
 | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT` | managed Kafka over TLS and SASL |
+| `KAFKA_COMPRESSION` | zstd | `none`, `gzip`, `snappy`, `lz4` or `zstd`; Azure Event Hubs needs `gzip` or `none` |
 | `KAFKA_MAX_ATTEMPTS`, `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS` | 3, 200, 5000 | consumer retries before the dead-letter topic |
 | `MIN_SUPPORT`, `CITATION_SUPPORT`, `CITATION_CHECK` | 0.5, 0.6, true | evidence gate and citation check |
-| `ASK_MODE`, `ANSWER_TOP_N`, `RRF_K`, `RETRIEVAL_CANDIDATES` | hybrid, 3, 60, 50 | retrieval |
+| `ASK_MODE`, `ANSWER_TOP_N`, `RRF_K`, `RETRIEVAL_CANDIDATES` | hybrid, 3, 60, 50 | retrieval; `ANSWER_TOP_N` is 1 to 5, because 5 chunks are retrieved per question |
 | `CHUNK_MAX_WORDS`, `CHUNK_OVERLAP_SENTENCES` | 160, 1 | chunking (changing them changes chunk ids) |
 | `LLM_PROVIDER`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_MODEL`, `OPENAI_MODEL` | auto | real generators |
-| `EMBEDDINGS_PROVIDER`, `VOYAGE_API_KEY`, `EMBEDDING_DIM` | hashing, 384 | real embedders |
-| `REGRAG_API_KEY` | unset | comma separated keys for ingest and eval |
+| `EMBEDDINGS_PROVIDER`, `VOYAGE_API_KEY`, `EMBEDDING_DIM` | hashing, 384 (512 with `voyage`) | real embedders; an API key alone does not change the default |
+| `REGRAG_API_KEY` | unset | comma separated keys for ingest, eval and the audit reads |
 | `ASK_RATE_LIMIT`, `ASK_RATE_WINDOW_S` | 120, 60 | rate limit per client |
 | `LOG_LEVEL`, `LOG_FORMAT` | INFO, json | logging: JSON lines with the request id on every line of a request |
 
@@ -459,19 +470,19 @@ Invalid combinations (for example `SEARCH_BACKEND=postgres` without `DATABASE_UR
 ## Tests
 
 ```bash
-make test           # 172 passed, 17 skipped (the integration tests), about 7 seconds
+make test           # 288 passed, 25 skipped (the integration tests), about 8 seconds
 ```
 
 | Kind | Tests | Command (local result) |
 |------|------:|------------------------|
-| unit | 166 | `python -m pytest tests/unit` (166 passed) |
+| unit | 282 | `python -m pytest tests/unit` (282 passed) |
 | regression | 6 | `python -m pytest tests/regression` (6 passed) |
-| integration | 17 | `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/regrag_py REDIS_URL=redis://localhost:6379/13 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m integration` (17 passed) |
-| web UI | 16 | `cd frontend && python -m pytest` (16 passed) |
+| integration | 25 | `DATABASE_URL=postgresql://portfolio:portfolio@localhost:5432/regrag_py REDIS_URL=redis://localhost:6379/13 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 python -m pytest -m integration` (25 passed) |
+| web UI | 23 | `cd frontend && python -m pytest` (23 passed) |
 
-* **Unit** (offline): front matter, sections and chunk ids, chunk overlap, versions in force; the tokenizer, BM25 against hand computed scores, the hashing embedder, RRF and tie breaking; the guard (Luhn and IBAN checks, emails, phones, National Insurance numbers, policy numbers not flagged, advice, scope); the evidence gate; citation parsing and the support check; both stand-in generators; the OpenAI and Anthropic chat clients and the OpenAI and Voyage embedders over `httpx.MockTransport` (request shape, JSON parsing, malformed output becoming a refusal, HTTP errors); the assistant's ask path, as_of, uploads, the answer cache and replicas picking up each other's corpus changes; Redis cache and rate limiter against a fake Redis, including fail open; Prometheus metrics; every API endpoint with auth and errors; the metric functions against hand computed values, the evaluator and the gate; event building and schemas, the outbox relay, the stats consumer's retry, backoff, duplicate and dead-letter paths with fakes, the heartbeat, and the Kafka client configuration; settings validation and every CLI command (ingest, upload, audit, evaluation run and gate, serve, topics, the relay and the stats consumer against fake Kafka clients); the failure paths (Redis errors on every cache call, embedding provider errors, topic creation races, undelivered records, a store that fails during a resync, a generator that declines); the log formatters; and both maintenance scripts, which must reproduce the committed goldens and UI fixtures.
+* **Unit** (offline): front matter, sections and chunk ids, chunk overlap, versions in force; the tokenizer, BM25 against hand computed scores, the hashing embedder, RRF and tie breaking; the guard (Luhn and IBAN checks, emails, phones, National Insurance numbers, policy numbers not flagged, advice, scope); the evidence gate; citation parsing and the support check; both stand-in generators; the OpenAI and Anthropic chat clients and the OpenAI and Voyage embedders over `httpx.MockTransport` (request shape, JSON parsing, malformed output becoming a refusal, HTTP errors); the assistant's ask path, as_of, uploads, the answer cache and replicas picking up each other's corpus changes; Redis cache and rate limiter against a fake Redis, including fail open; Prometheus metrics; every API endpoint with auth and errors; the metric functions against hand computed values, the evaluator, the gate's six rules and three generators that invent text; event building and schemas, the outbox relay, the stats consumer's retry, backoff, duplicate and dead-letter paths and a database outage that it waits out, with fakes, the heartbeat, and the Kafka client configuration; settings validation and every CLI command (ingest, upload, audit, evaluation run and gate, serve, topics, the relay and the stats consumer against fake Kafka clients); the failure paths (Redis errors on every cache call, embedding provider errors, topic creation races, undelivered records, a store that fails during a resync, a generator that declines); the log formatters; and both maintenance scripts, which must reproduce the committed goldens and UI fixtures.
 * **Regression** (`tests/regression/test_goldens.py`, 6 tests): the full evaluation report of the good and the degraded configuration must match `tests/fixtures/eval_report_good.json` and `eval_report_degraded.json` exactly (latency aside), the corpus fingerprint (every chunk id and text hash) must match `corpus_fingerprint.json`, and the good run must pass and the degraded run fail the gate against `baselines/baseline.json`. Any change to chunking, scoring, refusals or answers fails here. `make goldens` (`python -m scripts.regen_goldens --baseline`) rewrites them.
-* **Integration** (marker `integration`, skipped unless the variables are set), run here against PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Each test uses its own schema (dropped afterwards), key prefix and topic prefix. Postgres (11): migrations apply once and record checksums; the `migrate` and `stats` commands; a migration edited after it was applied is refused; the corpus round trip and reload; SQL ranking agreeing with the in-process ranking; audit redaction; audit and outbox in one transaction; idempotent stats; an upload surviving a restart; a second replica seeing an upload without restarting; the evaluation on Postgres. Redis (3): answer and embedding cache round trips, the fixed window limit (3 allowed, the fourth refused), and an assistant answering a repeated question from Redis. Kafka (3): topics created once; the relay publishing 4 events keyed by request id and the consumer applying 4, counting a redelivered record as a duplicate and sending a poison record to the dead-letter topic with `dlt.reason`, and a second consumer run reading nothing; the whole path from a Postgres outbox through Kafka into the Postgres read model; and offline settings never touching Kafka even with the variable exported.
+* **Integration** (marker `integration`, skipped unless the variables are set), run here against PostgreSQL 16 with pgvector 1.0.0, Redis 7 and Apache Kafka 3.9.0. Each test uses its own schema (dropped afterwards), key prefix and topic prefix. Postgres (19): migrations apply once and record checksums; the `migrate` and `stats` commands; a migration edited after it was applied is refused; the corpus round trip and reload; SQL ranking agreeing with the in-process ranking; audit redaction; audit and outbox in one transaction; idempotent stats; an upload surviving a restart; a second replica seeing an upload without restarting, and ranking its chunks before it has reloaded, also after a second upload; two replicas uploading at once; a folder re-index that keeps uploads; a re-embedding that lost the race writing nothing; a database host that never answers costing seconds, not half a minute; the evaluation on Postgres, which never sees the corpus or chunking of an earlier run. Redis (3): answer and embedding cache round trips, the fixed window limit (3 allowed, the fourth refused), and an assistant answering a repeated question from Redis. Kafka (3): topics created once; the relay publishing 4 events keyed by request id and the consumer applying 4, counting a redelivered record as a duplicate and sending a poison record to the dead-letter topic with `dlt.reason`, and a second consumer run reading nothing; the whole path from a Postgres outbox through Kafka into the Postgres read model; and offline settings never touching Kafka even with the variable exported.
 
 The offline tests clear `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` for themselves, so exported variables never point them at a real service. `make lint` runs ruff (clean).
 
@@ -512,12 +523,13 @@ Dockerfile, docker-compose.yml, Makefile, pyproject.toml, requirements*.txt
 * The scope check is a domain vocabulary list, and the advice check is a list of patterns. Both are easy to get around on purpose; they are a first line, not a policy engine.
 * PII detection covers card numbers, email addresses, phone numbers and a few national id formats, not names or addresses.
 * Hallucination is measured as lexical support, not entailment; a sentence that copies words but reverses their meaning would count as supported.
+* There is no login. Callers without a key are told apart by address only, and everybody who can open the UI uses its key.
 * With Postgres, the in-memory document list is reloaded per replica after a change, with up to 2 seconds of staleness for `as_of` filtering and section text.
-* Docker images, compose and the Kubernetes manifests were not run here (no Docker daemon or cluster), and no real model or embedding API was called.
+* The compose stack and the Kubernetes manifests were not run here (the images were built and smoke tested), and no real model or embedding API was called.
 
 ## Built with AI assistance
 
-Every command and number in this README was produced by running the code in this repository locally: the offline tests and evaluations, the evaluation on PostgreSQL, the walkthroughs, the Streamlit UI tests and the integration tests against a local PostgreSQL 16 with pgvector 0.6.0, Redis 7 and Apache Kafka 3.9.0. Not run here: Docker image builds, docker compose, Kubernetes and any real OpenAI or Anthropic call.
+Every command and number in this README was produced by running the code in this repository locally: the offline tests and evaluations, the evaluation on PostgreSQL, the walkthroughs, the Streamlit UI tests and the integration tests against a local PostgreSQL 16 with pgvector, Redis 7 and Apache Kafka 3.9.0; both Docker images were built and smoke tested. Not run here: the docker compose stack, Kubernetes and any real OpenAI or Anthropic call.
 
 ## License
 

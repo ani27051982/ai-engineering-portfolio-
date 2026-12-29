@@ -18,11 +18,22 @@ from dataclasses import dataclass
 
 from .text import stem, tokenize
 
-_CARD = re.compile(r"(?<![\d])(?:\d[ -]?){12,18}\d(?![\d])")
+# What may stand between the groups of a number: white space (the no-break space too), dashes,
+# dots and slashes. data/SPEC.md defines these rules; the Java build follows the same text.
+_DASH = "\\-\u2010-\u2015"
+_DIGIT_RUN = re.compile(rf"[0-9]+(?:[\s./{_DASH}]+[0-9]+)*")
+_DIGITS = re.compile(r"[0-9]+")
+_SEP = rf"[\s{_DASH}]?"
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-_NINO = re.compile(r"\b[A-Za-z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-Da-d]\b")
-_IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,3})?\b")
-_PHONE = re.compile(r"(?<![\w+])(?:\+|00)\d[\d\s()-]{7,17}\d(?!\w)|(?<![\w+])0\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4}(?!\w)")
+# not \b: to Python an accented letter or "_" is part of a word, and would hide the number beside it
+_START, _END = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+_NINO = re.compile(rf"{_START}[A-Za-z]{{2}}{_SEP}[0-9]{{2}}{_SEP}[0-9]{{2}}{_SEP}[0-9]{{2}}{_SEP}[A-Da-d]{_END}")
+_IBAN = re.compile(rf"{_START}[A-Za-z]{{2}}[0-9]{{2}}(?:{_SEP}[A-Za-z0-9]{{4}}){{2,7}}"
+                   rf"(?:{_SEP}[A-Za-z0-9]{{1,3}})?{_END}")
+_IBAN_GROUP = re.compile(r"[A-Za-z0-9]+")
+_PHONE = re.compile(
+    rf"(?<![A-Za-z0-9_+])(?:\+|00)[0-9(][0-9\s(){_DASH}.]{{7,17}}[0-9](?![A-Za-z0-9_])"
+    rf"|(?<![A-Za-z0-9_+])\(?0[0-9]{{2,4}}\)?[\s{_DASH}.]?[0-9]{{3,4}}[\s{_DASH}.]?[0-9]{{3,4}}(?![A-Za-z0-9_])")
 
 
 def luhn_valid(digits: str) -> bool:
@@ -38,12 +49,65 @@ def luhn_valid(digits: str) -> bool:
 
 
 def iban_valid(raw: str) -> bool:
-    s = raw.replace(" ", "")
+    s = "".join(_IBAN_GROUP.findall(raw)).upper()
     if not 15 <= len(s) <= 34:
         return False
     rearranged = s[4:] + s[:4]
     number = "".join(str(int(c, 36)) for c in rearranged)
     return int(number) % 97 == 1
+
+
+def _iban_spans(text: str) -> list[tuple[int, int]]:
+    """Where the text holds an IBAN. The pattern can take in the words after the number, so
+    trailing groups are dropped one at a time until the check digits fit."""
+    spans, pos = [], 0
+    while (m := _IBAN.search(text, pos)) is not None:
+        pos = m.start() + 4
+        for end in reversed([g.end() for g in _IBAN_GROUP.finditer(text, m.start(), m.end())]):
+            if iban_valid(text[m.start():end]):
+                spans.append((m.start(), end))
+                pos = end
+                break
+    return spans
+
+
+def _phone_spans(text: str) -> list[tuple[int, int]]:
+    """Phone numbers of 10 to 15 digits. Digit groups after the number can be part of the match;
+    they are dropped one at a time, so that they do not hide it."""
+    spans = []
+    for m in _PHONE.finditer(text):
+        groups = [(g.end(), len(g.group())) for g in _DIGITS.finditer(text, m.start(), m.end())]
+        while sum(n for _, n in groups) > 15:
+            groups.pop()
+        if sum(n for _, n in groups) >= 10:
+            spans.append((m.start(), groups[-1][0]))
+    return spans
+
+
+def _card_spans(run: str) -> list[tuple[int, int]]:
+    """Where a run of digit groups holds a card number. Every run of whole groups with 13 to 19
+    digits is tested, so an expiry date or a reference beside the number does not hide it; parts
+    of one group are not, because a window inside a long number often passes Luhn by chance."""
+    groups = [(m.start(), m.end(), m.group()) for m in _DIGITS.finditer(run)]
+    spans: list[tuple[int, int]] = []
+    last = -1  # the last group that belongs to a hit
+    for i, (start, _, first) in enumerate(groups):
+        if first[0] not in "23456":
+            continue
+        digits, hit = "", -1
+        for j in range(i, len(groups)):
+            digits += groups[j][2]
+            if len(digits) > 19:
+                break
+            if len(digits) >= 13 and luhn_valid(digits):
+                hit = j
+        if hit < 0:
+            continue
+        if spans and i <= last + 1:
+            start = spans.pop()[0]  # touching or overlapping hits: one mark
+        last = max(last, hit)
+        spans.append((start, groups[last][1]))
+    return spans
 
 
 @dataclass(frozen=True)
@@ -61,24 +125,19 @@ def detect_pii(text: str) -> PiiFinding:
     kinds: list[str] = []
     out = text
 
-    def sub(pattern: re.Pattern[str], label: str, check=None) -> None:
+    def cut(label: str, spans: list[tuple[int, int]]) -> None:
         nonlocal out
+        if spans and label not in kinds:
+            kinds.append(label)
+        for start, end in reversed(spans):
+            out = f"{out[:start]}[REDACTED:{label}]{out[end:]}"
 
-        def repl(m: re.Match[str]) -> str:
-            if check is not None and not check(m.group(0)):
-                return m.group(0)
-            if label not in kinds:
-                kinds.append(label)
-            return f"[REDACTED:{label}]"
-
-        out = pattern.sub(repl, out)
-
-    sub(_EMAIL, "EMAIL")
-    sub(_IBAN, "IBAN", iban_valid)
-    sub(_CARD, "CARD_NUMBER",
-        lambda s: 13 <= len(re.sub(r"\D", "", s)) <= 19 and luhn_valid(re.sub(r"\D", "", s)))
-    sub(_NINO, "NATIONAL_ID")
-    sub(_PHONE, "PHONE", lambda s: 10 <= len(re.sub(r"\D", "", s)) <= 15)
+    cut("EMAIL", [m.span() for m in _EMAIL.finditer(out)])
+    cut("IBAN", _iban_spans(out))
+    cut("CARD_NUMBER", [(m.start() + s, m.start() + e) for m in _DIGIT_RUN.finditer(out)
+                        for s, e in _card_spans(m.group())])
+    cut("NATIONAL_ID", [m.span() for m in _NINO.finditer(out)])
+    cut("PHONE", _phone_spans(out))
     return PiiFinding(tuple(kinds), out)
 
 

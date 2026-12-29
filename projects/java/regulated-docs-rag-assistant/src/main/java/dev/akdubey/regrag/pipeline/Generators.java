@@ -19,6 +19,9 @@ import java.util.function.UnaryOperator;
  */
 public final class Generators {
 
+    /** Covers the model's thinking as well as the JSON answer. */
+    static final int ANTHROPIC_MAX_TOKENS = 8000;
+
     private Generators() {
     }
 
@@ -37,7 +40,7 @@ public final class Generators {
             case "anthropic" -> new LlmGenerator(new AnthropicChat(transport,
                     orDefault(env.apply("ANTHROPIC_BASE_URL"), "https://api.anthropic.com"),
                     require(anthropicKey, "ANTHROPIC_API_KEY"),
-                    orDefault(env.apply("ANTHROPIC_MODEL"), "claude-sonnet-5-5"), 1024, timeout));
+                    orDefault(env.apply("ANTHROPIC_MODEL"), "claude-sonnet-5-5"), ANTHROPIC_MAX_TOKENS, timeout));
             case "openai" -> new LlmGenerator(new OpenAiChat(transport,
                     orDefault(env.apply("OPENAI_BASE_URL"), "https://api.openai.com/v1"),
                     require(openAiKey, "OPENAI_API_KEY"),

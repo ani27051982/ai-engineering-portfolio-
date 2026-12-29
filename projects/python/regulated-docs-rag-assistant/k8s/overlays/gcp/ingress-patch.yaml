@@ -1,16 +1,19 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate, replacing the
 # base Ingress (NGINX annotations). Two hosts: the Streamlit UI on the main host (it calls the API
-# inside the cluster) and the API itself (X-API-Key) on a host of its own for programmatic clients.
+# inside the cluster) and the API itself on a host of its own for programmatic clients. Neither has a
+# login (X-API-Key only protects uploads, evaluation runs and the audit reads), so both backends sit
+# behind a Cloud Armor policy, see ingress.yaml.
 #
 # Author: Animesh Kumar Dubey
 - op: replace
   path: /metadata/annotations
   value:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: regrag
 - op: replace
   path: /spec
   value:
-    ingressClassName: gce
     rules:
       - host: REPLACE_WITH_API_HOSTNAME
         http:

@@ -84,7 +84,7 @@ services:
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
     restart: "no"
 
-  # Applies the SQL migrations, then seeds the corpus when the database is empty.
+  # Applies the SQL migrations, then adds or replaces the policy versions in the image (uploads stay).
   db-init:
     build: .
     image: regulated-docs-rag-assistant:local

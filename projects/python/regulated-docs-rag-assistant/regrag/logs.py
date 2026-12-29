@@ -21,6 +21,8 @@ import time
 from typing import Any
 
 request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_id", default=None)
+# the caller's own X-Request-ID on /v1/ask, whose request id is always made by the server
+correlation_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("correlation_id", default=None)
 _configured = False
 
 
@@ -36,6 +38,9 @@ class JsonFormatter(logging.Formatter):
         rid = getattr(record, "request_id", None) or request_id_var.get()
         if rid:
             out["request_id"] = rid
+        caller = correlation_id_var.get()
+        if caller and caller != rid:
+            out["correlation_id"] = caller
         fields = getattr(record, "fields", None)
         if isinstance(fields, dict):
             out.update(fields)

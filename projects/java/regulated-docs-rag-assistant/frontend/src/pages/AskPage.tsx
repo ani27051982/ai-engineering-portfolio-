@@ -19,6 +19,24 @@ const EXAMPLES = [
   'Is it legal for us to refuse service to a customer?',
 ];
 
+/** What the reader must know about the answer besides its text. */
+function Notes({ result }: { result: AskResponse }) {
+  const removed = result.removed_sentences;
+  return (
+    <div className="mt-3 space-y-1 text-xs text-slate-600">
+      {removed > 0 ? (
+        <p>
+          {removed} {removed === 1 ? 'sentence' : 'sentences'} removed by the citation check.
+        </p>
+      ) : null}
+      {result.citation_check ? null : (
+        <p>The citation check is switched off: sentences may not be supported by their sources.</p>
+      )}
+      {result.ranking_note ? <p>Note: {result.ranking_note}.</p> : null}
+    </div>
+  );
+}
+
 function Answer({
   result,
   onOpen,
@@ -39,9 +57,11 @@ function Answer({
       </div>
     );
   }
+  // The service leaves out what its check removed; an unsupported sentence is only shown with the check off.
+  const shown = result.sentences.filter((s) => s.supported || !result.citation_check);
   return (
     <div className="space-y-3" data-testid="answer">
-      {result.sentences.map((s, i) => (
+      {shown.map((s, i) => (
         <p key={i} className="text-sm leading-relaxed">
           {s.text}{' '}
           {s.markers.map((m) => {
@@ -151,6 +171,7 @@ export function AskPage() {
                 setOpen({ chunkId, quote });
               }}
             />
+            <Notes result={result} />
             <p className="mt-4 flex flex-wrap gap-2 text-xs text-slate-500">
               <span>as of {result.as_of}</span>
               <span>{result.mode}</span>

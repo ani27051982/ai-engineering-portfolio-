@@ -1,8 +1,12 @@
 # AKS application routing add-on (managed NGINX). The base Ingress becomes the Streamlit UI's only:
 # it keeps the base's websocket timeouts and gets the add-on's class, the host and TLS. ingress.yaml
-# adds the API's own host.
+# adds the API's own host. The UI has no login either and sends the API key for everyone who can open
+# it, so both Ingresses only admit the CIDRs in whitelist-source-range.
 #
 # Author: Animesh Kumar Dubey
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range
+  value: REPLACE_WITH_ALLOWED_CIDRS
 - op: replace
   path: /spec
   value:

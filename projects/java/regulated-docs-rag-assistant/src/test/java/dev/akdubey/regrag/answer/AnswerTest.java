@@ -58,6 +58,9 @@ class AnswerTest {
     void markersParseStripAndRender() {
         assertThat(Marker.parse(" [kyc-cdd-policy \u00a7 3.2] ")).contains(new Marker("kyc-cdd-policy", "3.2"));
         assertThat(Marker.parse("[S1]")).isEmpty();
+        // a made-up reference inside the text is not checked by anything, so it goes too
+        assertThat(Marker.strip("Reviewed yearly [GDPR \u00a7 33a] by staff [x]")).isEqualTo(
+                "Reviewed yearly  by staff [x]");
         assertThat(Marker.strip("Kept five years [data-retention-policy \u00a72.1].")).isEqualTo("Kept five years .");
     }
 
@@ -76,6 +79,15 @@ class AnswerTest {
         assertThat(LlmGenerator.parse("{\"refused\": false, \"sentences\": [{\"text\": \"x\", \"citations\": [\"S1\"]}]}"))
                 .isEmpty();
         assertThat(LlmGenerator.parse(null)).isEmpty();
+        assertThat(LlmGenerator.parse("{\"refused\": false, \"sentences\": [{\"text\": \"x \\u0000\", \"citations\": "
+                + "[\"[kyc-cdd-policy \u00a73.2]\"]}]}")).isEmpty();
+        // nothing but a marker is a reply that cannot be used, not a refusal of the model
+        assertThat(LlmGenerator.parse("{\"refused\": false, \"sentences\": [{\"text\": \"[kyc-cdd-policy \u00a73.2]\", "
+                + "\"citations\": [\"[kyc-cdd-policy \u00a73.2]\"]}]}")).isEmpty();
+        // two sentences in one item are checked one by one
+        assertThat(LlmGenerator.parse("{\"refused\": false, \"sentences\": [{\"text\": \"Reviewed yearly. Free for all.\""
+                + ", \"citations\": [\"[kyc-cdd-policy \u00a73.2]\"]}]}").get().sentences())
+                .extracting(AnswerSentence::text).containsExactly("Reviewed yearly.", "Free for all.");
     }
 
     @Test
@@ -154,6 +166,26 @@ class AnswerTest {
         assertThat(t.headers.getFirst()).containsEntry("anthropic-version", "2023-06-01").containsEntry("x-api-key", "key");
         assertThat(t.bodies.getFirst()).contains("\"system\":\"sys\"").contains("claude-sonnet-5-5");
         assertThat(chat.name()).isEqualTo("anthropic:claude-sonnet-5-5");
+        assertThat(t.bodies.getFirst()).doesNotContain("temperature"); // the current models answer 400 to it
+    }
+
+    @Test
+    void anthropicRepliesThatWereRefusedCutOffOrEmptyAreFailuresAndThinkingIsSkipped() {
+        String text = "{\"type\":\"text\",\"text\":\"{}\"}";
+        String thinking = "{\"type\":\"thinking\",\"thinking\":\"hm\"}";
+        assertThat(reply("{\"stop_reason\":\"end_turn\",\"content\":[" + thinking + "," + text + "]}"))
+                .isEqualTo("{}");
+        for (String body : List.of("{\"stop_reason\":\"max_tokens\",\"content\":[" + text + "]}",
+                "{\"stop_reason\":\"refusal\",\"content\":[]}",
+                "{\"stop_reason\":\"something_new\",\"content\":[" + thinking + "]}")) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> reply(body)).as(body)
+                    .isInstanceOf(ChatModel.LlmException.class);
+        }
+    }
+
+    private static String reply(String body) {
+        return new AnthropicChat(new FakeTransport(200, body), "https://x", "k", "m", 256,
+                java.time.Duration.ofSeconds(1)).complete("s", "u");
     }
 
     @Test

@@ -50,8 +50,6 @@ public final class RagEngine {
     private final EngineSettings settings;
     private final Embedder embedder;
     private final ChunkIndex index;
-    /** Always present: idf and support statistics; also the ranking index when no Postgres index is configured. */
-    private final InMemoryChunkIndex stats;
     private final AnswerGenerator generator;
     private final EmbeddingCache embeddingCache;
     private final Clock clock;
@@ -60,52 +58,98 @@ public final class RagEngine {
     private final ScopeGuard scope = new ScopeGuard();
     private final CitationChecker checker;
     private final HybridRetriever retriever;
-    private volatile Corpus corpus;
+    private final String configHash;
+    private volatile Loaded loaded;
+
+    /**
+     * The corpus and the statistics built from it, swapped together so that no question sees one without the other.
+     * The statistics give idf and support, and rank the chunks when no Postgres index is configured.
+     */
+    private record Loaded(Corpus corpus, InMemoryChunkIndex stats) {
+    }
 
     public RagEngine(EngineSettings settings, Embedder embedder, ChunkIndex index, AnswerGenerator generator,
             EmbeddingCache embeddingCache, Clock clock) {
         this.settings = settings;
         this.embedder = embedder;
         this.index = index;
-        this.stats = index instanceof InMemoryChunkIndex mem ? mem : new InMemoryChunkIndex();
         this.generator = generator;
         this.embeddingCache = embeddingCache;
         this.clock = clock;
         this.checker = new CitationChecker(settings.citationSupport());
-        this.retriever = new HybridRetriever(index, this::queryVector, settings.candidates(), settings.rrfK());
+        this.retriever = new HybridRetriever(this::queryVector, settings.candidates(), settings.rrfK());
+        this.configHash = sha256(settings + "|" + embedder.name() + "|" + index.name() + "|" + generator.name())
+                .substring(0, 12);
     }
 
-    /** Builds the corpus from the documents, embeds every chunk and rebuilds the index. */
-    public synchronized Corpus load(List<CorpusDocument> documents) {
+    /** Builds the corpus from the documents, embeds every chunk and swaps the index. */
+    public Corpus load(List<CorpusDocument> documents) {
+        return load(documents, embed(chunks(documents)));
+    }
+
+    /**
+     * Builds the corpus from the documents and swaps the index, with vectors computed earlier (chunk id to vector;
+     * empty when Postgres ranks, because the vectors are then in its {@code chunks} table).
+     */
+    public synchronized Corpus load(List<CorpusDocument> documents, Map<String, float[]> vectors) {
         long start = System.nanoTime();
-        Corpus c = new Corpus(documents, new Chunker(settings.chunkMaxWords(), settings.chunkOverlapSentences()));
-        List<Chunk> chunks = c.chunks();
+        Corpus c = new Corpus(documents, chunker());
+        InMemoryChunkIndex stats = new InMemoryChunkIndex();
+        stats.rebuild(c, vectors);
+        this.loaded = new Loaded(c, stats);
+        log.info("index rebuilt: index={} documents={} chunks={} corpus_version={} embedder={} took_ms={}",
+                index.name(), c.documents().size(), c.chunks().size(), c.version(), embedder.name(),
+                (System.nanoTime() - start) / 1_000_000);
+        return c;
+    }
+
+    /** The chunks of these documents, as this engine's settings cut them. */
+    public List<Chunk> chunks(List<CorpusDocument> documents) {
+        return documents.stream().flatMap(d -> chunker().chunk(d).stream()).toList();
+    }
+
+    /** Embeds the chunks: chunk id to vector. */
+    public Map<String, float[]> embed(List<Chunk> chunks) {
         List<float[]> vectors = embedder.embedAll(chunks.stream().map(Chunk::indexText).toList());
         Map<String, float[]> byId = new LinkedHashMap<>();
         for (int i = 0; i < chunks.size(); i++) {
             byId.put(chunks.get(i).chunkId(), vectors.get(i));
         }
-        index.rebuild(c, byId);
-        if (stats != index) {
-            stats.rebuild(c, byId);
+        return byId;
+    }
+
+    private Chunker chunker() {
+        return new Chunker(settings.chunkMaxWords(), settings.chunkOverlapSentences());
+    }
+
+    /** No corpus is loaded yet. */
+    public static class NotReadyException extends IllegalStateException {
+        public NotReadyException() {
+            super("no corpus loaded");
         }
-        this.corpus = c;
-        log.info("index rebuilt: index={} documents={} chunks={} corpus_version={} embedder={} took_ms={}",
-                index.name(), c.documents().size(), chunks.size(), c.version(), embedder.name(),
-                (System.nanoTime() - start) / 1_000_000);
-        return c;
     }
 
     public Corpus corpus() {
-        Corpus c = corpus;
-        if (c == null) {
-            throw new IllegalStateException("no corpus loaded");
-        }
-        return c;
+        return loaded().corpus();
     }
 
+    private Loaded loaded() {
+        Loaded l = loaded;
+        if (l == null) {
+            throw new NotReadyException();
+        }
+        return l;
+    }
+
+    /** Whether a corpus with at least one document is loaded. */
     public boolean ready() {
-        return corpus != null;
+        Loaded l = loaded;
+        return l != null && !l.corpus().documents().isEmpty();
+    }
+
+    /** A short hash of everything besides the corpus that decides an answer; part of the answer cache key. */
+    public String configHash() {
+        return configHash;
     }
 
     public EngineSettings settings() {
@@ -133,13 +177,24 @@ public final class RagEngine {
     }
 
     public List<RankedChunk> search(String query, RetrievalMode mode, int k, LocalDate asOf) {
-        Corpus c = corpus();
-        Set<String> versions = c.versionsInForce(asOf == null ? today() : asOf);
-        return retriever.search(c, query, mode, k, versions);
+        return retrieve(query, mode, k, asOf).hits();
+    }
+
+    /** Like {@link #search}, with a note when the ranking is not the one that was asked for. */
+    public HybridRetriever.Result retrieve(String query, RetrievalMode mode, int k, LocalDate asOf) {
+        Loaded l = loaded();
+        Set<String> versions = l.corpus().versionsInForce(asOf == null ? today() : asOf);
+        return retriever.search(ranker(l), l.corpus(), query, mode, k, versions);
+    }
+
+    private ChunkIndex ranker(Loaded l) {
+        return index instanceof InMemoryChunkIndex ? l.stats() : index;
     }
 
     public AskOutcome ask(String question, LocalDate asOf) {
-        Corpus c = corpus();
+        Loaded l = loaded();
+        Corpus c = l.corpus();
+        InMemoryChunkIndex stats = l.stats();
         LocalDate date = asOf == null ? today() : asOf;
         String q = question.strip();
         PiiDetector.Finding finding = pii.detect(q);
@@ -157,7 +212,9 @@ public final class RagEngine {
                     List.of(), date, c, q, List.of());
         }
         Set<String> versions = c.versionsInForce(date);
-        List<RankedChunk> retrieval = retriever.search(c, q, settings.askMode(), settings.askK(), versions);
+        HybridRetriever.Result found = retriever.search(ranker(l), c, q, settings.askMode(), settings.askK(),
+                versions);
+        List<RankedChunk> retrieval = found.hits();
         List<RankedChunk> top = retrieval.subList(0, Math.min(settings.answerTopN(), retrieval.size()));
         double best = 0;
         for (RankedChunk r : top) {
@@ -165,16 +222,20 @@ public final class RagEngine {
         }
         if (top.isEmpty() || best < settings.minSupport()) {
             return refusal(RefusalReason.NO_EVIDENCE, "best support " + round(best) + " is below "
-                    + settings.minSupport(), retrieval, List.of(), date, c, q, List.of());
+                    + settings.minSupport(), retrieval, List.of(), date, c, q, List.of())
+                    .withRankingNote(found.note());
         }
         InMemoryChunkIndex.View view = stats.view(versions);
         Generated generated = generator.generate(q, top, t -> view.bm25().idf(t));
         if (generated.refusal() != null) {
-            return refusal(generated.refusal(), generated.detail(), retrieval, List.of(), date, c, q, List.of());
+            AskOutcome refused = refusal(generated.refusal(), generated.detail(), retrieval, List.of(), date, c, q,
+                    List.of()).withRankingNote(found.note());
+            return generated.modelFailed() ? refused.asModelFailure() : refused;
         }
         List<SentenceCheck> checked = checker.check(generated.sentences(), retrieval);
         List<SentenceCheck> kept = settings.citationCheck()
-                ? checked.stream().filter(SentenceCheck::supported).toList()
+                ? checked.stream().filter(SentenceCheck::supported).map(SentenceCheck::withSupportingMarkersOnly)
+                        .toList()
                 : checked;
         if (kept.size() < checked.size()) {
             log.info("citation check removed sentences: removed={} of={} issues={}", checked.size() - kept.size(),
@@ -182,7 +243,7 @@ public final class RagEngine {
         }
         if (kept.isEmpty()) {
             return refusal(RefusalReason.UNSUPPORTED_ANSWER, "no sentence passed the citation check", retrieval,
-                    checked, date, c, q, List.of());
+                    checked, date, c, q, List.of()).withRankingNote(found.note());
         }
         Map<String, Chunk> byId = retrieval.stream().collect(Collectors.toMap(r -> r.chunk().chunkId(),
                 RankedChunk::chunk, (a, b) -> a, LinkedHashMap::new));
@@ -200,14 +261,14 @@ public final class RagEngine {
         log.info("answered: sentences={} citations={} generator={} mode={}", kept.size(), citations.size(),
                 generator.name(), settings.askMode().wire());
         return new AskOutcome(String.join(" ", rendered), List.copyOf(citations.values()), false, null, null,
-                retrieval, checked, kept, generator.name(), date, c.version(), q, List.of());
+                retrieval, checked, kept, generator.name(), date, c.version(), q, List.of(), false, found.note());
     }
 
     private AskOutcome refusal(RefusalReason reason, String detail, List<RankedChunk> retrieval,
             List<SentenceCheck> draft, LocalDate date, Corpus c, String auditQuestion, List<String> piiKinds) {
         log.info("refused: reason={}{}", reason, detail == null ? "" : " detail=\"" + detail + "\"");
         return new AskOutcome(reason.message(), List.of(), true, reason, detail, retrieval, draft, List.of(),
-                generator.name(), date, c.version(), auditQuestion, piiKinds);
+                generator.name(), date, c.version(), auditQuestion, piiKinds, false, null);
     }
 
     private float[] queryVector(String query) {
@@ -216,7 +277,7 @@ public final class RagEngine {
         if (cached != null && cached.length == embedder.dimensions()) {
             return cached;
         }
-        float[] v = embedder.embed(query);
+        float[] v = embedder.embedQuery(query);
         embeddingCache.put(key, v);
         return v;
     }

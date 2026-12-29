@@ -58,7 +58,13 @@ export interface AskResponse {
   refusal_reason: RefusalReason | null;
   detail: string | null;
   retrieval: Hit[];
+  /** The sentences of the answer; what the citation check removed is only counted. */
   sentences: SentenceView[];
+  removed_sentences: number;
+  /** False when the service runs without the citation check: then unsupported sentences are shown. */
+  citation_check: boolean;
+  /** Set when the sections were not ranked the configured way (the embedding service failed). */
+  ranking_note: string | null;
   as_of: string;
   mode: Mode;
   generator: string;
@@ -76,6 +82,7 @@ export interface SearchResponse {
   index: string;
   embedder: string;
   embedder_stand_in: boolean;
+  ranking_note: string | null;
   hits: Hit[];
 }
 

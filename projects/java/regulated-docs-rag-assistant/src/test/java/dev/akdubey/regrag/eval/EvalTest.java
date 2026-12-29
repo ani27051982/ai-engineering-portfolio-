@@ -47,9 +47,17 @@ class EvalTest {
     }
 
     private static Map<String, Object> report(double recall5, double hallucination, double refusalRecall) {
-        return Map.of("config", Map.of("ask_mode", "hybrid"),
+        return report(recall5, hallucination, refusalRecall, 0.0, 0.1, 0.75, 79, "c1");
+    }
+
+    private static Map<String, Object> report(double recall5, double hallucination, double refusalRecall,
+            double hallucinationPre, double falseRefusals, double keyFacts, int items, String corpus) {
+        return Map.of("config", Map.of("ask_mode", "hybrid"), "corpus_version", corpus,
+                "counts", Map.of("items", items, "answerable", 62, "unanswerable", 17),
                 "retrieval", Map.of("hybrid", Map.of("recall@5", recall5)),
-                "answer", Map.of("hallucination_rate_residual", hallucination, "refusal_recall", refusalRecall));
+                "answer", Map.of("hallucination_rate_residual", hallucination, "refusal_recall", refusalRecall,
+                        "hallucination_rate_pre", hallucinationPre, "false_refusal_rate", falseRefusals,
+                        "key_fact_recall", keyFacts));
     }
 
     @Test
@@ -61,6 +69,38 @@ class EvalTest {
         EvalGate.Verdict v = EvalGate.check(report(0.94, 0.0, 0.88), base);
         assertThat(v.passed()).isFalse();
         assertThat(v.lines()).anyMatch(l -> l.startsWith("FAIL refusal_recall")).last().isEqualTo("GATE FAILED");
+    }
+
+    @Test
+    void gateFailsAnAssistantThatRefusesEverythingOrInventsText() {
+        Map<String, Object> base = report(0.94, 0.0, 0.94);
+        // a wrong model key: every question is refused, so refusal recall is perfect and nothing is hallucinated
+        assertThat(EvalGate.check(report(0.94, 0.0, 1.0, 0.0, 1.0, 0.0, 79, "c1"), base).passed()).isFalse();
+        // a generator that invents text, which the citation check removes again
+        EvalGate.Verdict invents = EvalGate.check(report(0.94, 0.0, 0.94, 0.7, 0.1, 0.75, 79, "c1"), base);
+        assertThat(invents.passed()).isFalse();
+        assertThat(invents.lines()).anyMatch(l -> l.startsWith("FAIL hallucination_rate_pre"));
+        assertThat(EvalGate.check(report(0.94, 0.0, 0.94, 0.0, 0.1, 0.28, 79, "c1"), base).passed()).isFalse();
+        assertThat(EvalGate.check(report(0.94, 0.0, 0.94, 0.02, 0.12, 0.73, 79, "c1"), base).passed()).isTrue();
+    }
+
+    @Test
+    void reportsOverOtherQuestionsOrAnotherCorpusCannotBeCompared(@TempDir Path tmp) throws Exception {
+        Map<String, Object> base = report(0.94, 0.0, 0.94);
+        for (Map<String, Object> other : List.of(report(0.94, 0.0, 0.94, 0.0, 0.1, 0.75, 20, "c1"),
+                report(0.94, 0.0, 0.94, 0.0, 0.1, 0.75, 79, "c2"))) {
+            EvalGate.Verdict v = EvalGate.check(other, base);
+            assertThat(v.comparable()).isFalse();
+            assertThat(v.passed()).isFalse();
+            Path a = tmp.resolve("a.json");
+            Path b = tmp.resolve("b.json");
+            EvalCli.mapper().writeValue(a.toFile(), other);
+            EvalCli.mapper().writeValue(b.toFile(), base);
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            assertThat(EvalCli.run(new String[] {"gate", "--baseline", b.toString(), "--report", a.toString()},
+                    new PrintStream(buf, true, StandardCharsets.UTF_8))).isEqualTo(2);
+            assertThat(buf.toString(StandardCharsets.UTF_8)).contains("cannot be compared");
+        }
     }
 
     @Test

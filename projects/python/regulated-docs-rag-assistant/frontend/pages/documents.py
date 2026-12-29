@@ -8,6 +8,7 @@ from __future__ import annotations
 import streamlit as st
 
 from rag_ui import state
+from rag_ui.client import ApiError
 
 st.title("Documents and audit")
 c = state.client()
@@ -33,8 +34,15 @@ st.dataframe(
 )
 
 st.subheader("Recent questions (audit log)")
-audit = state.read_or_stop(c.recent_audit, 20)
-if not audit:
+try:
+    audit = c.recent_audit(20)
+except ApiError as exc:
+    if exc.status_code != 401:
+        state.stop_with(exc)
+    audit = None
+if audit is None:
+    st.info("The audit log needs an API key (sidebar).")
+elif not audit:
     st.info("No questions yet.")
 else:
     st.dataframe(

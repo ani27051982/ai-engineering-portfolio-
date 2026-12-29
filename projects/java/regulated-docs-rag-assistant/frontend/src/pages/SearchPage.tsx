@@ -12,7 +12,8 @@ import type { Mode, RankScore } from '../api/types';
 import { Badge, Button, Card, ErrorLine, Loading } from '../components/ui';
 import { fixed } from '../lib/format';
 
-function Rank({ value, digits }: { value: RankScore | null; digits: number }) {
+function Rank({ value, ran, digits }: { value: RankScore | null; ran: boolean; digits: number }) {
+  if (!ran) return <span className="text-slate-400">not run</span>;
   if (!value) return <span className="text-slate-400">not in top 50</span>;
   return (
     <span>
@@ -101,6 +102,9 @@ export function SearchPage() {
             embedder {data.embedder}
             {data.embedder_stand_in ? ' (offline stand-in)' : ''}, as of {data.as_of}
           </p>
+          {data.ranking_note ? (
+            <p className="mb-2 text-xs text-slate-600">Note: {data.ranking_note}.</p>
+          ) : null}
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 text-slate-500">
@@ -125,10 +129,14 @@ export function SearchPage() {
                     </td>
                     <td className="pr-2">{data.mode === 'hybrid' ? fixed(h.score, 6) : '-'}</td>
                     <td className="pr-2">
-                      <Rank value={h.lexical} digits={3} />
+                      <Rank value={h.lexical} ran={data.mode !== 'dense'} digits={3} />
                     </td>
                     <td className="pr-2">
-                      <Rank value={h.dense} digits={3} />
+                      <Rank
+                        value={h.dense}
+                        ran={data.mode !== 'bm25' && !data.ranking_note}
+                        digits={3}
+                      />
                     </td>
                   </tr>
                 ))}

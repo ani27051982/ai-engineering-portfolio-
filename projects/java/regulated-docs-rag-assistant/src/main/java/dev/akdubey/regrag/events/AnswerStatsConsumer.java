@@ -14,7 +14,7 @@ import org.springframework.kafka.support.Acknowledgment;
  * Consumes {@code <prefix>.answers.v1} and maintains the per-document answer statistics. The offset is committed
  * only after the statistics are written; the write is idempotent by event id, so a redelivery after a crash counts
  * once. Invalid records are poison (straight to the dead-letter topic); a failing write is retried with backoff by
- * the container's error handler, then dead-lettered.
+ * the container's error handler, then dead-lettered; a database that is down is waited out.
  *
  * @author Animesh Kumar Dubey
  */
@@ -51,7 +51,9 @@ public class AnswerStatsConsumer {
         }
         List<String> errors = events.validate(event);
         if (!errors.isEmpty()) {
-            throw new PoisonMessageException("schema violations: " + errors);
+            // Only the first ones: the text goes into the headers of the dead letter, which must stay small.
+            throw new PoisonMessageException(errors.size() + " schema violations: " + errors.stream().limit(5)
+                    .map(e -> e.length() > 200 ? e.substring(0, 200) + "..." : e).toList());
         }
         return event;
     }

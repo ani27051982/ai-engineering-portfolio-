@@ -35,7 +35,7 @@ COPY --from=build --chown=app:app /src/baselines ./baselines
 USER 10001:10001
 EXPOSE 8000
 
-# /readyz checks the index, the store and (when configured) Redis
+# /readyz checks the index and the store; Redis is only reported, because the API works without it
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
   CMD ["python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2).status == 200 else 1)"]
 

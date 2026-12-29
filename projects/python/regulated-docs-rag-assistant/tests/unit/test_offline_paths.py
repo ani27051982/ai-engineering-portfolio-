@@ -61,9 +61,12 @@ def test_open_cache_builds_a_client_from_the_url(monkeypatch):
     assert open_cache(offline_settings()) is None
     c = open_cache(offline_settings(redis_url="redis://cache:6379/2", redis_prefix="p:", cache_answer_ttl_s=7))
     assert isinstance(c, Cache) and c.prefix == "p:" and c.answer_ttl_s == 7
-    assert seen["kwargs"] == {"socket_timeout": 2.0, "socket_connect_timeout": 2.0}
+    assert seen["kwargs"] == {"socket_timeout": 0.25, "socket_connect_timeout": 0.5}
     open_cache(offline_settings(redis_url="rediss://cache:6380/0", redis_ca_cert="/etc/ca.pem"))
     assert seen["kwargs"]["ssl_cert_reqs"] == ssl.CERT_REQUIRED and seen["kwargs"]["ssl_ca_certs"] == "/etc/ca.pem"
+    pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"  # the text itself, not a path
+    open_cache(offline_settings(redis_url="rediss://cache:6380/0", redis_ca_cert=pem))
+    assert seen["kwargs"]["ssl_ca_data"] == pem and "ssl_ca_certs" not in seen["kwargs"]
     open_cache(offline_settings(redis_url="rediss://cache:6380/0"))
     assert "ssl_ca_certs" not in seen["kwargs"]
 
@@ -111,8 +114,8 @@ def test_build_embedder_for_each_provider():
     assert HashingEmbedder(8).embed([]).shape == (0, 8)
     openai = build_embedder(s.with_(embedder="openai", openai_api_key="k", embedding_dim=16))
     assert isinstance(openai, OpenAIEmbedder) and openai.name == "openai:text-embedding-3-small:16"
-    voyage = build_embedder(s.with_(embedder="voyage", voyage_api_key="k"))
-    assert isinstance(voyage, VoyageEmbedder) and voyage.dim == 384
+    voyage = build_embedder(s.with_(embedder="voyage", voyage_api_key="k", embedding_dim=512))
+    assert isinstance(voyage, VoyageEmbedder) and voyage.dim == 512
     with pytest.raises(EmbeddingError, match="VOYAGE_API_KEY"):
         build_embedder(s.with_(embedder="voyage"))
 
@@ -177,7 +180,7 @@ def test_text_formatter_and_configure(monkeypatch):
 @pytest.fixture
 def clean_env(monkeypatch):
     for name in ("DATABASE_URL", "REDIS_URL", "KAFKA_BOOTSTRAP_SERVERS", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-                 "LLM_PROVIDER", "EMBEDDINGS_PROVIDER", "SEARCH_BACKEND"):
+                 "VOYAGE_API_KEY", "LLM_PROVIDER", "EMBEDDINGS_PROVIDER", "EMBEDDING_DIM", "SEARCH_BACKEND"):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -193,12 +196,31 @@ def clean_env(monkeypatch):
     ({"KAFKA_SECURITY_PROTOCOL": "SASL_SSL", "KAFKA_SASL_MECHANISM": "KERBEROS"}, "KAFKA_SASL_MECHANISM"),
     ({"KAFKA_REPLICATION_FACTOR": "0"}, "KAFKA_REPLICATION_FACTOR"),
     ({"KAFKA_MAX_ATTEMPTS": "0"}, "KAFKA_MAX_ATTEMPTS"),
+    ({"KAFKA_COMPRESSION": "zip"}, "KAFKA_COMPRESSION"),
+    ({"ANSWER_TOP_N": "0"}, "ANSWER_TOP_N must be between 1 and 5"),
+    ({"ANSWER_TOP_N": "6"}, "ANSWER_TOP_N must be between 1 and 5"),
+    ({"RRF_K": "0"}, "RRF_K"),
+    ({"RETRIEVAL_CANDIDATES": "-1"}, "RETRIEVAL_CANDIDATES"),
+    ({"CHUNK_OVERLAP_SENTENCES": "-1"}, "CHUNK_OVERLAP_SENTENCES"),
+    ({"ASK_RATE_WINDOW_S": "0"}, "ASK_RATE_WINDOW_S"),
+    ({"LLM_PROVIDER": "anthropic"}, "LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY"),
+    ({"EMBEDDINGS_PROVIDER": "voyage"}, "EMBEDDINGS_PROVIDER=voyage needs VOYAGE_API_KEY"),
+    ({"EMBEDDINGS_PROVIDER": "voyage", "VOYAGE_API_KEY": "k", "EMBEDDING_DIM": "384"},
+     "EMBEDDING_DIM must be one of 256, 512, 1024, 2048"),
+    ({"EMBEDDINGS_PROVIDER": "voyage", "VOYAGE_API_KEY": "k", "DATABASE_URL": "postgresql://db/x"},
+     "voyage works only in memory"),
 ])
 def test_more_invalid_settings(clean_env, env, message):
     for k, v in env.items():
         clean_env.setenv(k, v)
     with pytest.raises(ConfigError, match=message):
         load_settings()
+
+
+def test_voyage_defaults_to_a_size_it_offers(clean_env):
+    clean_env.setenv("EMBEDDINGS_PROVIDER", "voyage")
+    clean_env.setenv("VOYAGE_API_KEY", "k")
+    assert load_settings().embedding_dim == 512
 
 
 def test_openai_key_alone_selects_the_openai_generator(clean_env):
@@ -228,6 +250,7 @@ class Admin:
         return type("Meta", (), {"topics": {}})()
 
     def create_topics(self, topics):
+        self.wanted = {t.topic: t for t in topics}
         return {t.topic: Future(self.failures.get(t.topic)) for t in topics}
 
 
@@ -237,6 +260,14 @@ def test_ensure_topics_tolerates_a_race_but_not_other_errors():
     assert created == [k.answers_topic, k.corpus_topic]
     with pytest.raises(RuntimeError, match="NOT_CONTROLLER"):
         ensure_topics(k, Admin({k.corpus_topic: RuntimeError("NOT_CONTROLLER")}))
+
+
+def test_the_dead_letter_topic_has_one_partition_and_a_longer_retention():
+    k, admin = KafkaSettings(bootstrap_servers="b:9092"), Admin({})
+    ensure_topics(k, admin)
+    day = 24 * 3600 * 1000
+    shape = {name: (t.num_partitions, int(t.config["retention.ms"]) // day) for name, t in admin.wanted.items()}
+    assert shape == {k.answers_topic: (3, 14), k.answers_dlt: (1, 28), k.corpus_topic: (3, 14)}
 
 
 def test_publisher_builds_its_producer_and_reports_stuck_records(monkeypatch):
@@ -333,7 +364,7 @@ def test_ingest_folder_reports_a_bad_document(tmp_path):
         a.ingest_folder(tmp_path)
 
 
-def test_query_embeddings_come_from_the_cache_and_ready_checks_redis():
+def test_query_embeddings_come_from_the_cache_and_ready_reports_redis():
     cache = Cache(FakeRedis())
     a = Assistant(offline_settings(), store=MemoryStore(), cache=cache)
     a.ingest_folder()
@@ -343,7 +374,8 @@ def test_query_embeddings_come_from_the_cache_and_ready_checks_redis():
     assert [r["chunk_id"] for r in first["results"]] == [r["chunk_id"] for r in second["results"]]
     assert a.ready() == (True, {"index": True, "store": True, "redis": True})
     cache.client.fail = True
-    assert a.ready() == (False, {"index": True, "store": True, "redis": False})
+    # a lost cache is reported, but the API still answers without it
+    assert a.ready() == (True, {"index": True, "store": True, "redis": False})
 
 
 def test_search_validates_mode_and_k(assistant):

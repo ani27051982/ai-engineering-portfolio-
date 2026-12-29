@@ -60,6 +60,8 @@ class RagClient:
             detail = r.json().get("detail")
         except (ValueError, AttributeError):
             detail = r.text or None
+        if isinstance(detail, list):  # validation errors: one line each
+            detail = "; ".join(f"{'.'.join(map(str, e.get('loc', [])))}: {e.get('msg')}" for e in detail)
         raise ApiError(f"HTTP {r.status_code}: {detail}", r.status_code, detail)
 
     # ---- endpoints ----------------------------------------------------------------------

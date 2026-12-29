@@ -18,7 +18,13 @@ public interface Embedder {
     /** True for the deterministic offline stand-in, which is not a learned model. */
     boolean standIn();
 
+    /** Embeds a text of the corpus. */
     float[] embed(String text);
+
+    /** Embeds a question; some providers want to know that it is one. */
+    default float[] embedQuery(String text) {
+        return embed(text);
+    }
 
     default List<float[]> embedAll(List<String> texts) {
         return texts.stream().map(this::embed).toList();

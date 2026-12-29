@@ -6,6 +6,7 @@
   "index": "in-memory",
   "embedder": "hashing-stand-in-384",
   "embedder_stand_in": true,
+  "ranking_note": null,
   "hits": [
     {
       "rank": 1,

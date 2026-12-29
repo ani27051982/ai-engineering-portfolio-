@@ -10,7 +10,7 @@ REASON_TEXT = {
     "OUT_OF_SCOPE": "Out of scope: not about Northwind Payments policies.",
     "REQUIRES_PROFESSIONAL_ADVICE": "Needs professional advice or a case decision.",
     "PII_DETECTED": "Personal data detected: the question was not processed or stored as typed.",
-    "UNSUPPORTED_ANSWER": "Unsupported: the citation check removed every sentence.",
+    "UNSUPPORTED_ANSWER": "No answer that the cited text supports could be given.",
 }
 
 ANSWER_METRICS = (
@@ -35,13 +35,26 @@ def chip_label(citation: dict) -> str:
     return f"{citation['doc_id']} \u00a7{citation['section']} (v{citation['version']})"
 
 
+def answer_notes(answer: dict) -> list[str]:
+    """What the reader should know about how this answer was made. The text of a removed sentence
+    is not part of the response, only the number."""
+    notes = []
+    removed = answer.get("removed_sentences") or 0
+    if removed:
+        notes.append(f"{removed} sentence{'s' if removed > 1 else ''} removed by the citation check.")
+    if answer.get("citation_check") is False:
+        notes.append("The citation check is off: sentences and citations are shown as generated.")
+    if answer.get("ranking_note"):
+        notes.append(answer["ranking_note"])
+    return notes
+
+
 def sentence_rows(answer: dict) -> list[dict]:
     return [
         {
             "sentence": s["text"],
             "citations": " ".join(s["markers"]),
             "supported": s["supported"],
-            "kept": s["kept"],
             "overlap": s["overlap"],
             "issue": s["issue"] or "",
         }

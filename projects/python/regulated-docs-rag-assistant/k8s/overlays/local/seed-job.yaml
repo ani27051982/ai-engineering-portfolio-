@@ -1,6 +1,7 @@
 # Applies the migrations and indexes the policy corpus shipped in the image into Postgres,
-# so the API answers right after `kubectl apply -k`. Re-indexing replaces the stored corpus
-# (uploads made through the API since are dropped); the API pods reload it within seconds.
+# so the API answers right after `kubectl apply -k`. Running it again with a new image adds or
+# replaces the versions in that image; versions uploaded through the API stay. The API pods pick
+# the change up within seconds.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: batch/v1

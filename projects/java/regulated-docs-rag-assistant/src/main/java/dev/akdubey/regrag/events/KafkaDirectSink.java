@@ -25,10 +25,19 @@ public final class KafkaDirectSink implements EventSink {
 
     @Override
     public void afterAudit(String requestId, ObjectNode event) {
-        kafka.send(topic, requestId, event.toString()).whenComplete((r, e) -> {
-            if (e != null) {
-                log.warn("answer event not published: request_id={} error=\"{}\"", requestId, e.getMessage());
-            }
-        });
+        try {
+            kafka.send(topic, requestId, event.toString()).whenComplete((r, e) -> {
+                if (e != null) {
+                    notPublished(requestId, e);
+                }
+            });
+        } catch (RuntimeException e) {
+            // With no broker at all the send fails before it returns; the answer must still go out.
+            notPublished(requestId, e);
+        }
+    }
+
+    private static void notPublished(String requestId, Throwable e) {
+        log.warn("answer event not published: request_id={} error=\"{}\"", requestId, e.getMessage());
     }
 }

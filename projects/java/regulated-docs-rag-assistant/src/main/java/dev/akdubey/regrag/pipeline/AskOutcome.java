@@ -14,6 +14,8 @@ import java.util.List;
  * @param detail        extra context for a refusal (e.g. "malformed model output"); never contains the question
  * @param questionForAudit the question as it may be stored: redacted when it contained personal data
  * @param piiKinds      kinds of personal data found (empty when none)
+ * @param modelFailed   the model could not be reached or its reply could not be used; such an outcome is not cached
+ * @param rankingNote   set when the ranking is not the configured one (the embedding service failed), else null
  * @author Animesh Kumar Dubey
  */
 public record AskOutcome(
@@ -29,7 +31,16 @@ public record AskOutcome(
         LocalDate asOf,
         String corpusVersion,
         String questionForAudit,
-        List<String> piiKinds) {
+        List<String> piiKinds,
+        boolean modelFailed,
+        String rankingNote) {
+
+    /** The answer text in the audit record of a question that ended in an error. */
+    public static final String NOT_PROCESSED = "The question could not be processed because of a technical error.";
+
+    /** Replaces the text of {@code UNSUPPORTED_ANSWER} when it was the model that failed, not the citation check. */
+    public static final String MODEL_FAILED = "The answer model could not be reached or its reply could not be used, "
+            + "so there is no answer. Ask again in a minute.";
 
     public AskOutcome {
         citations = List.copyOf(citations);
@@ -37,5 +48,20 @@ public record AskOutcome(
         draft = List.copyOf(draft);
         kept = List.copyOf(kept);
         piiKinds = List.copyOf(piiKinds);
+    }
+
+    /** A temporary failure behind this outcome: the same question may be answered better a moment later. */
+    public boolean temporary() {
+        return modelFailed || rankingNote != null;
+    }
+
+    AskOutcome asModelFailure() {
+        return new AskOutcome(MODEL_FAILED, citations, refused, refusalReason, detail, retrieval, draft, kept,
+                generator, asOf, corpusVersion, questionForAudit, piiKinds, true, rankingNote);
+    }
+
+    AskOutcome withRankingNote(String note) {
+        return new AskOutcome(answer, citations, refused, refusalReason, detail, retrieval, draft, kept, generator,
+                asOf, corpusVersion, questionForAudit, piiKinds, modelFailed, note);
     }
 }

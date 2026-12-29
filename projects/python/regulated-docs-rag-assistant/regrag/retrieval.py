@@ -21,10 +21,15 @@ import numpy as np
 
 from .bm25 import BM25Index
 from .corpus import Chunk, Document, in_force
-from .embeddings import Embedder
+from .embeddings import Embedder, embed_query
 from .text import tokenize
 
 MODES = ("hybrid", "bm25", "dense")
+
+
+class StaleIndexError(RuntimeError):
+    """The database ranked a chunk this process has not loaded yet: another replica changed the
+    corpus a moment ago."""
 
 
 @dataclass(frozen=True)
@@ -133,7 +138,7 @@ class InMemoryIndex:
             raise ValueError(f"unknown mode {mode!r}")
         limit = max(self.candidates, k)
         if qvec is None and mode != "bm25":
-            qvec = self.embedder.embed([query])[0]
+            qvec = embed_query(self.embedder, query)
         if mode == "bm25":
             ranking = self.lexical_ranking(query, as_of, limit)
             return [Hit(self.chunks[cid], s, r, lexical=RankScore(r, s))

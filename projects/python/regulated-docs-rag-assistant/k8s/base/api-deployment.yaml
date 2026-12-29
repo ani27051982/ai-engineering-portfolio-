@@ -68,7 +68,7 @@ spec:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 2
             failureThreshold: 30
-          # ready only when Postgres answers and the corpus is loaded
+          # ready only when Postgres answers and the corpus is loaded; Redis never decides
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10

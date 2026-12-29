@@ -11,6 +11,14 @@ spring:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 3000
+      # A database host that vanishes without closing its connections must not hold a request for ever.
+      data-source-properties:
+        connectTimeout: 3
+        socketTimeout: 20
+        tcpKeepAlive: true
+  jdbc:
+    template:
+      query-timeout: 10s
   flyway:
     enabled: true
     locations: classpath:db/migration

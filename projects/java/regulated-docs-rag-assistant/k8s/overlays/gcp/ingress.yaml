@@ -1,7 +1,8 @@
 # GKE Ingress (external Application Load Balancer) with a Google-managed certificate. /v1 goes to the
-# API (health check /readyz through its
-# BackendConfig); everything else goes to the web UI (health check /healthz), whose nginx
-# proxies /api/ to the API itself.
+# API (health check /readyz through its BackendConfig); everything else goes to the web UI (health check
+# /healthz), whose nginx proxies /api/ to the API itself. The API has no login of its own, so both backends
+# sit behind a Cloud Armor policy that admits only your office or VPN ranges; put your own access control in
+# front before widening it.
 #
 # Author: Animesh Kumar Dubey
 apiVersion: networking.k8s.io/v1
@@ -9,9 +10,10 @@ kind: Ingress
 metadata:
   name: regrag-java
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: regrag-java
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:
@@ -44,6 +46,8 @@ kind: BackendConfig
 metadata:
   name: regrag-java
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /readyz
@@ -54,6 +58,8 @@ kind: BackendConfig
 metadata:
   name: regrag-java-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /healthz

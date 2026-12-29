@@ -41,6 +41,8 @@ if answer:
                 sec = state.read_or_stop(state.client().section, cit["doc_id"], cit["version"], cit["section"])
                 st.markdown(f"**{sec['title']}** v{sec['version']}, \u00a7{sec['section']} {sec['heading']}")
                 st.write(sec["text"])
+    for note in views.answer_notes(answer):
+        st.info(note)
     rows = views.sentence_rows(answer)
     if rows:
         with st.expander("Citation check"):

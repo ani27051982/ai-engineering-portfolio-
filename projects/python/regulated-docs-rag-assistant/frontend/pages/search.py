@@ -21,13 +21,19 @@ with st.form("search_form"):
 
 if run and query.strip():
     c = state.client()
-    st.session_state["search_results"] = {
-        mode: state.read_or_stop(c.search, query.strip(), k, mode, as_of.strip() or None)
-        for mode in ("hybrid", "bm25", "dense")
-    }
+    args = (query.strip(), k)
+    day = as_of.strip() or None
+    found = {mode: state.read_or_stop(c.search, *args, mode, day) for mode in ("hybrid", "bm25")}
+    if found["hybrid"].get("ranking_note"):  # no embedding service: dense mode has nothing to rank with
+        found["dense"] = {"results": []}
+    else:
+        found["dense"] = state.read_or_stop(c.search, *args, "dense", day)
+    st.session_state["search_results"] = found
 
 res = st.session_state.get("search_results")
 if res:
+    if res["hybrid"].get("ranking_note"):
+        st.warning(res["hybrid"]["ranking_note"])
     rows = views.rank_comparison(res["hybrid"], res["bm25"], res["dense"])
     st.subheader("Ranks per retriever")
     st.dataframe(rows, hide_index=True, width="stretch")

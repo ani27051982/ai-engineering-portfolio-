@@ -36,7 +36,7 @@ public final class InMemoryChunkIndex implements ChunkIndex {
 
     private volatile State state = new State(Map.of(), Map.of(), Map.of(), new ConcurrentHashMap<>());
 
-    @Override
+    /** Replaces the whole index with the corpus's chunks and their vectors (chunk id to vector). */
     public void rebuild(Corpus corpus, Map<String, float[]> vectors) {
         Map<String, Chunk> chunks = new LinkedHashMap<>();
         Map<String, List<String>> terms = new LinkedHashMap<>();
@@ -49,7 +49,10 @@ public final class InMemoryChunkIndex implements ChunkIndex {
 
     /** The BM25 view over the chunks of {@code versions}, chunk ids sorted ascending. */
     public View view(Set<String> versions) {
-        State s = state;
+        return view(state, versions);
+    }
+
+    private static View view(State s, Set<String> versions) {
         return s.views().computeIfAbsent(Set.copyOf(versions), key -> {
             Map<String, List<String>> selected = new TreeMap<>();
             Map<String, Set<String>> sets = new LinkedHashMap<>();
@@ -73,7 +76,7 @@ public final class InMemoryChunkIndex implements ChunkIndex {
     public List<Scored> dense(float[] queryVector, Set<String> allowedVersions, int limit) {
         State s = state;
         List<Scored> out = new ArrayList<>();
-        for (String id : view(allowedVersions).ids()) {
+        for (String id : view(s, allowedVersions).ids()) {
             double sim = Embedder.dot(queryVector, s.vectors().get(id));
             if (sim > 0) {
                 out.add(new Scored(id, sim));

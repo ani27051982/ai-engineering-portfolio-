@@ -115,3 +115,50 @@ def test_parse_model_answer_requires_citations():
 
     with pytest.raises(ValidationError):
         parse_model_answer('{"refused": false, "sentences": [{"text": "x", "citations": []}]}')
+
+
+def _reply(*sentences):
+    return json.dumps({"refused": False, "sentences": [{"text": t, "citations": c} for t, c in sentences]})
+
+
+def test_checker_names_the_markers_that_support(assistant):
+    hits = _hits(assistant)
+    top = hits[0].chunk
+    good = (top.doc_id, top.section)
+    s = AnswerSentence(top.text.split(". ")[0] + ".", [("gdpr-article", "99.9"), good, good])
+    (check,) = check_sentences([s], hits, 0.6)
+    assert check.supported and check.supporting_markers == [good]
+
+
+def test_a_model_item_with_two_sentences_is_checked_as_two(assistant):
+    hits = _hits(assistant)[:3]
+    marker = ["[data-retention-policy \u00a72.3]"]
+    text = ("Complaint files are kept for six years after the complaint is closed. "
+            "Every client also receives a toaster.")
+    gen = LLMGenerator(FakeModel(_reply((text, marker)))).generate(Q, hits, assistant.index.view(DAY).bm25.idf)
+    assert [s.text for s in gen.sentences] == ["Complaint files are kept for six years after the complaint is closed.",
+                                               "Every client also receives a toaster."]
+    assert [c.supported for c in check_sentences(gen.sentences, hits, 0.6)] == [True, False]
+
+
+def test_citations_inside_the_text_are_removed_whatever_their_form(assistant):
+    hits = _hits(assistant)[:3]
+    reply = _reply(("Complaint files are kept for six years [GDPR Article \u00a717].",
+                    ["[data-retention-policy \u00a72.3]"]))
+    gen = LLMGenerator(FakeModel(reply)).generate(Q, hits, assistant.index.view(DAY).bm25.idf)
+    assert [s.text for s in gen.sentences] == ["Complaint files are kept for six years."]
+
+
+def test_model_failures_are_marked_as_such(assistant):
+    from regrag.llm import LLMError
+
+    hits = _hits(assistant)[:3]
+    idf = assistant.index.view(DAY).bm25.idf
+    marker = ["[data-retention-policy \u00a72.3]"]
+    for reply, failed in [(LLMError("boom"), True), ("not json", True), ("[" * 200_000, True),
+                          (_reply(("a NUL \x00 character", marker)), True),
+                          (_reply(("half a pair \ud83d", marker)), True),
+                          (_reply(("[data-retention-policy \u00a72.3]", marker)), True),
+                          (json.dumps({"refused": True, "sentences": []}), False)]:
+        gen = LLMGenerator(FakeModel(reply)).generate(Q, hits, idf)
+        assert gen.refusal and gen.failed is failed, str(reply)[:40]

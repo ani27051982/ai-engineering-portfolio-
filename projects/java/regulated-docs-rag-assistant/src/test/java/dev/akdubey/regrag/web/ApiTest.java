@@ -47,10 +47,9 @@ class ApiTest {
     void askAnswersWithCitationsAndIsAuditedAndCached() throws Exception {
         String body = "{\"question\":\"How often are high risk customers reviewed?\"}";
         mvc.perform(post("/v1/ask").contentType(MediaType.APPLICATION_JSON).content(body)
-                .header("X-Request-Id", "req-api-1"))
+                .header("X-Request-Id", "caller-id-1"))
                 .andExpect(status().isOk())
-                .andExpect(header().string("X-Request-Id", "req-api-1"))
-                .andExpect(jsonPath("$.request_id").value("req-api-1"))
+                .andExpect(header().string("X-Request-Id", not("caller-id-1")))
                 .andExpect(jsonPath("$.refused").value(false))
                 .andExpect(jsonPath("$.citations[0].chunk_id").value("kyc-cdd-policy:3.1:3.2:1"))
                 .andExpect(jsonPath("$.sentences[0].markers[0]").value("[kyc-cdd-policy \u00a73.2]"))
@@ -58,7 +57,7 @@ class ApiTest {
                 .andExpect(jsonPath("$.cached").value(false));
         JsonNode second = postJson("/v1/ask", body);
         assertThatCached(second);
-        mvc.perform(get("/v1/audit/req-api-1")).andExpect(status().isOk())
+        mvc.perform(get("/v1/audit/" + second.path("request_id").asText())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.question").value("How often are high risk customers reviewed?"))
                 .andExpect(jsonPath("$.citations[0].chunk_id").value("kyc-cdd-policy:3.1:3.2:1"));
         mvc.perform(get("/v1/audit?limit=5")).andExpect(status().isOk())
@@ -74,12 +73,13 @@ class ApiTest {
     @Test
     void personalDataIsRefusedAndNeverEchoedOrStored() throws Exception {
         String card = "4539 1488 0343 6467";
-        mvc.perform(post("/v1/ask").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"question\":\"Why was card " + card + " declined?\"}").header("X-Request-Id", "req-pii-0001"))
+        String id = mvc.perform(post("/v1/ask").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"question\":\"Why was card " + card + " declined?\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.refusal_reason").value("PII_DETECTED"))
-                .andExpect(content().string(not(containsString("4539"))));
-        mvc.perform(get("/v1/audit/req-pii-0001")).andExpect(jsonPath("$.question_redacted").value(true))
+                .andExpect(content().string(not(containsString("4539"))))
+                .andReturn().getResponse().getHeader("X-Request-Id");
+        mvc.perform(get("/v1/audit/" + id)).andExpect(jsonPath("$.question_redacted").value(true))
                 .andExpect(content().string(not(containsString("4539"))));
     }
 
@@ -139,8 +139,8 @@ class ApiTest {
         mvc.perform(get("/v1/chunks/test-fixture-policy:1.0:1:1")).andExpect(status().isOk());
         mvc.perform(post("/v1/ingest").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"markdown\":\"no front matter\"}")).andExpect(status().isBadRequest());
-        postJson("/v1/ingest", "{}"); // re-index the folder, which drops the upload again
-        mvc.perform(get("/v1/chunks/test-fixture-policy:1.0:1:1")).andExpect(status().isNotFound());
+        postJson("/v1/ingest", "{}"); // re-indexing the folder adds its versions and keeps the upload
+        mvc.perform(get("/v1/chunks/test-fixture-policy:1.0:1:1")).andExpect(status().isOk());
     }
 
     @Test

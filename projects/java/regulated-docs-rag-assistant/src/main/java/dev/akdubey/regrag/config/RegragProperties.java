@@ -75,6 +75,7 @@ public record RegragProperties(
             @DefaultValue("3") int maxRetries,
             @DefaultValue("200ms") Duration retryInitialInterval,
             @DefaultValue("2s") Duration retryMaxInterval,
+            @DefaultValue("10s") Duration outageRetryMaxInterval,
             @DefaultValue("100") int outboxBatch) {
     }
 

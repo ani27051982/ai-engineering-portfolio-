@@ -3,13 +3,21 @@
 #
 # Author: Animesh Kumar Dubey
 
+import json
+import threading
+import time
+
+import pytest
 from fastapi.testclient import TestClient
 
 from regrag.api import create_app
 from regrag.assistant import Assistant
+from regrag.cache import Cache
 from regrag.store import MemoryStore
 
 from ..conftest import offline_settings
+from .test_assistant import COMPLAINTS, NOTE_DOC, BrokenQueries, _retention
+from .test_cache_and_metrics import FakeRedis
 
 
 def test_ask_and_audit(client):
@@ -41,7 +49,8 @@ def test_search_modes_and_validation(client):
 
 def test_as_of_over_http(client):
     body = client.post("/v1/search", json={"query": "deletion run", "k": 3, "as_of": "2023-01-01"}).json()
-    assert all(r["version"] != "2.0" for r in body["results"] if r["doc_id"] == "data-retention-policy")
+    versions = {r["version"] for r in body["results"] if r["doc_id"] == "data-retention-policy"}
+    assert versions == {"1.0"}
 
 
 def test_documents_and_sections(client):
@@ -89,3 +98,197 @@ def test_health_ready_metrics_stats_and_eval(client):
     report = client.post("/v1/eval/run", json={"config": "good", "include_items": False}).json()
     assert report["config"]["items"] == 79 and "items" not in report
     assert client.get("/healthz", headers={"x-request-id": "abc"}).headers["x-request-id"] == "abc"
+
+
+def _client(raise_errors=True, **changes):
+    parts = {k: changes.pop(k) for k in ("store", "cache", "embedder", "generator") if k in changes}
+    a = Assistant(offline_settings(**changes), **{"store": MemoryStore(), **parts})
+    a.ingest_folder()
+    return TestClient(create_app(a), raise_server_exceptions=raise_errors)
+
+
+def test_a_misspelt_field_is_refused_and_a_reindex_keeps_uploads(client):
+    upload = {"document": _retention("3.0", "2025-06-01", "nine"), "filename": "v3.md"}
+    assert client.post("/v1/ingest", json=upload).status_code == 201
+    r = client.post("/v1/ingest", json={"documnet": "x"})
+    assert r.status_code == 422 and r.json()["detail"][0]["msg"] == "unknown field"
+    assert client.post("/v1/ingest", json={"filename": "x.md"}).status_code == 422
+    assert client.post("/v1/ingest", json={}).json()["changed"] == 0
+    assert client.post("/v1/ingest").status_code == 200
+    assert "nine years" in client.post("/v1/ask", json={"question": COMPLAINTS}).json()["answer"]
+    # a misspelt date would silently be answered for today
+    assert client.post("/v1/ask", json={"question": COMPLAINTS, "asof": "2024-06-01"}).status_code == 422
+    assert client.post("/v1/search", json={"query": "refund", "asof": "2024-06-01"}).status_code == 422
+
+
+def test_validation_errors_never_repeat_the_input(client):
+    question = "x" * 2001 + " 4111 1111 1111 1111"
+    for body in ({"question": question}, {"question": "refund", "4111 1111 1111 1111": 1},
+                 {"question": "refund", "mode": "4111 1111 1111 1111"}):
+        r = client.post("/v1/ask", json=body)
+        assert r.status_code == 422 and "4111" not in r.text and len(r.content) < 500
+    r = client.post("/v1/ask", content=b"{4111 1111", headers={"content-type": "application/json"})
+    assert r.status_code == 422 and "4111" not in r.text
+    # neither a line of the document nor the file name
+    r = client.post("/v1/ingest", json={"document": "---\ndoc_id: a\n4111 1111 1111 1111\n---\n## 1 A\n\nx\n",
+                                        "filename": "4111-1111-1111-1111.md"})
+    assert r.status_code == 400 and "4111" not in r.text and "line 3" in r.text
+
+
+def test_unstorable_text_and_impossible_dates_are_client_errors(client):
+    for path, body in [("/v1/ask", b'{"question": "complaint\\u0000files"}'),
+                       ("/v1/ask", b'{"question": "complaint \\ud83d files"}'),
+                       ("/v1/search", b'{"query": "complaint\\u0000files"}'),
+                       ("/v1/ingest", b'{"document": "a\\u0000b"}'),
+                       ("/v1/ask", b'{"question": "refund", "as_of": "0001-01-01"}'),
+                       ("/v1/ask", b'{"question": "refund", "as_of": "10000-01-01"}')]:
+        r = client.post(path, content=body, headers={"content-type": "application/json"})
+        assert r.status_code in (400, 422) and "detail" in r.json(), body
+    assert client.get("/v1/documents?as_of=1200-01-01").status_code == 400
+    assert client.get("/v1/audit/%00").status_code == 404
+
+
+def test_a_body_above_one_megabyte_is_refused(client):
+    r = client.post("/v1/ask", json={"question": "x" * 2_000_000})
+    assert r.status_code == 413 and r.json() == {"detail": "the request body is above 1048576 bytes"}
+    # chunked: no Content-Length, so the bytes are counted as they arrive
+    sent = []
+
+    def chunks():
+        for _ in range(200):
+            sent.append(1)
+            yield b"x" * 65536
+
+    assert client.post("/v1/ask", content=chunks()).status_code == 413
+    text = client.get("/metrics").text
+    assert 'regrag_http_requests_total{method="POST",path="unmatched",status="413"} 2' in text
+    ok = client.post("/v1/ask", headers={"content-type": "application/json"},
+                     content=(c for c in [b'{"question": ', b'"How often are critical vendors reviewed?"}']))
+    assert ok.status_code == 200
+
+
+def test_audit_reads_need_the_key_when_one_is_set():
+    with _client(api_keys=("secret-key",)) as c:
+        rid = c.post("/v1/ask", json={"question": COMPLAINTS}).json()["request_id"]
+        for path in ("/v1/audit", f"/v1/audit/{rid}"):
+            assert c.get(path).status_code == 401
+            # a key that is not ASCII is a wrong key, not a 500
+            assert c.get(path, headers={"X-API-Key": "\u00e9".encode("latin-1")}).status_code == 401
+            assert c.get(path, headers={"X-API-Key": "secret-key"}).status_code == 200
+
+
+def test_the_rate_limit_counts_valid_keys_and_otherwise_the_address():
+    keys = ("client-key-one", "client-key-two")  # the same first eight characters
+    with _client(api_keys=keys, ask_rate_limit=2) as c:
+        def ask(key):
+            return c.post("/v1/ask", json={"question": COMPLAINTS}, headers={"X-API-Key": key}).status_code
+
+        assert [ask(f"made-up-{n}") for n in range(3)] == [200, 200, 429]
+        assert [ask(keys[0]) for _ in range(3)] == [200, 200, 429] and ask(keys[1]) == 200
+
+
+def test_redis_is_reported_but_never_decides_readiness():
+    with _client(cache=Cache(FakeRedis(fail=True))) as c:
+        r = c.get("/readyz")
+        assert r.status_code == 200
+        assert r.json() == {"ready": True, "checks": {"index": True, "store": True, "redis": False}}
+
+
+def test_the_probes_answer_while_every_worker_thread_waits():
+    release = threading.Event()
+
+    class Waits:
+        name = "waits"
+
+        def generate(self, question, hits, idf):
+            release.wait(20)
+            raise RuntimeError("released")
+
+    with _client(raise_errors=False, generator=Waits(), ask_rate_limit=0) as c:
+        asks = [threading.Thread(target=c.post, args=("/v1/ask",), kwargs={"json": {"question": COMPLAINTS}})
+                for _ in range(45)]
+        for t in asks:
+            t.start()
+        time.sleep(0.5)
+        try:
+            t0 = time.monotonic()
+            answers = []
+            probe = threading.Thread(target=lambda: answers.extend(
+                c.get(path).status_code for path in ("/healthz", "/readyz", "/metrics")), daemon=True)
+            probe.start()
+            probe.join(3)
+            assert answers == [200, 200, 200] and time.monotonic() - t0 < 3
+        finally:
+            release.set()
+            for t in asks:
+                t.join()
+
+
+def test_failures_have_one_shape_and_are_counted():
+    import psycopg
+
+    class Down(MemoryStore):
+        error: Exception | None = None
+
+        def record_answer(self, audit, event):
+            if self.error:
+                raise self.error
+            super().record_answer(audit, event)
+
+    store = Down()
+    cases = [(psycopg.OperationalError("secret host"), 503, "the database could not be reached"),
+             (psycopg.DataError("secret row"), 500, "internal error"),
+             (ZeroDivisionError("secret"), 500, "internal error")]
+    with _client(raise_errors=False, store=store) as c:
+        for error, status, detail in cases:
+            store.error = error
+            r = c.post("/v1/ask", json={"question": COMPLAINTS})
+            assert (r.status_code, r.json()) == (status, {"detail": detail})
+        text = c.get("/metrics").text
+        assert 'path="/v1/ask",status="500"} 2' in text and 'path="/v1/ask",status="503"} 1' in text
+
+
+def test_dense_mode_without_embeddings_is_unavailable():
+    with _client(embedder=BrokenQueries()) as c:
+        body = {"query": "chargeback time limit", "mode": "dense"}
+        assert c.post("/v1/search", json=body).status_code == 503
+        assert c.post("/v1/ask", json={"question": COMPLAINTS, "mode": "dense"}).status_code == 503
+        r = c.post("/v1/ask", json={"question": COMPLAINTS}).json()
+        assert not r["refused"] and "keywords only" in r["ranking_note"]
+
+
+def test_an_embedder_conflict_is_409(client, fresh_assistant):
+    fresh_assistant.store._embedder = "someone-else"
+    assert client.post("/v1/ingest", json={"document": NOTE_DOC}).status_code == 409
+
+
+@pytest.mark.parametrize("given, kept", [("order-42_a.b", True), ("x" * 65, False), ("a b", False), ("a\"b", False)])
+def test_the_callers_request_id_is_only_a_correlation_value(client, caplog, given, kept):
+    from regrag import logs
+
+    caplog.set_level("INFO", logger="regrag")
+    lines = []
+
+    class Keep(__import__("logging").Handler):
+        def emit(self, record):
+            lines.append(json.loads(logs.JsonFormatter().format(record)))
+
+    handler = Keep()
+    log = __import__("logging").getLogger("regrag.assistant")
+    log.addHandler(handler)
+    try:
+        r = client.post("/v1/ask", json={"question": COMPLAINTS}, headers={"x-request-id": given})
+    finally:
+        log.removeHandler(handler)
+    body = r.json()
+    assert body["request_id"] != given and r.headers["x-request-id"] == body["request_id"]
+    (line,) = [x for x in lines if x["msg"] == "question answered"]
+    assert line["request_id"] == body["request_id"]
+    assert line.get("correlation_id") == (given if kept else None)
+    assert (client.get("/healthz", headers={"x-request-id": given}).headers["x-request-id"] == given) is kept
+
+
+def test_unknown_methods_share_one_series(client):
+    client.request("MADEUP1", "/healthz")
+    client.request("MADEUP2", "/healthz")
+    assert "MADEUP" not in client.get("/metrics").text

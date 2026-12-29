@@ -1,2 +1,6 @@
 2026-12-17 data/SPEC.md: gate wording clarified (recall@5 of the configuration's answer mode, not always hybrid). No chunk ids or golden labels changed.
 2026-12-17 data/SPEC.md + regrag/text.py QUESTION_WORDS: the NO_EVIDENCE support score now ignores generic question words (long, often, quickly, ...); retrieval, tokenizer and embedder unchanged. Measured: false refusal rate 0.2258 -> 0.0968 at MIN_SUPPORT 0.5. No chunk ids or golden labels changed.
+2026-12-27 data/SPEC.md, versions in force: `supersedes` now takes a version out of force, also across doc_ids; "today" is the UTC date. The committed corpus is not affected.
+2026-12-27 data/SPEC.md, personal data: card numbers next to other digits, lower case IBANs, dashed national insurance numbers and phone numbers in brackets or with digits after them are found; the audit hash is taken over the redacted question.
+2026-12-27 data/SPEC.md, answers: only markers whose chunk supports the sentence are kept, removed sentences are counted but not returned; model and embedding failures defined.
+2026-12-27 data/SPEC.md, gate: also hallucination_rate_pre, false_refusal_rate and key_fact_recall (0.02 each); reports with other item counts or another corpus version cannot be compared (exit code 2). No chunk ids, golden labels or baseline numbers changed.

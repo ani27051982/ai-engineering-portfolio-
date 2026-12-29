@@ -1,8 +1,12 @@
 # AWS Load Balancer Controller: replaces the base Ingress (NGINX annotations) with an internet-facing
 # ALB with TLS from ACM, routing to the pod IPs. Two hosts on one ALB: the Streamlit UI on the main
 # host (it calls the API inside the cluster, so the browser needs no CORS) and the API itself
-# (X-API-Key for uploads and evaluation runs) on a host of its own for programmatic clients. The
-# certificate must cover both hosts. The 3600 s idle timeout keeps Streamlit's websocket open.
+# on a host of its own for programmatic clients. The certificate must cover both hosts. The 3600 s
+# idle timeout keeps Streamlit's websocket open.
+# Neither the API nor the UI has a login: X-API-Key only protects uploads, evaluation runs and the
+# audit reads, and the UI sends that key for everyone who can open it. So the ALB only admits the
+# CIDRs in inbound-cidrs (your office or VPN ranges); put your own access control in front before
+# widening it.
 #
 # Author: Animesh Kumar Dubey
 - op: replace
@@ -13,6 +17,7 @@
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
 - op: replace
   path: /spec

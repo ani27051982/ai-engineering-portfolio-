@@ -102,6 +102,53 @@ class CorpusTest {
         assertThat(Corpus.compareVersions("1.10", "1.9")).isPositive();
     }
 
+    private static CorpusDocument version(String docId, String version, String effective, String supersedes) {
+        return MarkdownDocumentParser.parse(DOC.replace("demo-policy", docId).replace("version: 1.0", "version: "
+                + version).replace("2024-01-01", effective).replace("supersedes:", "supersedes: " + supersedes),
+                docId + ".md");
+    }
+
+    private static java.util.Set<String> inForce(CorpusDocument... docs) {
+        return new Corpus(List.of(docs), new Chunker(160, 1)).versionsInForce(LocalDate.of(2025, 6, 1));
+    }
+
+    @Test
+    void aVersionThatIsSupersededUnderAnotherDocumentIdIsNotInForce() {
+        CorpusDocument old = version("old-policy", "1.0", "2023-01-01", "");
+        CorpusDocument current = version("old-policy", "2.0", "2024-01-01", "");
+        assertThat(inForce(old, current, version("new-policy", "1.0", "2025-01-01", "old-policy:2.0")))
+                .containsExactly("new-policy:1.0"); // and old-policy 1.0 does not come back
+        // not before the new policy takes effect
+        assertThat(inForce(old, current, version("new-policy", "1.0", "2025-12-01", "old-policy:2.0")))
+                .containsExactly("old-policy:2.0");
+        // C replaces B, which replaced A: A stays out
+        assertThat(inForce(version("a-policy", "1.0", "2023-01-01", ""),
+                version("b-policy", "1.0", "2024-01-01", "a-policy:1.0"),
+                version("c-policy", "1.0", "2025-01-01", "b-policy:1.0"))).containsExactly("c-policy:1.0");
+        // a correction with an earlier date takes the place of the version it names
+        assertThat(inForce(current, version("old-policy", "2.1", "2023-12-01", "old-policy:2.0")))
+                .containsExactly("old-policy:2.1");
+    }
+
+    @Test
+    void supersedesOfItselfOfEachOtherOrOfAnUnknownVersionHasNoEffect() {
+        assertThat(inForce(version("a-policy", "1.0", "2024-01-01", "a-policy:1.0"))).containsExactly("a-policy:1.0");
+        assertThat(inForce(version("a-policy", "1.0", "2024-01-01", "b-policy:1.0"),
+                version("b-policy", "1.0", "2024-01-01", "a-policy:1.0")))
+                .containsExactlyInAnyOrder("a-policy:1.0", "b-policy:1.0");
+        assertThat(inForce(version("a-policy", "1.0", "2024-01-01", "x-policy:9.0"))).containsExactly("a-policy:1.0");
+        // a ring of three: the current version stays, as in the Python build, or the policy would be gone
+        assertThat(inForce(version("a-policy", "1.0", "2023-01-01", "a-policy:3.0"),
+                version("a-policy", "2.0", "2024-01-01", "a-policy:1.0"),
+                version("a-policy", "3.0", "2025-01-01", "a-policy:2.0"))).containsExactly("a-policy:3.0");
+    }
+
+    @Test
+    void versionsLongerThanAnIntegerAreCompared() {
+        assertThat(inForce(version("a-policy", "202504011200", "2024-01-01", ""),
+                version("a-policy", "202504011159", "2024-01-01", ""))).containsExactly("a-policy:202504011200");
+    }
+
     @Test
     void invalidDocumentsAreRejectedWithTheReason() {
         assertThatThrownBy(() -> MarkdownDocumentParser.parse("no front matter", "x.md"))

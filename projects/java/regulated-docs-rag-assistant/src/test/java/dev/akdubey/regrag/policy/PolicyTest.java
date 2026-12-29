@@ -2,6 +2,8 @@ package dev.akdubey.regrag.policy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -33,6 +35,33 @@ class PolicyTest {
         PiiDetector.Finding two = pii.detect("Email a@b.co and card 4539148803436467");
         assertThat(two.kinds()).containsExactly("EMAIL", "CARD_NUMBER");
         assertThat(two.redacted()).doesNotContain("a@b.co").doesNotContain("4539");
+    }
+
+    @Test
+    void personalDataNextToOtherTextIsFoundWithNothingOfItLeft() {
+        Map<String, String> found = new java.util.LinkedHashMap<>();
+        found.put("card 4111 1111 1111 1111 12/27 reviewed?", "4111");
+        found.put("customer 12345 4111 1111 1111 1111 reviewed?", "4111");
+        found.put("4111111111111111 123", "4111");
+        found.put("card 4111.1111.1111.1111?", "4111");
+        found.put("ref 7 4111-1111-1111-1111", "4111");
+        found.put("owner of gb82 west 1234 5698 7654 32 reviewed?", "1234");
+        found.put("AT61 1904 3002 3457 3201 from the account", "1904");
+        found.put("BE71 0961 2345 6769 that was closed", "0961");
+        found.put("id42 GB82 WEST 1234 5698 7654 32", "WEST");
+        found.put("Call (020) 7946 0958", "7946");
+        found.put("+442079460958 202501", "4420");
+        found.put("Has AB-12-34-56-C passed?", "12-34");
+        found.forEach((text, part) -> {
+            PiiDetector.Finding f = pii.detect(text);
+            assertThat(f.found()).as(text).isTrue();
+            assertThat(f.redacted()).as(text).doesNotContain(part);
+        });
+        assertThat(pii.detect("card 4111 1111 1111 1111 12/27").kinds()).containsExactly("CARD_NUMBER");
+        for (String text : List.of("section 4.2 of the 2025 policy", "4111 1111 1111 1112", "order 1234567890123456",
+                "EU27 rules must have been met", "from 2024-06-01 to 2025-01-15")) {
+            assertThat(pii.detect(text).found()).as(text).isFalse();
+        }
     }
 
     @Test

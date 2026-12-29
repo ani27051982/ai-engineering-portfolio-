@@ -33,13 +33,28 @@ class OutboxEvent:
     created_at: datetime
 
 
+Event = tuple[str, str, dict[str, Any], dict[str, str]]  # topic, key, payload, headers
+
+
+class EmbedderMismatchError(ValueError):
+    """The stored vectors were made by another embedder; mixing two would break the ranking."""
+
+    def __init__(self, stored: str, mine: str) -> None:
+        super().__init__(f"the stored vectors were made by {stored}, not by {mine}; "
+                         "restart this process so that it loads or re-embeds the corpus")
+
+
 class Store(Protocol):
     kind: str
 
+    # Swaps the whole corpus (re-embedding), only if its revision is still ``expected``: False,
+    # and nothing written, when another writer was faster.
     def replace_corpus(self, docs: list[Document], vectors: dict[str, np.ndarray], embedder: str,
-                       events: list[tuple[str, str, dict, dict]]) -> None: ...
-    def upsert_document(self, doc: Document, vectors: dict[str, np.ndarray], embedder: str,
-                        events: list[tuple[str, str, dict, dict]]) -> bool: ...
+                       events: dict[str, Event], expected: str) -> bool: ...
+    # Adds or replaces these versions in one transaction and leaves every other version alone.
+    # ``events`` maps a document key to its event. Returns the keys that were new or changed.
+    def upsert_documents(self, docs: list[Document], vectors: dict[str, np.ndarray], embedder: str,
+                         events: dict[str, Event]) -> list[str]: ...
     def load_documents(self) -> tuple[list[Document], dict[str, np.ndarray], str | None]: ...
     def corpus_revision(self) -> str: ...
     def record_answer(self, audit: dict[str, Any], event: tuple[str, str, dict, dict] | None) -> None: ...
@@ -100,28 +115,33 @@ class MemoryStore:
             self._outbox.append(OutboxEvent(self._next_id, topic, key, payload, headers, datetime.now(UTC)))
             self._next_id += 1
 
-    def replace_corpus(self, docs, vectors, embedder, events) -> None:
+    def replace_corpus(self, docs, vectors, embedder, events, expected) -> bool:
         with self._lock:
+            if str(self._revision) != expected:
+                return False
             self._docs = {d.key: d for d in docs}
             self._vectors = dict(vectors)
             self._embedder = embedder
             self._revision += 1
-            self._enqueue(events)
+            self._enqueue(events.values())
+            return True
 
-    def upsert_document(self, doc, vectors, embedder, events) -> bool:
+    def upsert_documents(self, docs, vectors, embedder, events) -> list[str]:
         with self._lock:
-            created = doc.key not in self._docs or self._docs[doc.key].sha256 != doc.sha256
-            if created:
+            changed = [d for d in docs if d.key not in self._docs or self._docs[d.key].sha256 != d.sha256]
+            if changed and self._docs and self._embedder != embedder:
+                raise EmbedderMismatchError(self._embedder or "none", embedder)
+            for doc in changed:
                 old = self._docs.get(doc.key)
-                if old:
-                    for c in old.chunks:
-                        self._vectors.pop(c.chunk_id, None)
+                for c in old.chunks if old else ():
+                    self._vectors.pop(c.chunk_id, None)
                 self._docs[doc.key] = doc
-                self._vectors.update(vectors)
+                self._vectors.update({c.chunk_id: vectors[c.chunk_id] for c in doc.chunks})
+            if changed:
                 self._embedder = embedder
                 self._revision += 1
-                self._enqueue(events)
-            return created
+                self._enqueue([events[d.key] for d in changed if d.key in events])
+            return [d.key for d in changed]
 
     def load_documents(self):
         with self._lock:
@@ -134,8 +154,9 @@ class MemoryStore:
     def record_answer(self, audit, event) -> None:
         with self._lock:
             rid = audit["request_id"]
-            if rid not in self._audit:
-                self._audit_order.append(rid)
+            if rid in self._audit:
+                return  # as in Postgres: an audit record is written once and never changed
+            self._audit_order.append(rid)
             self._audit[rid] = copy.deepcopy(audit)
             while len(self._audit_order) > self._max_audit:
                 self._audit.pop(self._audit_order.pop(0), None)

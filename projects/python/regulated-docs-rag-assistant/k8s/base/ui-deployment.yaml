@@ -42,7 +42,7 @@ spec:
           env:
             - name: API_BASE_URL
               value: http://regrag-api:8000
-            - name: REGRAG_API_KEY        # lets the Documents page upload
+            - name: REGRAG_API_KEY        # audit log and evaluation runs, for every visitor
               valueFrom:
                 secretKeyRef:
                   name: regrag-secrets

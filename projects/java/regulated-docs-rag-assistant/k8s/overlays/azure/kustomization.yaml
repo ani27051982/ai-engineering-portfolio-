@@ -1,7 +1,7 @@
 # AKS with Azure Database for PostgreSQL Flexible Server (pgvector allow-listed), Azure Cache for Redis
 # (TLS on 6380) and Event Hubs through its Kafka endpoint (SASL_SSL with PLAIN on 9093).
 # Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/azure output -json workloads
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name, image, ui_image), tenant_id and key_vault_uri.
 #
 #   kubectl apply -k k8s/overlays/azure

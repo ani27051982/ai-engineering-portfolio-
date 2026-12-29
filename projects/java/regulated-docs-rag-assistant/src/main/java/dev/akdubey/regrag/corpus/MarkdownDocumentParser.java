@@ -43,13 +43,15 @@ public final class MarkdownDocumentParser {
             throw new CorpusException(source + ": document has no front matter block");
         }
         Map<String, String> fm = new LinkedHashMap<>();
+        int number = 1; // the opening --- is line 1
         for (String line : front.group(1).split("\n")) {
+            number++;
             if (line.isBlank()) {
                 continue;
             }
             int colon = line.indexOf(':');
             if (colon < 0) {
-                throw new CorpusException(source + ": bad front matter line: " + line);
+                throw new CorpusException(source + ": front matter line " + number + " is not key: value");
             }
             fm.put(line.substring(0, colon).strip(), line.substring(colon + 1).strip());
         }

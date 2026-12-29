@@ -21,12 +21,12 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from .citations import MARKER, AnswerSentence, format_marker
 from .llm import ChatModel, LLMError
 from .retrieval import Hit
-from .text import split_sentences, tokenize
+from .text import split_sentences, tokenize, unstorable
 
 log = logging.getLogger("regrag.generate")
 
@@ -36,6 +36,7 @@ class Generated:
     sentences: list[AnswerSentence] = field(default_factory=list)
     refusal: str | None = None  # NO_EVIDENCE or UNSUPPORTED_ANSWER when the generator declines
     detail: str | None = None
+    failed: bool = False  # the model could not be reached or its reply was unusable: never cached
 
 
 class ExtractiveGenerator:
@@ -117,6 +118,14 @@ class ModelSentence(BaseModel):
     text: str = Field(min_length=1, max_length=1200)
     citations: list[str] = Field(min_length=1, max_length=6)
 
+    @field_validator("text")
+    @classmethod
+    def storable(cls, v: str) -> str:
+        problem = unstorable(v)
+        if problem:
+            raise ValueError(f"the text holds {problem}")
+        return v
+
     @field_validator("citations")
     @classmethod
     def markers_only(cls, v: list[str]) -> list[str]:
@@ -141,6 +150,8 @@ def build_user_prompt(question: str, hits: list[Hit]) -> str:
     return "\n\n".join(parts)
 
 
+# anything in brackets with a section sign is a citation; only ``citations`` may carry them
+_INLINE_CITATION = re.compile(r"\s*\[[^\[\]]*\u00a7[^\[\]]*\]")
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
 
@@ -160,14 +171,14 @@ class LLMGenerator:
             raw = self.model.complete(SYSTEM_PROMPT, build_user_prompt(question, hits))
         except LLMError as exc:
             log.warning("model call failed", extra={"fields": {"error": str(exc), "generator": self.name}})
-            return Generated(refusal="UNSUPPORTED_ANSWER", detail="model call failed")
+            return Generated(refusal="UNSUPPORTED_ANSWER", detail="model call failed", failed=True)
         try:
             parsed = parse_model_answer(raw)
-        except (ValueError, ValidationError) as exc:
+        except (ValueError, RecursionError) as exc:  # pydantic's ValidationError is a ValueError
             # malformed output is never shown: it becomes a refusal
             log.warning("malformed model output", extra={"fields": {"error": type(exc).__name__,
                                                                     "generator": self.name}})
-            return Generated(refusal="UNSUPPORTED_ANSWER", detail="malformed model output")
+            return Generated(refusal="UNSUPPORTED_ANSWER", detail="malformed model output", failed=True)
         if parsed.refused or not parsed.sentences:
             return Generated(refusal="NO_EVIDENCE", detail="the model found no answer in the sources")
         sentences = []
@@ -176,7 +187,12 @@ class LLMGenerator:
             for c in s.citations:
                 m = MARKER.fullmatch(c.strip())
                 markers.append((m.group(1), m.group(2)))
-            sentences.append(AnswerSentence(text=MARKER.sub("", s.text).strip(), markers=markers))
+            # a model may put several sentences into one item: each is checked on its own, so an
+            # invented one cannot pass on the words of its neighbour
+            for text in split_sentences(_INLINE_CITATION.sub("", s.text)):
+                sentences.append(AnswerSentence(text=text, markers=list(markers)))
+        if not sentences:  # only citation markers, no text
+            return Generated(refusal="UNSUPPORTED_ANSWER", detail="malformed model output", failed=True)
         return Generated(sentences=sentences)
 
 

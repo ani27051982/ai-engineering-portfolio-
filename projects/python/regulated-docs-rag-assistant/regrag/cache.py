@@ -8,9 +8,11 @@
 
 Keys:
 
-* ``<prefix>ans:<corpus_version>:<sha256(question|as_of|mode)>`` - the answer body, JSON, TTL
-  ``CACHE_ANSWER_TTL_S``. The corpus version is a hash of every document's content, so a
-  re-index moves every reader to new keys without a delete.
+* ``<prefix>ans:<corpus_version>:<sha256(question|as_of|mode|settings)>`` - the answer body,
+  JSON, TTL ``CACHE_ANSWER_TTL_S``. The corpus version is a hash of every document's content, so
+  a corpus change moves every reader to new keys without a delete. ``settings`` is a short hash
+  of everything that shapes an answer (generator, thresholds, citation check, chunking,
+  embedder), so a changed setting never serves an answer made under the old one.
 * ``<prefix>emb:<embedder>:<sha256(question)>`` - the query vector as float32 bytes.
 * ``<prefix>rl:<client>:<window>`` - INCR with EXPIRE, one key per client and window.
 
@@ -24,6 +26,7 @@ import hashlib
 import json
 import logging
 import ssl
+import threading
 import time
 from typing import Any
 
@@ -55,20 +58,18 @@ class Cache:
         log.warning("redis error, continuing without cache", extra={"fields": {"op": op,
                                                                                "error": type(exc).__name__}})
 
-    def answer_key(self, question: str, as_of: str, mode: str, corpus_version: str) -> str:
-        return f"{self.prefix}ans:{corpus_version}:{_h(normalise_question(question), as_of, mode)}"
+    def answer_key(self, question: str, as_of: str, mode: str, corpus_version: str, settings: str = "") -> str:
+        return f"{self.prefix}ans:{corpus_version}:{_h(normalise_question(question), as_of, mode, settings)}"
 
     def get_answer(self, key: str) -> dict | None:
         try:
             raw = self.client.get(key)
-        except Exception as exc:  # noqa: BLE001 - any Redis failure means a miss
+            body = None if raw is None else json.loads(raw)
+        except Exception as exc:  # noqa: BLE001 - any Redis failure or unreadable value means a miss
             self._error("get_answer", exc)
             return None
-        if raw is None:
-            self.stats["answer_misses"] += 1
-            return None
-        self.stats["answer_hits"] += 1
-        return json.loads(raw)
+        self.stats["answer_misses" if body is None else "answer_hits"] += 1
+        return body
 
     def put_answer(self, key: str, body: dict) -> None:
         try:
@@ -129,16 +130,19 @@ class LocalRateLimiter:
     """The same fixed window, in process memory, used when REDIS_URL is not set."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._counts: dict[str, int] = {}
+        self._window = 0
 
     def allow(self, client_id: str, limit: int, window_s: int) -> tuple[bool, int]:
         if limit <= 0:
             return True, 0
-        key = f"{client_id}:{int(time.time()) // window_s}"
-        n = self._counts.get(key, 0) + 1
-        if len(self._counts) > 10000:
-            self._counts.clear()
-        self._counts[key] = n
+        window = int(time.time()) // window_s
+        with self._lock:
+            if window != self._window:  # counts of past windows are never read again
+                self._counts, self._window = {}, window
+            n = self._counts.get(client_id, 0) + 1
+            self._counts[client_id] = n
         return (n <= limit), max(limit - n, 0)
 
 
@@ -147,10 +151,13 @@ def open_cache(settings) -> Cache | None:
         return None
     import redis
 
-    kwargs: dict[str, Any] = {"socket_timeout": 2.0, "socket_connect_timeout": 2.0}
+    # one question makes up to five calls, so a Redis that hangs must cost little each time
+    kwargs: dict[str, Any] = {"socket_timeout": 0.25, "socket_connect_timeout": 0.5}
     if settings.redis_url.startswith("rediss://"):
         kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
         if settings.redis_ca_cert:
-            kwargs["ssl_ca_certs"] = settings.redis_ca_cert
+            # a file path, or the certificate itself (Memorystore's CA arrives as PEM text)
+            pem = "BEGIN CERTIFICATE" in settings.redis_ca_cert
+            kwargs["ssl_ca_data" if pem else "ssl_ca_certs"] = settings.redis_ca_cert
     client = redis.Redis.from_url(settings.redis_url, **kwargs)
     return Cache(client, settings.redis_prefix, settings.cache_answer_ttl_s, settings.cache_embedding_ttl_s)

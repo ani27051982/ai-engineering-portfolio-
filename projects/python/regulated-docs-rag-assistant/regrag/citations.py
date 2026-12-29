@@ -1,5 +1,6 @@
 # Citation markers and the citation checker: every answer sentence must cite a retrieved chunk
-# that supports it, judged by content word overlap; unsupported sentences are removed.
+# that supports it, judged by content word overlap; unsupported sentences are removed, and so
+# are the markers of a kept sentence whose chunk was not retrieved or does not support it.
 #
 # Author: Animesh Kumar Dubey
 
@@ -43,6 +44,7 @@ class SentenceCheck:
     supported: bool
     valid_chunks: list[str] = field(default_factory=list)
     supporting_chunks: list[str] = field(default_factory=list)
+    supporting_markers: list[tuple[str, str]] = field(default_factory=list)
     best_overlap: float = 0.0
     issue: str | None = None  # no_citation, citation_not_retrieved, not_supported
 
@@ -69,6 +71,7 @@ def check_sentences(sentences: list[AnswerSentence], hits: list[Hit], threshold:
             out.append(SentenceCheck(s.text, [], False, issue="no_citation"))
             continue
         valid, supporting, best = [], [], 0.0
+        good_markers: list[tuple[str, str]] = []
         for m in s.markers:
             for h in by_marker.get(m, []):
                 valid.append(h.chunk.chunk_id)
@@ -76,13 +79,15 @@ def check_sentences(sentences: list[AnswerSentence], hits: list[Hit], threshold:
                 best = max(best, ov)
                 if ov >= threshold:
                     supporting.append(h.chunk.chunk_id)
+                    if m not in good_markers:
+                        good_markers.append(m)
         if not valid:
             issue = "citation_not_retrieved"
         elif not supporting:
             issue = "not_supported"
         else:
             issue = None
-        out.append(SentenceCheck(s.text, s.markers, bool(supporting), valid, supporting, best, issue))
+        out.append(SentenceCheck(s.text, s.markers, bool(supporting), valid, supporting, good_markers, best, issue))
     return out
 
 

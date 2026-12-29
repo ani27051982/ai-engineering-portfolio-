@@ -13,27 +13,27 @@ g = D(1800, 2130, "Regulated documents RAG assistant (Java): hybrid search, cita
       "Java 21 • Spring Boot 3.4 • PostgreSQL 16 + pgvector (Flyway) • Redis 7 • Kafka 3.9 • offline in memory • React UI • Docker • Kubernetes")
 d = g.d
 grey = (75, 85, 99)
-g.band("Ingestion: on start, or POST /v1/ingest (re-index the corpus folder or upload one Markdown policy version)", 140, 330, 0)
+g.band("Ingestion: on start, or POST /v1/ingest (the corpus folder or one uploaded Markdown policy version; nothing is removed)", 140, 330, 0)
 g.band("Data stores: in memory by default; Postgres is the system of record when DATABASE_URL is set; Redis fails open", 350, 590, 1)
 g.band("",610,1030,0); d.text((80,618),"Ask: POST /v1/ask {question, as_of}; search: POST /v1/search {query, k, mode, as_of}",font=f(18,True),fill=(75,85,99))
 g.band("",1050,1290,1); d.text((80,1058),"Audit and events: the audit row and its outbox row commit together; Kafka only moves what Postgres holds",font=f(18,True),fill=(75,85,99))
 g.band("Evaluation: java -jar app.jar eval run / eval gate (CI: the default configuration passes, the degraded one fails)", 1310, 1490, 0)
 g.band("Web UI: React 19 + TypeScript + Vite + TanStack Query + Tailwind (frontend/, nginx image proxying /api/)", 1510, 1690, 1)
-g.band("Deployment (not run here: no Docker daemon or cluster)",1755,1870,0)
+g.band("Deployment (no cluster here; CI builds and smoke tests both images)",1755,1870,0)
 
 # ingestion
 Y0, Y1 = 172, 315
 g.box(40, Y0, 330, Y1, "Policy Markdown", ["front matter: doc_id,", "version, effective_date,", "supersedes; § numbers"], 'gray', step=1)
-g.box(390, Y0, 700, Y1, "Parse and version", ["8 documents, 9 files;", "v1.0 superseded by", "v2.0 on 2025-01-15"], 'blue', step=2)
+g.box(390, Y0, 700, Y1, "Parse and version", ["8 documents, 9 files;", "effective date and", "supersedes decide"], 'blue', step=2)
 g.box(760, Y0, 1070, Y1, "Section chunker", ["max 160 words, 1", "sentence overlap, never", "across sections"], 'blue', step=3)
 g.box(1130, Y0, 1400, Y1, "Embed", ["stand-in: FNV-1a", "hashing, 384 dims;", "or OpenAI / Voyage"], 'purp', step=4)
-g.box(1460, Y0, 1760, Y1, "Index", ["71 chunks; whole", "index rebuilt on every", "change (milliseconds)"], 'amber', w=4)
+g.box(1460, Y0, 1760, Y1, "Index", ["71 chunks; a version", "and its search rows in", "one transaction"], 'amber', w=4)
 for x0, x1 in [(330, 388), (700, 758), (1070, 1128), (1400, 1458)]:
     g.arrow([(x0, 243), (x1, 243)])
 
 # data stores
 Y0, Y1 = 382, 575
-g.box(40, Y0, 500, Y1, "Redis 7 (REDIS_URL)", ["answer cache: sha256(corpus version,", "as_of, mode, generator, question)",
+g.box(40, Y0, 500, Y1, "Redis 7 (REDIS_URL)", ["answer cache: sha256(corpus version,", "as_of, configuration, question)",
                                               "query embedding cache (24 h)", "ask rate limit, fixed window per client",
                                               "down: cache miss, limit fails open"], 'red')
 g.box(1460,Y0,1760,Y1,"In memory (default)", ["offline, no services;", "own BM25 + cosine;", "same API, same code"], 'amber')
@@ -41,8 +41,8 @@ g.box(560,Y0,1400,Y1,"PostgreSQL 16 + pgvector: system of record", [
     "documents (body kept), chunks: vector(384) HNSW cosine + generated tsvector GIN",
     "SQL ranking: ts_rank_cd for the lexical list, pgvector for the dense list",
     "audit_log, outbox, processed_events, doc_answer_stats, refusal_stats",
-    "Flyway migrations V1, V2; HikariCP pool; index rebuilt from the documents table",
-    "on start, so every replica serves the same corpus version"], 'blue', w=4)
+    "Flyway migrations V1, V2; before every question each",
+    "replica checks for a changed corpus and rebuilds its index from documents"], 'blue', w=4)
 g.arrow([(1500,315),(1500,340),(1300,340),(1300,380)],"DATABASE_URL set",(1316,352))
 g.arrow([(1738,315),(1738,380)],"DATABASE_URL unset",(1522,352),dash=True)
 
@@ -63,7 +63,7 @@ g.arrow([(1180, 683), (1210, 683), (1210, 725), (1238, 725)]); g.arrow([(1180, 7
 g.arrow([(1460, 735), (1498, 735)])
 Y0, Y1 = 910, 1015
 g.box(40, Y0, 520, Y1, "Generate", ["extractive stand-in, or a model with a cite", "or refuse prompt and a JSON schema"], 'purp', step=9)
-g.box(580, Y0, 1100, Y1, "Citation check", ["every sentence cites a retrieved chunk with", "content word overlap at least 0.6; else dropped"], 'red', step=10)
+g.box(580, Y0, 1100, Y1, "Citation check", ["keeps a sentence and the markers whose chunk", "holds 0.6 of its content words; drops the rest"], 'red', step=10)
 g.box(1160, Y0, 1760, Y1, "Response", ["answer with [doc_id §section], citations with quotes,",
                                       "or refused + reason (UNSUPPORTED_ANSWER if none left)"], 'green', w=4)
 g.arrow([(1630, 800), (1630, 860), (280, 860), (280, 908)], "passes: the top chunks", (1380, 830))
@@ -74,8 +74,8 @@ Y0, Y1 = 1085, 1225
 g.box(40, Y0, 400, Y1, "Audit + outbox", ["one transaction: question", "(PII redacted), chunk ids,", "answer, reason, event row"], 'amber', w=4)
 g.box(460, Y0, 820, Y1, "Outbox relay", ["FOR UPDATE SKIP LOCKED,", "idempotent producer, acks", "=all; marks rows after ack"], 'gray')
 g.box(880, Y0, 1240, Y1, "regrag-java.answers.v1", ["3 partitions, key =", "request_id; JSON Schema", "checked on both sides"], 'teal', w=4)
-g.box(1300, Y0, 1760, Y1, "Doc-stats consumer", ["ack after the DB write; event_id", "dedupe; retries with backoff, then",
-                                                "regrag-java.answers.v1.dlt"], 'blue', w=4)
+g.box(1300, Y0, 1760, Y1, "Doc-stats consumer", ["ack after the DB write; event_id dedupe;", "waits while the DB is down; a bad record",
+                                                "goes to regrag-java.answers.v1.dlt"], 'blue', w=4)
 g.arrow([(1460,1015),(1460,1040),(60,1040),(60,1083)],"every answer or refusal",(1216,1019))
 g.arrow([(1700,1085),(1700,1064),(1790,1064),(1790,600),(1320,600),(1320,577)],"answer and refusal counts",(1450,1047))
 g.arrow([(400,1155),(458,1155)]); g.arrow([(820, 1155), (878, 1155)]); g.arrow([(1240, 1155), (1298, 1155)], "poll", (1250, 1122))
@@ -89,7 +89,7 @@ Y0, Y1 = 1342, 1478
 g.box(40, Y0, 400, Y1, "Golden set", ["79 questions: 62 with", "relevant chunk ids and", "key facts, 17 refusals"], 'gray')
 g.box(460, Y0, 860, Y1, "Eval runner", ["bm25, dense and hybrid;", "then ask every question", "(same RagEngine as the API)"], 'teal')
 g.box(920, Y0, 1300, Y1, "Metrics", ["recall@1/3/5/10, MRR, nDCG,", "citation precision, refusals,", "hallucination, key facts"], 'blue')
-g.box(1360, Y0, 1760, Y1, "Gate vs baseline", ["recall@5 -0.02, residual", "hallucination +0.02,", "refusal recall no drop"], 'red', w=4)
+g.box(1360, Y0, 1760, Y1, "Gate vs baseline", ["recall@5, key facts -0.02;", "hallucination, false refusals", "+0.02; refusal recall no drop"], 'red', w=4)
 g.arrow([(400, 1410), (458, 1410)]); g.arrow([(860, 1410), (918, 1410)]); g.arrow([(1300, 1410), (1358, 1410)])
 
 # the API and the eval runner both go through the ask steps; one line up the left margin
@@ -102,7 +102,7 @@ g.box(40, Y0, 330, Y1, "Browser", ["Ask, Search,", "Evaluation"], 'gray')
 g.box(390, Y0, 860, Y1, "React UI (nginx, port 8080)", ["citation chips open the cited", "section; refusals with reason;",
                                                        "BM25 vs dense vs fused ranks"], 'teal', w=4)
 g.box(920, Y0, 1300, Y1, "nginx /api/ proxy", ["one origin, no CORS;", "API_UPSTREAM picks", "the API service"], 'gray')
-g.box(1360, Y0, 1760, Y1, "Spring Boot API", ["/v1/ask, /v1/search,", "/v1/eval/run, /metrics,", "/healthz, /readyz"], 'green')
+g.box(1360, Y0, 1760, Y1, "Spring Boot API", ["/v1/ask, /v1/search,", "/v1/eval/run, /metrics;", "no login of its own"], 'green')
 g.arrow([(330, 1610), (388, 1610)]); g.arrow([(860, 1610), (918, 1610)]); g.arrow([(1300, 1610), (1358, 1610)])
 
 # deployment: compose and Kubernetes both start the containers, joined by one line below the web UI
@@ -119,9 +119,9 @@ g.d.line([(618,1728),(1560,1728)],fill=(120,130,145),width=4)
 d.text((636,1701),"compose and Kubernetes each run the UI and the API (with its outbox relay and stats consumer)",font=f(18),fill=(75,85,99))
 
 g.foot(1885, "1 Markdown  •  2 versions  •  3 chunk  •  4 embed and index  •  5 guard  •  6 keyword and vector search  •  7 fuse  •  8 evidence gate  •  9 generate  •  10 check citations",
-       "Every answer sentence cites [doc_id §section] of a retrieved chunk or is removed  •  Postgres, Redis and Kafka are off by default (in memory, no cache)",
-       "Same corpus, golden set, metrics and HTTP API as the Python build; identical top 10 rankings in all three modes",
-       "Synthetic policies of a fictional firm; runs offline with no API key or server. 94 offline tests (89 unit, 5 regression); 7 integration tests against Postgres, Redis and Kafka; 25 web UI tests.")
+       "Every answer sentence cites [doc_id §section] of a retrieved chunk or is removed  •  Postgres, Redis and Kafka are off by default (in memory)",
+       "Same corpus, golden set, metrics and rules as the Python build; identical top 10 rankings in all three modes",
+       "Synthetic policies of a fictional firm; runs offline with no API key or server. 129 offline tests (124 unit, 5 regression); 14 integration tests against Postgres, Redis and Kafka; 27 web UI tests.")
 g.key([('gray','inputs, proxy, outbox relay, deployment'),('blue','parse and chunk, keyword search, fusion, metrics, consumer, Postgres'),
        ('purp','embedding, generation'),('amber','index, in-memory store, audit rows'),('red','guards, checks and gates; Redis'),
        ('teal','vector search, topic, eval runner, UI'),('green','response, API'),('band','one layer')],

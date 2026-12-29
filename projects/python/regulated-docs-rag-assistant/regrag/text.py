@@ -81,6 +81,16 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
+def unstorable(text: str) -> str | None:
+    """Why the text cannot be stored or encoded: a NUL character (PostgreSQL refuses it) or half
+    of a surrogate pair (not valid UTF-8). None when the text is fine."""
+    if "\x00" in text:
+        return "a NUL character"
+    if any("\ud800" <= ch <= "\udfff" for ch in text):
+        return "half of a surrogate pair"
+    return None
+
+
 def normalise_question(question: str) -> str:
     """Case and whitespace folded form, used for cache keys and audit dedup."""
     return _SPACES.sub(" ", question.strip().lower())

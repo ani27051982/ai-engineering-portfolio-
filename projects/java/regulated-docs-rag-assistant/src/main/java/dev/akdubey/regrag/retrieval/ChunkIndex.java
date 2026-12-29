@@ -1,8 +1,6 @@
 package dev.akdubey.regrag.retrieval;
 
-import dev.akdubey.regrag.corpus.Corpus;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -13,9 +11,6 @@ import java.util.Set;
  * @author Animesh Kumar Dubey
  */
 public interface ChunkIndex {
-
-    /** Replaces the whole index with the corpus's chunks and their vectors (chunk id to vector). */
-    void rebuild(Corpus corpus, Map<String, float[]> vectors);
 
     List<Scored> lexical(String query, Set<String> allowedVersions, int limit);
 

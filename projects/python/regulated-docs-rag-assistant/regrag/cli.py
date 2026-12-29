@@ -12,7 +12,6 @@ import json
 import logging
 import signal
 import sys
-from datetime import date
 from pathlib import Path
 
 from . import logs
@@ -35,8 +34,15 @@ def _assistant(settings):
 
 
 def cmd_ingest(args, settings) -> int:
-    a = _assistant(settings)
-    _print_json(a.ingest_folder(args.folder) if args.folder else a.health() | {"note": "corpus loaded"})
+    from .assistant import Assistant
+    from .store import open_store
+
+    # indexes the folder also when the database already holds documents, so that a new image brings
+    # its new policy versions; versions that are only in the database stay
+    a = Assistant(settings, store=open_store(settings, keep_outbox=settings.kafka.enabled))
+    _opened.append(a.store)
+    a.bootstrap(auto_ingest=False)
+    _print_json(a.ingest_folder(args.folder) | {"store": a.store.kind, "stored_documents": len(a.docs)})
     return 0
 
 
@@ -47,7 +53,9 @@ def cmd_upload(args, settings) -> int:
 
 
 def cmd_documents(args, settings) -> int:
-    day = (args.as_of or date.today().isoformat())
+    from .assistant import today
+
+    day = args.as_of or today().isoformat()
     for d in _assistant(settings).documents(args.as_of):
         # ISO dates compare correctly as strings
         flag = "in force" if d["in_force"] else ("not yet" if d["effective_date"] > day else "superseded")
@@ -81,9 +89,12 @@ def cmd_ask(args, settings) -> int:
         print(f"refused: {res['refusal_reason']} ({res['refusal_detail']})")
     for c in res["citations"]:
         print(f"[{c['doc_id']} \u00a7{c['section']}] {c['title']} v{c['version']}, {c['heading']}: {c['quote']}")
-    removed = [s for s in res["sentences"] if not s["kept"]]
-    if removed:
-        print(f"citation check removed {len(removed)} sentence(s): " + "; ".join(s["issue"] for s in removed))
+    if res["removed_sentences"]:
+        print(f"citation check removed {res['removed_sentences']} sentence(s)")
+    if not res["citation_check"]:
+        print("citation check is off: sentences and citations are shown as generated")
+    if res["ranking_note"]:
+        print(res["ranking_note"])
     print(f"request {res['request_id']}, mode {res['mode']}, as of {res['as_of']}, support {res['support']}, "
           f"generator {res['generator']}, {res['latency_ms']:.1f} ms")
     return 0
@@ -130,6 +141,8 @@ def cmd_eval_gate(args, settings) -> int:
     print(format_gate(result))
     if args.out:
         Path(args.out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if not result["comparable"]:
+        return 2
     return 0 if result["passed"] else 1
 
 
@@ -155,10 +168,15 @@ def _need_kafka(settings) -> bool:
 
 
 def cmd_topics(args, settings) -> int:
-    from .events import ensure_topics
+    from .events import ensure_topics, missing_topics
 
     if not _need_kafka(settings):
         return 2
+    if not settings.kafka.create_topics:
+        missing = missing_topics(settings.kafka)
+        print(f"topics: {', '.join(settings.kafka.topics)} (missing: {', '.join(missing) or 'none'}; "
+              "KAFKA_CREATE_TOPICS=false, nothing created)")
+        return 1 if missing else 0
     created = ensure_topics(settings.kafka)
     print(f"topics: {', '.join(settings.kafka.topics)} (created now: {', '.join(created) or 'none'})")
     return 0
@@ -188,13 +206,13 @@ def cmd_relay(args, settings) -> int:
     if settings.kafka.create_topics:
         ensure_topics(settings.kafka)
     store = open_store(settings)
+    _opened.append(store)
     relay = OutboxRelay(store, KafkaPublisher(settings.kafka), settings.outbox_batch)
     if args.once:
         n = relay.run_once()
         print(f"published {n} events")
     else:
         relay.run(settings.outbox_poll_interval_s, _stopper(), Heartbeat(settings.heartbeat_file))
-    store.close()
     return 0
 
 
@@ -207,10 +225,10 @@ def cmd_consume_stats(args, settings) -> int:
     if settings.kafka.create_topics:
         ensure_topics(settings.kafka)
     store = open_store(settings)
+    _opened.append(store)
     stats = StatsConsumer(settings.kafka, store).run(args.max_records, args.idle_timeout, _stopper(),
                                                      Heartbeat(settings.heartbeat_file))
     _print_json({"consumer": stats, "document_stats": store.doc_stats(), "refusal_stats": store.refusal_stats()})
-    store.close()
     return 0
 
 
@@ -218,6 +236,7 @@ def cmd_stats(args, settings) -> int:
     from .store import open_store
 
     store = open_store(settings)
+    _opened.append(store)
     _print_json({"document_stats": store.doc_stats(), "refusal_stats": store.refusal_stats(),
                  "outbox_pending": store.outbox_pending()})
     return 0
@@ -234,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="regrag", description="Regulated documents RAG assistant with an eval harness")
     sub = p.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("ingest", help="re-index a corpus folder (default: load or seed the store)")
+    s = sub.add_parser("ingest", help="add or replace the versions of a corpus folder (default: CORPUS_DIR)")
     s.add_argument("folder", nargs="?")
     s.set_defaults(func=cmd_ingest)
     s = sub.add_parser("upload", help="add or replace one Markdown document version")
@@ -262,7 +281,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("eval", help="evaluation harness").add_subparsers(dest="eval_command", required=True)
     s = ev.add_parser("run", help="run the golden set and print the metrics table")
-    s.add_argument("--config", default="good", choices=["good", "degraded"])
+    s.add_argument("--config", default="good", choices=["good", "degraded", "service"],
+                   help="service: the generator, mode and citation check of the environment")
     s.add_argument("--k", type=int, default=5)
     s.add_argument("--golden")
     s.add_argument("--out")
@@ -270,10 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--backend", default="memory", choices=["memory", "postgres"],
                    help="postgres: rank in SQL (needs DATABASE_URL; uses the schema <DB_SCHEMA>_eval)")
     s.set_defaults(func=cmd_eval_run)
-    s = ev.add_parser("gate", help="compare with a baseline; exit 1 on a regression")
+    s = ev.add_parser("gate", help="compare with a baseline; exit 1 on a regression, 2 when the reports "
+                                    "cannot be compared")
     s.add_argument("--baseline", required=True)
     s.add_argument("--report", help="an existing report; default: run the configuration now")
-    s.add_argument("--config", default="good", choices=["good", "degraded"])
+    s.add_argument("--config", default="good", choices=["good", "degraded", "service"])
     s.add_argument("--golden")
     s.add_argument("--out")
     s.set_defaults(func=cmd_eval_gate)
@@ -307,7 +328,11 @@ def main(argv: list[str] | None = None) -> int:
                    settings.log_format)
     try:
         return args.func(args, settings)
-    except ValueError as exc:
+    except Exception as exc:  # noqa: BLE001 - expected errors become one line, others keep their trace
+        from .assistant import UnavailableError
+
+        if not isinstance(exc, ValueError | UnavailableError):
+            raise
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:

@@ -6,12 +6,16 @@
 
 """Evaluation over ``data/eval/golden.jsonl``. Metric definitions: data/SPEC.md.
 
-Two named configurations exist so the gate can be shown to work in both directions:
+Two named configurations exist so the gate can be shown to work in both directions, whatever the
+environment says:
 
 * ``good``: hybrid retrieval, the extractive stand-in generator, citation check on (the default
   service configuration);
 * ``degraded``: BM25 only, a stand-in that cites the top chunk for every sentence (citation
   drift) and the citation check switched off. The gate must fail on it.
+
+``service`` is the third: the retrieval mode, generator and citation check of the environment. It
+is the one that evaluates a real model.
 """
 
 from __future__ import annotations
@@ -20,11 +24,10 @@ import json
 import math
 import time
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .assistant import Assistant
+from .assistant import Assistant, today
 from .config import KafkaSettings, Settings
 from .retrieval import MODES
 from .store import MemoryStore
@@ -33,9 +36,12 @@ KS = (1, 3, 5, 10)
 PROFILES: dict[str, dict[str, Any]] = {
     "good": {"ask_mode": "hybrid", "generator": "extractive", "citation_check": True},
     "degraded": {"ask_mode": "bm25", "generator": "misattributing", "citation_check": False},
+    "service": {},
 }
 GATE_RECALL_DROP = 0.02
 GATE_HALLUCINATION_RISE = 0.02
+GATE_FALSE_REFUSAL_RISE = 0.02
+GATE_KEY_FACT_DROP = 0.02
 
 
 @dataclass(frozen=True)
@@ -132,8 +138,12 @@ def build_eval_assistant(base: Settings, profile: str, backend: str = "memory") 
         a = Assistant(s, store=PgStore(s))
     else:
         a = Assistant(offline_settings(base, profile), store=MemoryStore())
-    a.ingest_folder()
+    a.load_exactly_the_folder()
     return a
+
+
+class EvaluationError(ValueError):
+    """The run says nothing about the configuration, for example because a service was down."""
 
 
 def evaluate(assistant: Assistant, golden: list[GoldenItem], *, profile: str = "custom", k: int = 5,
@@ -151,6 +161,8 @@ def evaluate(assistant: Assistant, golden: list[GoldenItem], *, profile: str = "
         ranked_by_mode[mode] = {}
         for g in answerable:
             res = assistant.search(g.question, max(10, k), mode, g.as_of)
+            if res["ranking_note"]:
+                raise EvaluationError(f"evaluation stopped at {g.id}: {res['ranking_note']}")
             ranked = [r["chunk_id"] for r in res["results"]]
             ranked_by_mode[mode][g.id] = ranked
             rel = set(g.expected_chunk_ids)
@@ -172,9 +184,13 @@ def evaluate(assistant: Assistant, golden: list[GoldenItem], *, profile: str = "
         t0 = time.perf_counter()
         res = assistant.ask(g.question, g.as_of, use_cache=False)
         latencies.append((time.perf_counter() - t0) * 1000.0)
+        # the response holds the kept sentences and only the number of the removed ones, which
+        # were all unsupported
         sentences = res["sentences"]
-        c["pre_sent"] += len(sentences)
-        c["pre_unsupported"] += sum(1 for x in sentences if not x["supported"])
+        generated = len(sentences) + res["removed_sentences"]
+        unsupported = sum(1 for x in sentences if not x["supported"])
+        c["pre_sent"] += generated
+        c["pre_unsupported"] += unsupported + res["removed_sentences"]
         cited = [ci["chunk_id"] for ci in res["citations"]]
         rel = set(g.expected_chunk_ids)
         facts_found = []
@@ -190,10 +206,9 @@ def evaluate(assistant: Assistant, golden: list[GoldenItem], *, profile: str = "
                 c["right_reason"] += int(right)
                 outcome = "correct_refusal" if right else "refused_wrong_reason"
         else:
-            final = [x for x in sentences if x["kept"]]
-            c["final_sent"] += len(final)
-            c["final_valid"] += sum(1 for x in final if x["issue"] not in ("no_citation", "citation_not_retrieved"))
-            c["final_unsupported"] += sum(1 for x in final if not x["supported"])
+            c["final_sent"] += len(sentences)
+            c["final_valid"] += sum(1 for x in sentences if x["issue"] not in ("no_citation", "citation_not_retrieved"))
+            c["final_unsupported"] += unsupported
             if g.answerable:
                 c["cited"] += len(cited)
                 c["cited_relevant"] += sum(1 for x in cited if x in rel)
@@ -216,7 +231,7 @@ def evaluate(assistant: Assistant, golden: list[GoldenItem], *, profile: str = "
                 "expected_chunk_ids": list(g.expected_chunk_ids), "retrieved_top5": ranked[:5],
                 "hit@5": bool(rel & set(ranked[:5])) if g.answerable else None,
                 "cited_chunk_ids": cited, "key_facts": list(g.key_facts), "key_facts_found": facts_found,
-                "sentences": len(sentences), "unsupported_sentences": sum(1 for x in sentences if not x["supported"]),
+                "sentences": generated, "unsupported_sentences": unsupported + res["removed_sentences"],
                 "answer": res["answer"],
             })
 
@@ -264,25 +279,42 @@ def summary(report: dict) -> dict:
 
 
 def gate(report: dict, baseline: dict) -> dict:
-    """Compare a report with a baseline. Fails when recall@5 of the answer mode drops by more than
-    0.02, the residual hallucination rate rises by more than 0.02, or refusal recall drops."""
+    """Compare a report with a baseline. Fails when recall@5 of the answer mode or key-fact recall
+    drops by more than 0.02, when the hallucination rate before or after the check or the false
+    refusal rate rises by more than 0.02, or when refusal recall drops at all. With the check on,
+    the rate after it is 0 by construction; the rate before it shows a generator that invents.
+
+    Reports on another golden set or corpus cannot be compared: ``comparable`` is False then."""
+    differs = [f"{key} {baseline['config'].get(key)} in the baseline, {report['config'].get(key)} now"
+               for key in ("items", "answerable", "unanswerable", "corpus_version")
+               if baseline["config"].get(key) != report["config"].get(key)]
+    if differs:
+        return {"passed": False, "comparable": False, "differences": differs, "checks": [],
+                "configuration": report["config"]["name"], "evaluated_at": today().isoformat()}
     cur_mode, base_mode = report["config"]["answer_mode"], baseline["config"]["answer_mode"]
     cur_r5 = report["retrieval"][cur_mode]["recall@5"]
     base_r5 = baseline["retrieval"][base_mode]["recall@5"]
-    cur_h = report["answers"]["hallucination_rate_residual"]
-    base_h = baseline["answers"]["hallucination_rate_residual"]
     cur_rr = report["answers"]["refusal_recall"]
     base_rr = baseline["answers"]["refusal_recall"]
+
+    def limit(metric: str, allowed: float, rise: bool) -> dict:
+        base, cur = baseline["answers"][metric], report["answers"][metric]
+        worse = cur - base if rise else base - cur
+        return {"metric": metric, "baseline": base, "current": cur,
+                "rule": f"{'rise' if rise else 'drop'} <= {allowed}", "passed": worse <= allowed + 1e-9}
+
     checks = [
         {"metric": f"recall@5 ({cur_mode} vs baseline {base_mode})", "baseline": base_r5, "current": cur_r5,
          "rule": f"drop <= {GATE_RECALL_DROP}", "passed": cur_r5 >= base_r5 - GATE_RECALL_DROP - 1e-9},
-        {"metric": "hallucination_rate_residual", "baseline": base_h, "current": cur_h,
-         "rule": f"rise <= {GATE_HALLUCINATION_RISE}", "passed": cur_h <= base_h + GATE_HALLUCINATION_RISE + 1e-9},
+        limit("hallucination_rate_residual", GATE_HALLUCINATION_RISE, rise=True),
+        limit("hallucination_rate_pre", GATE_HALLUCINATION_RISE, rise=True),
         {"metric": "refusal_recall", "baseline": base_rr, "current": cur_rr, "rule": "no drop",
          "passed": cur_rr >= base_rr - 1e-9},
+        limit("false_refusal_rate", GATE_FALSE_REFUSAL_RISE, rise=True),
+        limit("key_fact_recall", GATE_KEY_FACT_DROP, rise=False),
     ]
-    return {"passed": all(ch["passed"] for ch in checks), "checks": checks,
-            "configuration": report["config"]["name"], "evaluated_at": date.today().isoformat()}
+    return {"passed": all(ch["passed"] for ch in checks), "comparable": True, "checks": checks,
+            "configuration": report["config"]["name"], "evaluated_at": today().isoformat()}
 
 
 # ---- printing ------------------------------------------------------------------------------
@@ -317,6 +349,10 @@ def format_report(report: dict, k: int = 5) -> str:
 
 
 def format_gate(result: dict) -> str:
+    if not result["comparable"]:
+        return "\n".join([f"gate for configuration {result['configuration']}: NOT COMPARABLE",
+                          *(f"  {d}" for d in result["differences"]),
+                          "  the baseline was made on other data: review the change, then rewrite it (make goldens)"])
     lines = [f"gate for configuration {result['configuration']}: {'PASSED' if result['passed'] else 'FAILED'}"]
     for ch in result["checks"]:
         mark = "ok  " if ch["passed"] else "FAIL"

@@ -19,6 +19,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 /**
  * Beans every deployment has: clock, HTTP transport for model and embedding adapters, embedder, generator, the
@@ -29,10 +30,11 @@ import org.springframework.core.env.Environment;
 @Configuration(proxyBeanMethods = false)
 public class CoreConfiguration {
 
+    /** UTC, so that every replica agrees on "today": a version takes effect at 00:00 UTC. */
     @Bean
     @ConditionalOnMissingBean
     Clock clock() {
-        return Clock.systemDefaultZone();
+        return Clock.systemUTC();
     }
 
     @Bean
@@ -45,6 +47,14 @@ public class CoreConfiguration {
     @ConditionalOnMissingBean
     Embedder embedder(RegragProperties props, Environment env, HttpTransport transport) {
         RegragProperties.Embedding e = props.embedding();
+        if (env.acceptsProfiles(Profiles.of(StoreProfiles.POSTGRES)) && e.dimensions() != 384) {
+            throw new IllegalArgumentException("Postgres stores vector(384), so REGRAG_EMBEDDING_DIMENSIONS must be 384, "
+                    + "not " + e.dimensions() + " (Voyage has no such size: use it without DATABASE_URL)");
+        }
+        if (e.provider().equals("voyage") && !HttpEmbedder.VOYAGE_DIMENSIONS.contains(e.dimensions())) {
+            throw new IllegalArgumentException("Voyage embeddings have one of " + HttpEmbedder.VOYAGE_DIMENSIONS
+                    + " dimensions, so REGRAG_EMBEDDING_DIMENSIONS must be one of those, not " + e.dimensions());
+        }
         return switch (e.provider()) {
             case "hashing" -> new HashingEmbedder(e.dimensions());
             case "openai" -> new HttpEmbedder(transport, HttpEmbedder.Flavour.OPENAI, e.openaiBaseUrl(),

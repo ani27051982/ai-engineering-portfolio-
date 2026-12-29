@@ -28,11 +28,12 @@ def test_defaults_are_offline(clean_env):
     assert s.kafka.answers_topic == "regrag-py.answers.v1"
 
 
-def test_api_keys_switch_providers_and_stay_out_of_repr(clean_env):
+def test_api_keys_switch_the_generator_only_and_stay_out_of_repr(clean_env):
     clean_env.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     clean_env.setenv("OPENAI_API_KEY", "sk-openai-secret")
     s = load_settings()
-    assert s.generator == "anthropic" and s.embedder == "openai"
+    # the embeddings stay local: another provider would re-embed the stored corpus
+    assert s.generator == "anthropic" and s.embedder == "hashing" and s.embedding_dim == 384
     assert "secret" not in repr(s)
 
 
@@ -87,6 +88,11 @@ def test_cli_eval_gate_exit_codes(clean_env, capsys, tmp_path):
                      "--out", str(tmp_path / "gate.json")]) == 1
     assert "FAILED" in capsys.readouterr().out
     assert json.loads((tmp_path / "gate.json").read_text())["passed"] is False
+    other = json.loads(good.read_text(encoding="utf-8"))
+    other["config"]["corpus_version"] = "0" * 16
+    (tmp_path / "other.json").write_text(json.dumps(other), encoding="utf-8")
+    assert cli.main(["eval", "gate", "--baseline", str(baseline), "--report", str(tmp_path / "other.json")]) == 2
+    assert "NOT COMPARABLE" in capsys.readouterr().out
 
 
 def test_cli_service_commands_need_their_variables(clean_env, capsys):
