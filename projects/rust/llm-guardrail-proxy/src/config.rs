@@ -285,10 +285,10 @@ impl Config {
             if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
                 return Err(ConfigError("DATABASE_URL must start with postgres:// or postgresql://".into()));
             }
-            if let Some(mode) = url.split(['?', '&']).find_map(|kv| kv.strip_prefix("sslmode=")) {
-                if !["disable", "prefer", "require", "verify-ca", "verify-full"].contains(&mode) {
-                    return Err(ConfigError(format!("unsupported sslmode {mode:?} in DATABASE_URL")));
-                }
+            if let Some(mode) = url.split(['?', '&']).find_map(|kv| kv.strip_prefix("sslmode="))
+                && !["disable", "prefer", "require", "verify-ca", "verify-full"].contains(&mode)
+            {
+                return Err(ConfigError(format!("unsupported sslmode {mode:?} in DATABASE_URL")));
             }
         }
         let db_schema = env.var("DB_SCHEMA");
@@ -320,10 +320,10 @@ impl Config {
             }
             (None, None) => None,
         };
-        if let Some(pem) = &redis_ca_pem {
-            if !String::from_utf8_lossy(pem).contains("-----BEGIN CERTIFICATE-----") {
-                return Err(ConfigError("REDIS_CA_CERT / REDIS_CA_FILE must hold a PEM certificate".into()));
-            }
+        if let Some(pem) = &redis_ca_pem
+            && !String::from_utf8_lossy(pem).contains("-----BEGIN CERTIFICATE-----")
+        {
+            return Err(ConfigError("REDIS_CA_CERT / REDIS_CA_FILE must hold a PEM certificate".into()));
         }
         let redis_key_prefix = string(env, "REDIS_KEY_PREFIX", "guard:");
         if redis_key_prefix.contains(char::is_whitespace) {

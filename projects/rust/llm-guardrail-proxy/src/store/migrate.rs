@@ -114,13 +114,10 @@ async fn apply(client: &mut Client) -> Result<Vec<&'static str>, StoreError> {
         tx.commit().await.map_err(db)?;
         applied.push(m.name);
     }
-    if let Some(max) = applied_before.keys().max() {
-        if *max as usize > MIGRATIONS.len() {
-            return Err(merr(format!(
-                "the database is at migration {max}, newer than this binary ({})",
-                MIGRATIONS.len()
-            )));
-        }
+    if let Some(max) = applied_before.keys().max()
+        && *max as usize > MIGRATIONS.len()
+    {
+        return Err(merr(format!("the database is at migration {max}, newer than this binary ({})", MIGRATIONS.len())));
     }
     Ok(applied)
 }

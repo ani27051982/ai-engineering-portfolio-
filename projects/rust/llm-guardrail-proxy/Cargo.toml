@@ -2,7 +2,7 @@
 name = "llm-guardrail-proxy"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.97"
 license = "MIT"
 description = "OpenAI- and Anthropic-compatible LLM guardrail proxy: PII redaction, prompt-injection scoring, streamed output scanning, budgets and audit through Kafka"
 publish = false

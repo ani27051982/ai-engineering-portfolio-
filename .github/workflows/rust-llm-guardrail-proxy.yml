@@ -40,6 +40,13 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy (all targets, integration tests included)
         run: cargo clippy --locked --all-targets --features integration -- -D warnings
+      # The image is built with this version, which is older than the newest stable one used here.
+      - name: Compiles with the Rust version of Cargo.toml and the Dockerfile
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          grep "^FROM rust:${version}-" Dockerfile
+          rustup toolchain install "$version" --profile minimal
+          cargo "+${version}" check --locked --all-targets --features integration
       - name: Offline tests (unit and HTTP API against the in-process stand-in)
         run: cargo test --locked
       - name: The Kubernetes policy file matches examples/policies.yaml

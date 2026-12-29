@@ -94,10 +94,10 @@ async fn enter(state: Arc<AppState>, protocol: Protocol, request: Request) -> Re
 
 /// The caller's key: `Authorization: Bearer <key>` or `x-api-key: <key>`.
 pub fn api_key(headers: &HeaderMap) -> Option<&str> {
-    if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(k) = v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")) {
-            return Some(k.trim()).filter(|k| !k.is_empty());
-        }
+    if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(k) = v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))
+    {
+        return Some(k.trim()).filter(|k| !k.is_empty());
     }
     headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::trim).filter(|k| !k.is_empty())
 }
@@ -258,10 +258,10 @@ fn finish(state: &AppState, d: Decision) {
     m.requests
         .with_label_values(&[d.route.as_str(), d.tenant.as_str(), d.policy_id.as_str(), d.outcome.as_str()])
         .inc();
-    if let Some(r) = &d.reason {
-        if d.outcome == Outcome::Blocked {
-            m.blocks.with_label_values(&[d.route.as_str(), r.as_str()]).inc();
-        }
+    if let Some(r) = &d.reason
+        && d.outcome == Outcome::Blocked
+    {
+        m.blocks.with_label_values(&[d.route.as_str(), r.as_str()]).inc();
     }
     m.latency
         .with_label_values(&[d.route.as_str(), if d.stream { "true" } else { "false" }])
@@ -572,32 +572,32 @@ async fn non_stream(
     let mut reason: Option<&str> = None;
     let mut outcome_override = None;
 
-    if let Some(schema) = &policy.schema {
-        if let Err(errors) = guard::validate_response_body(schema, protocol, &reply) {
-            let mut fixed = false;
-            if policy.spec.output.schema_repair && !gone.load(Ordering::Acquire) {
-                let repair = repair_request(protocol, &request, &protocol::response_text(protocol, &reply), &errors);
-                match state.registry.call(&policy.spec.upstreams, protocol, &repair, false, Some(limit)).await {
-                    Ok((UpstreamReply::Json { status: 200..=299, body: second }, info2)) => {
-                        if let (Some(first), Some(second)) = (usage, protocol::usage(protocol, &second)) {
-                            usage = Some(first.plus(second));
-                        }
-                        if let Some(c) = trace.call.as_mut() {
-                            c.attempts += info2.attempts;
-                            c.upstream_ms += info2.upstream_ms;
-                        }
-                        if guard::validate_response_body(schema, protocol, &second).is_ok() {
-                            reply = second;
-                            fixed = true;
-                            state.metrics.findings.with_label_values(&["output", "schema", "repaired"]).inc();
-                        }
+    if let Some(schema) = &policy.schema
+        && let Err(errors) = guard::validate_response_body(schema, protocol, &reply)
+    {
+        let mut fixed = false;
+        if policy.spec.output.schema_repair && !gone.load(Ordering::Acquire) {
+            let repair = repair_request(protocol, &request, &protocol::response_text(protocol, &reply), &errors);
+            match state.registry.call(&policy.spec.upstreams, protocol, &repair, false, Some(limit)).await {
+                Ok((UpstreamReply::Json { status: 200..=299, body: second }, info2)) => {
+                    if let (Some(first), Some(second)) = (usage, protocol::usage(protocol, &second)) {
+                        usage = Some(first.plus(second));
                     }
-                    Ok(_) | Err(_) => warn!(decision = %trace.id, "schema repair call failed"),
+                    if let Some(c) = trace.call.as_mut() {
+                        c.attempts += info2.attempts;
+                        c.upstream_ms += info2.upstream_ms;
+                    }
+                    if guard::validate_response_body(schema, protocol, &second).is_ok() {
+                        reply = second;
+                        fixed = true;
+                        state.metrics.findings.with_label_values(&["output", "schema", "repaired"]).inc();
+                    }
                 }
+                Ok(_) | Err(_) => warn!(decision = %trace.id, "schema repair call failed"),
             }
-            if !fixed {
-                reason = Some("schema_validation_failed");
-            }
+        }
+        if !fixed {
+            reason = Some("schema_validation_failed");
         }
     }
 

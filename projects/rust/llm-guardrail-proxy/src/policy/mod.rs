@@ -396,10 +396,10 @@ impl PolicySet {
         }
         let upstream_ids = unique("upstream", file.upstreams.iter().map(|u| u.id.as_str()))?;
         for u in &file.upstreams {
-            if let Some(url) = &u.base_url {
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
-                    return Err(PolicyError(format!("upstream {}: base_url must be http(s)", u.id)));
-                }
+            if let Some(url) = &u.base_url
+                && !(url.starts_with("http://") || url.starts_with("https://"))
+            {
+                return Err(PolicyError(format!("upstream {}: base_url must be http(s)", u.id)));
             }
             if u.timeout_ms == 0 || u.connect_timeout_ms == 0 || u.first_byte_timeout_ms == 0 {
                 return Err(PolicyError(format!("upstream {}: timeouts must be positive", u.id)));

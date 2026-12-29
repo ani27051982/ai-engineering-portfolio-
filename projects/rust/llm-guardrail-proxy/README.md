@@ -58,7 +58,7 @@ flowchart LR
 
 ## Quick start
 
-Requires Rust 1.85 or later (edition 2024) and, for the UI, Node 22. The Makefile builds outside the repository (`CARGO_TARGET_DIR`, default `~/cargo-target/guard`).
+Requires Rust 1.97 or later (the version of the Docker image, edition 2024) and, for the UI, Node 22. The Makefile builds outside the repository (`CARGO_TARGET_DIR`, default `~/cargo-target/guard`).
 
 ```bash
 make test          # unit and HTTP API tests, offline

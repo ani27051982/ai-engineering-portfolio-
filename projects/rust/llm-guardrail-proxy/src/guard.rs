@@ -204,10 +204,10 @@ pub fn check_input(
                     }
                 }
                 for t in &policy.topics {
-                    if let Some(hit) = t.check(text) {
-                        if !topics.iter().any(|h| h.topic == hit.topic) {
-                            topics.push(hit);
-                        }
+                    if let Some(hit) = t.check(text)
+                        && !topics.iter().any(|h| h.topic == hit.topic)
+                    {
+                        topics.push(hit);
                     }
                 }
             }

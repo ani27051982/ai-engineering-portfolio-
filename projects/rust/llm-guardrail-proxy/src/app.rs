@@ -200,10 +200,10 @@ pub async fn build(config: Config) -> anyhow::Result<(Arc<AppState>, Option<toki
     .counting_in(metrics.limit_fallbacks.clone());
     let sink = match (&config.kafka, &store) {
         (Some(k), _) => {
-            if k.create_topics {
-                if let Err(e) = ensure_topics(k, &service_topics(k), Duration::from_secs(30)).await {
-                    warn!(error = %e, "could not ensure Kafka topics");
-                }
+            if k.create_topics
+                && let Err(e) = ensure_topics(k, &service_topics(k), Duration::from_secs(30)).await
+            {
+                warn!(error = %e, "could not ensure Kafka topics");
             }
             Sink::Kafka(Arc::new(DecisionProducer::new(k)?))
         }
@@ -283,10 +283,10 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let _ = watcher.await;
     // Dropping the last recorder closes the queue; the task drains it and flushes Kafka.
     drop(state);
-    if let Some(t) = recorder_task {
-        if tokio::time::timeout(Duration::from_secs(10), t).await.is_err() {
-            warn!("decisions were still waiting for the sink; they are lost");
-        }
+    if let Some(t) = recorder_task
+        && tokio::time::timeout(Duration::from_secs(10), t).await.is_err()
+    {
+        warn!("decisions were still waiting for the sink; they are lost");
     }
     info!("stopped");
     Ok(())

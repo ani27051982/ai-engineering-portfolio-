@@ -104,10 +104,10 @@ pub fn validate_request(protocol: Protocol, body: &Value) -> Result<(), BadReque
             Some(_) => return Err(BadRequest(format!("{name} must be a whole number up to {limit}"))),
         }
     }
-    if let Some(s) = obj.get("stream") {
-        if !s.is_boolean() {
-            return Err(BadRequest("stream must be a boolean".into()));
-        }
+    if let Some(s) = obj.get("stream")
+        && !s.is_boolean()
+    {
+        return Err(BadRequest("stream must be a boolean".into()));
     }
     Ok(())
 }
@@ -179,7 +179,7 @@ impl<'a> Collector<'a> {
     }
 
     fn label(&mut self, role: Role, v: &'a mut Value) {
-        self.aside(|c| {
+        self.aside(move |c| {
             if let Value::String(text) = v {
                 c.texts.push(RequestText { role, group: c.group, label: true, text });
             }

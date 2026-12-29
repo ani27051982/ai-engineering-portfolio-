@@ -223,11 +223,11 @@ impl Registry {
         let mut entries = self.entries.write();
         let mut next = HashMap::new();
         for spec in &set.file.upstreams {
-            if let Some(e) = entries.get(&spec.id) {
-                if e.upstream.spec() == spec {
-                    next.insert(spec.id.clone(), e.clone());
-                    continue;
-                }
+            if let Some(e) = entries.get(&spec.id)
+                && e.upstream.spec() == spec
+            {
+                next.insert(spec.id.clone(), e.clone());
+                continue;
             }
             let upstream: Arc<dyn Upstream> = match spec.kind {
                 UpstreamKind::Standin => Arc::new(standin::StandinUpstream::new(spec.clone())),

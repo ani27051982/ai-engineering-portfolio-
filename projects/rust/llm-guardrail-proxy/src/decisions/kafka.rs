@@ -337,10 +337,8 @@ pub async fn run_analytics(
                     }
                 }
             };
-            if paused {
-                if let Err(e) = consumer.assignment().and_then(|a| consumer.resume(&a)) {
-                    warn!(error = %e, "could not resume the partitions");
-                }
+            if paused && let Err(e) = consumer.assignment().and_then(|a| consumer.resume(&a)) {
+                warn!(error = %e, "could not resume the partitions");
             }
             handled
         };

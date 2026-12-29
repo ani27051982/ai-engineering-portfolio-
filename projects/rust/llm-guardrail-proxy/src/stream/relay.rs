@@ -427,10 +427,10 @@ impl StreamRelay {
                         first.push((field, std::mem::take(s)));
                     }
                 }
-                if let Some(block) = v.get_mut("content_block") {
-                    if let Err(b) = self.check_quoted(protocol::quoted_texts(block)) {
-                        return self.anthropic_block(index, ReplyField::Quoted, b);
-                    }
+                if let Some(block) = v.get_mut("content_block")
+                    && let Err(b) = self.check_quoted(protocol::quoted_texts(block))
+                {
+                    return self.anthropic_block(index, ReplyField::Quoted, b);
                 }
                 let mut frames = pass(&v);
                 for (field, text) in first.into_iter().filter(|(_, t)| !t.is_empty()) {
@@ -454,10 +454,10 @@ impl StreamRelay {
                         frames
                     }
                     Some("citations_delta") => {
-                        if let Some(citation) = v.pointer_mut("/delta/citation") {
-                            if let Err(b) = self.check_quoted(protocol::citation_texts(citation)) {
-                                return self.anthropic_block(index, ReplyField::Answer, b);
-                            }
+                        if let Some(citation) = v.pointer_mut("/delta/citation")
+                            && let Err(b) = self.check_quoted(protocol::citation_texts(citation))
+                        {
+                            return self.anthropic_block(index, ReplyField::Answer, b);
                         }
                         pass(&v)
                     }
