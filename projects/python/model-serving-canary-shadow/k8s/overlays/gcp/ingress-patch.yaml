@@ -3,14 +3,15 @@
 # (/predict and its health checks) go to the gateway (health check /health through its
 # BackendConfig); everything else goes to the Release Control UI (cookie affinity and a
 # long timeout for its WebSocket sessions). The admin API and /metrics stay inside.
+# GKE's controller picks the Ingress by the annotation; it does not act on ingressClassName.
 - op: replace
   path: /metadata/annotations
   value:
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: model-serving
 - op: replace
   path: /spec
   value:
-    ingressClassName: gce
     rules:
       - host: REPLACE_WITH_HOSTNAME
         http:

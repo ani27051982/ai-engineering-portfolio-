@@ -9,10 +9,11 @@
 locals {
   oidc_issuer = replace(aws_eks_cluster.main.identity[0].oidc[0].issuer, "https://", "")
 
-  # Workloads that get a role: the projects plus the database bootstrap Job.
+  # Workloads that get a role: the projects, the database bootstrap Job and, with enable_sign_in, Keycloak.
   workloads = merge(
     { for slug, p in local.projects : slug => { namespace = p.namespace, service_account = p.service_account } },
     { "db-bootstrap" = { namespace = var.bootstrap_namespace, service_account = "db-bootstrap" } },
+    { for key in local.sign_in : key => { namespace = local.keycloak.namespace, service_account = local.keycloak.service_account } },
   )
 
   # Bedrock: allow the base model in any region (cross-region inference profiles route between regions)

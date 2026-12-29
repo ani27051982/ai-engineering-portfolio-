@@ -69,9 +69,10 @@ spec:
         - name: conf
           emptyDir:
             sizeLimit: 1Mi
+        # nginx buffers a whole upload (at most 21 MB each) before it passes it on
         - name: tmp
           emptyDir:
-            sizeLimit: 128Mi
+            sizeLimit: 1Gi
 ---
 apiVersion: v1
 kind: Service

@@ -41,7 +41,7 @@ P=[("multi-tenant-llm-gateway","Java 21 • Angular UI",["per-tenant keys, budge
    ("realtime-embedding-pipeline","Go • React UI",["change events to fresh vectors,","LLM enrichment, lag tracking"],'go'),
    ("vector-search-engine","Rust • React UI",["hand-written HNSW, filtered","search, snapshots, cited answers"],'rust'),
    ("llm-guardrail-proxy","Rust • React UI",["injection and PII checks, output","schemas, policy, audit trail"],'rust'),
-   ("graphrag-knowledge-assistant","GenAI (Python) • Streamlit",["entity graph, communities, local,","global and hybrid RAG answers"],'genai'),
+   ("graphrag-knowledge-assistant","GenAI (Python) • Streamlit",["entity graph, communities; naive,","local and global RAG answers"],'genai'),
    ("text-to-sql-analytics","GenAI (Python) • Streamlit",["schema RAG, SQL guard, read-only","execution, self-correction"],'genai'),
    ("incident-response-agents","Agentic (Python) • React UI",["triage, diagnosis and runbook","agents, approval gates"],'agent'),
    ("customer-support-agents","Agentic (TypeScript) • React",["supervisor, specialists, policy","checks, approvals, human handoff"],'agent'),
@@ -55,6 +55,13 @@ for i,p in enumerate(P): svc(i,*p)
 x0=32+3*(W+12); y0=390+5*152
 g.box(x0,y0,x0+W,y0+140,"Shared conventions",["offline mode with labelled stand-ins,","OpenAI and Anthropic adapters,","JSON Schema for every message"],'gray')
 
+# The sign-in in front of the order saga: a line in the gap between the second and the third column.
+xs=32+(W+12)
+g.box(xs,y0,xs+2*W+12,y0+140,"shared/sign-in-gateway with Keycloak",["Java 21 • one sign-in for the projects that use it",
+      "sessions kept on the server, roles, rate limits, a circuit breaker;","in front of order-saga-ai"],'gray',w=4)
+xm=xs+W+6; ys=390+152+70
+g.d.line([(xm,y0),(xm,ys),(xm+8,ys)],fill=(118,128,143),width=4)
+
 Y0,Y1=1364,1489
 g.box(40,Y0,600,Y1,"Java, Python and Node.js topics",["gateway.usage, fraud.decisions, evalh.*, ledger-*,","regrag-*, llmobs-*, docqa.*, mcp.*, saga.*"],'amber')
 g.box(620,Y0,1180,Y1,"Go and Rust topics",["rag.document.*, emb.cdc.events,","vse.vectors.upsert, guard.decisions"],'amber')
@@ -63,7 +70,7 @@ for x in (320,900,1480): g.arrow([(x,1309),(x,1362)],both=True)
 
 Y0,Y1=1554,1679
 g.box(40,Y0,880,Y1,"PostgreSQL 16 with pgvector",["one database per project, migrations in code; HNSW vector","indexes for RAG; RDS, Flexible Server or Cloud SQL in the cloud"],'blue',w=4)
-g.box(920,Y0,1760,Y1,"Redis 7 (one index per project)",["rate limits, budgets, caches, idempotency keys and locks;","ElastiCache, Azure Cache for Redis or Memorystore in the cloud"],'red',w=4)
+g.box(920,Y0,1760,Y1,"Redis 7 (own key prefix per project)",["rate limits, budgets, caches, idempotency keys and locks;","ElastiCache, Azure Cache for Redis or Memorystore in the cloud"],'red',w=4)
 g.arrow([(600,1499),(600,1552)],both=True)
 g.arrow([(1200,1499),(1200,1552)],both=True)
 
@@ -74,18 +81,19 @@ g.box(1160,Y0,1760,Y1,"Terraform in infra/",["AWS EKS, Azure AKS or GCP GKE Auto
 
 g.arrow([(560,1840),(618,1840)],dash=True); g.d.text((565,1812),"images",font=_f(14),fill=q)
 g.arrow([(1160,1840),(1102,1840)],dash=True); g.d.text((1106,1812),"cluster",font=_f(14),fill=q)
-# Terraform creates the managed Postgres and Redis
-g.arrow([(1460,1774),(1460,1681)],"managed Postgres and Redis",(1472,1717),dash=True)
+# Terraform creates the managed Postgres, Redis and Kafka
+g.arrow([(1460,1774),(1460,1681)],"managed Postgres, Redis, Kafka",(1472,1717),dash=True)
 g.arrow([(1460,1711),(460,1711),(460,1681)],dash=True)
 g.foot(1941,"Blue: Java and Postgres • Teal: Python • Purple: Node.js • Cyan: Go • Orange: Rust • Pink: GenAI • Indigo: agentic • Amber: Kafka • Red: Redis",
        "Kafka: keyed topics, idempotent producers, commit after the database write, dead-letter topics; MSK, Event Hubs or Google Managed Kafka in the cloud",
-       "About 3,640 offline, 630 integration and 816 web UI tests across the twenty-one projects, run in GitHub Actions.",
+       "About 4,280 offline, 695 integration and 854 web UI tests across the twenty-one projects, run in GitHub Actions.",
        "Every project has local, aws, azure and gcp overlays; managed Postgres, Redis and Kafka over TLS and SASL, workload identity and External Secrets.")
 g.key([('blue',"Java service, or Postgres"),('teal',"Python service"),('purp',"Node.js service"),('go',"Go service"),('rust',"Rust service"),
        ('genai',"GenAI service"),('agent',"agentic service"),('amber',"Kafka topics"),('red',"Redis"),('green',"CI"),
-       ('gray',"users, shared conventions, packaging and cloud"),('band',"layer")],
+       ('gray',"users, sign-in, shared conventions, packaging and cloud"),('band',"layer")],
       [('solid',"requests"),('both',"messages and rows, written and read"),('dash',"CI and deployment")])
 # The overlays deploy every service: a line in added white space on the right.
-im=Image.new('RGB',(g.img.width+80,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
-g.arrow([(860,1894),(860,1910),(1812,1910),(1812,830),(1782,830)],"runs",(1822,1400),dash=True)
+im=Image.new('RGB',(g.img.width+110,g.img.height),'white'); im.paste(g.img,(0,0)); g.img=im; g.d=ImageDraw.Draw(im)
+g.arrow([(860,1894),(860,1910),(1842,1910),(1842,830),(1782,830)],"runs",(1852,1150),dash=True)
+g.arrow([(1460,1711),(1806,1711),(1806,1426),(1782,1426)],dash=True)
 g.save(sys.argv[1])

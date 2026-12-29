@@ -18,6 +18,17 @@ cluster_admin_object_ids = ["00000000-0000-0000-0000-000000000000"] # an Entra I
 
 # projects = ["doc-qa-citations", "streaming-rag-service", "incident-response-agents"]
 
+# The shared sign-in (Keycloak and its gateway), which the cloud overlays of order-saga-ai need.
+# enable_sign_in = true
+
+# The projects' azure overlays use the Ingress class of this add-on. Microsoft's security patches for its NGINX
+# ended in November 2026: set false for a cluster without public ingress, or bring another controller.
+enable_app_routing = true
+
+# order-saga-ai has 11 topics, a Standard namespace holds 10. Premium costs many times as much per namespace. Set it
+# before the first apply: later it replaces the namespace, with its topics and events.
+# eventhubs_sku_overrides = { "order-saga-ai" = "Premium" }
+
 # Azure OpenAI with Entra ID auth and a private endpoint. Check model and quota availability per region.
 enable_azure_openai   = false
 azure_openai_location = "eastus2"

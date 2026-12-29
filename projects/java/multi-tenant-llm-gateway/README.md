@@ -464,7 +464,7 @@ They follow the Terraform contract (`infra/README.md`): namespace `llm-gateway`,
 The Ingress sends `/v1` to the API (every call needs an API key) and everything else to the console, whose nginx proxies `/api/` to the API itself. The load balancer checks `/actuator/health/readiness` on the API and `/healthz` on the console.
 
 - **AWS:** MSK with SASL/SCRAM over TLS on 9096 (the Terraform default), replication factor 3 across three brokers, and the gateway creates its two topics. TLS only (9094) is `KAFKA_SECURITY_PROTOCOL=SSL`; IAM (9098) needs a signer this client does not ship.
-- **Azure:** Event Hubs with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as password, both from the secret. `KAFKA_CREATE_TOPICS=false`: create `gateway.usage` and `gateway.usage.DLT` (3 partitions) as event hubs with Terraform's `kafka_topics`. `KAFKA_COMPRESSION_TYPE=gzip`, because Event Hubs refuses lz4. The access key in `REDIS_URL` must be percent-encoded.
+- **Azure:** Event Hubs with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as password, both from the secret. `KAFKA_CREATE_TOPICS=false`: create `gateway.usage` and `gateway.usage.DLT` (3 partitions) as event hubs with Terraform's `kafka_topics`. `KAFKA_COMPRESSION_TYPE=gzip`, because Event Hubs refuses lz4. Terraform percent-encodes the access key in `REDIS_URL`; do the same in a secret of your own.
 - **Google Cloud:** the Terraform secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement. The overlay overrides it, as env entries on the API and billing containers, with SASL_SSL PLAIN: the service account email as user and its base64 encoded key from the secret `llm-gateway-kafka-sasl` as password, which Managed Kafka accepts.
 
 ```bash

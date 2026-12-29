@@ -3,9 +3,9 @@
 Specification for drawing `infra/terraform/azure` as one architecture diagram. Five horizontal bands, top to
 bottom, each a full-width rounded rectangle with its title at the left edge. Boxes inside a band are laid out
 left to right in the order listed. Solid arrows carry application traffic, dashed arrows carry identity,
-secrets or image pulls. Arrow labels are short and sit at the arrow's midpoint.
+secrets, image pulls or network rules. Arrow labels are short and sit at the arrow's midpoint.
 
-Suggested canvas 1800 x 1250 px, landscape. Outer frame labelled "Azure subscription, resource group
+Suggested canvas 1860 x 1825 px. Outer frame labelled "Azure subscription, resource group
 rg-<prefix>-<env> (VNet 10.42.0.0/16)" around bands 2 to 5; band 1 sits above it.
 
 ## Band 1: Users and ingress
@@ -22,13 +22,15 @@ A large box "AKS (Azure CNI Overlay + Cilium, Entra ID + Azure RBAC, Workload ID
 
 | Id | Box | Sub-label |
 |---|---|---|
-| K1 | Namespace per project | 21 namespaces, as in the project overlays |
+| K1 | Namespace per project | 15 namespaces, as in the project overlays |
 | K2 | App pods | API and worker Deployments; service account = project slug; label azure.workload.identity/use |
 | K3 | External Secrets Operator | SecretStore per namespace (azurekv, WorkloadIdentity) |
 | K4 | Kubernetes Secret | <project>-secrets: DATABASE_URL, REDIS_URL, KAFKA_* |
 | K5 | db-bootstrap Job | namespace platform-bootstrap; roles, grants, CREATE EXTENSION vector |
+| K6 | Sign-in gateway | in the project's namespace; for order-saga-ai; sessions in Redis |
+| K7 | Keycloak | namespace identity (enable_sign_in); one for all projects, reads its KC_* settings from a Secret of its own |
 
-Draw K1 as a container around K2 and K4, with "x21" in its corner.
+Draw K1 as a container around K2 and K4, with "x15" in its corner.
 
 ## Band 3: Managed data services (snet-postgres and snet-private-endpoints)
 
@@ -39,15 +41,15 @@ Draw K1 as a container around K2 and K4, with "x21" in its corner.
 | D3 | Azure Event Hubs (Kafka endpoint) | one namespace per project, :9093 SASL_SSL, private endpoints |
 | D4 | Private DNS zones + NSGs | postgres, privatelink.redis, privatelink.servicebus; only snet-aks admitted |
 
-Draw D4 as a thin bar along the top edge of band 3.
+Draw D4 as a thin bar along the bottom edge of band 3.
 
 ## Band 4: Identity, secrets and registry
 
 | Id | Box | Sub-label |
 |---|---|---|
-| S1 | Microsoft Entra Workload ID | user-assigned identity + federated credential per project (AKS OIDC issuer) |
-| S2 | Azure Key Vault | RBAC mode, <slug>-runtime secrets, platform-db-bootstrap, firewall |
-| S3 | Azure Container Registry | <acr>.azurecr.io/<slug>, AcrPull for the kubelet identity |
+| S1 | Microsoft Entra Workload ID | user-assigned identity + federated credential per project (AKS OIDC issuer) and for identity/identity-secrets |
+| S2 | Azure Key Vault | RBAC mode, <slug>-runtime secrets, platform-db-bootstrap, keycloak-runtime, firewall |
+| S3 | Azure Container Registry | <acr>.azurecr.io/<slug> and <slug>-ui, AcrPull for the kubelet identity; sign-in-gateway and sign-in-keycloak |
 | S4 | AKS identities | control plane identity (Network Contributor on snet-aks), kubelet identity |
 
 ## Band 5: LLM endpoint (optional)
@@ -62,7 +64,12 @@ Draw D4 as a thin bar along the top edge of band 3.
 | From | To | Style | Label |
 |---|---|---|---|
 | U1 | I1 | solid | HTTPS |
-| I1 | K2 | solid | ingress |
+| I1 | K2 | solid | other projects |
+| I1 | K6 | solid | order-saga-ai |
+| I1 | K7 | solid | sign-in page |
+| K6 | K7 | both ways | sign-in |
+| K6 | K2 | solid | signed token |
+| K7 | D1 | solid | Keycloak's own database |
 | U2 | S3 | dashed | docker push (AcrPush) |
 | U2 | K1 | dashed | kubectl apply -k |
 | U2 | S2 | dashed | terraform writes secrets |
@@ -78,8 +85,11 @@ Draw D4 as a thin bar along the top edge of band 3.
 | S4 | S3 | dashed | AcrPull |
 | K2 | L1 | solid | chat and embeddings (Entra token) |
 | L1 | L2 | solid | private |
+| D4 | D1 | dashed | network rule |
+| D4 | D2 | dashed | network rule |
+| D4 | D3 | dashed | network rule |
 
 ## Legend
 
 Solid arrow: request or data flow. Dashed arrow: identity, secret or image flow. Grey box: optional
-(band 5). Footnote: "Terraform: infra/terraform/azure. Rough dev cost about $610 per month at list price."
+(band 5). Footnote: "Terraform: infra/terraform/azure. Rough dev cost about $1,080 per month at list price for all fifteen projects, about $730 with two nodes."

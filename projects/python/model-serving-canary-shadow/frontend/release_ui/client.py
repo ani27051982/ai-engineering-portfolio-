@@ -63,10 +63,9 @@ class GatewayClient:
         *,
         admin: bool = False,
         json: Any = None,
-        headers: dict[str, str] | None = None,
         ok: tuple[int, ...] = (200,),
     ) -> Any:
-        sent = dict(headers or {})
+        sent: dict[str, str] = {}
         if admin:
             if not self.admin_token:
                 raise ApiError("an admin token is needed for this page", status_code=401)
@@ -93,8 +92,9 @@ class GatewayClient:
 
     def predict(self, features: list[float], request_id: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"features": features}
-        headers = {"X-Request-ID": request_id} if request_id else None
-        return self._request("POST", "/predict", json=body, headers=headers)
+        if request_id:
+            body["request_id"] = request_id  # not as a header: those hold ASCII only
+        return self._request("POST", "/predict", json=body)
 
     def metrics_text(self) -> str:
         try:
@@ -132,11 +132,14 @@ class GatewayClient:
     def reset_compare(self) -> dict[str, Any]:
         return self._request("POST", "/admin/compare/reset", admin=True)
 
-    def promote(self) -> dict[str, Any]:
-        return self._request("POST", "/admin/promote", admin=True)
+    def promote(self, expected_production: str | None = None) -> dict[str, Any]:
+        """``expected_production``: the version the admin saw; 409 if it is another one now."""
+        body = {"expected_production": expected_production}
+        return self._request("POST", "/admin/promote", admin=True, json=body)
 
-    def rollback(self) -> dict[str, Any]:
-        return self._request("POST", "/admin/rollback", admin=True)
+    def rollback(self, expected_production: str | None = None) -> dict[str, Any]:
+        body = {"expected_production": expected_production}
+        return self._request("POST", "/admin/rollback", admin=True, json=body)
 
     def models(self) -> dict[str, Any]:
         return self._request("GET", "/admin/models", admin=True)

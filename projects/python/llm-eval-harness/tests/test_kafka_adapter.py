@@ -7,7 +7,7 @@ import pytest
 
 from evalh.cli import main
 from evalh.distributed.kafka_client import (ConfluentFactory, DeliveryError, KafkaSettings, KafkaUnavailable,
-                                            partitions_of, produce_and_wait)
+                                            MessageRefused, partitions_of, produce, produce_and_wait)
 from tests.conftest import BASELINE_PATH, SUITE_PATH
 
 STUB = {"LLM_PROVIDER": "stub"}
@@ -126,3 +126,24 @@ def test_cli_memory_transport_gates_and_publishes(tmp_path, capsys):
     assert main(args + ["--target", "demo-regressed"], STUB) == 1
     assert "Pass rate 0.333 (18/54 trials)" in capsys.readouterr().out
     assert main(args + ["--target", "nope"], STUB) == 2
+
+
+def test_a_message_the_broker_can_never_take_is_told_from_an_outage():
+    """Real librdkafka: over message.max.bytes it raises from produce() before anything is sent."""
+    s = KafkaSettings.from_env({"KAFKA_BOOTSTRAP_SERVERS": NO_BROKER})
+    producer = ConfluentFactory().producer({**s.producer_config("t-large"), "log_level": 0})
+    with pytest.raises(MessageRefused, match="MSG_SIZE_TOO_LARGE"):
+        produce(producer, "t", "k", b"x" * 1_200_000, [], lambda err, msg: None)
+
+    class Err:
+        def __init__(self, code):
+            self._code = code
+
+        def code(self):
+            return self._code
+
+    with pytest.raises(MessageRefused):
+        produce_and_wait(FakeProducer(Err(10)), "t", "k", b"v", [], 1)
+    with pytest.raises(DeliveryError) as err:
+        produce_and_wait(FakeProducer(Err(-192)), "t", "k", b"v", [], 1)  # timed out: the broker is away
+    assert not isinstance(err.value, MessageRefused)

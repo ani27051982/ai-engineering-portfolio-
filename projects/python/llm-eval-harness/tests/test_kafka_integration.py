@@ -8,6 +8,7 @@ Every run uses its own topic names and worker group (random suffix), creates the
 client and deletes them afterwards, so reruns against the same broker do not collide.
 """
 
+import dataclasses
 import json
 import os
 import threading
@@ -25,6 +26,8 @@ from evalh.distributed.worker import Worker, WorkerOptions
 from evalh.gate import GateThresholds, compare
 from evalh.judge import StandInJudge
 from evalh.runner import run_suite
+from evalh.suite import parse_suite
+from evalh.trace import Trace
 from evalh.wiring import build_target
 from tests.conftest import BASELINE_PATH, comparable
 
@@ -155,6 +158,38 @@ def test_poison_request_goes_to_dead_letter_topic(kafka, workers):
     h = m.header_map(found.headers())
     assert h[m.H_DLQ_REASON] == "poison" and "value is not JSON" in h[m.H_DLQ_ERROR]
     assert h[m.H_DLQ_TOPIC] == settings.trials_topic and found.value() == b"{not json"
+
+
+def test_an_answer_larger_than_a_message_is_dead_lettered_and_the_run_goes_on(kafka):
+    """librdkafka refuses it at once; before, every worker that got the request died on it."""
+    settings, factory = kafka  # requests of its own: the workers of the other tests do not know this agent
+    settings = dataclasses.replace(settings, worker_group=f"{settings.worker_group}-large",
+                                   trials_topic=f"{settings.trials_topic}-large")
+    ensure_topics(settings, factory, timeout_s=20)
+    suite = parse_suite({"suite": "large", "trials": 1, "cases": [
+        {"id": c, "input": c, "checks": [{"type": "contains", "value": "x"}]} for c in ("large", "small")]})
+
+    class Agent:
+        name = "large"
+
+        def run(self, case_input, seed, case_id=""):
+            return Trace(output="x" * (1_200_000 if case_id == "large" else 10))
+
+    w = Worker(settings, factory, lambda name: (Agent(), "agent"), JUDGE, worker_id="it-worker-large",
+               options=WorkerOptions(poll_timeout_s=0.5, stats_interval_s=3600), log=lambda _: None)
+    t = threading.Thread(target=w.run, daemon=True)
+    t.start()
+    try:
+        wait_for_assignments(settings, factory, members=1)
+        results = Coordinator(settings, factory).run(suite, "large", timeout_s=120)
+    finally:
+        w.stop_event.set()
+        t.join(30)
+        admin = factory.admin(settings.admin_config())  # the client has to live until the answer is there
+        admin.delete_topics([settings.trials_topic])[settings.trials_topic].result(30)
+    d = results["distributed"]
+    assert (d["received"], d["dead_lettered"], d["timed_out"]) == (1, 1, 0)
+    assert "MSG_SIZE_TOO_LARGE" in results["cases"][0]["failures"][0]
 
 
 def test_run_completed_is_readable_as_a_trend(kafka, demo_suite):

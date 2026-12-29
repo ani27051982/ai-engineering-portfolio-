@@ -7,16 +7,19 @@ bus, question analytics and the client configuration."""
 
 import json
 import sqlite3
+import time
 import zlib
 from dataclasses import replace
 from pathlib import Path
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
 from docqa.api import create_app
 from docqa.blobs import BlobCorrupt, BlobMissing, BlobStore
 from docqa.config import Settings
+from docqa.embeddings import EmbeddingError
 from docqa.events import INGESTED, QUESTION_ANSWERED, UPLOADED
 from docqa.events.analytics import AnalyticsConsumer, question_hash
 from docqa.events.clients import EventClients
@@ -26,8 +29,9 @@ from docqa.events.memory import FakeKafkaError, FakeMessage, InMemoryBroker
 from docqa.events.publishers import AsyncPublisher, PublishError, SyncPublisher
 from docqa.events.schemas import SchemaError, SchemaRegistry
 from docqa.events.worker import IngestWorker, WorkerStopped, backoff_ms
+from docqa.ingest import content_hash
 from docqa.service import DocQA
-from tests.conftest import API_KEY, SAMPLE_DIR, make_settings
+from tests.conftest import API_KEY, SAMPLE_DIR, OtherEmbedder, make_settings
 
 HEADERS = {"X-API-Key": API_KEY}
 PDF = SAMPLE_DIR / "it-security-policy.pdf"
@@ -149,6 +153,9 @@ def _message(record, **changes) -> FakeMessage:
      "no schema for document.uploaded v9"),
     ({"headers": [("event-type", b"question.answered"), ("schema-version", b"1")]},
      "expected event type"),
+    ({"headers": [("event-type", b"document.uploaded"), ("schema-version", "\u00b2".encode())]},
+     "invalid schema-version"),
+    ({"value": b'{"size_bytes": 1' + b"0" * 5000 + b"}"}, "not JSON"),
     ({"key": b"0123456789abcdef"}, "does not match document_id"),
     ({"value": b'{"document_id": "x"}'}, "invalid"),
 ])
@@ -207,6 +214,15 @@ def test_blob_store_is_content_addressed_and_checked(tmp_path):
 
 
 # publishers ------------------------------------------------------------------------------
+
+def test_a_record_the_client_refuses_is_a_publish_error(tmp_path):
+    class Refusing:
+        def produce(self, *args, **kwargs):
+            raise RuntimeError("Broker: Message size too large")
+
+    with pytest.raises(PublishError, match="too large"):
+        SyncPublisher(Refusing(), 1.0).publish(uploaded_record(kafka_settings(tmp_path), b"x"))
+
 
 def test_sync_publisher_waits_for_the_acknowledgement(tmp_path):
     broker = InMemoryBroker()
@@ -307,7 +323,7 @@ def test_transient_failure_is_retried_with_backoff(bus, monkeypatch):
     def flaky(data, filename):
         calls.append(1)
         if len(calls) == 1:
-            raise sqlite3.OperationalError("database is locked")
+            raise EmbeddingError("OpenAI returned HTTP 500")
         return real(data, filename)
 
     monkeypatch.setattr(worker.qa, "ingest_bytes", flaky)
@@ -315,6 +331,234 @@ def test_transient_failure_is_retried_with_backoff(bus, monkeypatch):
     assert stats.retries == 1 and stats.ingested == 1 and stats.dead_lettered == 0
     assert bus.sleeps == [0.01]
     assert json.loads(bus.records(bus.settings.topic_ingested)[0].value())["attempts"] == 2
+
+
+def failing_store(monkeypatch, bus, worker, calls: int):
+    """The worker's database is away for the first ``calls`` calls of either kind."""
+    left = [calls]
+
+    def away(real):
+        def call(*args, **kwargs):
+            if left[0] > 0:
+                left[0] -= 1
+                raise sqlite3.OperationalError("unable to open database file")
+            return real(*args, **kwargs)
+        return call
+
+    for owner, name in ((worker.qa, "ingest_bytes"), (worker.qa.store, "finish_job"),
+                        (worker.qa.store, "start_attempt")):
+        monkeypatch.setattr(owner, name, away(getattr(owner, name)))
+
+
+def test_a_database_outage_is_waited_out_without_using_up_attempts(bus, monkeypatch):
+    doc_id = bus.upload(PDF.name, PDF.read_bytes()).json()["id"]
+    worker = bus.worker()
+    failing_store(monkeypatch, bus, worker, calls=10)  # more than KAFKA_MAX_ATTEMPTS
+    stats = worker.run(idle_timeout_s=5, max_messages=1, stats_interval_s=3600)
+    assert stats.waits == 10 and stats.retries == 0 and stats.dead_lettered == 0
+    assert stats.consumed == 1 and stats.ingested == 1 and stats.committed == 1
+    assert bus.sleeps[:4] == [0.01, 0.02, 0.04, 0.08]
+    assert json.loads(bus.records(bus.settings.topic_ingested)[0].value())["attempts"] == 1
+    assert bus.client.get(f"/documents/{doc_id}").json()["status"] == "ingested"
+
+
+def test_a_lasting_database_outage_leaves_the_record_for_later(bus, monkeypatch):
+    doc_id = bus.upload(PDF.name, PDF.read_bytes()).json()["id"]
+    worker = bus.worker()
+    failing_store(monkeypatch, bus, worker, calls=10**9)
+    stats = worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+    assert stats.committed == 0 and stats.dead_lettered == 0 and bus.committed(doc_id) is None
+    assert bus.drain().stats.ingested == 1  # a healthy worker finds it
+
+
+def test_a_statement_that_always_times_out_does_not_block_its_partition(bus, monkeypatch):
+    slow = bus.upload("slow.txt", b"a_a_a_a_a_a").json()["id"]
+    worker = bus.worker()
+
+    def too_slow(data, filename):
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(worker.qa, "ingest_bytes", too_slow)
+    stats = worker.run(idle_timeout_s=0.5, max_messages=1, stats_interval_s=3600)
+    assert stats.dead_lettered == 1 and stats.retries == 2 and stats.waits == 0
+    assert bus.client.get(f"/documents/{slow}").json()["status"] == "failed"
+
+
+def test_a_rewind_that_fails_stops_the_worker_instead_of_skipping_the_record(bus, monkeypatch):
+    doc_id = bus.upload(PDF.name, PDF.read_bytes()).json()["id"]
+    [first] = bus.records(bus.settings.topic_uploaded)
+    other = uploaded_record(bus.settings, b"Parking is free.", "a.txt", bus.blobs)
+    produce(bus.broker, OutgoingRecord(other.topic, first.key(), b"{}", other.headers))
+    worker = bus.worker()  # the second record is on the same partition
+    failing_store(monkeypatch, bus, worker, calls=1)
+
+    def seek(partition):
+        raise RuntimeError("Local: Erroneous state")
+
+    monkeypatch.setattr(worker.consumer, "seek", seek)
+    with pytest.raises(WorkerStopped, match="could not rewind"):
+        worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+    assert bus.committed(doc_id) is None
+    assert bus.drain().stats.ingested == 1
+
+
+def test_a_failed_status_that_cannot_be_written_is_not_skipped(bus, monkeypatch):
+    doc_id = bus.upload("broken.pdf", CORRUPT_PDF).json()["id"]
+    worker = bus.worker()
+    real, calls = worker.qa.store.finish_job, []
+
+    def finish_job(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(worker.qa.store, "finish_job", finish_job)
+    stats = worker.run(idle_timeout_s=5, max_messages=1, stats_interval_s=3600)
+    assert stats.waits == 1 and stats.dead_lettered == 1
+    assert bus.client.get(f"/documents/{doc_id}").json()["status"] == "failed"
+
+
+def test_a_correction_that_equals_another_file_retires_the_old_version_in_kafka_mode(bus):
+    bus.upload("a.txt", b"The limit is 100 EUR per night.")
+    bus.upload("b.txt", b"The limit is 200 EUR per night.")
+    bus.drain()
+    response = bus.upload("b.txt", b"The limit is 100 EUR per night.")
+    assert response.status_code == 200 and response.json()["replaced"]
+    assert [d["source"] for d in bus.client.get("/documents").json()["documents"]] == ["a.txt"]
+
+
+def test_a_queued_upload_without_an_event_is_published_when_it_is_sent_again(bus):
+    data = PDF.read_bytes()
+    sha = content_hash(data)
+    bus.api_qa.store.queue_job(sha[:16], sha, PDF.name, "req-0")  # the API died right after this
+    response = bus.upload(PDF.name, data)
+    assert response.status_code == 202 and response.json()["status"] == "queued"
+    assert len(bus.records(bus.settings.topic_uploaded)) == 1
+    assert bus.upload(PDF.name, data).status_code == 202  # one event more does no harm
+    stats = bus.drain().stats
+    assert stats.ingested == 1 and stats.already_stored == 1
+    assert bus.client.get(f"/documents/{sha[:16]}").json()["status"] == "ingested"
+
+
+def test_a_record_that_kills_its_worker_is_dead_lettered_in_the_end(bus, monkeypatch):
+    doc_id = bus.upload(PDF.name, PDF.read_bytes()).json()["id"]
+
+    class Killed(BaseException):
+        """Stands for SIGKILL: no handler of the worker runs."""
+
+    def killed(data, filename):
+        raise Killed
+
+    for _ in range(bus.settings.max_attempts):
+        worker = bus.worker()
+        monkeypatch.setattr(worker.qa, "ingest_bytes", killed)
+        with pytest.raises(Killed):
+            worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+        assert bus.committed(doc_id) is None
+    worker = bus.worker()
+    monkeypatch.setattr(worker.qa, "ingest_bytes", killed)  # not even called again
+    stats = worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+    assert stats.dead_lettered == 1 and stats.committed == 1
+    [dlt] = bus.records(bus.settings.topic_dead_letter)
+    assert headers_to_dict(dlt.headers())["dlt-error-type"] == "RecordAbandoned"
+    assert bus.client.get(f"/documents/{doc_id}").json()["status"] == "failed"
+    # sending the file again starts from zero
+    assert bus.upload(PDF.name, PDF.read_bytes()).status_code == 202
+    assert bus.drain().stats.ingested == 1
+
+
+def test_a_redelivered_old_version_does_not_come_back(bus):
+    old = bus.upload("limits.txt", b"The limit is 100 EUR per night.").json()["id"]
+    bus.drain()
+    first = bus.records(bus.settings.topic_uploaded)[0]
+    new = bus.upload("limits.txt", b"The limit is 120 EUR per night.").json()["id"]
+    bus.drain()
+    produce(bus.broker, OutgoingRecord(first.topic(), first.key(), first.value(),
+                                       first.headers()))
+    stats = bus.drain().stats
+    assert stats.superseded == 1 and stats.committed == 1 and stats.ingested == 0
+    listed = bus.client.get("/documents").json()["documents"]
+    assert [d["id"] for d in listed] == [new]
+    replaced = bus.client.get(f"/documents/{old}").json()
+    assert replaced["status"] == "replaced" and replaced["source"] == "limits.txt"
+    # one document is ingested, not two
+    assert bus.client.get("/health").json()["ingest_jobs"] == {"queued": 0, "ingested": 1,
+                                                               "failed": 0}
+
+
+def test_a_redelivery_bumps_the_cache_revision_again(bus):
+    class CountingCache:
+        bumps = 0
+
+        def bump_revision(self):
+            self.bumps += 1
+
+    data = PDF.read_bytes()
+    bus.upload(PDF.name, data)
+    DocQA(bus.settings).ingest_bytes(data, PDF.name)  # a worker that died before its bump
+    worker = bus.worker()
+    worker.qa.cache = CountingCache()
+    stats = worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+    assert stats.already_stored == 1 and worker.qa.cache.bumps == 1
+
+
+def test_a_worker_with_another_embedder_stops_without_committing(bus):
+    bus.api_qa.ingest_paths([SAMPLE_DIR / "office-guide.md"])
+    doc_id = bus.upload(PDF.name, PDF.read_bytes()).json()["id"]
+    worker = bus.worker()
+    DocQA(bus.settings, embedder=OtherEmbedder()).close()  # re-embeds the corpus
+    with pytest.raises(WorkerStopped, match="same embedder settings"):
+        worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+    assert worker.qa.store.get_job(doc_id).attempts == 0  # restarts do not use the record up
+    assert bus.committed(doc_id) is None and bus.records(bus.settings.topic_dead_letter) == []
+
+
+def test_heartbeat_moves_while_a_record_is_processed_but_not_for_ever(bus, tmp_path, monkeypatch):
+    import threading
+
+    from docqa.events import worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "HEARTBEAT_EVERY_S", 0.05)
+    beat = tmp_path / "beat"
+    bus.upload(PDF.name, PDF.read_bytes())
+    worker = bus.worker()
+    worker.heartbeat_file = str(beat)
+    real = worker.qa.ingest_bytes
+    moved, stopped = [], []
+
+    def beats_within(seconds: float) -> bool:
+        beat.unlink(missing_ok=True)
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if beat.exists():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def slow(data, filename):
+        moved.append(beats_within(10))
+        monkeypatch.setattr(worker_mod, "RECORD_DEADLINE_S", 0.0)  # taken for stuck
+        time.sleep(0.2)  # a beat that was under way ends
+        stopped.append(not beats_within(0.5))
+        return real(data, filename)
+
+    monkeypatch.setattr(worker.qa, "ingest_bytes", slow)
+    worker.run(idle_timeout_s=0.05, stats_interval_s=3600)
+    assert moved == [True] and stopped == [True]
+    assert not [t for t in threading.enumerate() if t.name == "heartbeat" and t.is_alive()
+                and worker._closed.is_set() and t.join(5) is None and t.is_alive()]
+
+
+def test_a_dead_letter_too_large_with_its_headers_goes_without_the_value(bus):
+    good = uploaded_record(bus.settings, PDF.read_bytes(), PDF.name)
+    value = b"\xff" + b"x" * 950_000
+    produce(bus.broker, OutgoingRecord(good.topic, good.key, value, good.headers))
+    bus.drain()
+    [dlt] = bus.records(bus.settings.topic_dead_letter)
+    headers = headers_to_dict(dlt.headers())
+    assert dlt.value() == b"" and headers["dlt-value-omitted"] == "950001 bytes"
+    assert headers["dlt-reason"] == "poison" and headers["dlt-original-offset"] == "0"
 
 
 def test_dead_letter_after_max_attempts(bus):
@@ -402,6 +646,39 @@ def test_backoff_wait_is_cut_short_by_stop(tmp_path):
     assert stats.retries == 1 and stats.committed == 0
 
 
+def test_analytics_waits_for_the_database_and_skips_what_it_refuses(bus, monkeypatch):
+    class Sink:
+        calls = 0
+
+        def record_question(self, payload):
+            self.calls += 1
+            if self.calls <= 2:
+                raise sqlite3.OperationalError("database is locked")
+            if self.calls == 4:
+                raise sqlite3.IntegrityError("CHECK constraint failed")
+            return True
+
+    for question in ("One question here?", "Another question here?", "A third question?"):
+        bus.client.post("/ask", json={"question": question})
+    bus.analytics.poll()
+    consumer = AnalyticsConsumer(bus.broker.consumer("docqa-analytics"),
+                                 bus.settings.topic_questions, sink=Sink())
+    monkeypatch.setattr(consumer._stop, "wait", lambda seconds: False)
+    real, read = consumer.consumer.poll, []
+
+    def poll(timeout):
+        msg = real(timeout)
+        read.extend([msg] if msg else [])
+        return msg
+
+    monkeypatch.setattr(consumer.consumer, "poll", poll)
+    summary = consumer.run(idle_timeout_s=0.05)
+    assert consumer.sink.calls == 5  # two waits, then one call for each question
+    assert len(read) == 5  # polled between the waits, so it stays in its group
+    assert summary["questions"] == 3 and summary["stored_in_postgres"] == 2
+    assert summary["invalid_events"] == 1
+
+
 # API: 202 flow end to end -----------------------------------------------------------------
 
 def test_upload_is_accepted_ingested_by_the_worker_and_answered(bus):
@@ -449,6 +726,8 @@ def test_corrupt_upload_ends_failed_and_in_the_dead_letter_topic(bus):
 def test_upload_rules_in_kafka_mode(bus):
     assert bus.upload("data.csv", b"a,b").status_code == 415
     assert bus.upload("empty.txt", b"").status_code == 422
+    assert bus.upload("n" * 260 + ".txt", b"Some text.").status_code == 422
+    assert bus.client.get("/documents").json()["documents"] == []  # not a failed job
     assert bus.client.get("/documents/0123456789abcdef").status_code == 404
     bus.broker.available = False
     response = bus.upload("notes.txt", b"Some text that is worth keeping.")

@@ -22,6 +22,7 @@ class TrendScan:
     runs: list[dict[str, Any]]
     rejected: int = 0
     scanned: int = 0
+    complete: bool = True  # False: the scan ran out of time before the end of the topic
 
 
 def read_runs(settings: KafkaSettings, factory: ClientFactory, suite: str, timeout_s: float = 30.0) -> TrendScan:
@@ -57,6 +58,7 @@ def read_runs(settings: KafkaSettings, factory: ClientFactory, suite: str, timeo
                 scan.runs.append(m.decode(m.RUN_COMPLETED, msg.value(), msg.headers()))
             except m.MessageError:
                 scan.rejected += 1
+        scan.complete = len(done) == len(ends)
     finally:
         reader.close()
     # One suite's runs share a partition (key = suite name), so partition order is completion order.
@@ -69,8 +71,10 @@ def _score(x: float | None) -> str:
 
 def format_trend(suite: str, scan: TrendScan, topic: str, last: int | None = None) -> str:
     runs = scan.runs[-last:] if last else scan.runs
+    partial = [] if scan.complete else [
+        f"note: partial: the scan of {topic} stopped after its time limit, newer runs may be missing"]
     if not runs:
-        return f"Suite {suite}: no runs on {topic}"
+        return "\n".join([f"Suite {suite}: no runs on {topic}", *partial])
     lines = [f"Suite {suite}: {len(scan.runs)} run(s) on {topic}" + (f", showing the last {len(runs)}" if last and
                                                                        len(scan.runs) > len(runs) else ""), "",
              f"{'Completed at':<26}{'Run id':<27}{'Target':<16}{'Git sha':<10}{'Pass rate':<11}{'Judge':<7}"
@@ -88,6 +92,7 @@ def format_trend(suite: str, scan: TrendScan, topic: str, last: int | None = Non
         lines.append("Judge score: " + " -> ".join(f"{x:.2f}" for x in scores))
     if scan.rejected:
         lines.append(f"note: {scan.rejected} message(s) for this suite failed schema validation and were skipped")
+    lines += partial
     return "\n".join(lines)
 
 

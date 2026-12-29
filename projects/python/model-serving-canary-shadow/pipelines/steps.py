@@ -85,12 +85,14 @@ def start_shadow_step(
     registered: dict[str, Any],
     serving_url: str | None,
     admin_token: str | None,
-    state_file: str,
+    state_file: str | None,
 ) -> dict[str, Any]:
     """Put the new candidate in shadow mode.
 
-    If the gateway is reachable, call its admin API. Otherwise write the router state
-    file so the gateway starts with the candidate in shadow mode on its next start.
+    If the gateway is reachable, call its admin API; an answer that refuses the change fails
+    the step. If nothing listens there, write the router state file so the gateway starts with
+    the candidate in shadow mode on its next start. ``state_file=None`` (shared mode, where
+    the gateways do not read that file) fails the step instead.
     """
     candidate = registered["candidate_version"]
     payload = {"candidate_version": candidate, "mode": "shadow"}
@@ -100,14 +102,18 @@ def start_shadow_step(
                 f"{serving_url.rstrip('/')}/admin/router",
                 json=payload,
                 headers={"X-Admin-Token": admin_token},
-                timeout=5,
+                timeout=30,
             )
             resp.raise_for_status()
             return {"applied_via": "admin_api", "router": resp.json()}
-        except httpx.HTTPError as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if state_file is None:
+                raise
             logger.info("gateway not reachable (%s); writing router state file", exc)
+    if state_file is None:
+        raise RuntimeError("SERVING_URL and ADMIN_TOKEN are needed to start the shadow test on "
+                           "gateways in shared mode")
     path = Path(state_file)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({**payload, "canary_percent": 0.0}, indent=2, sort_keys=True))
     return {"applied_via": "state_file", "state_file": str(path), "router": payload}
-

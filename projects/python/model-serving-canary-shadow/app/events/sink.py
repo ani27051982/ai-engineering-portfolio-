@@ -54,9 +54,12 @@ class EventPublisher:
         return self.publisher.publish(record)
 
     def prediction(self, record: PredictionRecord) -> bool:
-        """Key = request id: the served record and its mirror copy share a partition."""
+        """Key = request id: the served record and its mirror copy share a partition. The id
+        that the caller sent travels in the correlation-id header, so consumers of the previous
+        version, whose schema is closed, still accept the record."""
         return self._send(PREDICTION_LOGGED, self.settings.topic_predictions,
-                          record.request_id, prediction_payload(record), record.request_id)
+                          record.request_id, prediction_payload(record),
+                          record.caller_id or record.request_id)
 
     def promoted(self, from_version: str | None, to_version: str, window_id: str,
                  evidence: dict[str, Any]) -> bool:

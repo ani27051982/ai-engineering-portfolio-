@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from docqa.answer import NOT_FOUND, SYSTEM_PROMPT, LLMAnswerer, parse_answer, postprocess
+from docqa.llm import LLMError
 from docqa.retrieval import Hit
 from docqa.service import DocQA
 from docqa.store import ChunkRow
@@ -131,3 +132,40 @@ def test_extracted_list_item_keeps_its_lead_in(sample_qa):
     result = sample_qa.ask("Is lightning damage covered by the warranty?")
     assert result.answer.startswith("The warranty does not cover: damage caused by lightning")
     assert (result.citations[0].title, result.citations[0].page) == ("Product Warranty Guide", 2)
+
+
+def test_an_uncited_sentence_cannot_hide_behind_an_abbreviation_like_word():
+    result = postprocess("q", "The bonus is 5000 EUR under the new terms. Leave is 27 days [1].",
+                         SOURCES, support=0.9, generator="test")
+    assert result.answer == "Leave is 27 days [1]."
+    assert [s.text for s in result.dropped] == ["The bonus is 5000 EUR under the new terms."]
+
+
+def test_every_list_item_has_to_cite_for_itself():
+    parsed = parse_answer("- Leave is 27 days [1]\n- Lunch is free\n2. Hotels cap\n"
+                          "   at 160 EUR [2]", 2)
+    assert [(s.text, s.citations, s.valid) for s in parsed] == [
+        ("Leave is 27 days", [1], True),
+        ("Lunch is free", [], False),
+        ("Hotels cap at 160 EUR", [2], True),
+    ]
+
+
+def test_question_and_answer_in_another_script(qa):
+    qa.ingest_bytes("Die Größe beträgt genau zwölf Meter.".encode(), "masse.txt")
+    qa.ingest_bytes("कर्मचारियों को हर साल 27 दिन की छुट्टी मिलती है।".encode(), "leave.txt")
+    result = qa.ask("Beträgt die Größe zwölf Meter?")
+    assert result.answer == "Die Größe beträgt genau zwölf Meter [1]."
+    result = qa.ask("हर साल कितने दिन की छुट्टी मिलती है?")
+    assert not result.refused and "27 दिन" in result.answer and result.citations[0].page == 1
+
+
+def test_a_failing_model_is_an_error_and_not_a_refusal(sample_qa):
+    class DownChat(FakeChat):
+        def complete(self, system, user):
+            raise LLMError("OpenAI returned HTTP 401: Incorrect API key provided: sk-abc")
+
+    qa = DocQA(sample_qa.settings, store=sample_qa.store, embedder=sample_qa.embedder,
+               answerer=LLMAnswerer(DownChat("")))
+    with pytest.raises(LLMError):
+        qa.ask("How many days of annual leave do full-time employees get?")

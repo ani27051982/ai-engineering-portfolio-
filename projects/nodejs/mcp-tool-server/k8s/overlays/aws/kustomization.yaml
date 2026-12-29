@@ -18,10 +18,10 @@ resources:
   - topics-job.yaml
 images:
   - name: mcp-tool-server
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/mcp-tool-server
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/mcp-tool-server
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: mcp-tool-server-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/mcp-tool-server-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/mcp-tool-server-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: mcp-tool-server-config

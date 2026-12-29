@@ -13,7 +13,7 @@ resource "azurerm_eventhub_namespace" "project" {
   name                          = each.value.eventhubs_namespace
   resource_group_name           = azurerm_resource_group.main.name
   location                      = azurerm_resource_group.main.location
-  sku                           = var.eventhubs_sku
+  sku                           = lookup(var.eventhubs_sku_overrides, each.key, var.eventhubs_sku)
   capacity                      = var.eventhubs_capacity
   minimum_tls_version           = "1.2"
   public_network_access_enabled = false

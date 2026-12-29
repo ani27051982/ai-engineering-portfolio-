@@ -20,15 +20,21 @@ Shapes (plain dicts, validated by the API's response models):
 from __future__ import annotations
 
 import json
+import sys
 import threading
+import time
+from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 
 from . import gate
-from .report import to_baseline
+from .report import trial_errors
 from .store.db import DbSettings, StoreError
-from .store.results_store import ResultsStore, trial_errors
+from .store.results_store import ResultsStore
+
+API_WAIT_S = 3.0  # below the dashboard's 10 s and the readiness probe's 5 s
 
 
 class RunSource(Protocol):
@@ -45,19 +51,29 @@ class RunSource(Protocol):
 
     def case_history(self, suite: str, target: str | None = None, last: int = 10) -> list[dict[str, Any]]: ...
 
+    def count_runs(self) -> dict[str, int]: ...
+
     def close(self) -> None: ...
 
 
 class PostgresSource:
     """The results store. The pool is opened on first use and again after a failed open, so the API starts
-    (and reports itself unhealthy) while Postgres is down, and recovers without a restart."""
+    (and reports itself unhealthy) while Postgres is down, and recovers without a restart.
+
+    Nobody waits long for a database that is away: an answer after 3 s is a 503 the dashboard can show, one
+    after 30 s is a dashboard that gave up. After a failed open the next try is 2 s later, so requests that
+    arrive together do not queue up to fail one after the other."""
 
     kind = "postgres"
+    retry_after_s = 2.0
 
     def __init__(self, settings: DbSettings):
-        self.settings = settings
+        self.settings = replace(settings, connect_timeout_s=min(settings.connect_timeout_s, API_WAIT_S),
+                                pool_timeout_s=min(settings.pool_timeout_s, API_WAIT_S),
+                                tcp_user_timeout_ms=int(API_WAIT_S * 1000), statement_timeout_ms=8000)
         self._store: ResultsStore | None = None
         self._lock = threading.Lock()
+        self._failed_at = float("-inf")
 
     def describe(self) -> str:
         return f"Postgres {self.settings.describe()}"
@@ -65,7 +81,14 @@ class PostgresSource:
     def store(self) -> ResultsStore:
         with self._lock:
             if self._store is None:
-                self._store = ResultsStore.open(self.settings)
+                if time.monotonic() - self._failed_at < self.retry_after_s:
+                    raise StoreError("Postgres is not reachable")
+                try:
+                    self._store = ResultsStore.open(self.settings)
+                except StoreError as exc:  # names the host and the login: for the log, not for a caller
+                    self._failed_at = time.monotonic()
+                    print(f"error: postgres: {exc}", file=sys.stderr, flush=True)
+                    raise StoreError("Postgres is not reachable") from exc
             return self._store
 
     def list_runs(self, suite: str | None = None, target: str | None = None,
@@ -80,6 +103,9 @@ class PostgresSource:
 
     def case_history(self, suite: str, target: str | None = None, last: int = 10) -> list[dict[str, Any]]:
         return self.store().case_history(suite, target, last)
+
+    def count_runs(self) -> dict[str, int]:
+        return self.store().count_runs()
 
     def close(self) -> None:
         with self._lock:
@@ -100,16 +126,16 @@ class ReportsSource:
     def describe(self) -> str:
         return f"results.json files under {self.reports_dir}"
 
-    def _baselines(self) -> dict[str, tuple[dict[str, Any], str]]:
-        found: dict[str, tuple[dict[str, Any], str]] = {}
+    def _baselines(self) -> list[tuple[dict[str, Any], str]]:
+        found: list[tuple[dict[str, Any], str]] = []
         if self.baselines_dir and self.baselines_dir.is_dir():
             for path in sorted(self.baselines_dir.glob("*.json")):
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                if isinstance(data, dict) and "suite" in data and "cases" in data:
-                    found.setdefault(data["suite"], (data, f"baseline file {path.name}"))
+                if isinstance(data, dict) and "suite" in data:
+                    found.append((data, f"baseline file {path.name}"))
         return found
 
     def _load(self) -> list[dict[str, Any]]:
@@ -120,13 +146,15 @@ class ReportsSource:
         for path in sorted(self.reports_dir.rglob("results.json")):
             try:
                 results = json.loads(path.read_text(encoding="utf-8"))
+                gate.check_run(results, str(path))
             except (OSError, ValueError):
                 continue  # a report being written or a stray file: skip it, as a directory listing would
-            if not isinstance(results, dict) or "summary" not in results or "cases" not in results:
-                continue
             rel = path.parent.relative_to(self.reports_dir).as_posix()
             run_id = (results.get("distributed") or {}).get("run_id") or (rel.replace("/", ".") or "root")
-            runs.append(_run_from_results(results, run_id, baselines.get(results["suite"])))
+            try:
+                runs.append(_run_from_results(results, run_id, _baseline_for(results, baselines)))
+            except (KeyError, TypeError):  # JSON of another kind that happens to have cases
+                continue
         runs.sort(key=lambda r: (r["run"]["completed_at"], r["run"]["run_id"]), reverse=True)
         return runs
 
@@ -169,8 +197,21 @@ class ReportsSource:
         rows.sort(key=lambda x: (x["position"], x["case_id"]))  # stable: runs stay oldest first per case
         return rows
 
+    def count_runs(self) -> dict[str, int]:
+        return dict(sorted(Counter(r["run"]["suite"] for r in self._load()).items()))
+
     def close(self) -> None:
         pass
+
+
+def _baseline_for(results: dict[str, Any],
+                  baselines: list[tuple[dict[str, Any], str]]) -> tuple[dict[str, Any], str] | None:
+    """The suite's baseline recorded with the same target, judge and agent model, as far as there is one."""
+    def fit(baseline: dict[str, Any]) -> tuple[bool, ...]:
+        return tuple(baseline.get(k) == results.get(k) for k in ("target", "judge", "agent_llm"))
+
+    of_suite = [b for b in baselines if b[0]["suite"] == results["suite"]]
+    return max(of_suite, key=lambda b: fit(b[0]), default=None)  # the first file of equals
 
 
 def _run_from_results(results: dict[str, Any], run_id: str,
@@ -179,11 +220,15 @@ def _run_from_results(results: dict[str, Any], run_id: str,
     gate_info: dict[str, Any] = {"evaluated": False, "passed": None, "baseline_ref": None, "failures": [],
                                  "metrics": []}
     if baseline is not None:
-        verdict = gate.compare(to_baseline(results), baseline[0], gate.GateThresholds())
+        try:
+            verdict = gate.compare(results, baseline[0], gate.GateThresholds())
+        except gate.GateInputError as exc:
+            verdict = gate.GateResult(False, [str(exc)])
         gate_info = {"evaluated": True, "passed": verdict.passed, "baseline_ref": baseline[1],
                      "failures": verdict.failures, "metrics": verdict.metrics}
     run = {"run_id": run_id, "suite": results["suite"], "target": results["target"],
-           "transport": "kafka" if "distributed" in results else "local", "agent_llm": results.get("agent_llm"),
+           "transport": (results.get("distributed") or {}).get("transport", "local"),
+           "agent_llm": results.get("agent_llm"),
            "judge": results["judge"], "trials_per_case": results["trials"], "seed": results["seed"],
            "git_sha": None, "branch": None, "completed_at": results.get("created_at", ""), "summary": summary,
            "gate": gate_info}
@@ -192,8 +237,8 @@ def _run_from_results(results: dict[str, Any], run_id: str,
 
 def as_baseline(run: dict[str, Any]) -> dict[str, Any]:
     """A run with its cases (get_run) in the shape gate.compare reads."""
-    return {"suite": run["suite"], "target": run["target"], "judge": run["judge"], "trials": run["trials_per_case"],
-            "summary": run["summary"], "cases": run["cases"]}
+    return {"suite": run["suite"], "target": run["target"], "agent_llm": run["agent_llm"], "judge": run["judge"],
+            "trials": run["trials_per_case"], "summary": run["summary"], "cases": run["cases"]}
 
 
 def source_from_env(env: Mapping[str, str]) -> RunSource:

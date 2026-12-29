@@ -81,3 +81,25 @@ jobs:
             done
       - name: Shell syntax of the bootstrap script
         run: sh -n infra/k8s/db-bootstrap/base/bootstrap.sh
+
+  # The roles, grants and password changes of the bootstrap Job, on a server that checks passwords.
+  bootstrap:
+    name: database bootstrap on PostgreSQL 16
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap twice, then check who can open which database
+        run: sh infra/k8s/db-bootstrap/test/bootstrap_test.sh

@@ -27,7 +27,7 @@ from typing import Any
 
 import joblib
 
-from .registry import _VERSION_RE, ModelVersion, RegistryError
+from .registry import _VERSION_RE, ANY, ModelVersion, RegistryError, check_expected
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,10 @@ def _number(version: str) -> int:
     if not match:
         raise RegistryError(f"unknown model version: {version}")
     return int(match.group(1))
+
+
+def _name(number: int | None) -> str | None:
+    return None if number is None else f"v{number}"
 
 
 def _iso(ts: Any) -> str:
@@ -173,14 +177,15 @@ class PostgresRegistry:
     def get_production(self) -> str | None:
         with self.pool.connection() as conn:
             pointer = self._pointer(conn)
-        return f"v{pointer[0]}" if pointer and pointer[0] is not None else None
+        return _name(pointer[0]) if pointer else None
 
     def production_history(self) -> list[str]:
         with self.pool.connection() as conn:
             pointer = self._pointer(conn)
         return [f"v{n}" for n in pointer[1]] if pointer else []
 
-    def set_production(self, version: str, *, details: dict[str, Any] | None = None) -> None:
+    def set_production(self, version: str, *, expected: Any = ANY,
+                       details: dict[str, Any] | None = None) -> None:
         number = _number(version)
         with self.pool.connection() as conn:
             pointer = self._pointer(conn, lock=True)
@@ -191,6 +196,7 @@ class PostgresRegistry:
             if pointer is None or exists is None:
                 raise RegistryError(f"unknown model version: {version}")
             current, history = pointer
+            check_expected(_name(current), expected)
             if current == number:
                 return
             if current is not None:
@@ -202,9 +208,10 @@ class PostgresRegistry:
             )
             self._audit(conn, "promote", current, number, details or {})
 
-    def rollback_production(self) -> str:
+    def rollback_production(self, *, expected: Any = ANY) -> str:
         with self.pool.connection() as conn:
             pointer = self._pointer(conn, lock=True)
+            check_expected(_name(pointer[0]) if pointer else None, expected)
             if not pointer or not pointer[1]:
                 raise RegistryError("no earlier production version to roll back to")
             current, history = pointer

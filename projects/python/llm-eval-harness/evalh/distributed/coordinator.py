@@ -21,13 +21,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..report import aggregate
+from ..report import aggregate, trial_errors
 from ..runner import plan_jobs, run_meta
 from ..suite import Suite
 from ..trace import Trace
 from . import messages as m
-from .kafka_client import (ClientFactory, watermark_offsets, DeliveryError, KafkaSettings, partitions_of, produce,
-                           produce_and_wait)
+from .kafka_client import (ClientFactory, watermark_offsets, DeliveryError, KafkaSettings, MessageRefused,
+                           partitions_of, produce, produce_and_wait)
 
 
 @dataclass
@@ -205,34 +205,39 @@ CASE_KEYS = ("id", "tags", "critical", "trials", "passed", "pass_rate", "status"
 def publish_run_completed(settings: KafkaSettings, factory: ClientFactory, results: dict[str, Any], *,
                           transport: str, gate_passed: bool | None, gate_failures: list[str],
                           baseline: str | None, git_sha: str | None, run_id: str | None = None,
-                          branch: str | None = None) -> tuple[int, int]:
+                          branch: str | None = None,
+                          gate_metrics: list[dict[str, Any]] | None = None) -> tuple[int, int]:
     """Publish the run summary and gate verdict to evalh.runs, keyed by suite name. Returns (partition, offset)."""
-    s = results["summary"]
     dist = results.get("distributed", {})
-    errors = sum(1 for c in results["cases"] for t in c["trial_results"]
-                 if any(f.startswith("error: ") for f in t["failures"]))
     payload = {
         "schema_version": m.SCHEMA_VERSION, "type": m.RUN_COMPLETED,
         "run_id": run_id or dist.get("run_id") or new_run_id(),
         "suite": results["suite"], "target": results["target"], "transport": transport,
         "agent_llm": results.get("agent_llm", ""), "judge": results["judge"],
         "trials": results["trials"], "seed": results["seed"], "git_sha": git_sha,
-        "summary": {k: s[k] for k in ("cases", "trials", "trials_passed", "pass_rate", "cases_passed",
-                                      "cases_flaky", "cases_failed", "critical_not_passing",
-                                      "mean_judge_score", "judge_errors")} | {"trial_errors": errors},
+        "summary": {**results["summary"], "trial_errors": trial_errors(results)},
         "gate": {"evaluated": gate_passed is not None, "passed": gate_passed, "baseline": baseline,
-                 "failures": gate_failures},
+                 "failures": gate_failures, "metrics": gate_metrics},
         "completed_at": m.now_iso(),
         # Optional (additive in v1): what the results sink needs to store the run without results.json.
         "branch": branch,
         "cases": [{k: c[k] for k in CASE_KEYS} for c in results["cases"]],
+        # Dead-lettered and timed-out trials: no worker published a result for them, only the coordinator knows.
+        "error_trials": [{"case_id": c["id"], "outcome": t} for c in results["cases"] for t in c["trial_results"]
+                         if t["trace"].get("error")] if dist else [],
     }
     if dist:
         payload["distributed"] = dist
-    value, headers = m.encode(m.RUN_COMPLETED, payload, producer_id="coordinator")
     producer = factory.producer(settings.producer_config(f"{settings.client_id}-runs"))
     try:
-        return produce_and_wait(producer, settings.runs_topic, results["suite"], value, headers,
-                                settings.delivery_timeout_s)
+        try:
+            value, headers = m.encode(m.RUN_COMPLETED, payload, producer_id="coordinator")
+            return produce_and_wait(producer, settings.runs_topic, results["suite"], value, headers,
+                                    settings.delivery_timeout_s)
+        except MessageRefused:  # too large with thousands of lost trials: the run itself matters more
+            del payload["error_trials"]
+            value, headers = m.encode(m.RUN_COMPLETED, payload, producer_id="coordinator")
+            return produce_and_wait(producer, settings.runs_topic, results["suite"], value, headers,
+                                    settings.delivery_timeout_s)
     finally:
         producer.flush(5)

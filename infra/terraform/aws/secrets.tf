@@ -18,10 +18,11 @@ locals {
     }
   }
 
-  # One line per project: "<database> <role> <password>", read by infra/k8s/db-bootstrap.
-  bootstrap_projects = join("\n", [
-    for slug, p in local.projects : "${p.database} ${p.db_user} ${random_password.postgres_project[slug].result}"
-  ])
+  # One line per project (and Keycloak): "<database> <role> <password>", read by infra/k8s/db-bootstrap.
+  bootstrap_projects = join("\n", concat(
+    [for slug, p in local.projects : "${p.database} ${p.db_user} ${random_password.postgres_project[slug].result}"],
+    local.bootstrap_sign_in,
+  ))
 }
 
 resource "aws_secretsmanager_secret" "runtime" {

@@ -100,6 +100,18 @@ variable "bootstrap_namespace" {
   default     = "platform-bootstrap"
 }
 
+variable "enable_sign_in" {
+  description = "Create what the shared sign-in (shared/sign-in-gateway) needs: a database and login role for Keycloak, a Secrets Manager secret with the KC_* settings and an IAM role for identity/identity-secrets that may read only that secret, and two ECR repositories (sign-in-gateway, sign-in-keycloak). The cloud overlays of order-saga-ai need it. Keycloak uses no Redis, so it takes none of the 16 project slots."
+  type        = bool
+  default     = false
+}
+
+variable "keycloak_bootstrap_admin" {
+  description = "Keep KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD in Keycloak's secret. Its first start makes a temporary admin from them; set false once a real admin exists."
+  type        = bool
+  default     = true
+}
+
 variable "high_availability" {
   description = "Production posture: Multi-AZ RDS, a Redis replica with automatic failover, a NAT gateway per AZ and a larger node group floor. Off by default for a small dev footprint."
   type        = bool
@@ -165,13 +177,13 @@ variable "az_count" {
 # ---------------------------------------------------------------------------------------------------------
 
 variable "kubernetes_version" {
-  description = "EKS Kubernetes minor version. Check supported versions with `aws eks describe-cluster-versions`."
+  description = "EKS Kubernetes minor version. Keep it in standard support (1.36 until August 2, 2027): the cluster uses the STANDARD upgrade policy, so EKS upgrades an older one by itself and Terraform then plans a step back. Check supported versions with `aws eks describe-cluster-versions`."
   type        = string
-  default     = "1.34"
+  default     = "1.36"
 
   validation {
     condition     = can(regex("^1\\.[0-9]{2}$", var.kubernetes_version))
-    error_message = "kubernetes_version must look like 1.34."
+    error_message = "kubernetes_version must look like 1.36."
   }
 }
 
@@ -211,9 +223,9 @@ variable "node_min_size" {
 }
 
 variable "node_max_size" {
-  description = "Maximum nodes in the managed node group."
+  description = "Maximum nodes in the managed node group. All fifteen projects request about 10.8 vCPU, which needs 7 or more t3.large nodes."
   type        = number
-  default     = 5
+  default     = 10
 
   validation {
     condition     = var.node_max_size >= 3

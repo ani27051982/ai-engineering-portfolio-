@@ -5,14 +5,17 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from typing import Protocol
 
 import httpx
 import numpy as np
 
 from .config import Settings
-from .text import tokenize
+from .text import tokenize, words
+
+
+class EmbeddingError(RuntimeError):
+    """The embedding model could not be reached or gave no usable vectors."""
 
 
 class Embedder(Protocol):
@@ -45,10 +48,10 @@ class HashingEmbedder:
         self.name = f"hashing-stand-in-{dim}"
 
     def _features(self, text: str) -> list[tuple[str, float]]:
-        words = tokenize(text)
-        feats = [(f"w:{w}", 1.0) for w in words]
-        feats += [(f"b:{a}_{b}", 0.7) for a, b in zip(words, words[1:])]
-        for word in re.findall(r"[a-z0-9]+", text.lower()):
+        terms = tokenize(text)
+        feats = [(f"w:{w}", 1.0) for w in terms]
+        feats += [(f"b:{a}_{b}", 0.7) for a, b in zip(terms, terms[1:])]
+        for word in words(text):
             padded = f"#{word}#"
             feats += [(f"c:{padded[i:i + 3]}", 0.3) for i in range(len(padded) - 2)]
         return feats
@@ -92,17 +95,33 @@ class OpenAIEmbedder:
         rows: list[list[float]] = []
         for i in range(0, len(texts), self._batch_size):
             batch = texts[i:i + self._batch_size]
+            rows.extend(self._embed_batch(batch))
+        if not rows:
+            return np.zeros((0, self.dim), dtype=np.float32)
+        try:
+            matrix = l2_normalize(np.asarray(rows, dtype=np.float32))
+        except (TypeError, ValueError) as exc:
+            raise EmbeddingError("OpenAI returned vectors of different lengths") from exc
+        self.dim = matrix.shape[1]
+        return matrix
+
+    def _embed_batch(self, batch: list[str]) -> list[list[float]]:
+        try:
             resp = self._client.post(
                 self._url, headers=self._headers, json={"model": self.model, "input": batch}
             )
-            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise EmbeddingError(f"OpenAI request failed: {type(exc).__name__}: {exc}") from exc
+        if resp.status_code != 200:
+            raise EmbeddingError(f"OpenAI returned HTTP {resp.status_code}: {resp.text[:200]}")
+        try:
             data = sorted(resp.json()["data"], key=lambda item: item["index"])
-            rows.extend(item["embedding"] for item in data)
-        if not rows:
-            return np.zeros((0, self.dim), dtype=np.float32)
-        matrix = l2_normalize(np.asarray(rows, dtype=np.float32))
-        self.dim = matrix.shape[1]
-        return matrix
+            vectors = [item["embedding"] for item in data]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise EmbeddingError("unexpected OpenAI embeddings response") from exc
+        if len(vectors) != len(batch):
+            raise EmbeddingError(f"OpenAI returned {len(vectors)} vectors for {len(batch)} texts")
+        return vectors
 
 
 def build_embedder(settings: Settings, client: httpx.Client | None = None) -> Embedder:

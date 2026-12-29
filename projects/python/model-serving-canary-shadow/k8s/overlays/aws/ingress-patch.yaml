@@ -3,6 +3,9 @@
 # paths (/predict and its health checks) go to the gateway; everything else goes to the
 # Release Control UI, whose Service sets its own health check and sticky sessions. The
 # admin API (/admin/...) and /metrics stay inside the cluster, as in the base.
+# /predict has no login, and every call is evidence for a promotion. So the ALB only admits
+# the CIDRs in inbound-cidrs (your office or VPN ranges, or the callers' ranges); put your
+# own access control in front before widening it.
 - op: replace
   path: /metadata/annotations
   value:
@@ -12,6 +15,7 @@
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
 - op: replace
   path: /spec

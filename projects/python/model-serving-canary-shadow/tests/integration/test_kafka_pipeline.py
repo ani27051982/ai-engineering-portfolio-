@@ -111,6 +111,7 @@ def test_shadow_traffic_from_two_gateways_flows_through_kafka_into_postgres(
             assert client.post("/predict", json={"features": rows[i % len(rows)],
                                                  "request_id": f"k-{i}"}).status_code == 200
         for client in clients:  # graceful flush of the async producers
+            assert client.app.state.service.mirrors.wait(20)
             assert client.app.state.service.events.publisher.producer.flush(10) == 0
             stats = client.app.state.service.events.stats()
             assert stats["enqueued"] == 40 and stats["dropped_buffer_full"] == 0
@@ -120,6 +121,10 @@ def test_shadow_traffic_from_two_gateways_flows_through_kafka_into_postgres(
         stats = _consume_into_postgres(kafka_settings, pg_pool, max_messages=80)
         assert (stats.consumed, stats.inserted, stats.poison) == (80, 80, 0)
         assert stats.committed_batches >= 1
+
+        with pg_pool.connection() as conn:
+            callers = conn.execute("SELECT DISTINCT caller_id FROM prediction_log").fetchall()
+        assert {c for c, in callers} == {f"k-{i}" for i in range(40)}  # by the record's header
 
         report = b.get("/admin/compare", headers=admin_headers).json()
         assert report["paired_samples"] == 40

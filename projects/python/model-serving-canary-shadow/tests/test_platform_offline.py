@@ -11,7 +11,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.db import MIGRATIONS_DIR, MigrationError, discover
+from app.db import MIGRATIONS_DIR, MigrationError, discover, make_pool
 from app.main import create_app
 from app.router_store import RedisRouterStore, RouterStoreUnavailable
 from app.routing import Mode, RouterState
@@ -45,7 +45,7 @@ def test_default_settings_stay_offline():
 
 
 def test_migrations_are_numbered_without_gaps(tmp_path):
-    assert [m.version for m in discover()] == [1, 2]
+    assert [m.version for m in discover()] == [1, 2, 3]
     assert all(m.path.parent == MIGRATIONS_DIR for m in discover())
     (tmp_path / "001_a.sql").write_text("SELECT 1")
     (tmp_path / "003_c.sql").write_text("SELECT 1")
@@ -111,6 +111,59 @@ def test_kustomizations_reference_existing_files():
         for entry in spec.get("resources", []) + [p["path"] for p in spec.get("patches", [])
                                                   if "path" in p]:
             assert (kustomization.parent / entry).exists(), f"{kustomization}: {entry}"
+
+
+def test_the_compose_broker_writes_to_its_volume():
+    kafka = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["kafka"]
+    [volume] = kafka["volumes"]
+    assert kafka["environment"]["KAFKA_LOG_DIRS"] == volume.split(":")[1]
+
+
+def _load(path: str) -> str:
+    return (ROOT / "k8s" / "overlays" / path).read_text()
+
+
+def test_every_cloud_ingress_that_reaches_predict_has_an_allow_list():
+    aws = yaml.safe_load(_load("aws/ingress-patch.yaml"))[0]["value"]
+    assert aws["alb.ingress.kubernetes.io/inbound-cidrs"] == "REPLACE_WITH_ALLOWED_CIDRS"
+    key = "nginx.ingress.kubernetes.io/whitelist-source-range"
+    api = yaml.safe_load(_load("azure/ingress.yaml"))
+    assert api["metadata"]["annotations"][key] == "REPLACE_WITH_ALLOWED_CIDRS"
+    ui = {op["path"]: op["value"] for op in yaml.safe_load(_load("azure/ingress-patch.yaml"))}
+    assert ui["/metadata/annotations/" + key.replace("/", "~1")] == "REPLACE_WITH_ALLOWED_CIDRS"
+    backends = [d for d in yaml.safe_load_all(_load("gcp/ingress.yaml"))
+                if d["kind"] == "BackendConfig"]
+    assert len(backends) == 2
+    assert all(b["spec"]["securityPolicy"]["name"] for b in backends)
+    # GKE's controller acts on the annotation only
+    annotations, spec = (op["value"] for op in yaml.safe_load(_load("gcp/ingress-patch.yaml")))
+    assert annotations["kubernetes.io/ingress.class"] == "gce" and "ingressClassName" not in spec
+
+
+def test_event_hubs_gets_a_compression_that_it_accepts():
+    config = yaml.safe_load(_load("azure/kustomization.yaml"))["configMapGenerator"][0]
+    assert "KAFKA_COMPRESSION=gzip" in config["literals"]
+
+
+def test_the_pool_notices_a_vanished_host_and_reconnects_soon(monkeypatch):
+    import psycopg_pool
+
+    made = {}
+
+    class Pool:
+        check_connection = None
+
+        def __init__(self, url, **kwargs):
+            made.update(kwargs)
+
+        def open(self, **_):
+            pass
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", Pool)
+    make_pool("postgresql://u@db/m?connect_timeout=9")
+    assert (made["timeout"], made["reconnect_timeout"]) == (3.0, 5.0)
+    assert made["kwargs"]["tcp_user_timeout"] == 5000
+    assert "connect_timeout" not in made["kwargs"]  # the URL's own setting wins
 
 
 def test_deployments_use_the_config_and_secret_the_base_defines():

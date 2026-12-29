@@ -8,24 +8,29 @@ import hmac
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .cache import key_id
 from .config import Settings
+from .embeddings import EmbeddingError
 from .events.clients import EventClients
 from .ingest import SUPPORTED, IngestError, content_hash
+from .llm import LLMError
+from .outage import is_outage
 from .retrieval import MODES
 from .service import DocQA
-from .store import open_blob_store
+from .store import EmbedderMismatch, open_blob_store, store_errors
+from .text import storable
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +53,66 @@ class AskRequest(BaseModel):
 
 RequestId = Annotated[str | None, Header(alias="X-Request-ID", max_length=128)]
 
+MAX_JSON_BYTES = 64 * 1024  # a question of 2000 characters, each escaped, is about 24 KB
+FORM_OVERHEAD_BYTES = 1024 * 1024  # what a multipart body may add to the file itself
+MAX_FILENAME_CHARS = 255  # also the limit in schemas/document.uploaded.v1.json
+
+
+class RequestGate:
+    """Runs before a request body is read: FastAPI spools a whole upload to disk, and reads a
+    whole JSON body into memory, before it calls a dependency or validates anything.
+
+    An upload without a valid key is refused unread. A body over its limit is refused by its
+    Content-Length, or as soon as that much has arrived. The rate limit headers that an upload
+    earned (``scope["state"]["rate_headers"]``) go on whatever answer it gets.
+    """
+
+    def __init__(self, app: ASGIApp, check_key: Callable[[str | None], str],
+                 max_upload_bytes: int) -> None:
+        self.app = app
+        self.check_key = check_key
+        self.max_upload_bytes = max_upload_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD"):
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope["headers"])
+        limit = MAX_JSON_BYTES
+        try:
+            if scope["path"].rstrip("/").endswith("/documents"):
+                key = headers.get(b"x-api-key")
+                self.check_key(None if key is None else key.decode("latin-1"))
+                limit = self.max_upload_bytes + FORM_OVERHEAD_BYTES
+            declared = headers.get(b"content-length", b"")
+            if declared.isdigit() and int(declared[:20]) > limit:
+                raise _too_large(limit)
+        except HTTPException as exc:
+            await JSONResponse({"detail": exc.detail}, exc.status_code)(scope, receive, send)
+            return
+        received = 0
+
+        async def limited() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise _too_large(limit)  # FastAPI answers with it
+            return message
+
+        async def with_rate_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                earned = scope.get("state", {}).get("rate_headers", {})
+                message["headers"] = [*message.get("headers", []), *(
+                    (k.lower().encode(), v.encode()) for k, v in earned.items())]
+            await send(message)
+
+        await self.app(scope, limited, with_rate_headers)
+
+
+def _too_large(limit: int) -> HTTPException:
+    return HTTPException(413, f"the request body is larger than {limit} bytes")
+
 
 def create_app(settings: Settings | None = None, qa: DocQA | None = None,
                events: EventClients | None = None) -> FastAPI:
@@ -69,7 +134,7 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
 
     api_keys = [k.encode() for k in settings.api_keys()]
 
-    def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> str:
+    def check_api_key(x_api_key: str | None) -> str:
         """Returns a short id of the matching key (for the per key rate limit)."""
         if not api_keys:
             raise HTTPException(503, "uploads disabled: set DOCQA_API_KEY to enable them")
@@ -80,25 +145,54 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
             raise HTTPException(401, "missing or invalid X-API-Key")
         return key_id(x_api_key)
 
+    def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> str:
+        return check_api_key(x_api_key)
+
+    app.add_middleware(RequestGate, check_key=check_api_key, max_upload_bytes=max_bytes)
+
+    def unavailable(what: str) -> Callable[[Request, Exception], JSONResponse]:
+        """503 with a fixed text: the details of a provider or database go to the log only."""
+        def handler(request: Request, exc: Exception) -> JSONResponse:
+            logger.error("%s %s: %s: %s", request.method, request.url.path, what, exc)
+            return JSONResponse({"detail": f"{what}; try again later"}, 503,
+                                {"Retry-After": "5"})
+        return handler
+
+    store_unavailable = unavailable("the database is not available")
+
+    def store_failed(request: Request, exc: Exception) -> JSONResponse:
+        if is_outage(exc):
+            return store_unavailable(request, exc)
+        logger.error("%s %s failed", request.method, request.url.path, exc_info=exc)
+        return JSONResponse({"detail": "internal error"}, 500)
+
+    app.add_exception_handler(LLMError, unavailable(
+        "the answer model is unavailable or gave no usable answer"))
+    app.add_exception_handler(EmbeddingError, unavailable("the embedding model is unavailable"))
+    app.add_exception_handler(EmbedderMismatch, unavailable(
+        "the stored vectors come from another embedder than this process uses; restart it"))
+    for error in store_errors():
+        app.add_exception_handler(error, store_failed)
+
     # A default value, not Annotated: the annotation is a string here and cannot name
     # the local function.
-    def upload_rate_limit(response: Response, key: str = Depends(require_api_key)) -> None:
+    def upload_rate_limit(request: Request, key: str = Depends(require_api_key)) -> None:
         """UPLOAD_RATE_LIMIT uploads per UPLOAD_RATE_WINDOW_S per API key, counted in
         Redis so every API replica shares the budget. No Redis: no limit."""
         if qa.cache is None or settings.upload_rate_limit <= 0:
             return
         decision = qa.cache.hit_rate_limit("upload", key, settings.upload_rate_limit,
                                            settings.upload_rate_window_s)
-        headers = {"X-RateLimit-Limit": str(decision.limit),
-                   "X-RateLimit-Remaining": str(decision.remaining)}
+        request.state.rate_headers = {"X-RateLimit-Limit": str(decision.limit),
+                                      "X-RateLimit-Remaining": str(decision.remaining)}
         if not decision.allowed:
             raise HTTPException(429, "upload rate limit exceeded for this API key",
-                                headers={**headers, "Retry-After": str(decision.retry_after_s)})
-        response.headers.update(headers)
+                                headers={"Retry-After": str(decision.retry_after_s)})
 
     @app.get("/livez")
-    def livez() -> dict:
-        """Liveness: the process answers. Readiness (/health) also needs the store."""
+    async def livez() -> dict:
+        """Liveness: the process answers. Readiness (/health) also needs the store. Needs no
+        worker thread, which requests that wait for the database could all be holding."""
         return {"status": "ok"}
 
     @app.get("/health")
@@ -124,13 +218,11 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
             raise HTTPException(422, "empty file")
         sha256 = content_hash(data)
         doc_id = sha256[:16]
-        existing = qa.store.get_document(doc_id)
-        if existing is not None:  # same bytes already ingested: nothing to do
-            return JSONResponse({"created": False, "status": "ingested", **existing.to_dict()})
-        job = qa.store.get_job(doc_id)
-        if job is not None and job.status == "queued":  # already on its way
-            return JSONResponse(job.to_dict(), status_code=202,
-                                headers={"Location": f"/documents/{doc_id}"})
+        found = qa.find_stored(sha256, filename)
+        if found is not None:  # same bytes already ingested: nothing to do
+            return JSONResponse({"status": "ingested", **found.to_dict()})
+        # Also when a job says "queued": its event may never have been published (the process
+        # died) or may be lost. The worker skips what it has already ingested.
         blobs.put(data)
         # Queued before publishing, so a fast worker's "ingested" is never overwritten.
         qa.store.queue_job(doc_id, sha256, Path(filename).name, correlation_id)
@@ -152,19 +244,18 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
 
     @app.post("/documents", dependencies=[Depends(upload_rate_limit)], status_code=201,
               response_model=None)
-    async def upload(file: Annotated[UploadFile, File()], response: Response,
+    async def upload(file: Annotated[UploadFile, File()],
                      x_request_id: RequestId = None) -> dict | JSONResponse:
         data = await file.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise HTTPException(413, f"file larger than {settings.max_upload_mb:g} MB")
-        filename = file.filename or "upload"
+        filename = Path(file.filename or "upload").name
+        if len(filename) > MAX_FILENAME_CHARS or filename != storable(filename):
+            raise HTTPException(422, f"the file name must have at most {MAX_FILENAME_CHARS} "
+                                     "characters and no NUL")
         if events.kafka_ingest:
             correlation_id = x_request_id or uuid.uuid4().hex
-            reply = await run_in_threadpool(enqueue, data, filename, correlation_id)
-            for name in ("X-RateLimit-Limit", "X-RateLimit-Remaining"):
-                if name in response.headers:
-                    reply.headers[name] = response.headers[name]
-            return reply
+            return await run_in_threadpool(enqueue, data, filename, correlation_id)
         try:
             result = await run_in_threadpool(qa.ingest_bytes, data, filename)
         except IngestError as exc:
@@ -188,6 +279,11 @@ def create_app(settings: Settings | None = None, qa: DocQA | None = None,
         if doc is not None:
             return {**doc.to_dict(), "status": "ingested"}
         job = qa.store.get_job(doc_id)
+        if job is not None and job.status == "ingested":
+            doc = qa.store.get_document(doc_id)  # the worker may have finished in between
+            if doc is not None:
+                return {**doc.to_dict(), "status": "ingested"}
+            return {**job.to_dict(), "status": "replaced"}  # by a newer version of the file
         if job is not None:
             return job.to_dict()
         raise HTTPException(404, f"no document or upload with id {doc_id}")

@@ -7,20 +7,32 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from pypdf.errors import DependencyError, PyPdfError
 
-from .text import normalize_page, slugify, split_sentences, strip_repeated_lines
+from .text import normalize_page, slugify, split_sentences, storable, strip_repeated_lines
 
 SUPPORTED = {".pdf": "application/pdf", ".md": "text/markdown", ".markdown": "text/markdown",
              ".txt": "text/plain"}
+MAX_TITLE_CHARS = 300
 
 
 class IngestError(ValueError):
-    """The file cannot be ingested (unsupported type, unreadable or no text)."""
+    """The file cannot be ingested (unsupported type, unreadable, too large or no text)."""
+
+
+@dataclass(frozen=True)
+class ParseLimits:
+    """What one file may cost. A small PDF can hold tens of thousands of pages that share
+    one content stream, so the size of the file alone bounds neither time nor memory."""
+
+    pdf_pages: int = 2000
+    chars: int = 5_000_000
+    seconds: float = 60.0
 
 
 @dataclass(frozen=True)
@@ -51,12 +63,47 @@ def _title_from_name(filename: str) -> str:
     return stem[:1].upper() + stem[1:] if stem else "Untitled"
 
 
-def _load_pdf(data: bytes) -> tuple[str | None, list[str]]:
+def check_supported(filename: str) -> str:
+    """The file name's suffix, or an IngestError for a type that cannot be read."""
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED:
+        raise IngestError(f"unsupported file type {suffix or '(none)'}; use .pdf, .md or .txt")
+    return suffix
+
+
+def _check_length(chars: int, limits: ParseLimits) -> None:
+    if chars > limits.chars:
+        raise IngestError(f"more than {limits.chars} characters of text (MAX_DOCUMENT_CHARS)")
+
+
+def _load_pdf(data: bytes, limits: ParseLimits) -> tuple[str | None, list[str]]:
+    deadline = time.monotonic() + limits.seconds
+
+    def in_time(*_: object) -> None:  # pypdf calls it before every operator of a page
+        if time.monotonic() > deadline:
+            raise IngestError(f"reading the PDF took longer than {limits.seconds:g} s "
+                              "(PARSE_TIMEOUT_S)")
+
+    raw_pages: list[str] = []
+    chars = 0
     try:
         reader = PdfReader(io.BytesIO(data))
-        raw_pages = [page.extract_text() or "" for page in reader.pages]
+        if len(reader.pages) > limits.pdf_pages:
+            raise IngestError(f"more than {limits.pdf_pages} pages (MAX_PDF_PAGES)")
+        for page in reader.pages:
+            in_time()
+            raw_pages.append(page.extract_text(visitor_operand_before=in_time) or "")
+            chars += len(raw_pages[-1])
+            _check_length(chars, limits)
         title = reader.metadata.title if reader.metadata else None
-    except (PdfReadError, ValueError, KeyError, TypeError) as exc:
+    except IngestError:
+        raise
+    except DependencyError as exc:
+        raise IngestError("cannot read PDF: it is encrypted with AES, which this service "
+                          "does not decrypt; save it without protection") from exc
+    # A damaged file can fail anywhere in the parser, not only with pypdf's own errors.
+    except (PyPdfError, ValueError, KeyError, TypeError, AttributeError, IndexError,
+            RecursionError, NotImplementedError, ArithmeticError) as exc:
         raise IngestError(f"cannot read PDF: {exc}") from exc
     return (str(title).strip() or None) if title else None, raw_pages
 
@@ -85,19 +132,19 @@ def _markdown_to_text(text: str) -> tuple[str | None, str]:
     return title, "\n".join(lines)
 
 
-def parse_document(data: bytes, filename: str) -> ParsedDocument:
-    suffix = Path(filename).suffix.lower()
-    if suffix not in SUPPORTED:
-        raise IngestError(f"unsupported file type {suffix or '(none)'}; use .pdf, .md or .txt")
+def parse_document(data: bytes, filename: str,
+                   limits: ParseLimits = ParseLimits()) -> ParsedDocument:
+    suffix = check_supported(filename)
     title: str | None = None
     if suffix == ".pdf":
-        title, raw_pages = _load_pdf(data)
+        title, raw_pages = _load_pdf(data, limits)
         raw_pages = strip_repeated_lines(raw_pages)
     else:
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise IngestError("text files must be UTF-8") from exc
+        _check_length(len(text), limits)
         if suffix in {".md", ".markdown"}:
             title, text = _markdown_to_text(text)
         raw_pages = text.split("\f")  # a form feed marks a page break in text files
@@ -105,7 +152,8 @@ def parse_document(data: bytes, filename: str) -> ParsedDocument:
     if not any(p.strip() for p in pages):
         raise IngestError("no extractable text (scanned PDFs need OCR, which is not supported)")
     return ParsedDocument(
-        title=title or _title_from_name(filename),
+        title=" ".join(storable(title or "").split())[:MAX_TITLE_CHARS]
+        or _title_from_name(filename),
         slug=slugify(Path(filename).stem),
         source=Path(filename).name,
         content_type=SUPPORTED[suffix],

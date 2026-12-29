@@ -2,8 +2,9 @@
 
 # Google Cloud Managed Service for Apache Kafka. Brokers are reached through Private Service Connect
 # endpoints created in the GKE subnet, so traffic stays in the VPC. Clients authenticate with their Google
-# service account (Workload Identity) over SASL_SSL: OAUTHBEARER with a Google token, or SASL/PLAIN through
-# Google's local auth server sidecar. Access is granted with roles/managedkafka.client in identity.tf.
+# service account (Workload Identity) over SASL_SSL: OAUTHBEARER with a Google token (from Google's login
+# callback handler or its local auth server as a sidecar), or SASL/PLAIN with a service account key or an access
+# token as the password. Access is granted with roles/managedkafka.client in identity.tf.
 
 locals {
   kafka_cluster_id = "${local.name}-kafka"

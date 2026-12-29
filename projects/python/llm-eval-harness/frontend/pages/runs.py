@@ -40,7 +40,16 @@ m[3].metric(
     f"{s.get('cases_passed', 0)} / {s.get('cases_flaky', 0)} / {s.get('cases_failed', 0)}",
     border=True,
 )
-m[4].metric("Latency p50 / p95 ms", f"{latency.get('p50', 'n/a')} / {latency.get('p95', 'n/a')}", border=True)
+m[4].metric(
+    "Latency p50 / p95 ms",
+    f"{views.plain(latency.get('p50'))} / {views.plain(latency.get('p95'))}",
+    border=True,
+)
+if s.get("trial_errors") or s.get("judge_errors"):
+    st.warning(
+        f"Not everything was measured: {s.get('trial_errors') or 0} trial(s) without a result, "
+        f"{s.get('judge_errors') or 0} that the judge could not grade."
+    )
 st.caption(
     f"Agent: {run.get('agent_llm') or 'n/a'}. Judge: {run.get('judge') or 'n/a'}. "
     f"{run.get('trials_per_case')} trials per case, seed {run.get('seed')}, transport {run.get('transport')}"
@@ -69,7 +78,7 @@ with tag_col:
     st.subheader("Pass rate by tag")
     tags = views.by_tag_table(s)
     if tags.empty:
-        st.info("No tags in this run.")
+        st.info("No tag figures are stored for this run.")
     else:
         chart = (
             alt.Chart(tags)

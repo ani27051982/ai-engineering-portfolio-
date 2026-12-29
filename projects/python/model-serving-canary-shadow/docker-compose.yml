@@ -84,6 +84,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+      KAFKA_LOG_DIRS: /var/lib/kafka/data   # the volume below; the image's default is under /tmp
     volumes:
       - kafkadata:/var/lib/kafka/data
     healthcheck:

@@ -5,8 +5,10 @@ over a fake Redis client, report fields, migrations discovery, message fields fo
 commit-after-write rule over the in-memory bus, healthcheck, and CLI usage errors."""
 
 import json
+import threading
 import time
 
+import psycopg
 import pytest
 
 from evalh import health
@@ -19,11 +21,13 @@ from evalh.judge import JudgeResult, StandInJudge
 from evalh.judge_cache import CachedJudge, cache_stats, clear_cache
 from evalh.redis_support import RedisSettings
 from evalh.report import aggregate, to_baseline
+from evalh.run_lock import RunLock
 from evalh.store.db import DbSettings
 from evalh.store.migrate import MigrationError, discover
 from evalh.store.results_store import SaveCounts
 from evalh.store.sink import ResultsSink
 from evalh.suite import JudgeSpec, parse_suite
+from evalh.trace import storable
 from evalh.wiring import build_judge, build_target
 from tests.conftest import SUITE_PATH
 
@@ -194,10 +198,15 @@ def test_messages_carry_what_the_sink_needs(demo_suite):
 
 
 class FakeStore:
-    def __init__(self, fail: bool = False):
+    def __init__(self, fail: bool = False, errors=()):
         self.fail, self.batches = fail, []
+        self.errors = list(errors)  # raised by the first calls, one each
 
     def apply_messages(self, items):
+        if self.errors:
+            raise self.errors.pop(0)
+        if any(t == m.TRIAL_COMPLETED and p["case_id"] == "refused" for t, p in items):
+            raise psycopg.errors.UntranslatableCharacter("unsupported Unicode escape sequence")
         if self.fail:
             raise RuntimeError("database down")
         self.batches.append(items)
@@ -267,3 +276,115 @@ def test_cli_usage_errors_for_store_options(tmp_path, capsys):
     assert main(["trend", "support-agent", "--by-case", "--source", "kafka"], STUB) == 2
     assert main(["migrate"], STUB) == 2 and "migrate needs DATABASE_URL" in capsys.readouterr().err
     assert main(["judge-cache", "stats"], STUB) == 2
+
+
+def make_sink(settings, bus, store, group, logs=None):
+    return ResultsSink(settings, bus, store, group_id=group, exit_when_idle_s=0.3, poll_timeout_s=0.05,
+                       log=logs.append if logs is not None else lambda _: None)
+
+
+def test_sink_waits_out_a_database_outage_and_loses_nothing(monkeypatch):
+    monkeypatch.setattr("evalh.store.sink.OUTAGE_WAIT_S", (0.01, 0.02))
+    bus, settings = _bus_with_results()
+    outage = [psycopg.OperationalError("connection refused"), psycopg.errors.AdminShutdown("terminating connection")]
+    store, logs = FakeStore(errors=outage), []
+    stats = make_sink(settings, bus, store, "sink-outage", logs).run()
+    assert [t for b in store.batches for t, _ in b].count(m.TRIAL_COMPLETED) == 4
+    assert (stats.rejected, stats.messages) == (0, 5) and sum(bus.committed("sink-outage").values()) == 5
+    assert sum("database unavailable, trying again" in line for line in logs) == 2
+
+
+def test_sink_that_waited_too_long_ends_without_a_commit(monkeypatch):
+    """After a changed password or host only a new start, which reads DATABASE_URL again, brings it back."""
+    monkeypatch.setattr("evalh.store.sink.OUTAGE_WAIT_S", (0.01, 0.02))
+    monkeypatch.setattr("evalh.store.sink.OUTAGE_LIMIT_S", 0.2, raising=False)
+    bus, settings = _bus_with_results()
+    sink = make_sink(settings, bus, FakeStore(errors=[psycopg.OperationalError("no such login")] * 300), "sink-long")
+    with pytest.raises(psycopg.OperationalError, match="no such login"):
+        sink.run()
+    assert bus.committed("sink-long") == {}
+
+
+def test_sink_told_to_stop_during_an_outage_commits_nothing(monkeypatch):
+    monkeypatch.setattr("evalh.store.sink.OUTAGE_WAIT_S", (30.0, 30.0))
+    bus, settings = _bus_with_results()
+    sink = make_sink(settings, bus, FakeStore(errors=[psycopg.OperationalError("down")] * 99), "sink-stop")
+    t = threading.Thread(target=sink.run, daemon=True)
+    t.start()
+    time.sleep(0.3)
+    sink.stop_event.set()
+    t.join(20)
+    assert not t.is_alive() and bus.committed("sink-stop") == {}
+
+
+def test_sink_rejects_the_one_record_postgres_can_never_hold():
+    bus, settings = _bus_with_results()
+    rec = bus.records(settings.results_topic)[0]
+    bad = m.decode(m.TRIAL_COMPLETED, rec.value(), rec.headers())
+    value, headers = m.encode(m.TRIAL_COMPLETED, {**bad, "case_id": "refused"}, producer_id="t")
+    bus.producer({}).produce(settings.results_topic, value=value, key=rec.key(), headers=headers)
+    store, logs = FakeStore(), []
+    stats = make_sink(settings, bus, store, "sink-refused", logs).run()
+    assert stats.rejected == 1 and [t for b in store.batches for t, _ in b].count(m.TRIAL_COMPLETED) == 4
+    assert sum(bus.committed("sink-refused").values()) == 6
+    assert any("Postgres cannot hold it" in line for line in logs)
+
+
+@pytest.mark.parametrize("url", [
+    "host=h user=u password=s3cret dbname=d", "postgresql://h/db?user=u&password=s3cret", "postgresql://:s3cret@h/db",
+    "postgresql://u:s3cret@h/db", "postgresql://u:s3%40cret@h/db"])
+def test_no_form_of_the_database_password_is_printed(url):
+    text = DbSettings.from_env({"DATABASE_URL": url}).describe()
+    assert "s3" not in text and "cret" not in text and "h" in text
+
+
+def test_a_database_url_with_an_unescaped_at_sign_is_refused_without_quoting_it():
+    with pytest.raises(ValueError, match="%40") as err:
+        DbSettings.from_env({"DATABASE_URL": "postgresql://u:p@ss@h/db"})
+    assert "ss@h" not in str(err.value)
+
+
+def test_timeouts_of_the_database_url_win_over_the_defaults():
+    plain = DbSettings.from_env({"DATABASE_URL": "postgresql://u@h/db"}).connection_kwargs()
+    assert plain["tcp_user_timeout"] == 30_000 and plain["keepalives_idle"] == 30
+    own = DbSettings.from_env({"DATABASE_URL": "postgresql://u@h/db?keepalives_idle=5"}).connection_kwargs()
+    assert "keepalives_idle" not in own
+
+
+def test_judge_cache_key_differs_per_server():
+    def judge(base):
+        return build_judge({"OPENAI_API_KEY": "k", "OPENAI_BASE_URL": base, "REDIS_URL": "redis://localhost:1/0"})
+
+    keys = {judge(base).key(SPEC, "m", "a") for base in ("", "https://one.test/v1", "https://two.test/v1")}
+    assert len(keys) == 3
+
+
+@pytest.mark.parametrize("entry", ['{"score": 9, "reason": "x"}', '{"score": null, "reason": "x"}', "[]", "nope"])
+def test_a_cached_verdict_that_is_not_one_is_a_miss(entry):
+    redis = FakeRedis()
+    judge = CachedJudge(StandInJudge(), redis, prefix="t:", ttl_s=60)
+    redis.data[judge.key(SPEC, "m", "It is eligible for a refund.")] = entry.encode()
+    result = judge.grade(SPEC, "m", "It is eligible for a refund.")
+    assert result.cache == "miss" and result.score == 5
+
+
+def test_run_lock_renewal_ends(monkeypatch):
+    class Scripts:
+        calls = 0
+
+        def register_script(self, lua):
+            def run(keys, args):
+                Scripts.calls += 1
+                return 1
+            return run
+
+    monkeypatch.setattr("evalh.run_lock.MAX_HOLD_S", 0.5)
+    lock = RunLock(Scripts(), "k", owner="o")
+    lock.ttl_s = 0.15
+    lock.start_renewal()
+    lock._thread.join(20)
+    assert not lock._thread.is_alive() and 0 < Scripts.calls <= 10
+
+
+def test_text_postgres_and_json_cannot_hold_is_replaced():
+    assert storable({"a\x00": ["x\ud800", float("nan"), 1.5, None]}) == {"a\ufffd": ["x\ufffd", "nan", 1.5, None]}

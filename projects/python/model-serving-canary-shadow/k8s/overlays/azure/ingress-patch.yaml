@@ -1,13 +1,18 @@
 # AKS application routing add-on (managed NGINX). The base Ingress stays the UI's: it
 # keeps its long NGINX timeouts for the Streamlit WebSocket and gets cookie affinity, the
 # add-on's class, the host and TLS. ingress.yaml adds a second Ingress on the same host
-# for the gateway's public paths (NGINX annotations apply per Ingress).
+# for the gateway's public paths (NGINX annotations apply per Ingress). The UI's playground
+# reaches /predict, which has no login, so both Ingresses only admit the CIDRs in
+# whitelist-source-range.
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1affinity
   value: cookie
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1session-cookie-name
   value: release-ui
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range
+  value: REPLACE_WITH_ALLOWED_CIDRS
 - op: replace
   path: /spec
   value:

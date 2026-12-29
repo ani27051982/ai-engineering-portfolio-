@@ -65,6 +65,11 @@ function JobProgress({ job }: { job: IngestJob }) {
           Failed after {entry.attempts} attempt(s): {entry.error ?? 'no detail'}
         </p>
       )}
+      {isJob(entry) && entry.status === 'replaced' && (
+        <p className="mt-1 text-slate-600">
+          It was ingested, and a newer version of the same file has replaced it since.
+        </p>
+      )}
       {status.isError && <ErrorPanel error={status.error} title="Could not check the upload" />}
     </div>
   );
@@ -177,9 +182,9 @@ function UploadCard() {
           >
             {mutation.data.result.created
               ? `Added "${mutation.data.result.title}": ${mutation.data.result.pages} page(s), ${mutation.data.result.chunks} chunks.`
-              : `"${mutation.data.result.title}" is already in the store (same content); nothing changed.`}
+              : `This content is already in the store as "${mutation.data.result.title}" (${mutation.data.result.source}).`}
             {mutation.data.result.replaced &&
-              ` It replaced the earlier version ${mutation.data.result.replaced}.`}
+              ` The earlier version ${mutation.data.result.replaced} was removed.`}
           </div>
         )}
         {mutation.isSuccess && mutation.data.kind === 'queued' && (

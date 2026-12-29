@@ -13,6 +13,10 @@ _HELP = {
         "counter",
         "Background (shadow or mirror) predictions, by version.",
     ),
+    "gateway_mirror_dropped_total": (
+        "counter",
+        "Shadow and mirror copies dropped because the background threads were too far behind.",
+    ),
     "gateway_prediction_errors_total": ("counter", "Prediction errors, by version and role."),
     "gateway_promotions_total": ("counter", "Successful promotions."),
     "gateway_promotions_blocked_total": ("counter", "Promotions blocked by gates."),

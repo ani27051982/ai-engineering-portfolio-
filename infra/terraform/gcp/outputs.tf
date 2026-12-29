@@ -29,7 +29,7 @@ output "artifact_registry_host" {
 }
 
 output "artifact_registry_repositories" {
-  description = "Image path prefix per project."
+  description = "Image path prefix per project, and with enable_sign_in for sign-in-gateway and sign-in-keycloak."
   value       = { for slug, r in google_artifact_registry_repository.project : slug => "${var.region}-docker.pkg.dev/${var.project_id}/${r.repository_id}/${slug}" }
 }
 
@@ -39,7 +39,7 @@ output "postgres_private_ip" {
 }
 
 output "postgres_connection_name" {
-  description = "Cloud SQL connection name (for the Cloud SQL Auth Proxy, if preferred over the private IP)."
+  description = "Cloud SQL connection name, the instance argument of the Cloud SQL Auth Proxy sidecar in the projects' gcp overlays."
   value       = google_sql_database_instance.main.connection_name
 }
 
@@ -66,6 +66,18 @@ output "workloads" {
       redis_db        = p.redis_db
     }
   }
+}
+
+output "sign_in" {
+  description = "Values for shared/sign-in-gateway/k8s/keycloak/overlays/gcp and, for the gateway's image, for the overlays of the projects that use it. Null without enable_sign_in."
+  value = one([for key in local.sign_in : {
+    namespace       = local.keycloak.namespace
+    service_account = local.keycloak.service_account
+    gsa_email       = google_service_account.workload[key].email
+    secret_id       = google_secret_manager_secret.keycloak[key].secret_id
+    gateway_image   = "${var.region}-docker.pkg.dev/${var.project_id}/sign-in-gateway/sign-in-gateway"
+    keycloak_image  = "${var.region}-docker.pkg.dev/${var.project_id}/sign-in-keycloak/sign-in-keycloak"
+  }])
 }
 
 output "db_bootstrap" {

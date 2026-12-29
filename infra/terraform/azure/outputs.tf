@@ -34,7 +34,7 @@ output "acr_login_server" {
 }
 
 output "acr_repositories" {
-  description = "Image repository per project (created on first push)."
+  description = "API image repository per project (created on first push); the web UI image goes to <slug>-ui, see ui_image in workloads."
   value       = { for slug, p in local.projects : slug => "${azurerm_container_registry.main.login_server}/${slug}" }
 }
 
@@ -67,6 +67,18 @@ output "workloads" {
       redis_db        = p.redis_db
     }
   }
+}
+
+output "sign_in" {
+  description = "Values for shared/sign-in-gateway/k8s/keycloak/overlays/azure and, for the gateway's image, for the overlays of the projects that use it. Null without enable_sign_in."
+  value = one([for key in local.sign_in : {
+    namespace       = local.keycloak.namespace
+    service_account = local.keycloak.service_account
+    client_id       = azurerm_user_assigned_identity.workload[key].client_id
+    secret_name     = azurerm_key_vault_secret.keycloak[key].name
+    gateway_image   = "${azurerm_container_registry.main.login_server}/sign-in-gateway"
+    keycloak_image  = "${azurerm_container_registry.main.login_server}/sign-in-keycloak"
+  }])
 }
 
 output "db_bootstrap" {

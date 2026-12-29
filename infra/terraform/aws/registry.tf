@@ -1,12 +1,13 @@
 # Author: Animesh Kumar Dubey
 
-# Two ECR repositories per project, one for the API image and one for the web UI image (<slug>-ui):
-# immutable tags, scan on push, KMS encryption and a lifecycle policy.
+# Two ECR repositories per project, one for the API image and one for the web UI image (<slug>-ui),
+# and with enable_sign_in one each for the sign-in gateway and Keycloak: immutable tags, scan on push, KMS encryption and a lifecycle policy.
 
 locals {
   ecr_images = merge(
     { for slug in keys(local.projects) : slug => slug },
     { for slug in keys(local.projects) : "${slug}-ui" => slug },
+    { for image in local.sign_in_images : image => image },
   )
 }
 

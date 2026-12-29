@@ -18,7 +18,7 @@ import pytest
 from app import log_consumer
 from app.config import Settings
 from app.log_consumer import LogWriterStopped, PredictionLogConsumer, serve_metrics
-from app.registry import MlflowRegistry, RegistryError, build_registry
+from app.registry import MlflowRegistry, ProductionChanged, RegistryError, build_registry
 from tests.kafka_fakes import FakeConsumer, FakeProducer
 
 
@@ -168,6 +168,30 @@ def test_build_registry_prefers_mlflow_then_falls_back(mlflow_store, tmp_path, m
     assert type(fallback).__name__ == "LocalFileRegistry"
     with pytest.raises(RegistryError, match="needs DATABASE_URL"):
         build_registry(tmp_path, "churn", backend="postgres")
+
+
+def test_a_forced_mlflow_registry_is_never_replaced_by_another(mlflow_store, tmp_path,
+                                                              monkeypatch):
+    assert isinstance(build_registry(tmp_path, "churn", "http://mlflow:5000", backend="mlflow"),
+                      MlflowRegistry)
+    with pytest.raises(RegistryError, match="MLFLOW_TRACKING_URI"):
+        build_registry(tmp_path, "churn", backend="mlflow")
+    monkeypatch.setitem(sys.modules, "mlflow", None)
+    with pytest.raises(RegistryError, match="not installed"):
+        build_registry(tmp_path, "churn", "http://mlflow:5000", backend="mlflow")
+
+
+def test_mlflow_registry_refuses_a_change_decided_on_another_version(mlflow_store):
+    registry = MlflowRegistry("http://mlflow:5000", "churn")
+    for model in ("a", "b"):
+        registry.register(model)
+    registry.set_production("v1", expected=None)
+    with pytest.raises(ProductionChanged):
+        registry.set_production("v2", expected=None)
+    registry.set_production("v2", expected="v1")
+    with pytest.raises(ProductionChanged):
+        registry.rollback_production(expected="v1")
+    assert registry.rollback_production(expected="v2") == "v1"
 
 
 # ---- the log consumer's probe server and command line ----------------------------------

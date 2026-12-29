@@ -15,6 +15,9 @@ private_endpoint        = false
 
 # projects = ["doc-qa-citations", "streaming-rag-service", "incident-response-agents"]
 
+# The shared sign-in (Keycloak and its gateway), which the cloud overlays of order-saga-ai need.
+# enable_sign_in = true
+
 # Customer managed encryption (grant the service agents roles/cloudkms.cryptoKeyEncrypterDecrypter first).
 # kms_key_name = "projects/example-project-123/locations/us-central1/keyRings/platform/cryptoKeys/data"
 

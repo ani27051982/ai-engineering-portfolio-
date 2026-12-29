@@ -3,6 +3,8 @@
 # (`evalh serve`, guarded by EVALH_API_TOKEN) on its own host, because the dashboard's page paths
 # (/runs, /suites, /trends, /diff) are also API paths; the Eval Dashboard on the main host, whose
 # Service sets its own health check and sticky sessions. The certificate must cover both hosts.
+# There is no login, only that one shared token, and none on /health and /docs, so the ALB only admits the
+# CIDRs in inbound-cidrs (your office or VPN ranges); put your own access control in front before widening it.
 - op: replace
   path: /metadata/annotations
   value:
@@ -13,6 +15,7 @@
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /health
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
 - op: replace
   path: /spec
   value:

@@ -99,9 +99,13 @@ def test_a_broker_that_is_down_is_counted_not_raised(kafka_client, rows):
     assert 'gateway_kafka_events{outcome="delivery_failed"} 1' in client.get("/metrics").text
 
 
-def test_example_event_is_valid_json(kafka_client, rows):
+def test_each_call_has_its_own_id_and_the_header_keeps_the_callers(kafka_client, rows):
     client, producer = kafka_client()
-    client.post("/predict", json={"features": rows[0], "request_id": "customer-42"})
+    for _ in range(2):
+        client.post("/predict", json={"features": rows[0], "request_id": "customer-42"})
     flush(client)
-    payload = json.loads(producer.on(PREDICTIONS)[0].value())
-    assert payload["request_id"] == "customer-42" and payload["route"] == "production"
+    msgs = producer.on(PREDICTIONS)
+    payloads = [json.loads(m.value()) for m in msgs]
+    assert len({p["request_id"] for p in payloads}) == 2  # two calls, two records
+    assert {p["route"] for p in payloads} == {"production"}
+    assert {dict(m.headers())["correlation-id"] for m in msgs} == {b"customer-42"}

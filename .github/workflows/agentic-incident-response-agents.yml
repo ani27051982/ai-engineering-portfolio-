@@ -110,7 +110,9 @@ jobs:
       - name: Apply migrations (twice, the second run must be a no-op)
         run: |
           python -m incident_agents migrate
-          python -m incident_agents migrate
+          python -m incident_agents migrate > /tmp/second-migrate.txt
+          cat /tmp/second-migrate.txt
+          grep -qF "applied nothing (up to date)" /tmp/second-migrate.txt
           python -m incident_agents index-runbooks
       # Line coverage of incident_agents and scripts: the offline suite first (without the service
       # variables, as in the test job), then the integration tests, added to the same data file.

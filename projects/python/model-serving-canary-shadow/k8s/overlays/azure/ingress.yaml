@@ -1,10 +1,14 @@
 # The gateway's public paths: /predict and its health checks. The admin API (/admin/...)
 # and /metrics stay inside the cluster; the UI reaches them through the model-gateway
-# Service.
+# Service. /predict has no login, and every call is evidence for a promotion. So NGINX only
+# admits the CIDRs in whitelist-source-range (your office or VPN ranges, or the callers'
+# ranges); put your own access control in front before widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: model-gateway
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

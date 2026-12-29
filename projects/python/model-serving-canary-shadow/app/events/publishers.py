@@ -31,6 +31,18 @@ class PublishError(RuntimeError):
     """The broker did not acknowledge the record in time, or rejected it."""
 
 
+class RecordTooLarge(PublishError):
+    """The record is over the size limit: sending it again cannot help."""
+
+
+MSG_SIZE_TOO_LARGE = 10  # RD_KAFKA_RESP_ERR_MSG_SIZE_TOO_LARGE (checked in a test)
+
+
+def _publish_error(what: str, err: Any) -> PublishError:
+    too_large = hasattr(err, "code") and err.code() == MSG_SIZE_TOO_LARGE
+    return (RecordTooLarge if too_large else PublishError)(f"{what}: {err}")
+
+
 class AsyncPublisher:
     COUNTERS = ("enqueued", "delivered", "delivery_failed", "dropped_buffer_full",
                 "dropped_invalid", "errors")
@@ -131,6 +143,10 @@ class SyncPublisher:
         except BufferError as exc:
             self.failed += 1
             raise PublishError(f"producer queue full: {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - KafkaException: refused before sending
+            self.failed += 1
+            raise _publish_error(f"{record.topic} refused the record",
+                                 exc.args[0] if exc.args else exc) from exc
         deadline = time.monotonic() + self.timeout_s
         while not done.is_set():
             remaining = deadline - time.monotonic()
@@ -141,7 +157,7 @@ class SyncPublisher:
             self.producer.poll(min(0.1, remaining))  # serves delivery callbacks
         if box["err"] is not None:
             self.failed += 1
-            raise PublishError(f"delivery to {record.topic} failed: {box['err']}")
+            raise _publish_error(f"delivery to {record.topic} failed", box["err"])
         self.published += 1
 
     def close(self, timeout_s: float = 5.0) -> int:

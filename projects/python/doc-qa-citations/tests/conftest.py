@@ -33,6 +33,14 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
     return replace(base, **overrides)
 
 
+class OtherEmbedder(HashingEmbedder):
+    """Another model: other vector length, other name."""
+
+    def __init__(self, dim: int = 64) -> None:
+        super().__init__(dim)
+        self.name = f"other-test-embedder-{dim}"
+
+
 @pytest.fixture(scope="session")
 def sample_qa(tmp_path_factory) -> DocQA:
     """The bundled sample corpus ingested once into a session wide store."""

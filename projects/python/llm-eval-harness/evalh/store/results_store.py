@@ -26,6 +26,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from ..report import trial_errors
+from ..trace import storable
 from . import migrate as mig
 from .db import DbSettings, StoreError, open_pool
 
@@ -109,10 +111,9 @@ def _iso(ts: datetime | None) -> str:
     return "" if ts is None else ts.astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def trial_errors(results: dict[str, Any]) -> int:
-    """Trials that never produced a result (dead-lettered, timed out or a crashed target)."""
-    return sum(1 for c in results["cases"] for t in c["trial_results"]
-               if any(f.startswith("error: ") for f in t["failures"]))
+def _json(value: Any) -> Jsonb:
+    """jsonb refuses NUL characters, half surrogate pairs and NaN, which an agent's answer can contain."""
+    return Jsonb(storable(value))
 
 
 class ResultsStore:
@@ -151,8 +152,8 @@ class ResultsStore:
             "seed": results["seed"], "git_sha": git_sha, "branch": branch, "trials_total": s["trials"],
             "trials_passed": s["trials_passed"], "pass_rate": s["pass_rate"],
             "mean_judge_score": s["mean_judge_score"], "judge_errors": s["judge_errors"],
-            "trial_errors": trial_errors(results), "summary": Jsonb(s),
-            "distributed": Jsonb(results["distributed"]) if "distributed" in results else None,
+            "trial_errors": trial_errors(results), "summary": _json(s),
+            "distributed": _json(results["distributed"]) if "distributed" in results else None,
             "completed_at": datetime.now(timezone.utc),  # results.created_at has only second precision
         }
         counts = SaveCounts()
@@ -188,17 +189,24 @@ class ResultsStore:
             "git_sha": p["git_sha"], "branch": p.get("branch"), "trials_total": s["trials"],
             "trials_passed": s["trials_passed"], "pass_rate": s["pass_rate"],
             "mean_judge_score": s["mean_judge_score"], "judge_errors": s["judge_errors"],
-            "trial_errors": s["trial_errors"], "summary": Jsonb(s),
-            "distributed": Jsonb(p["distributed"]) if p.get("distributed") else None,
+            "trial_errors": s["trial_errors"], "summary": _json(s),
+            "distributed": _json(p["distributed"]) if p.get("distributed") else None,
             "completed_at": _ts(p["completed_at"]),
         }
         if not self._complete_run(cur, run, counts):
             return  # redelivered run.completed: the run, its cases and its verdict are already stored
         for position, case in enumerate(p.get("cases", [])):
             self._case_result(cur, p["run_id"], position, case, counts)
+        for lost in p.get("error_trials") or []:
+            # The run was reported and gated without this trial. A result that a worker finished after the
+            # coordinator stopped waiting must not contradict the case result, whichever arrives first.
+            trial_id = f"{p['run_id']}:{lost['case_id']}:{lost['outcome']['trial']}"
+            cur.execute("DELETE FROM trials WHERE trial_id = %s", (trial_id,))
+            self._trial(cur, p["run_id"], lost["case_id"], lost["outcome"], p["judge"], worker_id=None,
+                        attempts=None, completed_at=p["completed_at"], counts=counts)
         g = p["gate"]
         if g["evaluated"]:
-            self._gate(cur, p["run_id"], bool(g["passed"]), g["baseline"], g["failures"], None, counts)
+            self._gate(cur, p["run_id"], bool(g["passed"]), g["baseline"], g["failures"], g.get("metrics"), counts)
 
     @contextmanager
     def _write(self) -> Iterator[psycopg.Connection]:
@@ -223,7 +231,7 @@ class ResultsStore:
             "tags": list(case.get("tags") or []),
             "trials": case["trials"], "passed": case["passed"], "pass_rate": case["pass_rate"],
             "status": case["status"], "mean_judge_score": case.get("mean_judge_score"),
-            "judge_errors": case.get("judge_errors", 0), "failures": Jsonb(case.get("failures", [])),
+            "judge_errors": case.get("judge_errors", 0), "failures": _json(case.get("failures", [])),
         })
         counts.case_results += cur.rowcount
 
@@ -234,8 +242,8 @@ class ResultsStore:
         trace = outcome["trace"]
         cur.execute(TRIAL_SQL, {
             "trial_id": trial_id, "run_id": run_id, "case_id": case_id, "trial": outcome["trial"],
-            "seed": outcome["seed"], "passed": outcome["passed"], "failures": Jsonb(outcome["failures"]),
-            "checks": Jsonb(outcome["checks"]), "trace": Jsonb(trace), "latency_ms": trace.get("latency_ms"),
+            "seed": outcome["seed"], "passed": outcome["passed"], "failures": _json(outcome["failures"]),
+            "checks": _json(outcome["checks"]), "trace": _json(trace), "latency_ms": trace.get("latency_ms"),
             "total_tokens": trace.get("total_tokens"), "worker_id": worker_id, "attempts": attempts,
             "completed_at": _ts(completed_at),
         })
@@ -245,15 +253,16 @@ class ResultsStore:
         counts.trials_inserted += 1
         j = outcome.get("judge")
         if j:
-            cur.execute(JUDGE_SQL, (trial_id, judge_label, j["score"], j.get("reason") or "", j.get("error"),
+            cur.execute(JUDGE_SQL, (trial_id, judge_label, j["score"], storable(j.get("reason") or ""),
+                                    storable(j.get("error")),
                                     j.get("attempts") or 1, j.get("cache")))
             counts.judge_scores += cur.rowcount
 
     @staticmethod
     def _gate(cur: psycopg.Cursor, run_id: str, passed: bool, baseline_ref: str | None, failures: list[str],
               metrics: list[dict[str, Any]] | None, counts: SaveCounts) -> None:
-        cur.execute(GATE_SQL, (run_id, passed, baseline_ref, Jsonb(failures),
-                               Jsonb(metrics) if metrics is not None else None))
+        cur.execute(GATE_SQL, (run_id, passed, baseline_ref, _json(failures),
+                               _json(metrics) if metrics is not None else None))
         counts.gate_verdicts += 1 if cur.fetchone() is not None else 0
 
     # ---- reads ----
@@ -266,18 +275,26 @@ class ResultsStore:
             raise StoreError(f"the results store is not set up in schema {self.schema}: "
                              "run `python -m evalh migrate` first") from exc
 
-    def latest_passing_baseline(self, suite: str, branch: str = "main") -> tuple[dict[str, Any], str] | None:
-        """The latest completed run of a suite on a branch whose gate passed, shaped like a baseline file."""
+    def latest_passing_baseline(self, suite: str, branch: str = "main",
+                                target: str | None = None) -> tuple[dict[str, Any], str] | None:
+        """The latest completed run of a suite on a branch whose gate passed, shaped like a baseline file.
+
+        A run of the same target comes first; without one it is the latest of any target, and the gate notes
+        the difference. A run with trials that measured nothing is no baseline, although versions before the
+        gate refused them stored some as passed (and did not count an unreachable agent in trial_errors)."""
         rows = self._query("""
             SELECT r.run_id, r.suite, r.target, r.agent_llm, r.judge, r.trials_per_case, r.seed, r.git_sha,
                    r.trials_total, r.trials_passed, r.pass_rate::float8 AS pass_rate,
-                   r.mean_judge_score::float8 AS mean_judge_score, r.judge_errors, r.completed_at
+                   r.mean_judge_score::float8 AS mean_judge_score, r.judge_errors, r.trial_errors, r.completed_at
             FROM runs r
             JOIN gate_verdicts g ON g.run_id = r.run_id AND g.passed
             WHERE r.suite = %s AND r.branch = %s AND r.status = 'completed'
+              AND COALESCE(r.trial_errors, 0) = 0 AND COALESCE(r.judge_errors, 0) = 0
               AND EXISTS (SELECT 1 FROM case_results c WHERE c.run_id = r.run_id)
-            ORDER BY r.completed_at DESC, r.run_id DESC
-            LIMIT 1""", (suite, branch))
+              AND NOT EXISTS (SELECT 1 FROM case_results c, jsonb_array_elements_text(c.failures) f
+                              WHERE c.run_id = r.run_id AND f LIKE ANY (ARRAY['error: %%', 'target error: %%']))
+            ORDER BY (r.target = %s) DESC, r.completed_at DESC, r.run_id DESC
+            LIMIT 1""", (suite, branch, target or ""))
         if not rows:
             return None
         r = rows[0]
@@ -290,11 +307,12 @@ class ResultsStore:
             "trials": r["trials_per_case"], "seed": r["seed"],
             "summary": {"cases": len(cases), "trials": r["trials_total"], "trials_passed": r["trials_passed"],
                         "pass_rate": r["pass_rate"], "mean_judge_score": r["mean_judge_score"],
-                        "judge_errors": r["judge_errors"]},
+                        "judge_errors": r["judge_errors"], "trial_errors": r["trial_errors"] or 0},
             "cases": cases,
         }
         sha = (r["git_sha"] or "no sha")[:8]
-        ref = f"postgres: latest passing run on {branch} ({r['run_id']}, {sha}, {_iso(r['completed_at'])[:19]})"
+        of = "" if target in (None, r["target"]) else f" of target {r['target']}"
+        ref = f"postgres: latest passing run on {branch}{of} ({r['run_id']}, {sha}, {_iso(r['completed_at'])[:19]})"
         return baseline, ref
 
     def run_history(self, suite: str) -> list[dict[str, Any]]:
@@ -353,6 +371,11 @@ class ResultsStore:
             ORDER BY r.completed_at DESC, r.run_id DESC
             LIMIT %(limit)s""", {"suite": suite, "target": target, "limit": max(1, limit)})
         return [_run_row(r) for r in rows]
+
+    def count_runs(self) -> dict[str, int]:
+        """Completed runs per suite, of the whole history."""
+        return {r["suite"]: r["runs"] for r in self._query(
+            "SELECT suite, count(*) AS runs FROM runs WHERE status = 'completed' GROUP BY suite ORDER BY suite")}
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         """One completed run with its case results in suite order, or None."""

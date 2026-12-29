@@ -23,11 +23,25 @@ _TRUE, _FALSE = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
 
 class KafkaUnavailable(RuntimeError):
-    """The broker could not be reached or a topic is missing; the command exits 2."""
+    """The broker could not be reached or a topic is missing; the command exits 3."""
 
 
 class DeliveryError(RuntimeError):
     """A produced message was not acknowledged by the broker."""
+
+
+class MessageRefused(DeliveryError):
+    """This message can never be written (too large or invalid): sending it again would fail for ever."""
+
+
+# KafkaError codes that are about the message, not the broker: INVALID_MSG, MSG_SIZE_TOO_LARGE,
+# RECORD_LIST_TOO_LARGE, INVALID_RECORD. librdkafka raises the second one at once from produce().
+_REFUSED_CODES = (2, 10, 18, 87)
+
+
+def _refused(err: Any) -> bool:
+    code = getattr(err, "code", None)
+    return callable(code) and code() in _REFUSED_CODES
 
 
 @dataclass(frozen=True)
@@ -141,8 +155,9 @@ class KafkaSettings:
             "enable.auto.commit": False,
             "enable.auto.offset.store": False,
             "auto.offset.reset": "earliest",
-            # A trial can be a slow model call; the worker polls between trials, so allow 10 minutes.
-            "max.poll.interval.ms": 600_000,
+            # A trial can be many slow model calls and the worker polls only between trials: allow 15 minutes.
+            # WorkerOptions.retry_window_s keeps one trial below that with the default timeouts.
+            "max.poll.interval.ms": 900_000,
             "partition.assignment.strategy": "cooperative-sticky",
         }
 
@@ -233,6 +248,9 @@ def produce(producer: Any, topic: str, key: str, value: bytes, headers: Headers,
             return
         except BufferError:
             producer.poll(0.1)
+        except Exception as exc:  # KafkaException from librdkafka, raised before anything was sent
+            kind = MessageRefused if exc.args and _refused(exc.args[0]) else DeliveryError
+            raise kind(f"produce to {topic} failed: {exc}") from exc
     raise DeliveryError(f"local producer queue stayed full while producing to {topic}")
 
 
@@ -252,7 +270,8 @@ def produce_and_wait(producer: Any, topic: str, key: str, value: bytes, headers:
     if "err" not in outcome:
         raise DeliveryError(f"no acknowledgement from {topic} within {timeout_s:.0f} s")
     if outcome["err"] is not None:
-        raise DeliveryError(f"produce to {topic} failed: {outcome['err']}")
+        kind = MessageRefused if _refused(outcome["err"]) else DeliveryError
+        raise kind(f"produce to {topic} failed: {outcome['err']}")
     return outcome["msg"].partition(), outcome["msg"].offset()
 
 
@@ -289,7 +308,7 @@ def watermark_offsets(client: Any, tp: Any, timeout_s: float = 10.0) -> tuple[in
             return client.get_watermark_offsets(tp, timeout=timeout_s, cached=False)
         except Exception as exc:  # KafkaException from librdkafka
             if not _is_retriable(exc) or time.monotonic() + delay > deadline:
-                raise
+                raise KafkaUnavailable(f"cannot read the offsets of {tp}: {exc}") from exc
             time.sleep(delay)
             delay = min(delay * 2, 1.0)
 

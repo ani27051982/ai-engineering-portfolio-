@@ -49,7 +49,13 @@ jobs:
       - name: Eval gate on the good configuration (must pass)
         run: make gate PYTHON=python
       - name: Eval gate on the degraded configuration (must fail)
-        run: "! make gate-degraded PYTHON=python"
+        # Any error makes the command fail, so the gate's own verdict is checked as well.
+        run: |
+          code=0
+          make gate-degraded PYTHON=python > /tmp/gate.txt || code=$?
+          cat /tmp/gate.txt
+          test "$code" -ne 0
+          grep -qx "gate for configuration degraded: FAILED" /tmp/gate.txt
 
   frontend:
     runs-on: ubuntu-latest

@@ -11,6 +11,8 @@ Configuration (environment):
   EVALH_BASELINES_DIR     baseline files, for the gate of a report file (reports source, default baselines)
   EVALH_SUITES_DIR        suite YAML files listed by /suites (default suites)
   EVALH_API_TOKEN         when set, every endpoint but /livez and /health needs the header X-API-Token
+  EVALH_API_REQUIRE_TOKEN true: refuse to start without EVALH_API_TOKEN (the cloud overlays set it, because
+                          they publish this API)
   EVALH_API_CORS_ORIGINS  comma-separated origins allowed by CORS (default none: the UI calls it server-side)
 """
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -217,11 +220,22 @@ def _case_definition(suite: Any, case_id: str) -> dict[str, Any] | None:
     return None if case is None else case.model_dump(mode="json")
 
 
+def _token(env: Mapping[str, str]) -> str:
+    token = env.get("EVALH_API_TOKEN", "").strip()
+    required = env.get("EVALH_API_REQUIRE_TOKEN", "").strip().lower()
+    if required not in ("", "true", "false"):
+        raise ValueError(f"EVALH_API_REQUIRE_TOKEN must be true or false, got {required!r}")
+    if required == "true" and not token:
+        raise ValueError("EVALH_API_REQUIRE_TOKEN is true but EVALH_API_TOKEN is not set: "
+                         "the run history (prompts, answers, tool arguments) would be open to everyone")
+    return token
+
+
 def create_app(env: Mapping[str, str] | None = None, source: RunSource | None = None) -> FastAPI:
     env = os.environ if env is None else env
     src = source if source is not None else source_from_env(env)
     suites_dir = Path(env.get("EVALH_SUITES_DIR", "suites"))
-    token = env.get("EVALH_API_TOKEN", "").strip()
+    token = _token(env)
     run_limit = int(env.get("EVALH_API_MAX_RUNS", "500"))
 
     @asynccontextmanager
@@ -246,7 +260,12 @@ def create_app(env: Mapping[str, str] | None = None, source: RunSource | None = 
 
     @app.exception_handler(psycopg.Error)
     async def _pg_error(_: Request, exc: psycopg.Error) -> JSONResponse:
-        return JSONResponse(status_code=503, content={"detail": f"run history unavailable: {str(exc).strip()}"})
+        return JSONResponse(status_code=503, content={"detail": f"run history unavailable: {_no_answer(exc)}"})
+
+    def _no_answer(exc: psycopg.Error) -> str:
+        """For the caller; what psycopg says names the database host and login and goes to the log."""
+        print(f"error: postgres: {type(exc).__name__}: {str(exc).strip()}", file=sys.stderr, flush=True)
+        return "Postgres did not answer"
 
     def require_token(x_api_token: Annotated[str | None, Header()] = None) -> None:
         if token and not (x_api_token and hmac.compare_digest(x_api_token.encode(), token.encode())):
@@ -261,25 +280,32 @@ def create_app(env: Mapping[str, str] | None = None, source: RunSource | None = 
         return run
 
     @app.get("/livez")
-    def livez() -> dict[str, str]:
+    async def livez() -> dict[str, str]:  # async: answers even while every worker thread waits for the store
         return {"status": "ok"}
 
     @app.get("/health", response_model=HealthOut)
     def health() -> Any:
+        # Open without a token (the readiness probe), so it says nothing about where the store is.
         try:
-            runs = len(src.list_runs(limit=run_limit))
+            runs = sum(src.count_runs().values())
         except (StoreError, psycopg.Error) as exc:
+            detail = _no_answer(exc) if isinstance(exc, psycopg.Error) else str(exc)
             return JSONResponse(status_code=503, content={
-                "status": "unavailable", "source": src.kind, "detail": str(exc).strip(), "runs": None,
+                "status": "unavailable", "source": src.kind, "detail": detail, "runs": None,
                 "version": __version__})
-        return {"status": "ok", "source": src.kind, "detail": src.describe(), "runs": runs, "version": __version__}
+        return {"status": "ok", "source": src.kind, "detail": "the run history can be read", "runs": runs,
+                "version": __version__}
 
     @app.get("/suites", response_model=list[SuiteOut], dependencies=guarded)
     def suites() -> Any:
-        files = _suite_files(suites_dir)
-        runs = src.list_runs(limit=run_limit)
-        names = list(files) + sorted({r["suite"] for r in runs} - set(files))
-        return [_suite_out(n, files.get(n), [r for r in runs if r["suite"] == n]) for n in names]
+        files, counts = _suite_files(suites_dir), src.count_runs()
+        recent: dict[str, list[dict[str, Any]]] = {}
+        for r in src.list_runs(limit=run_limit):
+            recent.setdefault(r["suite"], []).append(r)
+        for name in counts.keys() - recent.keys():  # its runs are older than the newest ones of all suites
+            recent[name] = src.list_runs(suite=name, limit=run_limit)
+        names = list(files) + sorted(counts.keys() - files.keys())
+        return [{**_suite_out(n, files.get(n), recent.get(n, [])), "runs": counts.get(n, 0)} for n in names]
 
     @app.get("/suites/{name}", response_model=SuiteDetailOut, dependencies=guarded)
     def suite_detail(name: str) -> Any:
@@ -288,6 +314,7 @@ def create_app(env: Mapping[str, str] | None = None, source: RunSource | None = 
         if defn is None and not runs:
             raise HTTPException(status_code=404, detail=f"no suite {name!r}")
         out = _suite_out(name, defn, runs)
+        out["runs"] = src.count_runs().get(name, 0)
         out["case_definitions"] = [c.model_dump(mode="json") for c in defn[0].cases] if defn else []
         return out
 
@@ -335,7 +362,10 @@ def create_app(env: Mapping[str, str] | None = None, source: RunSource | None = 
             raise HTTPException(status_code=422, detail=f"runs are of different suites: {base_run['suite']!r} "
                                                         f"and {head_run['suite']!r}")
         thr = gate.GateThresholds(max_pass_rate_drop=max_pass_rate_drop, max_judge_drop=max_judge_drop)
-        result = gate.compare(as_baseline(head_run), as_baseline(base_run), thr)
+        try:
+            result = gate.compare(as_baseline(head_run), as_baseline(base_run), thr)
+        except gate.GateInputError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         return {"head": head_run, "base": base_run, "passed": result.passed, "failures": result.failures,
                 "notes": result.notes, "rows": result.rows, "metrics": result.metrics,
                 "thresholds": {"max_pass_rate_drop": thr.max_pass_rate_drop, "max_judge_drop": thr.max_judge_drop}}

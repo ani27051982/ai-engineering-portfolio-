@@ -60,6 +60,10 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics come from kafka-init
+      KAFKA_LOG_DIRS: /var/lib/kafka/data   # the volume; the image's default is under /tmp
+    volumes:
+      # without it `docker compose down` would lose uploads that the worker has not read yet
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
       interval: 5s
@@ -160,4 +164,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  kafka-data:
   postgres-data:

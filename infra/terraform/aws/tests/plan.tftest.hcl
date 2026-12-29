@@ -82,6 +82,31 @@ run "dev_defaults" {
     condition     = local.projects["doc-qa-citations"].namespace == "docqa" && local.projects["streaming-rag-service"].namespace == "streaming-rag-service"
     error_message = "Namespaces must follow project_namespaces, falling back to the slug."
   }
+
+  assert {
+    condition     = aws_eks_addon.networking["vpc-cni"].configuration_values == jsonencode({ enableNetworkPolicy = "true" })
+    error_message = "The VPC CNI must enforce NetworkPolicies."
+  }
+
+  assert {
+    condition     = aws_msk_configuration.main.name == "aiport-dev-kafka-3-9-x"
+    error_message = "The MSK configuration name must carry the Kafka version, so a new version can be created before the old one goes."
+  }
+
+  assert {
+    condition     = aws_iam_role.load_balancer_controller.name == "aiport-dev-load-balancer-controller"
+    error_message = "The AWS Load Balancer Controller needs an IRSA role."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_policy.load_balancer_controller.policy).Statement) > 0
+    error_message = "The load balancer controller policy must be valid JSON with statements."
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.keycloak) == 0 && length(aws_iam_role_policy.keycloak) == 0 && length(local.bootstrap_sign_in) == 0 && output.sign_in == null
+    error_message = "The shared sign-in must create nothing until enable_sign_in is set."
+  }
 }
 
 run "prod_iam_bedrock" {
@@ -131,4 +156,53 @@ run "rejects_bad_slug" {
   }
 
   expect_failures = [var.projects]
+}
+
+run "sign_in" {
+  command = plan
+
+  variables {
+    enable_sign_in = true
+  }
+
+  assert {
+    condition     = aws_ecr_repository.project["sign-in-gateway"].name == "aiport/sign-in-gateway" && aws_ecr_repository.project["sign-in-keycloak"].name == "aiport/sign-in-keycloak"
+    error_message = "The gateway and Keycloak need an image repository each."
+  }
+
+  assert {
+    condition     = contains(flatten([for s in data.aws_iam_policy_document.irsa_trust["keycloak"].statement : [for c in s.condition : c.values]]), "system:serviceaccount:identity:identity-secrets")
+    error_message = "The role must trust the service account of Keycloak's overlay."
+  }
+
+  assert {
+    condition     = aws_secretsmanager_secret.keycloak["keycloak"].name == "aiport-dev/keycloak/runtime" && length(aws_iam_role_policy.keycloak) == 1 && length(data.aws_iam_policy_document.keycloak["keycloak"].statement[0].resources) == 1
+    error_message = "Keycloak's role must read Keycloak's secret and no other."
+  }
+
+  assert {
+    condition = jsonencode(sort(nonsensitive(keys(local.keycloak_secret["keycloak"])))) == jsonencode([
+      "KC_BOOTSTRAP_ADMIN_PASSWORD", "KC_BOOTSTRAP_ADMIN_USERNAME", "KC_DB_PASSWORD", "KC_DB_URL", "KC_DB_USERNAME",
+    ])
+    error_message = "Keycloak's secret must hold the five keys its overlay reads."
+  }
+
+  assert {
+    condition     = length(local.projects) == 15 && !contains(keys(local.projects), "keycloak") && length(local.bootstrap_sign_in) == 1
+    error_message = "Keycloak must reach the bootstrap Job without taking a project slot."
+  }
+}
+
+run "sign_in_after_the_first_admin" {
+  command = plan
+
+  variables {
+    enable_sign_in           = true
+    keycloak_bootstrap_admin = false
+  }
+
+  assert {
+    condition     = jsonencode(sort(nonsensitive(keys(local.keycloak_secret["keycloak"])))) == jsonencode(["KC_DB_PASSWORD", "KC_DB_URL", "KC_DB_USERNAME"])
+    error_message = "keycloak_bootstrap_admin = false must take the first admin out of the secret."
+  }
 }

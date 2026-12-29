@@ -8,12 +8,12 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from .checks import run_check
-from .judge import Judge
+from .checks import CheckResult, run_check
+from .judge import Judge, JudgeResult
 from .report import aggregate
 from .suite import Case, Suite
 from .targets import Target
-from .trace import Trace
+from .trace import ToolCall, Trace, storable
 
 
 def trial_seed(base_seed: int, case_id: str, trial: int) -> int:
@@ -24,9 +24,40 @@ def trial_seed(base_seed: int, case_id: str, trial: int) -> int:
 def execute_target(case: Case, seed: int, target: Target) -> Trace:
     """Run the agent once. A crashing target becomes a Trace with an error, never an exception."""
     try:
-        return target.run(case.input, seed, case_id=case.id)
+        return _clean(target.run(case.input, seed, case_id=case.id))
     except Exception as exc:  # a crashing target fails the trial, not the run
-        return Trace(error=f"{type(exc).__name__}: {exc}")
+        return Trace(error=storable(f"{type(exc).__name__}: {exc}"))
+
+
+def _clean(trace: Trace) -> Trace:
+    trace.output, trace.error = storable(trace.output), storable(trace.error)
+    trace.messages = storable(trace.messages)
+    trace.tool_calls = [ToolCall(storable(c.name), storable(c.args), storable(c.result), storable(c.error))
+                        for c in trace.tool_calls]
+    return trace
+
+
+def _run_check(check: Any, trace: Trace) -> tuple[CheckResult, str | None]:
+    """A check that crashes measured nothing: its failure starts with 'error: ', which the gate never lets pass."""
+    try:
+        res = run_check(check, trace)
+    except Exception as exc:
+        reason = storable(f"could not be evaluated: {type(exc).__name__}: {exc}")
+        return CheckResult(check.type, False, reason), f"error: {check.type} check {reason}"
+    return res, None if res.passed else f"{res.type}: {res.reason}"
+
+
+def _grade(case: Case, trace: Trace, judge: Judge) -> JudgeResult:
+    """The judge's verdict. Whatever goes wrong, the result is a score or an error, never neither."""
+    assert case.judge is not None
+    try:
+        verdict = judge.grade(case.judge, case.input.message, trace.output)
+    except Exception as exc:
+        return JudgeResult(None, "", storable(f"judge_error: {type(exc).__name__}: {exc}"))
+    verdict.reason, verdict.error = storable(verdict.reason), storable(verdict.error)
+    if verdict.score is None and not verdict.error:
+        verdict.error = "judge_error: the judge returned no score"
+    return verdict
 
 
 def score_trial(case: Case, trial: int, seed: int, trace: Trace,
@@ -39,13 +70,15 @@ def score_trial(case: Case, trial: int, seed: int, trace: Trace,
         failures.append(f"target error: {trace.error}")
     else:
         for check in case.checks:
-            res = run_check(check, trace)
+            res, failure = _run_check(check, trace)
             checks.append(vars(res))
-            if not res.passed:
-                failures.append(f"{res.type}: {res.reason}")
+            if failure:
+                failures.append(failure)
         if case.judge is not None:
-            verdict = judge.grade(case.judge, case.input.message, trace.output)
-            if verdict.score is not None and verdict.score < case.judge.min_score:
+            verdict = _grade(case, trace, judge)
+            if verdict.score is None:  # not graded is not passed
+                failures.append(str(verdict.error))
+            elif verdict.score < case.judge.min_score:
                 failures.append(f"judge: score {verdict.score} below {case.judge.min_score} ({verdict.reason})")
     return {
         "trial": trial,
@@ -65,7 +98,9 @@ def run_trial(case: Case, trial: int, seed: int, target: Target,
 
 def plan_jobs(suite: Suite, trials: int | None, seed: int) -> list[tuple[Case, int, int]]:
     """Every (case, trial number, trial seed) of a run, in suite order."""
-    n = trials or suite.trials
+    n = suite.trials if trials is None else trials
+    if n < 1:
+        raise ValueError(f"trials must be at least 1, got {n}")
     return [(case, t, trial_seed(seed, case.id, t)) for case in suite.cases for t in range(1, n + 1)]
 
 

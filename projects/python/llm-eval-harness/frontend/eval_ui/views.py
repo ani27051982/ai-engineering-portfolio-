@@ -16,6 +16,10 @@ def percent(value: float | None, digits: int = 1) -> str:
     return "n/a" if value is None else f"{value * 100:.{digits}f}%"
 
 
+def plain(value: float | None) -> str:
+    return "n/a" if value is None else str(value)
+
+
 def score(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.2f}"
 

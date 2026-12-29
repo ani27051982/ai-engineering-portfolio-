@@ -10,6 +10,8 @@ kind: BackendConfig
 metadata:
   name: evalh-api
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /health
@@ -20,6 +22,8 @@ kind: BackendConfig
 metadata:
   name: evalh-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   timeoutSec: 3600
   sessionAffinity:
     affinityType: GENERATED_COOKIE

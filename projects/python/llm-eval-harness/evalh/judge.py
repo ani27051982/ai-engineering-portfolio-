@@ -45,13 +45,8 @@ class Judge(Protocol):
     def grade(self, spec: JudgeSpec, user_message: str, answer: str) -> JudgeResult: ...
 
 
-def parse_verdict(raw: str) -> tuple[int, str]:
-    """Strict parse of {"score": int 1-5, "reason": str}. A surrounding code fence is tolerated."""
-    text = raw.strip()
-    fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
-    if fence:
-        text = fence.group(1)
-    data = json.loads(text)
+def check_verdict(data: Any) -> tuple[int, str]:
+    """Score and reason of a decoded verdict; ValueError unless it is {"score": int 1-5, "reason": str}."""
     if not isinstance(data, dict):
         raise ValueError("verdict is not a JSON object")
     score, reason = data.get("score"), data.get("reason")
@@ -60,6 +55,15 @@ def parse_verdict(raw: str) -> tuple[int, str]:
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("reason must be a non-empty string")
     return score, reason.strip()
+
+
+def parse_verdict(raw: str) -> tuple[int, str]:
+    """Strict parse of {"score": int 1-5, "reason": str}. A surrounding code fence is tolerated."""
+    text = raw.strip()
+    fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
+    if fence:
+        text = fence.group(1)
+    return check_verdict(json.loads(text))
 
 
 # Part of the judge-cache key: editing the judge prompts invalidates every cached verdict.
@@ -82,7 +86,7 @@ class LLMJudge:
         last_error = ""
         for attempt in (1, 2):
             try:
-                raw = self.llm.complete(JUDGE_SYSTEM, messages, temperature=0.0, max_tokens=200).text
+                raw = self.llm.complete(JUDGE_SYSTEM, messages, max_tokens=1000).text
             except LLMError as exc:
                 return JudgeResult(None, "", f"judge_error: {exc}", attempt)
             try:

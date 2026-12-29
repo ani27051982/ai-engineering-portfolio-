@@ -43,6 +43,7 @@ H_DLQ_PARTITION = "dlq-original-partition"
 H_DLQ_OFFSET = "dlq-original-offset"
 H_DLQ_WORKER = "dlq-worker"
 H_DLQ_FAILED_AT = "dlq-failed-at"
+H_DLQ_VALUE_DROPPED = "dlq-value-dropped"  # size of a request too large to copy; read it at the original offset
 
 Headers = list[tuple[str, bytes]]
 
@@ -124,7 +125,7 @@ def decode(msg_type: str, value: bytes | None, headers: Headers | None) -> dict[
         raise MessageError("empty message value")
     try:
         payload = json.loads(value)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # ValueError also for a number of more than 4,300 digits
         raise MessageError(f"value is not JSON: {exc}") from None
     validate(msg_type, payload, version)
     return payload

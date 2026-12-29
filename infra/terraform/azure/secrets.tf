@@ -36,7 +36,8 @@ resource "azurerm_role_assignment" "deployer_secrets_officer" {
 }
 
 locals {
-  redis_base = "rediss://:${azurerm_redis_cache.main.primary_access_key}@${azurerm_redis_cache.main.hostname}:${azurerm_redis_cache.main.ssl_port}"
+  # Access keys are base64: a raw "/" ends the host part of the URL and some clients read "+" as a space.
+  redis_base = "rediss://:${urlencode(azurerm_redis_cache.main.primary_access_key)}@${azurerm_redis_cache.main.hostname}:${azurerm_redis_cache.main.ssl_port}"
 
   runtime_secrets = {
     for slug, p in local.projects : slug => {
@@ -50,9 +51,10 @@ locals {
     }
   }
 
-  bootstrap_projects = join("\n", [
-    for slug, p in local.projects : "${p.database} ${p.db_user} ${random_password.postgres_project[slug].result}"
-  ])
+  bootstrap_projects = join("\n", concat(
+    [for slug, p in local.projects : "${p.database} ${p.db_user} ${random_password.postgres_project[slug].result}"],
+    local.bootstrap_sign_in,
+  ))
 }
 
 resource "azurerm_key_vault_secret" "runtime" {

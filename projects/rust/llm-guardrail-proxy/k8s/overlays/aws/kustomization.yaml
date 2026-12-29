@@ -3,8 +3,8 @@ kind: Kustomization
 # EKS with RDS for PostgreSQL, ElastiCache for Redis (TLS) and MSK. Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
 #   terraform -chdir=../../../infra/terraform/aws output -json workloads
-# (role_arn, secret_name, image) before applying. The project has to be added to the
-# Terraform `projects` variable first (see README "Kubernetes"). The runtime secret that
+# (role_arn, secret_name, image) before applying. The project is in the default of the
+# Terraform `projects` variable. The runtime secret that
 # Terraform writes holds DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the
 # Kafka client settings; External Secrets Operator syncs it into the Secret guard-secrets.
 #
@@ -24,10 +24,10 @@ resources:
   - ingress.yaml
 images:
   - name: llm-guardrail-proxy
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/llm-guardrail-proxy
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/llm-guardrail-proxy
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: llm-guardrail-proxy-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/llm-guardrail-proxy-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/llm-guardrail-proxy-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: guard-config

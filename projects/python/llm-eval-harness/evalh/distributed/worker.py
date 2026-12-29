@@ -7,6 +7,10 @@ Delivery: at-least-once. The offset of a request is committed only after its res
 has been acknowledged by the broker. A worker that dies between the two leaves the offset uncommitted,
 the group hands the partition to another worker and the trial runs again; the coordinator drops the
 second result by trial id. Within one process, a trial id seen again is not re-run.
+
+A trial whose answer cannot be scored or sent (an odd shape, larger than a Kafka message) is dead-lettered:
+running it again would end the same way and hold up every request behind it. Only a broker that does not
+acknowledge ends the worker without a commit.
 """
 
 from __future__ import annotations
@@ -27,9 +31,9 @@ from ..runner import execute_target, score_trial
 from ..suite import Case
 from ..targets import Target
 from ..health import Heartbeat
-from ..trace import Trace
+from ..trace import Trace, storable
 from . import messages as m
-from .kafka_client import ClientFactory, DeliveryError, KafkaSettings, produce_and_wait
+from .kafka_client import ClientFactory, DeliveryError, KafkaSettings, MessageRefused, produce_and_wait
 
 TargetFactory = Callable[[str], tuple[Target, str]]
 
@@ -57,6 +61,10 @@ class WorkerStats:
 class WorkerOptions:
     max_attempts: int = 3            # agent calls per trial before it is dead-lettered
     backoff_s: float = 0.5           # first retry delay, doubled each retry
+    # No new attempt after this many seconds. With the default timeouts a model call takes up to 80 s (60 s and
+    # the pauses before its two retries), an attempt 6 of them and the judge 2: 100 + 480 + 160 s stays below
+    # max.poll.interval.ms (900 s), after which the partition would go to another worker and the trial run twice.
+    retry_window_s: float = 100.0
     poll_timeout_s: float = 0.5
     stats_interval_s: float = 30.0
     exit_when_idle_s: float | None = None
@@ -142,7 +150,8 @@ class Worker:
         try:
             req = m.decode(m.TRIAL_REQUESTED, msg.value(), msg.headers())
             case = Case.model_validate(req["case"])
-        except Exception as exc:  # poison: bad JSON, wrong schema or version, or a case that does not parse
+            expired = _expired(req["expires_at"])
+        except Exception as exc:  # poison: bad JSON, wrong schema or version, a case or a date that does not parse
             self.stats.poison += 1
             self._dead_letter(msg, "poison", f"{type(exc).__name__}: {exc}", attempts=0)
             return
@@ -151,7 +160,7 @@ class Worker:
             self.stats.skipped_duplicates += 1
             self._commit(msg)
             return
-        if _expired(req["expires_at"]):  # the coordinator has stopped waiting for this run
+        if expired:  # the coordinator has stopped waiting for this run
             self.stats.expired += 1
             self._commit(msg)
             return
@@ -161,32 +170,41 @@ class Worker:
             self._dead_letter(msg, "agent-failed", f"cannot build target {req['target']!r}: {exc}", attempts=0)
             self._remember(trial_id)
             return
-        trace, attempts = self._run_with_retries(case, req["seed"], target)
+        trace, attempts = self._run_with_retries(case, req["seed"], target, req["expires_at"])
         if trace.error:
             self._dead_letter(msg, "agent-failed", f"target error: {trace.error}", attempts)
             self._remember(trial_id)
             return
-        outcome = score_trial(case, req["trial"], req["seed"], trace, self.judge)
-        payload = {
-            "schema_version": m.SCHEMA_VERSION, "type": m.TRIAL_COMPLETED,
-            "run_id": req["run_id"], "trial_id": trial_id, "suite": req["suite"], "target": req["target"],
-            "case_id": req["case_id"], "trial": req["trial"], "worker_id": self.worker_id, "attempts": attempts,
-            "agent_llm": agent_label, "judge": self.judge.label,
-            "outcome": outcome, "completed_at": m.now_iso(),
-        }
-        value, headers = m.encode(m.TRIAL_COMPLETED, payload, producer_id=self.worker_id)
-        # Keyed by run id: every result of a run lands on one partition, in completion order.
-        produce_and_wait(self.producer, self.settings.results_topic, req["run_id"], value, headers,
-                         self.settings.delivery_timeout_s)
+        try:
+            outcome = score_trial(case, req["trial"], req["seed"], trace, self.judge)
+            payload = {
+                "schema_version": m.SCHEMA_VERSION, "type": m.TRIAL_COMPLETED,
+                "run_id": req["run_id"], "trial_id": trial_id, "suite": req["suite"], "target": req["target"],
+                "case_id": req["case_id"], "trial": req["trial"], "worker_id": self.worker_id, "attempts": attempts,
+                "agent_llm": agent_label, "judge": self.judge.label,
+                "outcome": outcome, "completed_at": m.now_iso(),
+            }
+            value, headers = m.encode(m.TRIAL_COMPLETED, payload, producer_id=self.worker_id)
+            # Keyed by run id: every result of a run lands on one partition, in completion order.
+            produce_and_wait(self.producer, self.settings.results_topic, req["run_id"], value, headers,
+                             self.settings.delivery_timeout_s)
+        except Exception as exc:
+            if isinstance(exc, DeliveryError) and not isinstance(exc, MessageRefused):
+                raise  # the broker does not answer: nothing is committed, the trial runs again
+            self._dead_letter(msg, "agent-failed",
+                              f"the result cannot be scored or sent: {type(exc).__name__}: {exc}", attempts)
+            self._remember(trial_id)
+            return
         self.stats.processed += 1
         self._remember(trial_id)
         self._commit(msg)
 
-    def _run_with_retries(self, case: Case, seed: int, target: Target) -> tuple[Trace, int]:
-        delay = self.opts.backoff_s
+    def _run_with_retries(self, case: Case, seed: int, target: Target, expires_at: str) -> tuple[Trace, int]:
+        delay, started = self.opts.backoff_s, time.monotonic()
         for attempt in range(1, self.opts.max_attempts + 1):
             trace = execute_target(case, seed, target)
-            if not trace.error or attempt == self.opts.max_attempts:
+            late = time.monotonic() - started + delay > self.opts.retry_window_s or _expired(expires_at)
+            if not trace.error or attempt == self.opts.max_attempts or late:
                 return trace, attempt
             self.stats.retries += 1
             self.sleep(delay)
@@ -197,7 +215,7 @@ class Worker:
         """Copy the original message (same key, value and headers) to the DLQ with the error in headers."""
         extra = {
             m.H_DLQ_REASON: reason,
-            m.H_DLQ_ERROR: error[:1000],
+            m.H_DLQ_ERROR: storable(error)[:1000],
             m.H_DLQ_ATTEMPTS: str(attempts),
             m.H_DLQ_TOPIC: str(msg.topic()),
             m.H_DLQ_PARTITION: str(msg.partition()),
@@ -207,10 +225,16 @@ class Worker:
         }
         headers = [(k, v) for k, v in (msg.headers() or []) if k not in extra] + \
                   [(k, v.encode("utf-8")) for k, v in extra.items()]
-        key = msg.key()
+        key, value = msg.key(), msg.value() or b""
         key_s = key.decode("utf-8", errors="replace") if isinstance(key, bytes) else (key or "")
-        produce_and_wait(self.producer, self.settings.dlq_topic, key_s, msg.value() or b"", headers,
-                         self.settings.delivery_timeout_s)
+        try:
+            produce_and_wait(self.producer, self.settings.dlq_topic, key_s, value, headers,
+                             self.settings.delivery_timeout_s)
+        except MessageRefused:  # a request just under the size limit, over it with these headers
+            headers = [(k, v) for k, v in headers if len(v or b"") <= 5000]  # one of its own can be the large part
+            headers.append((m.H_DLQ_VALUE_DROPPED, str(len(value)).encode()))
+            produce_and_wait(self.producer, self.settings.dlq_topic, key_s[:1000], b"", headers,
+                             self.settings.delivery_timeout_s)
         self.stats.dead_lettered += 1
         self._commit(msg)
 

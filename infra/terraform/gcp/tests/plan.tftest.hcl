@@ -64,6 +64,21 @@ run "dev_defaults" {
     condition     = local.kafka_bootstrap == "bootstrap.aiport-dev-kafka.us-central1.managedkafka.example-project-123.cloud.goog:9092"
     error_message = "Unexpected Managed Kafka bootstrap address."
   }
+
+  assert {
+    condition     = length(google_project_iam_member.cloudsql_client) == 15
+    error_message = "The Cloud SQL Auth Proxy sidecar needs roles/cloudsql.client on each project's service account."
+  }
+
+  assert {
+    condition     = google_sql_user.admin.deletion_policy == "ABANDON" && alltrue([for db in google_sql_database.project : db.deletion_policy == "ABANDON"])
+    error_message = "The Cloud SQL API refuses to delete used PostgreSQL users and databases, so destroy must abandon them."
+  }
+
+  assert {
+    condition     = length(google_sql_database.keycloak) == 0 && length(google_secret_manager_secret.keycloak) == 0 && length(local.bootstrap_sign_in) == 0 && output.sign_in == null
+    error_message = "The shared sign-in must create nothing until enable_sign_in is set."
+  }
 }
 
 run "prod_with_vertex" {
@@ -92,5 +107,59 @@ run "prod_with_vertex" {
   assert {
     condition     = length(google_managed_kafka_topic.topic) == 2
     error_message = "Expected the two configured topics."
+  }
+}
+
+run "sign_in" {
+  command = plan
+
+  variables {
+    enable_sign_in = true
+  }
+
+  assert {
+    condition     = google_sql_database.keycloak["keycloak"].name == "keycloak" && google_sql_database.keycloak["keycloak"].deletion_policy == "ABANDON"
+    error_message = "Keycloak needs a database, which destroy abandons like the others."
+  }
+
+  assert {
+    condition     = google_artifact_registry_repository.project["sign-in-gateway"].repository_id == "sign-in-gateway" && google_artifact_registry_repository.project["sign-in-keycloak"].repository_id == "sign-in-keycloak"
+    error_message = "The gateway and Keycloak need an image repository each."
+  }
+
+  assert {
+    condition     = google_service_account_iam_member.workload_identity["keycloak"].member == "serviceAccount:example-project-123.svc.id.goog[identity/identity-secrets]"
+    error_message = "The identity must trust the service account of Keycloak's overlay."
+  }
+
+  assert {
+    condition     = google_secret_manager_secret.keycloak["keycloak"].secret_id == "aiport-dev-keycloak-runtime" && google_secret_manager_secret_iam_member.keycloak["keycloak"].role == "roles/secretmanager.secretAccessor"
+    error_message = "Keycloak's identity must read Keycloak's secret."
+  }
+
+  assert {
+    condition = jsonencode(sort(nonsensitive(keys(local.keycloak_secret["keycloak"])))) == jsonencode([
+      "KC_BOOTSTRAP_ADMIN_PASSWORD", "KC_BOOTSTRAP_ADMIN_USERNAME", "KC_DB_PASSWORD", "KC_DB_URL", "KC_DB_USERNAME",
+    ])
+    error_message = "Keycloak's secret must hold the five keys its overlay reads."
+  }
+
+  assert {
+    condition     = length(local.projects) == 15 && !contains(keys(local.projects), "keycloak") && length(local.bootstrap_sign_in) == 1
+    error_message = "Keycloak must reach the bootstrap Job without taking a project slot."
+  }
+}
+
+run "sign_in_after_the_first_admin" {
+  command = plan
+
+  variables {
+    enable_sign_in           = true
+    keycloak_bootstrap_admin = false
+  }
+
+  assert {
+    condition     = jsonencode(sort(nonsensitive(keys(local.keycloak_secret["keycloak"])))) == jsonencode(["KC_DB_PASSWORD", "KC_DB_URL", "KC_DB_USERNAME"])
+    error_message = "keycloak_bootstrap_admin = false must take the first admin out of the secret."
   }
 }

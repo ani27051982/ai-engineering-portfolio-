@@ -83,6 +83,12 @@ def test_gate_table_and_failing_gates():
     assert views.gate_table(None).empty
 
 
+def test_gate_values_show_why_a_close_one_failed():
+    check = {"gate": "max_error_rate", "passed": False, "value": 0.010033, "threshold": 0.01}
+    row = views.gate_table({"checks": [check]}).iloc[0]
+    assert (row["value"], row["threshold"]) == ("0.010033", "0.01")
+
+
 def test_audit_table_summarises_the_evidence():
     models = {
         "release_audit": [

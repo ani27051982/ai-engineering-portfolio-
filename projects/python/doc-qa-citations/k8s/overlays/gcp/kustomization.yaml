@@ -2,7 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # GKE with Cloud SQL for PostgreSQL (private IP, pgvector), Memorystore for Redis (TLS) and Managed
 # Service for Apache Kafka. Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../../infra/terraform/gcp output -json workloads
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
 # (gsa_email, secret_id), project_id, region and the Artifact Registry repository.
 #
 # Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with

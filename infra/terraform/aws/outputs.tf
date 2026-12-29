@@ -23,13 +23,23 @@ output "kubeconfig_command" {
   value       = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.main.name}"
 }
 
+output "vpc_id" {
+  description = "VPC ID (the AWS Load Balancer Controller chart needs it, because its pods cannot read IMDS)."
+  value       = aws_vpc.main.id
+}
+
+output "load_balancer_controller_role_arn" {
+  description = "IAM role for the service account kube-system/aws-load-balancer-controller."
+  value       = aws_iam_role.load_balancer_controller.arn
+}
+
 output "ecr_registry" {
   description = "ECR registry host for docker login."
   value       = "${local.account_id}.dkr.ecr.${var.region}.amazonaws.com"
 }
 
 output "ecr_repositories" {
-  description = "ECR repository URL per project."
+  description = "ECR repository URL per image: <slug> for the API and <slug>-ui for the web UI, and with enable_sign_in sign-in-gateway and sign-in-keycloak."
   value       = { for slug, repo in aws_ecr_repository.project : slug => repo.repository_url }
 }
 
@@ -66,6 +76,18 @@ output "workloads" {
       redis_db        = p.redis_db
     }
   }
+}
+
+output "sign_in" {
+  description = "Values for shared/sign-in-gateway/k8s/keycloak/overlays/aws and, for the gateway's image, for the overlays of the projects that use it. Null without enable_sign_in."
+  value = one([for key in local.sign_in : {
+    namespace       = local.keycloak.namespace
+    service_account = local.keycloak.service_account
+    role_arn        = aws_iam_role.workload[key].arn
+    secret_name     = aws_secretsmanager_secret.keycloak[key].name
+    gateway_image   = aws_ecr_repository.project["sign-in-gateway"].repository_url
+    keycloak_image  = aws_ecr_repository.project["sign-in-keycloak"].repository_url
+  }])
 }
 
 output "db_bootstrap" {

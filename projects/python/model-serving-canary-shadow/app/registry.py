@@ -38,6 +38,18 @@ class RegistryError(Exception):
     """Raised for missing versions or impossible registry operations."""
 
 
+class ProductionChanged(RegistryError):
+    """Production is not the version that the caller decided on any more."""
+
+
+ANY = object()  # "expected" of set_production and rollback_production: do not compare
+
+
+def check_expected(current: str | None, expected: Any) -> None:
+    if expected is not ANY and current != expected:
+        raise ProductionChanged(f"production is {current}, not {expected}: nothing was changed")
+
+
 @dataclass
 class ModelVersion:
     version: str
@@ -68,10 +80,11 @@ class ModelRegistry(Protocol):
 
     def get_production(self) -> str | None: ...
 
-    def set_production(self, version: str) -> None:
-        """Make ``version`` production and push the old production onto the history."""
+    def set_production(self, version: str, *, expected: Any = ANY) -> None:
+        """Make ``version`` production and push the old production onto the history.
+        ``expected``: the current production, else ProductionChanged and no change."""
 
-    def rollback_production(self) -> str:
+    def rollback_production(self, *, expected: Any = ANY) -> str:
         """Restore the most recent earlier production version and return it."""
 
     def production_history(self) -> list[str]: ...
@@ -101,13 +114,14 @@ class LocalFileRegistry:
         self._lock = threading.RLock()
 
     # ---- versions -------------------------------------------------------------
-    def _version_numbers(self) -> list[int]:
+    def _version_numbers(self, unfinished: bool = False) -> list[int]:
+        """``unfinished`` also counts folders of registrations that stopped half way."""
         if not self.versions_dir.exists():
             return []
         numbers = []
         for child in self.versions_dir.iterdir():
             match = _VERSION_RE.match(child.name)
-            if match and (child / "meta.json").exists():
+            if match and (unfinished or (child / "meta.json").exists()):
                 numbers.append(int(match.group(1)))
         return sorted(numbers)
 
@@ -119,7 +133,7 @@ class LocalFileRegistry:
         description: str = "",
     ) -> ModelVersion:
         with self._lock:
-            numbers = self._version_numbers()
+            numbers = self._version_numbers(unfinished=True)
             version = f"v{(numbers[-1] + 1) if numbers else 1}"
             target = self.versions_dir / version
             target.mkdir(parents=True, exist_ok=False)
@@ -160,11 +174,12 @@ class LocalFileRegistry:
     def production_history(self) -> list[str]:
         return list(self._read_aliases().get("history", []))
 
-    def set_production(self, version: str) -> None:
+    def set_production(self, version: str, *, expected: Any = ANY) -> None:
         with self._lock:
             self.get_version(version)
             aliases = self._read_aliases()
             current = aliases.get("production")
+            check_expected(current, expected)
             if current == version:
                 return
             if current:
@@ -172,9 +187,10 @@ class LocalFileRegistry:
             aliases["production"] = version
             _atomic_write_json(self.aliases_file, aliases)
 
-    def rollback_production(self) -> str:
+    def rollback_production(self, *, expected: Any = ANY) -> str:
         with self._lock:
             aliases = self._read_aliases()
+            check_expected(aliases.get("production"), expected)
             history = aliases.get("history", [])
             if not history:
                 raise RegistryError("no earlier production version to roll back to")
@@ -292,8 +308,9 @@ class MlflowRegistry:
             self.model_name, self.HISTORY_TAG, json.dumps(history)
         )
 
-    def set_production(self, version: str) -> None:
+    def set_production(self, version: str, *, expected: Any = ANY) -> None:
         current = self.get_production()
+        check_expected(current, expected)
         if current == version:
             return
         history = self.production_history()
@@ -304,7 +321,8 @@ class MlflowRegistry:
         )
         self._write_history(history)
 
-    def rollback_production(self) -> str:
+    def rollback_production(self, *, expected: Any = ANY) -> str:
+        check_expected(self.get_production(), expected)
         history = self.production_history()
         if not history:
             raise RegistryError("no earlier production version to roll back to")
@@ -331,12 +349,18 @@ def build_registry(
 
     ``backend="auto"`` keeps the original order and adds Postgres: MLflow when it is
     installed and configured, else Postgres when a database URL (or pool) is given,
-    else the local file registry. ``local``, ``postgres`` and ``mlflow`` force one.
+    else the local file registry. ``local``, ``postgres`` and ``mlflow`` force one: if it
+    cannot be used, this raises instead of serving the models of another registry.
     """
+    if backend == "mlflow" and not mlflow_tracking_uri:
+        raise RegistryError("REGISTRY_BACKEND=mlflow needs MLFLOW_TRACKING_URI")
     if backend in ("auto", "mlflow") and mlflow_tracking_uri:
         try:
             import mlflow  # noqa: F401
         except ImportError:
+            if backend == "mlflow":
+                raise RegistryError("REGISTRY_BACKEND=mlflow, but mlflow is not installed "
+                                    "(add it to requirements.txt)") from None
             logger.warning(
                 "MLFLOW_TRACKING_URI is set but mlflow is not installed; "
                 "falling back to the next registry option"

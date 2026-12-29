@@ -14,9 +14,10 @@ from collections import OrderedDict
 from typing import Any
 
 from ..answer import AnswerResult
+from ..outage import is_outage
 from . import INGESTED, QUESTION_ANSWERED
 from .codec import PoisonMessage, decode, headers_to_dict, new_event_id, utc_now
-from .kafka import PARTITION_EOF
+from .kafka import PARTITION_EOF, position_of
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +135,10 @@ class AnalyticsConsumer:
     """Reads question.answered (and document.ingested) and keeps an AnalyticsAggregator.
 
     It never commits offsets: every start reads the retained topics from the beginning
-    and rebuilds the numbers, which is cheap at this size and keeps the logic simple.
+    and rebuilds the numbers, which is cheap at this size and keeps the logic simple. While
+    the database is away it reads the same event again after a pause. It keeps polling, because
+    a consumer that leaves its group for that long would read, and count, everything twice. An
+    event the database refuses is counted as invalid.
     """
 
     def __init__(self, consumer: Any, questions_topic: str, ingested_topic: str | None = None,
@@ -150,24 +154,44 @@ class AnalyticsConsumer:
         self.out = out
         self.interval_s = interval_s
         self._stop = threading.Event()
+        self._waits = 0  # since the database last answered
 
     def stop(self) -> None:
         self._stop.set()
 
-    def handle(self, msg: Any) -> None:
+    def handle(self, msg: Any) -> bool:
+        """Count one record; False if the database is away and the record comes again."""
         event_type = headers_to_dict(msg.headers()).get("event-type")
         try:
             if msg.topic() == self.questions_topic:
                 payload = decode(msg, QUESTION_ANSWERED).payload
+                if self.sink is not None and not self._store(msg, payload):
+                    return False
                 self.aggregator.add_question(payload)
-                if self.sink is not None and self.sink.record_question(payload):
-                    self.stored += 1
             elif event_type == INGESTED:
                 self.aggregator.add_ingested(decode(msg, INGESTED).payload)
         except PoisonMessage as exc:
             self.aggregator.invalid += 1
             logger.warning("skipping invalid analytics record %s[%s]@%s: %s",
                            msg.topic(), msg.partition(), msg.offset(), exc)
+        return True
+
+    def _store(self, msg: Any, payload: dict[str, Any]) -> bool:
+        try:
+            self.stored += int(self.sink.record_question(payload))
+        except Exception as exc:  # noqa: BLE001 - classified here
+            if is_outage(exc):
+                delay = min(0.5 * 2 ** self._waits, 30.0)
+                self._waits = min(self._waits + 1, 10)
+                logger.warning("the database is not available, trying again in %.1f s: %s",
+                               delay, exc)
+                self.consumer.seek(position_of(msg))
+                self._stop.wait(delay)
+                return False
+            self.aggregator.invalid += 1
+            logger.warning("event %s not stored: %s", payload["event_id"], exc)
+        self._waits = 0
+        return True
 
     def summary(self) -> dict[str, Any]:
         summary = self.aggregator.summary()
@@ -199,7 +223,8 @@ class AnalyticsConsumer:
                         logger.warning("analytics consumer error: %s", msg.error())
                     continue
                 last_record = now
-                self.handle(msg)
+                if not self.handle(msg):
+                    continue
                 handled += 1
                 if max_messages is not None and handled >= max_messages:
                     break

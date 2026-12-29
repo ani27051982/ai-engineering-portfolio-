@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 
@@ -17,6 +19,23 @@ class FlippedModel:
 
     def predict_proba(self, X):
         return self.inner.predict_proba(X)[:, ::-1]
+
+
+class NanModel(FlippedModel):
+    """Answers NaN for every row, like a candidate that divides by zero."""
+
+    def predict_proba(self, X):
+        return np.full((len(X), 2), np.nan)
+
+
+class SlowModel(FlippedModel):
+    """Answers like the wrapped model, but late."""
+
+    delay_s = 0.0  # set by the tests, on the class
+
+    def predict_proba(self, X):
+        time.sleep(self.delay_s)
+        return self.inner.predict_proba(X)
 
 
 class BrokenModel:

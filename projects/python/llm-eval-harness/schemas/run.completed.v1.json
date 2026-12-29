@@ -131,7 +131,31 @@
         "trial_errors": {
           "type": "integer",
           "minimum": 0,
-          "description": "trials that were dead-lettered or never came back"
+          "description": "trials without a result: dead-lettered, timed out, or an agent that failed"
+        },
+        "by_tag": {
+          "type": "object",
+          "description": "optional (added in v1), like latency_ms, tokens and the other fields of the summary in results.json"
+        },
+        "latency_ms": {
+          "type": "object",
+          "properties": {
+            "p50": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "p95": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "tokens": {
+          "type": "object"
         }
       }
     },
@@ -163,6 +187,16 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "metrics": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "optional (added in v1): the gate's metric rows",
+          "items": {
+            "type": "object"
           }
         }
       }
@@ -242,6 +276,34 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      }
+    },
+    "error_trials": {
+      "type": "array",
+      "description": "optional (added in v1): trials no worker published a result for (dead-lettered, timed out), as the coordinator recorded them",
+      "items": {
+        "type": "object",
+        "required": [
+          "case_id",
+          "outcome"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "outcome": {
+            "type": "object",
+            "required": [
+              "trial",
+              "seed",
+              "passed",
+              "failures",
+              "checks",
+              "trace"
+            ]
           }
         }
       }

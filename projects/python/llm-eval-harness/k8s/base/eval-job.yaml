@@ -2,7 +2,8 @@
 # topics (both idempotent), then the coordinator publishes the trials, collects the results and gates.
 # The Job's exit status is the gate result. To run it again: kubectl delete job evalh-eval-demo, re-apply.
 # Pods that fail because a dependency is still starting (exit 3 Kafka, 5 Postgres, or an init container)
-# are retried; a failed gate, a bad suite or a held run lock fails the Job at once.
+# are retried; a failed gate, a bad suite, a held run lock or a crash of the harness (1, 2, 4, 6) fails the
+# Job at once: a retry would pay for the same agent calls and end the same way.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -19,7 +20,7 @@ spec:
         onExitCodes:
           containerName: coordinator
           operator: In
-          values: [1, 2, 4]
+          values: [1, 2, 4, 6]
   template:
     metadata:
       labels:

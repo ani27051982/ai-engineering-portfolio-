@@ -27,7 +27,9 @@ resource "aws_cloudwatch_log_group" "msk" {
 }
 
 resource "aws_msk_configuration" "main" {
-  name              = "${local.name}-kafka"
+  # A new Kafka version replaces the configuration, and the new one is created while the old one still exists,
+  # so the version is part of the name (letters, digits and hyphens only).
+  name              = "${local.name}-kafka-${replace(var.kafka_version, ".", "-")}"
   kafka_versions    = [var.kafka_version]
   server_properties = local.kafka_server_properties
 

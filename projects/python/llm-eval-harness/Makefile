@@ -31,8 +31,8 @@ test-all:
 migrate:
 	DATABASE_URL=$(DATABASE_URL) $(PYTHON) -m evalh migrate
 
-# Demo agent with Postgres and Redis: the run is stored, the judge cache is used, the gate reads the
-# latest passing run on main from Postgres once one exists.
+# Demo agent with Postgres and Redis: the run is stored and the judge cache is used. The gate compares with
+# the committed baseline; `evalh run --baseline-from-db` compares with the latest passing run in Postgres.
 eval-db:
 	DATABASE_URL=$(DATABASE_URL) REDIS_URL=$(REDIS_URL) $(PYTHON) -m evalh run $(SUITE) --target demo --out reports/db --baseline $(BASELINE)
 

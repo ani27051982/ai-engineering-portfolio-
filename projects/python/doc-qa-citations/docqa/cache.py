@@ -11,7 +11,8 @@ All keys start with REDIS_PREFIX (default ``docqa:``):
 * ``answer:<sha256>`` - the /ask response body as JSON, SET with EX. The hash covers the
   normalised question, k, retrieval mode, corpus revision, generator, embedder and
   MIN_SUPPORT.
-* ``emb:<embedder>:<sha256 of the text>`` - a query vector as float32 bytes, SET with EX.
+* ``emb:<embedder>:<sha256 of the text rules' version and the text>`` - a query vector as
+  float32 bytes, SET with EX.
   A model gives the same vector for the same text, so this is never invalidated, only
   expired.
 * ``ratelimit:upload:<key id>:<window>`` - a fixed window counter per API key, INCR and
@@ -36,6 +37,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+from .text import TEXT_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -177,9 +180,12 @@ class RedisCache:
 
     # query embeddings -------------------------------------------------------------------
 
+    def _embedding_key(self, embedder: str, text: str) -> str:
+        return self.key("emb", embedder, _sha256(f"{TEXT_VERSION}:{text}"))
+
     def get_embedding(self, embedder: str, text: str) -> np.ndarray | None:
         try:
-            raw = self.client.get(self.key("emb", embedder, _sha256(text)))
+            raw = self.client.get(self._embedding_key(embedder, text))
         except Exception as exc:  # noqa: BLE001
             self._error("GET emb", exc)
             return None
@@ -191,7 +197,7 @@ class RedisCache:
 
     def set_embedding(self, embedder: str, text: str, vector: np.ndarray) -> None:
         try:
-            self.client.set(self.key("emb", embedder, _sha256(text)),
+            self.client.set(self._embedding_key(embedder, text),
                             np.asarray(vector, dtype=np.float32).tobytes(),
                             ex=self.embedding_ttl_s)
         except Exception as exc:  # noqa: BLE001
@@ -206,16 +212,16 @@ class RedisCache:
         window = int(now // window_s)
         key = self.key("ratelimit", name, ident, str(window))
         try:
-            count, ttl_ms = self._rate_script(keys=[key], args=[window_s * 1000])
+            count, _ = self._rate_script(keys=[key], args=[window_s * 1000])
         except Exception as exc:  # noqa: BLE001
             self._error("rate limit script", exc)
             return RateDecision(True, limit, limit, 0)
-        count, ttl_ms = int(count), int(ttl_ms)
+        count = int(count)
         allowed = count <= limit
         if not allowed:
             self._count("rate_limited")
         return RateDecision(allowed, limit, max(0, limit - count),
-                            0 if allowed else max(1, math.ceil(ttl_ms / 1000)))
+                            0 if allowed else max(1, math.ceil(window_s - now % window_s)))
 
     def delete_prefix(self) -> int:
         """Delete every key under the prefix (tests only; SCAN, never FLUSHALL)."""

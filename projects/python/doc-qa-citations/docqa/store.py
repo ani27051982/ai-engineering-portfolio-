@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .ingest import Chunk, ParsedDocument
+from .text import TEXT_VERSION
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -43,6 +46,12 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- docqa.text.TEXT_VERSION that a document was read with; no row means version 1. A table of
+-- its own, so a process of the previous release can still write to the same file.
+CREATE TABLE IF NOT EXISTS text_versions (
+    doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ingest_jobs (
     doc_id TEXT PRIMARY KEY,
     sha256 TEXT NOT NULL,
@@ -57,6 +66,20 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
 """
 
 JOB_STATUSES = ("queued", "ingested", "failed")
+
+
+class EmbedderMismatch(ValueError):
+    """The stored vectors come from another embedder than this process uses. Vectors of two
+    models cannot be compared, so nothing is searched or stored until they agree again."""
+
+    def __init__(self, stored: str | None, configured: str) -> None:
+        super().__init__(f"the stored vectors were built by {stored}, this process uses "
+                         f"{configured}: re-embed the corpus first, by restarting every "
+                         "process with the same embedder settings")
+
+
+class CorpusChanged(RuntimeError):
+    """Another process added or removed chunks while this one was re-embedding them."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +168,14 @@ class Store:
     def close(self) -> None:
         self._conn.close()
 
+    @contextmanager
+    def _write(self) -> Iterator[None]:
+        """One write transaction that holds the file's write lock from its first read, so
+        what it checks cannot change under it by another process."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            yield
+
     # meta -------------------------------------------------------------------------------
 
     def _get_meta(self, key: str) -> str | None:
@@ -192,42 +223,71 @@ class Store:
     def add_document(
         self, doc: ParsedDocument, chunks: list[Chunk], embeddings: np.ndarray, embedder: str
     ) -> IngestResult:
-        """Insert a parsed document. Same content again is a no-op; a changed file with the
-        same source name replaces the previous version."""
-        with self._lock:
+        """Insert a parsed document. Same content again is a no-op, unless an older
+        TEXT_VERSION read it: then it is stored anew. A changed file with the same source
+        name replaces the previous version. Raises EmbedderMismatch when the vectors of the
+        other documents come from another embedder."""
+        doc_id = doc.sha256[:16]
+        with self._write():
             existing = self._document("d.sha256 = ?", (doc.sha256,))
-            if existing:
+            if existing and self._text_version(existing.id) >= TEXT_VERSION:
                 return IngestResult(existing, created=False)
-            previous = self._conn.execute(
-                "SELECT id FROM documents WHERE source = ?", (doc.source,)
-            ).fetchone()
-            doc_id = doc.sha256[:16]
-            with self._conn:
-                if previous:
-                    self._conn.execute("DELETE FROM documents WHERE id = ?", (previous[0],))
-                self._conn.execute(
-                    "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (doc_id, doc.slug, doc.title, doc.source, doc.content_type, doc.sha256,
-                     len(doc.pages), _now()),
-                )
-                self._conn.executemany(
-                    "INSERT INTO pages VALUES (?, ?, ?)",
-                    [(doc_id, n, text) for n, text in enumerate(doc.pages, start=1)],
-                )
-                self._conn.executemany(
-                    "INSERT INTO chunks(doc_id, page, ord, start, end, text, embedding) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [
-                        (doc_id, c.page, c.ord, c.start, c.end, c.text,
-                         embeddings[i].astype(np.float32).tobytes())
-                        for i, c in enumerate(chunks)
-                    ],
-                )
-                self._set_meta("embedder", embedder)
-                self._bump_revision()
+            replaced = [r[0] for r in self._conn.execute(
+                "SELECT id FROM documents WHERE source = ? OR sha256 = ?",
+                (doc.source, doc.sha256))]
+            self._conn.executemany("DELETE FROM documents WHERE id = ?",
+                                   [(i,) for i in replaced])
+            stored = self._get_meta("embedder")
+            if stored != embedder and self._conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM chunks)").fetchone()[0]:
+                raise EmbedderMismatch(stored, embedder)
+            self._conn.execute(
+                "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (doc_id, doc.slug, doc.title, doc.source, doc.content_type, doc.sha256,
+                 len(doc.pages), _now()),
+            )
+            self._conn.execute("INSERT INTO text_versions VALUES (?, ?)", (doc_id, TEXT_VERSION))
+            self._conn.executemany(
+                "INSERT INTO pages VALUES (?, ?, ?)",
+                [(doc_id, n, text) for n, text in enumerate(doc.pages, start=1)],
+            )
+            self._conn.executemany(
+                "INSERT INTO chunks(doc_id, page, ord, start, end, text, embedding) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (doc_id, c.page, c.ord, c.start, c.end, c.text,
+                     embeddings[i].astype(np.float32).tobytes())
+                    for i, c in enumerate(chunks)
+                ],
+            )
+            self._set_meta("embedder", embedder)
+            self._bump_revision()
             row = self._document("d.id = ?", (doc_id,))
             assert row is not None
-            return IngestResult(row, created=True, replaced=previous[0] if previous else None)
+            return IngestResult(row, created=True,
+                                replaced=next((i for i in replaced if i != doc_id), None))
+
+    def _text_version(self, doc_id: str) -> int:
+        row = self._conn.execute("SELECT version FROM text_versions WHERE doc_id = ?",
+                                 (doc_id,)).fetchone()
+        return row[0] if row else 1
+
+    def text_version(self, doc_id: str) -> int:
+        """The TEXT_VERSION a stored document was read with (1 before it was recorded)."""
+        with self._lock:
+            return self._text_version(doc_id)
+
+    def drop_other_version(self, source: str, sha256: str) -> str | None:
+        """Delete the document of this file name if it has other content than ``sha256``;
+        returns its id. For a file whose new content is stored under another name."""
+        with self._write():
+            row = self._conn.execute("SELECT id FROM documents WHERE source = ? AND sha256 <> ?",
+                                     (source, sha256)).fetchone()
+            if row is None or self._document("d.sha256 = ?", (sha256,)) is None:
+                return None  # nothing to drop, or the new content was replaced meanwhile
+            self._conn.execute("DELETE FROM documents WHERE id = ?", row)
+            self._bump_revision()
+            return row[0]
 
     def delete_document(self, doc_id: str) -> bool:
         with self._lock, self._conn:
@@ -258,8 +318,22 @@ class Store:
         matrix = np.stack([np.frombuffer(r[8], dtype=np.float32) for r in rows])
         return chunks, matrix
 
+    def chunk_texts(self) -> list[tuple[int, str]]:
+        """Id and text of every chunk, without the vectors."""
+        with self._lock:
+            return self._conn.execute("SELECT id, text FROM chunks ORDER BY id").fetchall()
+
+    def mixed_vectors(self) -> bool:
+        """Vectors of different lengths side by side (an older release could store them)."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(DISTINCT length(embedding)) FROM chunks").fetchone()[0] > 1
+
     def replace_embeddings(self, ids: list[int], embeddings: np.ndarray, embedder: str) -> None:
-        with self._lock, self._conn:
+        """Replace the vectors of every chunk; CorpusChanged if ``ids`` are no longer all."""
+        with self._write():
+            if {r[0] for r in self._conn.execute("SELECT id FROM chunks")} != set(ids):
+                raise CorpusChanged("chunks were added or removed while they were re-embedded")
             self._conn.executemany(
                 "UPDATE chunks SET embedding = ? WHERE id = ?",
                 [(embeddings[i].astype(np.float32).tobytes(), cid) for i, cid in enumerate(ids)],
@@ -302,6 +376,18 @@ class Store:
         assert job is not None
         return job
 
+    def start_attempt(self, doc_id: str, sha256: str, source: str, attempt: int,
+                      correlation_id: str | None = None) -> None:
+        """Record that a worker begins attempt number ``attempt``, before it does: a record
+        that kills its worker is recognised when it is delivered again."""
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO ingest_jobs VALUES (?, ?, ?, 'queued', ?, NULL, ?, ?, ?) "
+                "ON CONFLICT(doc_id) DO UPDATE SET status = 'queued', "
+                "attempts = excluded.attempts, updated_at = excluded.updated_at",
+                (doc_id, sha256, source, attempt, correlation_id, now, now))
+
     def finish_job(self, doc_id: str, sha256: str, source: str, status: str, attempts: int,
                    error: str | None = None, correlation_id: str | None = None) -> None:
         """Record the worker's outcome (ingested or failed); creates the row if missing."""
@@ -324,9 +410,12 @@ class Store:
             return [self._job(i) for i in ids]  # type: ignore[misc]
 
     def job_counts(self) -> dict[str, int]:
+        """Uploads by status; one whose document has been replaced since is not counted."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) FROM ingest_jobs GROUP BY status").fetchall()
+                "SELECT status, COUNT(*) FROM ingest_jobs j WHERE status <> 'ingested' "
+                "OR EXISTS (SELECT 1 FROM documents d WHERE d.id = j.doc_id) GROUP BY status"
+            ).fetchall()
         counts = {status: 0 for status in JOB_STATUSES}
         counts.update({status: n for status, n in rows})
         return counts

@@ -204,6 +204,22 @@ def test_rollback(gateway, bodies, page):
     assert any("back on v1" in s for s in _texts(at.success))
 
 
+def test_rollback_sends_what_the_page_showed(gateway, bodies, page):
+    """Somebody else rolls back between the last look and the click."""
+    bodies["models"]["production_history"] = ["v1", "v2"]
+    bodies["router"]["production_version"] = "v3"
+    gateway.get("/admin/models").respond(json=bodies["models"])
+    gateway.get("/admin/router").respond(json=bodies["router"])
+    route = gateway.post("/admin/rollback").respond(409, json={"detail": "production is v2, not v3"})
+    at = page("pages/release.py")
+    at.checkbox(key="confirm_rollback").check().run()
+    gateway.get("/admin/router").respond(json=bodies["router"] | {"production_version": "v2"})
+    st.cache_data.clear()  # the 5 seconds of the cache are over
+    next(b for b in at.button if b.label == "Roll back").click().run()
+    assert json.loads(route.calls.last.request.content) == {"expected_production": "v3"}
+    assert any("production is v2, not v3" in s for s in _texts(at.error))
+
+
 def test_reset_window(gateway, page):
     route = gateway.post("/admin/compare/reset").respond(json={"cleared": True, "window_id": "abc"})
     at = page("pages/release.py")
@@ -261,7 +277,7 @@ def test_playground_predicts_the_sample_row(gateway, page):
     next(b for b in at.button if b.label == "Predict").click().run()
     sent = json.loads(route.calls.last.request.content)
     assert len(sent["features"]) == 30
-    assert route.calls.last.request.headers["X-Request-ID"] == "playground-1"
+    assert sent["request_id"] == "playground-1"
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Answered by"] == "v2" and metrics["P(class 1)"] == "0.9900"
 
@@ -285,7 +301,7 @@ def test_playground_shows_gateway_validation_errors(gateway, page):
 
 def test_playground_routes_several_ids(gateway, page):
     def answer(request: httpx.Request) -> httpx.Response:
-        rid = request.headers["X-Request-ID"]
+        rid = json.loads(request.content)["request_id"]
         version = "v2" if rid in ("alice", "erin") else "v1"
         return httpx.Response(
             200,

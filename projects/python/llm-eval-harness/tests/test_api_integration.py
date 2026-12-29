@@ -6,8 +6,12 @@ Two runs are stored with their gate verdicts the way `evalh run` stores them, th
 """
 
 import json
+import socket
+import threading
+import time
 import warnings
 
+import psycopg
 import pytest
 
 from evalh.api import create_app
@@ -49,7 +53,7 @@ def client(pg_env, demo_suite):
 def test_health_reports_the_store(client):
     body = client.get("/health").json()
     assert body["status"] == "ok" and body["source"] == "postgres" and body["runs"] == 2
-    assert "***" in body["detail"]  # the password is masked
+    assert "postgresql" not in body["detail"]  # open without a token: not a word about where the store is
 
 
 def test_runs_carry_the_stored_gate_verdict(client):
@@ -82,3 +86,56 @@ def test_trends_and_diff_from_the_store(client):
     assert any(r["verdict"] == "REGRESSED (critical)" for r in diff["rows"])
     suites = client.get("/suites").json()
     assert suites[0]["runs"] == 2 and len(suites[0]["latest"]) == 2
+
+
+class Proxy:
+    """A TCP proxy in front of Postgres that can be cut: open connections close and new ones are refused."""
+
+    def __init__(self, host, port):
+        self.upstream, self.sockets = (host, port), []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            server = socket.create_connection(self.upstream)
+            self.sockets += [client, server]
+            for a, b in ((client, server), (server, client)):
+                threading.Thread(target=self._copy, args=(a, b), daemon=True).start()
+
+    @staticmethod
+    def _copy(a, b):
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+
+    def cut(self):
+        for s in [self.listener, *self.sockets]:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s.close()
+
+
+def test_a_database_that_goes_away_is_a_quick_503(pg_env):
+    """The dashboard gives up after 10 s and the readiness probe after 5 s; before, each answer took 30 s."""
+    env, _ = pg_env
+    parts = psycopg.conninfo.conninfo_to_dict(DATABASE_URL)
+    proxy = Proxy(parts.get("host", "localhost"), int(parts.get("port", 5432)))
+    url = psycopg.conninfo.make_conninfo(DATABASE_URL, host="127.0.0.1", port=proxy.port)
+    with TestClient(create_app({**env, "DATABASE_URL": url, "EVALH_API_SOURCE": "postgres"})) as c:
+        assert c.get("/health").status_code == 200
+        proxy.cut()
+        for _ in range(3):
+            started = time.monotonic()
+            answer = c.get("/health")
+            assert answer.status_code == 503 and time.monotonic() - started < 9
+            assert str(proxy.port) not in answer.text

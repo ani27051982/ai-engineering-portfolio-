@@ -40,7 +40,8 @@ def _register(**context):
     from pipelines.steps import register_step
 
     trained = context["ti"].xcom_pull(task_ids="train")
-    return register_step(trained, REGISTRY_DIR, MODEL_NAME, os.getenv("MLFLOW_TRACKING_URI"))
+    return register_step(trained, REGISTRY_DIR, MODEL_NAME, os.getenv("MLFLOW_TRACKING_URI"),
+                         database_url=os.getenv("DATABASE_URL"))
 
 
 def _start_shadow(**context):
@@ -51,7 +52,8 @@ def _start_shadow(**context):
         registered,
         SERVING_URL,
         os.getenv("ADMIN_TOKEN"),
-        os.path.join(REGISTRY_DIR, "router_state.json"),
+        # a shared gateway keeps its state in Redis and never reads the file
+        None if os.getenv("DATABASE_URL") else os.path.join(REGISTRY_DIR, "router_state.json"),
     )
 
 

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from docqa.config import Settings
-from docqa.embeddings import HashingEmbedder, OpenAIEmbedder, build_embedder
+from docqa.embeddings import EmbeddingError, HashingEmbedder, OpenAIEmbedder, build_embedder
 from docqa.llm import AnthropicChat, LLMError, OpenAIChat, build_chat_client
 
 
@@ -58,7 +58,9 @@ def test_anthropic_chat_request_shape_and_parsing():
     assert seen["body"]["model"] == "claude-sonnet-5-5"
     assert seen["body"]["system"] == "system text"
     assert seen["body"]["messages"] == [{"role": "user", "content": "user text"}]
-    assert seen["body"]["max_tokens"] > 0
+    # refused by the current models; and their thinking counts towards max_tokens
+    assert not {"temperature", "top_p", "top_k"} & seen["body"].keys()
+    assert seen["body"]["max_tokens"] >= 4096
 
 
 @pytest.mark.parametrize("chat_cls", [OpenAIChat, AnthropicChat])
@@ -113,3 +115,47 @@ def test_settings_from_env(monkeypatch):
     s = Settings.from_env()
     assert (str(s.db_path), s.rrf_k, s.min_support) == ("/tmp/x.db", 10, 0.3)
     assert s.openai_base_url == "http://proxy.local/v1"
+
+
+@pytest.mark.parametrize("stop_reason, content", [
+    ("max_tokens", [{"type": "text", "text": "Leave is 27"}]),
+    ("model_context_window_exceeded", []),
+    ("refusal", []),
+])
+def test_a_cut_off_or_declined_anthropic_reply_is_an_error(stop_reason, content):
+    client = mock_client(lambda request: httpx.Response(
+        200, json={"content": content, "stop_reason": stop_reason}))
+    with pytest.raises(LLMError, match="cut off|declined"):
+        AnthropicChat("key", client=client).complete("s", "u")
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
+def test_a_cut_off_openai_reply_is_an_error(finish_reason):
+    client = mock_client(lambda request: httpx.Response(200, json={"choices": [
+        {"message": {"content": "Leave is"}, "finish_reason": finish_reason}]}))
+    with pytest.raises(LLMError, match=finish_reason):
+        OpenAIChat("key", client=client).complete("s", "u")
+
+
+def _timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("timed out", request=request)
+
+
+BROKEN = [_timeout, lambda request: httpx.Response(200, text="<html>gateway</html>"),
+          lambda request: httpx.Response(200, json={"unexpected": True})]
+
+
+@pytest.mark.parametrize("handler", BROKEN, ids=["timeout", "html", "shape"])
+@pytest.mark.parametrize("chat_cls", [OpenAIChat, AnthropicChat])
+def test_network_faults_and_odd_bodies_raise_llm_error(chat_cls, handler):
+    with pytest.raises(LLMError):
+        chat_cls("key", client=mock_client(handler)).complete("s", "u")
+
+
+@pytest.mark.parametrize("handler", [
+    *BROKEN, lambda request: httpx.Response(500, text="oops"),
+    lambda request: httpx.Response(200, json={"data": []}),
+], ids=["timeout", "html", "shape", "status", "count"])
+def test_embedding_faults_raise_embedding_error(handler):
+    with pytest.raises(EmbeddingError):
+        OpenAIEmbedder("key", client=mock_client(handler)).embed(["text"])

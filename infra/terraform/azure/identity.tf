@@ -1,13 +1,14 @@
 # Author: Animesh Kumar Dubey
 
 # Microsoft Entra Workload ID: one user-assigned managed identity per project (plus one for the database
-# bootstrap Job), federated with the Kubernetes service account system:serviceaccount:<namespace>:<sa>
+# bootstrap Job and, with enable_sign_in, one for Keycloak), federated with the Kubernetes service account system:serviceaccount:<namespace>:<sa>
 # through the AKS OIDC issuer. Each identity may read only its own Key Vault secret.
 
 locals {
   workloads = merge(
     { for slug, p in local.projects : slug => { namespace = p.namespace, service_account = p.service_account } },
     { "db-bootstrap" = { namespace = var.bootstrap_namespace, service_account = "db-bootstrap" } },
+    { for key in local.sign_in : key => { namespace = local.keycloak.namespace, service_account = local.keycloak.service_account } },
   )
 }
 

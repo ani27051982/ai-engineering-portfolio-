@@ -2,15 +2,17 @@
 
 """Settings for managed services: Kafka security (MSK SASL/SCRAM, Event Hubs and Managed Kafka SASL/PLAIN)
 in every client config, topic creation switches, Redis over TLS (rediss:// and REDIS_CA_CERT) and the
-sslmode of DATABASE_URL."""
+sslmode of DATABASE_URL. Also what the Kubernetes and Compose files must say for them."""
 
 import pytest
+import yaml
 
 from evalh.distributed.kafka_client import (ConfluentFactory, KafkaSettings, KafkaUnavailable, ensure_topics)
 from evalh.distributed.memory import MemoryBus
 from evalh.redis_support import RedisSettings, make_client, tls_options
 from evalh.store.db import DbSettings
 from evalh.store.sink import ResultsSink
+from tests.conftest import ROOT
 
 PEM = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----"
 MSK = {"KAFKA_BOOTSTRAP_SERVERS": "b-1.msk.example:9096,b-2.msk.example:9096",
@@ -139,3 +141,44 @@ def test_postgres_sslmode_from_the_terraform_url():
                                               "llm_eval_harness?sslmode=require"})
     assert tf.sslmode == "require" and "pw" not in tf.describe()
     assert DbSettings.from_env({"DATABASE_URL": "postgresql://u:p@localhost:5432/eval_harness"}).sslmode == "prefer"
+
+
+def documents(path):
+    return [d for d in yaml.safe_load_all((ROOT / path).read_text()) if d]
+
+
+@pytest.mark.parametrize("cloud", ["aws", "azure", "gcp"])
+def test_cloud_overlays_require_the_api_token_and_an_allow_list(cloud):
+    overlay = f"k8s/overlays/{cloud}"
+    patches = documents(f"{overlay}/kustomization.yaml")[0]["patches"]
+    assert {"path": "api-token-patch.yaml", "target": {"kind": "Deployment", "name": "evalh-api"}} in patches
+    env = {op["value"]["name"]: op["value"] for op in documents(f"{overlay}/api-token-patch.yaml")[0]}
+    assert env["EVALH_API_REQUIRE_TOKEN"]["value"] == "true"
+    ref = env["EVALH_API_TOKEN"]["valueFrom"]["secretKeyRef"]
+    assert ref == {"name": "evalh-secrets", "key": "EVALH_API_TOKEN"}  # not optional
+    ingress = "".join(p.read_text() for p in sorted((ROOT / overlay).glob("ingress*.yaml")))
+    allow = {"aws": "inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS", "azure": "REPLACE_WITH_ALLOWED_CIDRS",
+             "gcp": "name: REPLACE_WITH_CLOUD_ARMOR_POLICY"}[cloud]
+    assert ingress.count(allow) == (1 if cloud == "aws" else 2)  # the API and the dashboard
+
+
+def test_the_worker_probes_allow_the_longest_trial():
+    poll_s = KafkaSettings.from_env({"KAFKA_BOOTSTRAP_SERVERS": "k:9092"}).worker_consumer_config("c")[
+        "max.poll.interval.ms"] / 1000
+    worker = documents("k8s/base/worker.yaml")[0]["spec"]["template"]["spec"]["containers"][0]
+    compose = documents("docker-compose.yml")[0]["services"]
+    for command in (worker["livenessProbe"]["exec"]["command"], compose["worker-1"]["healthcheck"]["test"]):
+        assert int(command[-1]) > poll_s
+
+
+def test_compose_passes_the_provider_keys_to_every_evalh_service():
+    for name, service in documents("docker-compose.yml")[0]["services"].items():
+        if service.get("image") == "llm-eval-harness:local":
+            env = service["environment"]
+            assert env["ANTHROPIC_API_KEY"] == "${ANTHROPIC_API_KEY:-}", name
+            assert env["OPENAI_API_KEY"] == "${OPENAI_API_KEY:-}", name
+
+
+def test_the_eval_job_does_not_retry_a_verdict_or_a_crash():
+    rules = documents("k8s/base/eval-job.yaml")[0]["spec"]["podFailurePolicy"]["rules"]
+    assert rules[0]["onExitCodes"]["values"] == [1, 2, 4, 6]

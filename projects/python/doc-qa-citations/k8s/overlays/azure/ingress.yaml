@@ -1,5 +1,7 @@
-# The API on its own host for programmatic clients; every endpoint but /livez and /health needs the
-# X-API-Key header (DOCQA_API_KEY, from the operator-managed secret).
+# The API on its own host for programmatic clients. Only uploads need the X-API-Key header
+# (DOCQA_API_KEY, from the operator-managed secret); /ask, /search and the document list have no login. So
+# NGINX only admits the CIDRs in whitelist-source-range (your office or VPN ranges and the addresses of
+# your programmatic clients); put your own access control in front before widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -7,6 +9,7 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: 21m
     nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

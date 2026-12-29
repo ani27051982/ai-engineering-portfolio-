@@ -10,15 +10,15 @@ g.band("Kafka mode (INGEST_MODE=kafka): 202, then a worker ingests",350,640,1)
 g.band("Data stores: Postgres is the system of record when DATABASE_URL is set; Redis is optional and fails open",660,900,0)
 g.band("Retrieval: /search and /ask",920,1230,1)
 g.band("Answer: POST /ask",1250,1460,0)
-g.band("Analytics: every POST /ask publishes question.answered without waiting",1480,1660,1)
+g.band("Analytics: every answered POST /ask publishes question.answered without waiting",1480,1660,1)
 g.band("Evaluation: python -m docqa eval",1680,1860,0)
 g.band("Web UI: Document Q&A (frontend/, a separate image; talks to the API over HTTP only)",1880,2080,1)
 g.band("Deployment (not run here: no Docker daemon or cluster)",2145,2260,0)
 
 # ingestion
 Y0,Y1=172,315
-g.box(40,Y0,330,Y1,"Upload",["PDF, Markdown or text;","API key header, rate","limit per key (Redis)"],'gray',step=1)
-g.box(390,Y0,700,Y1,"Parse pages",["pypdf text per page,","running footers removed,","lines and hyphens fixed"],'blue',step=2)
+g.box(40,Y0,330,Y1,"Upload",["PDF, Markdown or text;","key and size checked first,","rate limit per key (Redis)"],'gray',step=1)
+g.box(390,Y0,700,Y1,"Parse pages",["pypdf, page and time limits;","running footers removed,","lines and hyphens fixed"],'blue',step=2)
 g.box(760,Y0,1070,Y1,"Chunk",["whole sentences, max","120 words, 1 sentence","overlap, page + offsets"],'blue',step=3)
 g.box(1130,Y0,1400,Y1,"Embed",["stand-in: feature","hashing, 1024 dims;","or OpenAI embeddings"],'purp',step=4)
 g.box(1460,Y0,1760,Y1,"Store",["one transaction; same","sha256 is skipped; then","INCR corpus:rev"],'amber',w=4)
@@ -28,7 +28,7 @@ g.arrow([(330,243),(388,243)]); g.arrow([(700,243),(758,243)]); g.arrow([(1070,2
 Y0,Y1=405,565
 g.box(40,Y0,330,Y1,"Upload, 202",["bytes by SHA-256 in","upload_blobs or a folder;","202 after acks=all"],'gray')
 g.box(390,Y0,760,Y1,"document.uploaded",["topic, 3 partitions,","key = document id;","idempotent producer"],'teal',w=4)
-g.box(820,Y0,1180,Y1,"Worker",["group docqa-ingest;","retry with backoff;","commit after the write"],'blue',w=4)
+g.box(820,Y0,1180,Y1,"Worker",["retries with backoff, waits","out a database outage;","commit after the write"],'blue',w=4)
 g.box(1240,382,1760,492,"document.ingested",["key = document id; pages,","chunks, already_stored"],'teal')
 g.box(1240,512,1760,622,"Dead-letter topic",["poison, corrupt or max attempts;","original record + error headers"],'red')
 g.arrow([(330,485),(388,485)])
@@ -68,7 +68,7 @@ Y0,Y1=1285,1445
 g.box(40,Y0,400,Y1,"Support gate",["idf weighted share of the","question terms (idf from","BM25 or SQL); below 0.45"],'red',step=7)
 g.box(460,Y0,860,Y1,"Generate",["stand-in: extracts the best","sentences; or OpenAI or","Anthropic, numbered sources"],'purp',step=8)
 g.box(920,Y0,1300,Y1,"Citation check",["parse [n] per sentence,","drop uncited or unknown n;","none left: refuse"],'red',step=9)
-g.box(1360,Y0,1760,Y1,"Response",["answer with [n], citations;","or Not found in the documents;","SET in Redis, X-Cache header"],'green',w=4)
+g.box(1360,Y0,1760,Y1,"Response",["answer with [n], citations;","or Not found in the documents;","model down: 503, no refusal"],'green',w=4)
 g.arrow([(1645,1135),(1645,1240),(330,1240),(330,1283)],"top k passages",(1400,1205))
 g.arrow([(400,1365),(458,1365)],"pass",(410,1332)); g.arrow([(860,1365),(918,1365)]); g.arrow([(1300,1365),(1358,1365)])
 
@@ -120,7 +120,7 @@ g.d.text((200,2091),"compose and Kubernetes each run the UI, the API and the ing
 g.foot(2275,"1 upload  •  2 parse  •  3 chunk  •  4 embed and store  •  5 keyword and vector search  •  6 fuse  •  7 support gate  •  8 generate  •  9 check citations",
        "Every answer sentence must cite a retrieved source [n]; each [n] maps to a title and page  •  Kafka, Postgres and Redis are off by default (SQLite, no cache)",
        "Answers are grounded or refused: unsupported questions get Not found in the documents",
-       "Synthetic sample corpus; runs offline with no API key or server. 171 offline tests; 29 integration tests (Postgres 18, Redis 6, Kafka 4, all three 1); 34 web UI tests.")
+       "Synthetic sample corpus; runs offline with no API key or server. 261 offline tests; 37 integration tests (Postgres 25, Redis 6, Kafka 5, all three 1); 37 web UI tests.")
 g.key([('gray','inputs, uploads, event publisher, nginx, deployment'),('blue','parse, chunk, worker, SQL search, fusion, retrieval metrics, Postgres'),
        ('purp','embedding, generation'),('amber','store step, SQLite, analytics, answer metrics'),('teal','Kafka topics, in-process search, eval runner, web UI'),
        ('red','Redis and its cache, support and citation checks, dead letters'),('green','results, health, API'),('band','one layer')],

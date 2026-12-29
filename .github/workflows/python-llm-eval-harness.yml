@@ -44,7 +44,13 @@ jobs:
       - name: Evaluate the demo agent (the gate must pass)
         run: make eval PYTHON=python
       - name: Evaluate the degraded agent (the gate must fail)
-        run: "! make eval-regressed PYTHON=python"
+        # Any error makes the command fail, so the gate's own verdict is checked as well.
+        run: |
+          code=0
+          make eval-regressed PYTHON=python > /tmp/gate.txt || code=$?
+          cat /tmp/gate.txt
+          test "$code" -ne 0
+          grep -qx "Gate: FAIL" /tmp/gate.txt
 
   frontend:
     runs-on: ubuntu-latest

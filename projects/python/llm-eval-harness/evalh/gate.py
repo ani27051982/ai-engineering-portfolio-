@@ -1,11 +1,26 @@
 # Author: Animesh Kumar Dubey
 
-"""Regression gate: compare a run against a stored baseline and decide pass or fail."""
+"""Regression gate: compare a run against a stored baseline and decide pass or fail.
+
+The gate passes only what was measured. Besides a regression it fails on everything that leaves a hole in the
+comparison: another suite, a case or a judge score of the baseline that is missing from the run, a trial
+without a result, a trial the judge could not grade, a run or a baseline that stopped half-way. What only the
+new run has (a new case, a judge added to a case) is a note: there is nothing to compare it with yet, and with
+--baseline-from-db the run that brings it has to pass before it can be the next baseline. Input that is not a
+run at all (no cases, no trials, NaN) is a GateInputError, which the command line reports as exit 2.
+"""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
+
+from .report import one_line, trial_errors
+
+
+class GateInputError(ValueError):
+    """A run or a baseline that cannot be compared because it is not a complete record."""
 
 
 @dataclass
@@ -23,52 +38,134 @@ class GateResult:
     metrics: list[dict[str, Any]] = field(default_factory=list)
 
 
+def _count(value: Any, least: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+def _score_ok(value: Any) -> bool:
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool)
+                             and math.isfinite(value) and 1 <= value <= 5)
+
+
+def check_run(run: Any, what: str) -> dict[str, Any]:
+    """The run itself when it has what the gate reads, else GateInputError saying what is wrong with it."""
+    def refuse(why: str) -> GateInputError:
+        return GateInputError(f"{what} cannot be gated: {why}")
+
+    if not isinstance(run, dict):
+        raise refuse("it is not a JSON object")
+    cases, summary = run.get("cases"), run.get("summary")
+    if not isinstance(run.get("suite"), str) or not run["suite"]:
+        raise refuse("it names no suite")
+    if not isinstance(cases, list) or not cases:
+        raise refuse("it has no cases")
+    if not isinstance(summary, dict) or not _score_ok(summary.get("mean_judge_score")):
+        raise refuse("it has no usable summary")
+    seen = set()
+    for c in cases:
+        if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not isinstance(c.get("critical"), bool):
+            raise refuse("a case has no id or no critical flag")
+        if c["id"] in seen:
+            raise refuse(f"case {c['id']} is in it twice")
+        seen.add(c["id"])
+        if not _count(c.get("trials"), 1) or not _count(c.get("passed"), 0) or c["passed"] > c["trials"]:
+            raise refuse(f"case {c['id']} has no valid trial counts ({c.get('passed')!r} of {c.get('trials')!r})")
+        if not _score_ok(c.get("mean_judge_score")):
+            raise refuse(f"case {c['id']} has a judge score of {c['mean_judge_score']!r}")
+    return run
+
+
+def holes(run: dict[str, Any]) -> list[str]:
+    """What a run that check_run accepts did not measure, as reasons for the gate."""
+    s, cases, out = run["summary"], run["cases"], []
+    recorded = [c["trial_results"] for c in cases if isinstance(c.get("trial_results"), list)]
+    errors = max(s.get("trial_errors") or 0, trial_errors(run) if len(recorded) == len(cases) else 0)
+    if errors:
+        out.append(f"{errors} trial(s) have no result")
+    ungraded = max(s.get("judge_errors") or 0, sum(c.get("judge_errors") or 0 for c in cases))
+    if ungraded:
+        out.append(f"the judge could not grade {ungraded} trial(s)")
+    lost = [c["id"] for c in cases if isinstance(c.get("trial_results"), list)
+            and len(c["trial_results"]) != c["trials"]]
+    if lost:
+        out.append(f"{len(lost)} case(s) do not hold every trial they count: {', '.join(lost)}")
+    planned = run.get("trials") if _count(run.get("trials"), 1) else 0
+    short = [f"{c['id']} ({c['trials']} of {planned})" for c in cases if c["trials"] < planned]
+    if short:
+        out.append(f"{len(short)} case(s) have fewer trials than the run planned: {', '.join(short)}")
+    return out
+
+
+def _rate(run: dict[str, Any]) -> float:
+    """The pass rate from the counts of the cases, not from the summary beside them."""
+    return round(sum(c["passed"] for c in run["cases"]) / sum(c["trials"] for c in run["cases"]), 4)
+
+
 def compare(current: dict[str, Any], baseline: dict[str, Any], thr: GateThresholds) -> GateResult:
+    check_run(baseline, "the baseline")
+    check_run(current, "the run")
     failures: list[str] = []
     notes: list[str] = []
-    for key in ("suite", "judge", "trials"):
-        if current.get(key) != baseline.get(key):
-            notes.append(f"{key} differs: baseline {baseline.get(key)!r}, current {current.get(key)!r}")
+    if current["suite"] != baseline["suite"]:
+        failures.append(f"the baseline is of another suite: {baseline['suite']!r}, this run is of {current['suite']!r}")
+    failures += [f"this run is incomplete: {hole}" for hole in holes(current)]
+    failures += [f"the baseline is incomplete, record a new one: {hole}" for hole in holes(baseline)]
+    for key in ("target", "agent_llm", "judge", "trials"):
+        if key in baseline and current.get(key) != baseline[key]:
+            notes.append(f"{key} differs: baseline {baseline[key]!r}, current {current.get(key)!r}")
 
     base_cases = {c["id"]: c for c in baseline["cases"]}
     cur_cases = {c["id"]: c for c in current["cases"]}
-    rows = []
+    rows, removed, added, judge_lost, judge_new = [], [], [], [], []
+    crit_base = crit_now = 0
     for cid in list(base_cases) + [c for c in cur_cases if c not in base_cases]:
         b, c = base_cases.get(cid), cur_cases.get(cid)
-        critical = bool((c or b)["critical"])
+        # Critical on either side: dropping the flag in the change that breaks the case does not help.
+        critical = any(x is not None and x["critical"] for x in (b, c))
         row = {"id": cid, "critical": critical,
                "baseline": f"{b['passed']}/{b['trials']}" if b else "-",
                "current": f"{c['passed']}/{c['trials']}" if c else "-",
                "delta": None, "verdict": "unchanged"}
+        guarded = critical and b is not None and b["passed"] == b["trials"]
+        crit_base += guarded
         if b is None:
             row["verdict"] = "new case"
+            added.append(cid)
         elif c is None:
             row["verdict"] = "removed"
-            if critical:
-                notes.append(f"critical case {cid} is in the baseline but not in this run")
+            removed.append(f"{cid} (critical)" if critical else cid)
         else:
-            delta = round(c["pass_rate"] - b["pass_rate"], 4)
+            crit_now += guarded and c["passed"] == c["trials"]
+            delta = round(c["passed"] / c["trials"] - b["passed"] / b["trials"], 4)
             row["delta"] = delta
             if delta < 0:
                 row["verdict"] = "regressed"
-                if critical and b["status"] == "pass":
+                if guarded:
                     row["verdict"] = "REGRESSED (critical)"
                     failures.append(f"critical case {cid} passed in the baseline and now passes "
                                     f"{c['passed']}/{c['trials']} trials")
             elif delta > 0:
                 row["verdict"] = "improved"
+            if (b.get("mean_judge_score") is None) != (c.get("mean_judge_score") is None):
+                (judge_new if b.get("mean_judge_score") is None else judge_lost).append(cid)
         rows.append(row)
+    if removed:
+        failures.append(f"{len(removed)} case(s) of the baseline are not in this run: {', '.join(removed)}")
+    if added:
+        notes.append(f"{len(added)} new case(s) have no baseline to compare with yet: {', '.join(added)}")
 
-    bs, cs = baseline["summary"], current["summary"]
     metrics = []
-    pr_drop = round(bs["pass_rate"] - cs["pass_rate"], 4)
+    base_rate, cur_rate = _rate(baseline), _rate(current)
+    pr_drop = round(base_rate - cur_rate, 4)
     pr_ok = pr_drop <= thr.max_pass_rate_drop
-    metrics.append({"metric": "pass rate", "baseline": bs["pass_rate"], "current": cs["pass_rate"],
+    metrics.append({"metric": "pass rate", "baseline": base_rate, "current": cur_rate,
                     "change": -pr_drop, "limit": f"drop <= {thr.max_pass_rate_drop}", "ok": pr_ok})
     if not pr_ok:
         failures.append(f"pass rate dropped by {pr_drop:.4f} (limit {thr.max_pass_rate_drop})")
+    if base_rate == 0:
+        failures.append("no trial passed in the baseline, so it cannot show a regression")
 
-    bj, cj = bs.get("mean_judge_score"), cs.get("mean_judge_score")
+    bj, cj = baseline["summary"].get("mean_judge_score"), current["summary"].get("mean_judge_score")
     if bj is not None and cj is not None:
         j_drop = round(bj - cj, 3)
         j_ok = j_drop <= thr.max_judge_drop
@@ -76,14 +173,19 @@ def compare(current: dict[str, Any], baseline: dict[str, Any], thr: GateThreshol
                         "change": -j_drop, "limit": f"drop <= {thr.max_judge_drop}", "ok": j_ok})
         if not j_ok:
             failures.append(f"mean judge score dropped by {j_drop:.3f} (limit {thr.max_judge_drop})")
+        if judge_lost:
+            failures.append(f"{len(judge_lost)} case(s) with a judge score in the baseline have none in this run: "
+                            f"{', '.join(judge_lost)}")
+        if judge_new:
+            notes.append(f"{len(judge_new)} case(s) have a judge score in this run and none in the baseline: "
+                         f"{', '.join(judge_new)}")
     elif bj is not None:
-        notes.append("baseline has judge scores but this run has none")
+        failures.append("the baseline has judge scores but this run has none")
+    elif cj is not None:
+        notes.append("this run has judge scores but the baseline has none, so they are not compared")
 
-    crit_base = [c for c in baseline["cases"] if c["critical"] and c["status"] == "pass" and c["id"] in cur_cases]
-    crit_now = sum(1 for c in crit_base if cur_cases.get(c["id"], {}).get("status") == "pass")
-    metrics.append({"metric": "critical cases passing", "baseline": len(crit_base), "current": crit_now,
-                    "change": crit_now - len(crit_base), "limit": "no regressions",
-                    "ok": crit_now == len(crit_base)})
+    metrics.append({"metric": "critical cases passing", "baseline": crit_base, "current": crit_now,
+                    "change": crit_now - crit_base, "limit": "no regressions", "ok": crit_now == crit_base})
     return GateResult(not failures, failures, notes, rows, metrics)
 
 
@@ -120,7 +222,7 @@ def format_text(result: GateResult, baseline_name: str = "baseline") -> str:
     for n in result.notes:
         lines.append(f"note: {n}")
     lines.append(f"Gate: {'PASS' if result.passed else 'FAIL'}")
-    lines += [f"  - {f}" for f in result.failures]
+    lines += [f"  - {one_line(f)}" for f in result.failures]
     return "\n".join(lines)
 
 
@@ -136,5 +238,5 @@ def format_markdown(result: GateResult, baseline_name: str = "baseline") -> str:
         out += [f"| {r['id']} | {'yes' if r['critical'] else ''} | {r['baseline']} | {r['current']} | {r['verdict']} |"
                 for r in changed]
     if result.failures:
-        out += ["", *[f"- {f}" for f in result.failures]]
+        out += ["", *[f"- {one_line(f)}" for f in result.failures]]
     return "\n".join(out)

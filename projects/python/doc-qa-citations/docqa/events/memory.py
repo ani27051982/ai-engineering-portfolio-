@@ -237,7 +237,7 @@ class FakeProducer:
 
 
 class FakeConsumer:
-    """Same calls as confluent_kafka.Consumer: subscribe, poll, commit, assignment,
+    """Same calls as confluent_kafka.Consumer: subscribe, poll, commit, seek, assignment,
     position, get_watermark_offsets, close."""
 
     def __init__(self, broker: InMemoryBroker, group_id: str) -> None:
@@ -295,6 +295,9 @@ class FakeConsumer:
         self.commits.append((message.topic(), message.partition(), offset))
         tp = FakeTopicPartition(message.topic(), message.partition(), offset)
         return None if asynchronous else [tp]
+
+    def seek(self, partition: Any) -> None:
+        self._positions[(partition.topic, partition.partition)] = partition.offset
 
     def assignment(self) -> list[FakeTopicPartition]:
         return [FakeTopicPartition(t, p) for t, p in self._order]

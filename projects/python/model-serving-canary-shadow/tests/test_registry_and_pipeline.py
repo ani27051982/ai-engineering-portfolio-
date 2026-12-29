@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from app.registry import LocalFileRegistry, RegistryError, build_registry
+from app.registry import LocalFileRegistry, ProductionChanged, RegistryError, build_registry
 
 
 def test_local_registry_versions_and_history(tmp_path, models):
@@ -29,6 +29,26 @@ def test_local_registry_versions_and_history(tmp_path, models):
         reg.get_version("v9")
     with pytest.raises(RegistryError):
         reg.set_production("../etc")
+
+
+def test_a_registration_that_stopped_half_way_does_not_block_the_next(tmp_path, models):
+    reg = LocalFileRegistry(tmp_path, "m")
+    (tmp_path / "m" / "versions" / "v1").mkdir(parents=True)  # no meta.json
+    assert reg.register(models["baseline"]).version == "v2"
+    assert [v.version for v in reg.list_versions()] == ["v2"]
+
+
+def test_local_registry_refuses_a_change_decided_on_another_version(tmp_path, models):
+    reg = LocalFileRegistry(tmp_path, "m")
+    for name in ("baseline", "similar", "flipped"):
+        reg.register(models[name])
+    reg.set_production("v1", expected=None)
+    reg.set_production("v2", expected="v1")
+    with pytest.raises(ProductionChanged):
+        reg.set_production("v3", expected="v1")
+    with pytest.raises(ProductionChanged):
+        reg.rollback_production(expected="v3")
+    assert (reg.get_production(), reg.production_history()) == ("v2", ["v1"])
 
 
 def test_loaded_model_predicts_like_original(tmp_path, models, data):

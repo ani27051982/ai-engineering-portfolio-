@@ -55,7 +55,7 @@ diff = state.read_or_stop("diff", base, head, float(max_pr), float(max_judge))
 if diff["passed"]:
     st.success(f"Gate passes: `{head}` does not regress against `{base}`.")
 else:
-    st.error(f"Gate fails: `{head}` regresses against `{base}`.")
+    st.error(f"Gate fails: `{head}` against `{base}`.")
     for failure in diff["failures"]:
         st.markdown(f"- {failure}")
 for note in diff["notes"]:

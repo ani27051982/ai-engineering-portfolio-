@@ -13,6 +13,7 @@ from app.events import PREDICTION_LOGGED
 from app.events.codec import encode, headers_to_dict
 from app.events.sink import prediction_payload
 from app.log_consumer import LogWriterStopped, PredictionLogConsumer, backoff_ms
+from app.outage import is_outage, is_rejection
 from tests.kafka_fakes import PARTITION_EOF, FakeConsumer, FakeKafkaError, FakeMessage, FakeProducer
 
 TOPIC, DLQ = "model-serving.predictions", "model-serving.predictions.dlq"
@@ -106,12 +107,88 @@ def test_transient_database_errors_are_retried_with_backoff():
     assert [backoff_ms(a, 200, 5000) for a in (1, 2, 3, 6, 9)] == [200, 400, 800, 5000, 5000]
 
 
-def test_a_database_that_stays_down_stops_the_consumer_without_committing():
-    worker, consumer, producer, _ = make([event_message(1)], log=FakeLog(fail_times=99))
-    with pytest.raises(LogWriterStopped):
+def test_an_outage_of_the_database_is_waited_out():
+    worker, consumer, producer, log = make([event_message(1)], log=FakeLog(fail_times=50))
+    stats = worker.run(idle_timeout_s=0)  # max_attempts is 3 here
+    assert (stats.db_retries, stats.inserted) == (50, 1)
+    assert len(consumer.commits) == 1 and producer.on(DLQ) == []
+
+
+def test_a_shutdown_during_an_outage_ends_without_committing():
+    worker, consumer, producer, _ = make([event_message(1)], log=FakeLog(fail_times=10**9))
+    waits = []
+    worker.sleep = lambda s: waits.append(s) or (len(waits) == 20 and worker.stop())
+    with pytest.raises(LogWriterStopped, match="shutdown"):
         worker.run(idle_timeout_s=0)
+    assert max(waits) <= 5.0 and waits[-1] >= 0.5  # growing pauses, no hot loop
     assert consumer.commits == [] and consumer.closed
     assert producer.on(DLQ) == []  # an outage is not the record's fault
+
+
+def test_an_error_that_is_no_outage_stops_the_consumer_without_committing():
+    log = FakeLog(fail_times=99, fail_with=RuntimeError("a bug"))
+    worker, consumer, producer, _ = make([event_message(1)], log=log)
+    with pytest.raises(LogWriterStopped, match="a bug"):
+        worker.run(idle_timeout_s=0)
+    assert log.calls == 3 and consumer.commits == [] and producer.on(DLQ) == []
+
+
+class FlakyRowLog(FakeLog):
+    """The connection is lost once, on the first insert of a single row."""
+
+    lost = False
+
+    def insert_rows(self, rows):
+        if len(rows) == 1 and not self.lost:
+            self.lost = True
+            raise psycopg.OperationalError("connection lost")
+        return super().insert_rows(rows)
+
+
+def test_a_lost_connection_while_writing_row_by_row_is_retried():
+    log = FlakyRowLog(reject=lambda row: row["request_id"] == "req-2")
+    worker, consumer, producer, _ = make([event_message(i) for i in range(4)], log=log)
+    stats = worker.run(idle_timeout_s=0)
+    assert (stats.inserted, stats.rejected_by_database, stats.db_retries) == (3, 1, 1)
+    assert len(producer.on(DLQ)) == 1 and len(consumer.commits) == 1
+
+
+def test_what_counts_as_an_outage():
+    from psycopg_pool import PoolTimeout
+
+    for exc in (psycopg.OperationalError("gone"), PoolTimeout("none free"), ConnectionError(),
+                psycopg.errors.QueryCanceled("timeout"),
+                psycopg.errors.UndefinedColumn("migration not applied yet")):
+        assert is_outage(exc) and not is_rejection(exc), exc
+    for exc in (psycopg.DataError("NUL"), psycopg.errors.CheckViolation("bad"),
+                "\ud800".encode, psycopg.errors.ProgramLimitExceeded("too large")):
+        if callable(exc):  # half a surrogate pair
+            with pytest.raises(UnicodeError) as caught:
+                exc("utf-8")
+            exc = caught.value
+        assert is_rejection(exc) and not is_outage(exc), exc
+    assert not is_outage(RuntimeError()) and not is_rejection(RuntimeError())
+
+
+def test_a_record_too_large_for_the_dead_letter_topic_does_not_block_its_partition():
+    big = FakeMessage(TOPIC, 0, 7, b"k", b"x" * 2000, [])
+    worker, consumer, producer, _ = make([big, event_message(8)],
+                                         producer=FakeProducer(max_bytes=1500))
+    stats = worker.run(idle_timeout_s=0)
+    assert (stats.dead_lettered, stats.inserted) == (1, 1)
+    [dead] = producer.on(DLQ)
+    h = headers_to_dict(dead.headers())
+    assert dead.value() == b"" and h["dlq-value-omitted"] == "2000 bytes"
+    assert (h["dlq-original-partition"], h["dlq-original-offset"]) == ("0", "7")
+    assert consumer.commits == [[(TOPIC, 0, 9)]]
+
+
+def test_records_of_the_previous_gateway_version_are_still_written():
+    """There the request id was the caller's id."""
+    worker, _, _, log = make([event_message(1)])
+    worker.run(idle_timeout_s=0)
+    [row] = log.rows.values()
+    assert row["request_id"] == "req-1" and row["caller_id"] is None
 
 
 def test_rows_the_database_rejects_are_dead_lettered_one_by_one():

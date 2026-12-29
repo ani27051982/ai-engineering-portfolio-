@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 
 from app.registry import build_registry
-from app.training import bootstrap, sample_rows
+from app.training import bootstrap, sample_rows, seed_unfinished
 
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
 
@@ -37,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--if-empty",
         action="store_true",
-        help="do nothing if the registry already has versions (seed jobs)",
+        help="do nothing if the registry already has versions; finish a seed that was "
+             "stopped half way (seed jobs)",
     )
     args = parser.parse_args(argv)
 
@@ -58,18 +59,18 @@ def main(argv: list[str] | None = None) -> int:
             artifact_dir=os.getenv("ARTIFACT_DIR") or None,
             actor="scripts.train",
         )
-        if args.if_empty and registry.list_versions():
+        if args.if_empty and not seed_unfinished(registry):
             print(f"registry already has {len(registry.list_versions())} versions; nothing to do")
             print("production version:", registry.get_production())
             return 0
-        return _train(registry, args.write_example)
+        return _train(registry, args.write_example, resume=args.if_empty)
     finally:
         if pool is not None:
             pool.close()
 
 
-def _train(registry, write_example: bool) -> int:
-    for mv in bootstrap(registry):
+def _train(registry, write_example: bool, resume: bool = False) -> int:
+    for mv in bootstrap(registry, resume=resume):
         print(f"registered {mv.version}: {mv.description}")
         print("  offline metrics:", json.dumps(mv.metrics, sort_keys=True))
     print("production version:", registry.get_production())

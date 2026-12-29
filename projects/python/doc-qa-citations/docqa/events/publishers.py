@@ -61,6 +61,9 @@ class SyncPublisher:
         except BufferError as exc:
             self._count(ok=False)
             raise PublishError(f"producer queue full: {exc}") from exc
+        except Exception as exc:  # KafkaException: refused before it was sent (too large)
+            self._count(ok=False)
+            raise PublishError(f"record for {record.topic} refused: {exc}") from exc
         deadline = time.monotonic() + self.timeout_s
         while not done.is_set():
             remaining = deadline - time.monotonic()

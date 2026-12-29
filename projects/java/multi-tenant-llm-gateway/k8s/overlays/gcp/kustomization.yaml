@@ -3,7 +3,7 @@ kind: Kustomization
 # GKE with Cloud SQL for PostgreSQL (private IP, sslmode=require), Memorystore for Redis (TLS; the server
 # CA comes in REDIS_CA_CERT) and Managed Service for Apache Kafka (SASL_SSL with PLAIN). Replace every
 # REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../infra/terraform/gcp output -json workloads
+#   terraform -chdir=../../../infra/terraform/gcp output -json workloads
 # (gsa_email, secret_id, image, ui_image), project_id, region and the cluster name.
 #
 # Cloud SQL: DATABASE_URL in the runtime secret points at the instance's private IP with

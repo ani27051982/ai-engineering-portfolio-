@@ -96,3 +96,14 @@ def test_store_is_reembedded_when_the_embedder_changes(tmp_path):
     _, matrix = second.store.load_chunks()
     assert matrix.shape[1] == 64
     assert second.search("visitor registration", "vector", 1)
+
+
+@pytest.mark.parametrize("mode", ["bm25", "vector", "hybrid"])
+def test_a_question_without_a_word_finds_nothing(sample_qa, mode):
+    assert sample_qa.search("??? !!!", mode, 5) == []
+
+
+def test_a_passage_without_a_word_is_never_a_neighbour(qa):
+    qa.ingest_bytes(b"*** --- ***", "rule.txt")
+    qa.ingest_bytes(b"The office opens at seven.", "office.txt")
+    assert [h.chunk.slug for h in qa.search("office", "vector", 5)] == ["office"]

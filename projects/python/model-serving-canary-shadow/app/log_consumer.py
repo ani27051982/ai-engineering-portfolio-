@@ -12,11 +12,12 @@ For each batch of up to ``KAFKA_LOG_CONSUMER_BATCH`` records:
    request_id is a poison message: it goes to the dead-letter topic at once, because
    retrying cannot fix it;
 2. insert the valid rows into ``prediction_log`` in one statement with ON CONFLICT DO
-   NOTHING. Errors that may be transient (connection lost, pool timeout) are retried
-   with exponential backoff up to ``KAFKA_MAX_ATTEMPTS``; if the database is still
-   unavailable the consumer stops without committing. If the database rejects the
-   data itself (a check constraint), the batch is retried row by row and only the
-   rejected rows go to the dead-letter topic;
+   NOTHING. While the database is away (connection lost, timeout, a migration that is not
+   applied yet) the consumer waits and tries again, with a growing pause up to
+   ``KAFKA_RETRY_BACKOFF_MAX_MS``, until it is back or the process is told to stop. Any
+   other error is tried ``KAFKA_MAX_ATTEMPTS`` times and then stops the consumer without a
+   commit. If the database rejects the data itself (a check constraint), the batch is
+   retried row by row and only the rejected rows go to the dead-letter topic;
 3. only then commit the batch's offsets, synchronously.
 
 Delivery is at least once: a crash anywhere before step 3 redelivers the batch, and the
@@ -37,24 +38,27 @@ from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-import psycopg
-
 from .config import Settings
 from .events import PREDICTION_LOGGED
-from .events.codec import OutgoingRecord, PoisonMessage, decode, headers_to_dict, iso
+from .events.codec import (
+    H_CORRELATION_ID,
+    OutgoingRecord,
+    PoisonMessage,
+    decode,
+    headers_to_dict,
+    iso,
+)
 from .events.kafka import PARTITION_EOF
-from .events.publishers import PublishError, SyncPublisher
+from .events.publishers import PublishError, RecordTooLarge, SyncPublisher
+from .outage import is_outage, is_rejection
 from .pg_log import event_to_row
 
 logger = logging.getLogger(__name__)
 
-# The database refused this row's data: retrying cannot help, dead-letter the row.
-REJECTED_BY_DATABASE: tuple[type[BaseException], ...] = (psycopg.DataError,
-                                                         psycopg.IntegrityError)
-
 
 class LogWriterStopped(RuntimeError):
-    """The database or the dead-letter topic is unavailable; stopped without committing."""
+    """The dead-letter topic is unavailable, the insert keeps failing for a reason that is not
+    an outage, or a shutdown during an outage; stopped without committing."""
 
 
 @dataclass
@@ -190,7 +194,8 @@ class PredictionLogConsumer:
             self.stats.consumed += 1
             try:
                 event = decode(msg, PREDICTION_LOGGED, key_field="request_id")
-                records.append((msg, event_to_row(event.payload)))
+                records.append((msg, event_to_row(event.payload,
+                                                  event.headers.get(H_CORRELATION_ID))))
             except (PoisonMessage, ValueError, KeyError) as exc:
                 self.stats.poison += 1
                 logger.error("poison record %s[%s]@%s: %s", msg.topic(), msg.partition(),
@@ -203,8 +208,16 @@ class PredictionLogConsumer:
         return bool(seen)
 
     def _write(self, records: list[tuple[Any, dict[str, Any]]]) -> None:
-        rows = [row for _, row in records]
-        attempt = 0
+        try:
+            self._insert([row for _, row in records])
+        except Exception as exc:  # noqa: BLE001
+            if not is_rejection(exc):
+                raise
+            self._write_one_by_one(records)
+
+    def _insert(self, rows: list[dict[str, Any]]) -> None:
+        """Insert, waiting out an outage. Raises what the database says of refused data."""
+        attempt = failures = 0
         while True:
             attempt += 1
             try:
@@ -212,33 +225,34 @@ class PredictionLogConsumer:
                 self.stats.inserted += inserted
                 self.stats.duplicates += len(rows) - inserted
                 return
-            except REJECTED_BY_DATABASE:
-                self._write_one_by_one(records)
-                return
             except Exception as exc:  # noqa: BLE001 - connection lost, pool timeout...
-                if attempt >= self.settings.max_attempts:
+                if is_rejection(exc):
+                    raise
+                failures += not is_outage(exc)
+                if failures >= self.settings.max_attempts:
                     self.stop()
                     raise LogWriterStopped(
-                        f"Postgres unavailable after {attempt} attempts: {exc}") from exc
-                delay = backoff_ms(attempt, self.settings.retry_backoff_ms,
+                        f"insert failed {failures} times, not an outage: {exc}") from exc
+                delay = backoff_ms(min(attempt, 30), self.settings.retry_backoff_ms,
                                    self.settings.retry_backoff_max_ms)
                 self.stats.db_retries += 1
-                logger.warning("insert of %d rows failed (attempt %d of %d), retrying in %d ms: %s",
-                               len(rows), attempt, self.settings.max_attempts, delay, exc)
+                logger.warning("insert of %d rows failed (attempt %d), trying again in %d ms: %s",
+                               len(rows), attempt, delay, exc)
+                self.last_poll = time.monotonic()  # waiting is not hanging: stay alive
                 self.sleep(delay / 1000)
                 if self._stop.is_set():
                     raise LogWriterStopped("shutdown during retry; batch not committed") from exc
 
     def _write_one_by_one(self, records: list[tuple[Any, dict[str, Any]]]) -> None:
         for msg, row in records:
+            self.last_poll = time.monotonic()
             try:
-                inserted = self.pg_log.insert_rows([row])
-            except REJECTED_BY_DATABASE as exc:
+                self._insert([row])
+            except Exception as exc:  # noqa: BLE001
+                if not is_rejection(exc):
+                    raise
                 self.stats.rejected_by_database += 1
                 self._dead_letter(msg, exc, attempts=1, reason="rejected-by-database")
-                continue
-            self.stats.inserted += inserted
-            self.stats.duplicates += 1 - inserted
 
     def _dead_letter(self, msg: Any, exc: BaseException, attempts: int, reason: str) -> None:
         """Copy the original key, value and headers to the dead-letter topic and add the
@@ -258,11 +272,17 @@ class PredictionLogConsumer:
             ("dlq-consumer-group", self.settings.log_consumer_group),
             ("dlq-failed-at", iso()),
         ]
-        record = OutgoingRecord(self.settings.topic_predictions_dlq, msg.key() or b"",
-                                msg.value() or b"",
-                                original + [(k, v.encode("utf-8")) for k, v in dlq_headers])
+        extra = [(k, v.encode("utf-8", errors="backslashreplace")) for k, v in dlq_headers]
+        topic, key = self.settings.topic_predictions_dlq, msg.key() or b""
+        value = msg.value() or b""
         try:
-            self.dlq.publish(record)
+            try:
+                self.dlq.publish(OutgoingRecord(topic, key, value, original + extra))
+            except RecordTooLarge:
+                # The added headers put it over the limit. The error and the origin still go
+                # to the dead-letter topic; the record itself stays readable at its offset.
+                omitted = ("dlq-value-omitted", f"{len(value)} bytes".encode())
+                self.dlq.publish(OutgoingRecord(topic, key[:1024], b"", [*extra, omitted]))
         except PublishError as exc2:
             # Not committing and not moving on: the batch is delivered again after a
             # restart, when the broker is reachable.
@@ -363,7 +383,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.create_topics or settings.kafka_create_topics:
         print("created topics:", ensure_topics(settings) or "none (all exist)")
-    pool = make_pool(settings.database_url, 1, 4, application_name="model-serving-log-consumer")
+    pool = make_pool(settings.database_url, 1, 4, application_name="model-serving-log-consumer",
+                     statement_timeout_s=20)
     server = None
     try:
         if settings.db_migrate_on_start:

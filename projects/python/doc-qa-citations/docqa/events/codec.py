@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -96,7 +97,7 @@ def decode(message: Any, expected_type: str, *, key_field: str | None = None,
     if event_type != expected_type:
         raise PoisonMessage(f"expected event type {expected_type}, got {event_type!r}")
     raw_version = headers.get(H_SCHEMA_VERSION, "")
-    if not raw_version.isdigit():
+    if not re.fullmatch(r"[0-9]{1,9}", raw_version):
         raise PoisonMessage(f"missing or invalid {H_SCHEMA_VERSION} header: {raw_version!r}")
     version = int(raw_version)
     raw = message.value()
@@ -104,7 +105,7 @@ def decode(message: Any, expected_type: str, *, key_field: str | None = None,
         raise PoisonMessage("record has no value")
     try:
         payload = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # also a number too long for Python
         raise PoisonMessage(f"value is not JSON: {exc}") from exc
     try:
         schemas.validate(expected_type, version, payload)

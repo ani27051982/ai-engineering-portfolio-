@@ -1,3 +1,7 @@
+# GKE ManagedCertificate and BackendConfigs (health checks, UI session affinity).
+# /predict has no login (the UI's playground reaches it too), and every call is evidence for a
+# promotion. So both backends sit behind a Cloud Armor policy that admits only your office or
+# VPN ranges, or the callers' ranges; put your own access control in front before widening it.
 apiVersion: networking.gke.io/v1
 kind: ManagedCertificate
 metadata:
@@ -10,6 +14,8 @@ kind: BackendConfig
 metadata:
   name: model-gateway
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /health
@@ -20,6 +26,8 @@ kind: BackendConfig
 metadata:
   name: release-ui
 spec:
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   timeoutSec: 3600
   sessionAffinity:
     affinityType: GENERATED_COOKIE

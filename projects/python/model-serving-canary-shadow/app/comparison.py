@@ -19,7 +19,7 @@ import numpy as np
 
 @dataclass(frozen=True)
 class PredictionRecord:
-    request_id: str
+    request_id: str  # one per POST /predict call: pairs the versions that scored it
     version: str
     role: str  # "served" or "mirror"
     route: str
@@ -33,6 +33,7 @@ class PredictionRecord:
     window_id: str = ""
     model_name: str = ""
     replica: str = ""
+    caller_id: str = ""  # the id the caller sent; it only decides the canary bucket
 
 
 class PredictionLog:
@@ -73,9 +74,20 @@ def _version_stats(records: list[PredictionRecord]) -> dict[str, Any]:
         "served": sum(1 for r in records if r.role == "served"),
         "mirrored": sum(1 for r in records if r.role == "mirror"),
         "errors": errors,
-        "error_rate": round(errors / total, 4) if total else 0.0,
+        "error_rate": errors / total if total else 0.0,
         "latency_ms": {"p50": _percentile(latencies, 50), "p95": _percentile(latencies, 95)},
     }
+
+
+def rounded(report: dict[str, Any]) -> dict[str, Any]:
+    """The report for people: rates with 4 digits. The gates get the exact values."""
+    def four(value: float | None) -> float | None:
+        return None if value is None else round(value, 4)
+
+    versions = {v: s | {"error_rate": four(s["error_rate"])}
+                for v, s in report["versions"].items()}
+    return report | {"agreement_rate": four(report["agreement_rate"]), "versions": versions,
+                     "mean_probability_delta": four(report["mean_probability_delta"])}
 
 
 def build_report(
@@ -103,8 +115,8 @@ def build_report(
         if paired:
             agree = sum(1 for k in common if prod_ok[k].prediction == cand_ok[k].prediction)
             deltas = [abs(prod_ok[k].probability - cand_ok[k].probability) for k in common]
-            agreement_rate = round(agree / paired, 4)
-            mean_delta = round(float(np.mean(deltas)), 4)
+            agreement_rate = agree / paired
+            mean_delta = float(np.mean(deltas))
 
     return {
         "production_version": production,

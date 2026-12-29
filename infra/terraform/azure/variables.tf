@@ -22,13 +22,18 @@ variable "location" {
 }
 
 variable "name_prefix" {
-  description = "Short prefix for resource names. Combined with environment as <name_prefix>-<environment>."
+  description = "Short prefix for resource names. Combined with environment as <name_prefix>-<environment>. At most 10 characters, 11 with the environment dev, because the Key Vault name kv-<prefix>-<env>-<suffix> may have 24."
   type        = string
   default     = "aiport"
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9]{1,11}$", var.name_prefix))
-    error_message = "name_prefix must be 2 to 12 lowercase letters or digits and start with a letter."
+    condition     = can(regex("^[a-z][a-z0-9]+$", var.name_prefix))
+    error_message = "name_prefix must be 2 or more lowercase letters or digits and start with a letter."
+  }
+
+  validation {
+    condition     = length(var.name_prefix) + length(substr(var.environment, 0, 4)) <= 14
+    error_message = "name_prefix may have at most 10 characters, 11 with the environment dev: the Key Vault name has 24."
   }
 }
 
@@ -104,6 +109,18 @@ variable "bootstrap_namespace" {
   description = "Namespace of the database bootstrap Job (infra/k8s/db-bootstrap)."
   type        = string
   default     = "platform-bootstrap"
+}
+
+variable "enable_sign_in" {
+  description = "Create what the shared sign-in (shared/sign-in-gateway) needs: a database and login role for Keycloak, a Key Vault secret with the KC_* settings, a managed identity for identity/identity-secrets that may read only that secret, and the Key Vault add-on of AKS, which its Gateways need for their certificates. The cloud overlays of order-saga-ai need it. Keycloak uses no Redis, so it takes none of the 16 project slots."
+  type        = bool
+  default     = false
+}
+
+variable "keycloak_bootstrap_admin" {
+  description = "Keep KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD in Keycloak's secret. Its first start makes a temporary admin from them; set false once a real admin exists."
+  type        = bool
+  default     = true
 }
 
 variable "high_availability" {
@@ -191,14 +208,20 @@ variable "node_min_count" {
 }
 
 variable "node_max_count" {
-  description = "Maximum nodes."
+  description = "Maximum nodes. All fifteen projects request about 10.8 vCPU, which needs 7 or more D2s_v5 nodes."
   type        = number
-  default     = 5
+  default     = 10
 
   validation {
     condition     = var.node_max_count >= 3
     error_message = "node_max_count must be at least 3 so the high availability floor fits."
   }
+}
+
+variable "enable_app_routing" {
+  description = "Enable the AKS application routing add-on (managed NGINX), whose Ingress class webapprouting.kubernetes.azure.com the projects' azure overlays use. Microsoft's security patches for its NGINX ended in November 2026, so it is off by default; without it those Ingresses get no address, and an add-on that somebody switched on by hand is switched off."
+  type        = bool
+  default     = false
 }
 
 # ---------------------------------------------------------------------------------------------------------
@@ -280,6 +303,17 @@ variable "eventhubs_sku" {
   }
 }
 
+variable "eventhubs_sku_overrides" {
+  description = "Event Hubs tier for single projects: slug to Standard or Premium. order-saga-ai has 11 topics, one more than a Standard namespace holds, so it needs Premium here. Each Premium namespace is billed for at least one processing unit, many times the price of a Standard one. Set it before the first apply: a later change to or from Premium deletes the namespace with its topics and unread events, and the project gets a new connection string."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for sku in values(var.eventhubs_sku_overrides) : contains(["Standard", "Premium"], sku)])
+    error_message = "The Kafka endpoint needs Standard or Premium."
+  }
+}
+
 variable "eventhubs_capacity" {
   description = "Throughput units (Standard) or processing units (Premium) per namespace."
   type        = number
@@ -287,19 +321,66 @@ variable "eventhubs_capacity" {
 }
 
 variable "eventhubs_allow_topic_admin" {
-  description = "Give each project's SAS rule the Manage right so its topic Job can create topics through the Kafka admin API. Set false and use kafka_topics to manage topics here instead."
+  description = "Give each project's SAS rule the Manage right so it can create its topics through the Kafka admin API, as the projects that are not in kafka_topics do. Set false once kafka_topics lists the topics of every project."
   type        = bool
   default     = true
 }
 
 variable "kafka_topics" {
-  description = "Optional topics (event hubs) per project, created by Terraform: project slug to a list of { name, partitions, retention_days }."
+  description = "Topics (event hubs) created by Terraform: project slug to a list of { name, partitions, retention_days }. The default covers the eight projects whose azure overlay does not create topics itself. Standard keeps events for 7 days at most."
   type = map(list(object({
     name           = string
     partitions     = optional(number, 3)
     retention_days = optional(number, 7)
   })))
-  default = {}
+  default = {
+    "multi-tenant-llm-gateway" = [
+      { name = "gateway.usage" },
+      { name = "gateway.usage.DLT" },
+    ]
+    "realtime-fraud-decisioning" = [
+      { name = "fraud.decisions" },
+      { name = "fraud.decisions.DLT" },
+      { name = "fraud.review-resolutions" },
+      { name = "fraud.review-resolutions.DLT" },
+    ]
+    "model-serving-canary-shadow" = [
+      { name = "model-serving.predictions", partitions = 6, retention_days = 3 },
+      { name = "model-serving.predictions.dlq", partitions = 1 },
+      { name = "model-serving.releases", partitions = 1 },
+    ]
+    "llm-eval-harness" = [
+      { name = "evalh.trials", partitions = 6 },
+      { name = "evalh.results" },
+      { name = "evalh.runs" },
+      { name = "evalh.trials.dlq", partitions = 1 },
+    ]
+    "doc-qa-citations" = [
+      { name = "docqa.document.uploaded" },
+      { name = "docqa.document.ingested" },
+      { name = "docqa.question.answered" },
+      { name = "docqa.document.uploaded.dlt", partitions = 1 },
+    ]
+    "graphrag-knowledge-assistant" = [
+      { name = "kg.document.ingested" },
+      { name = "kg.document.ingested.dlt", partitions = 1 },
+      { name = "kg.graph.updated", partitions = 1 },
+      { name = "kg.graph.updated.dlt", partitions = 1 },
+    ]
+    "incident-response-agents" = [
+      { name = "ops.alert.fired" },
+      { name = "ops.alert.fired.dlt", partitions = 1 },
+      { name = "ops.incident.updated" },
+      { name = "ops.action.requested" },
+      { name = "ops.action.executed" },
+    ]
+    "text-to-sql-analytics" = [
+      { name = "sql.query.executed" },
+      { name = "sql.query.executed.dlt", partitions = 1 },
+      { name = "sql.feedback.submitted" },
+      { name = "sql.feedback.submitted.dlt", partitions = 1 },
+    ]
+  }
 }
 
 # ---------------------------------------------------------------------------------------------------------

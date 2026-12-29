@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
 KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
+KAFKA_COMPRESSIONS = ("none", "gzip", "snappy", "lz4", "zstd")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -133,6 +134,10 @@ class Settings:
     db_path: Path = Path("docqa.db")
     api_key: str | None = None
     max_upload_mb: float = 20.0
+    # What one document may cost to read (a small PDF can hold very many pages)
+    max_pdf_pages: int = 2000
+    max_document_chars: int = 5_000_000
+    parse_timeout_s: float = 60.0
 
     # Chunking
     chunk_max_words: int = 120
@@ -170,6 +175,7 @@ class Settings:
     kafka_security: KafkaSecurity = field(default_factory=KafkaSecurity)
     kafka_replication_factor: int = 1  # 3 on managed clusters
     kafka_create_topics: bool = True  # `docqa topics`: create missing topics, or only check
+    kafka_compression: str = "lz4"  # Azure Event Hubs accepts only gzip or none
     topic_uploaded: str = "docqa.document.uploaded"
     topic_ingested: str = "docqa.document.ingested"
     topic_dead_letter: str = "docqa.document.uploaded.dlt"
@@ -208,6 +214,9 @@ class Settings:
             db_path=Path(_env_str("DOCQA_DB", str(d.db_path))),
             api_key=_env_str("DOCQA_API_KEY"),
             max_upload_mb=_env_float("MAX_UPLOAD_MB", d.max_upload_mb),
+            max_pdf_pages=_env_int("MAX_PDF_PAGES", d.max_pdf_pages),
+            max_document_chars=_env_int("MAX_DOCUMENT_CHARS", d.max_document_chars),
+            parse_timeout_s=_env_float("PARSE_TIMEOUT_S", d.parse_timeout_s),
             chunk_max_words=_env_int("CHUNK_MAX_WORDS", d.chunk_max_words),
             chunk_overlap_sentences=_env_int("CHUNK_OVERLAP_SENTENCES", d.chunk_overlap_sentences),
             bm25_k1=_env_float("BM25_K1", d.bm25_k1),
@@ -236,6 +245,7 @@ class Settings:
             kafka_replication_factor=_env_int("KAFKA_REPLICATION_FACTOR",
                                               d.kafka_replication_factor),
             kafka_create_topics=_env_bool("KAFKA_CREATE_TOPICS", d.kafka_create_topics),
+            kafka_compression=(_env_str("KAFKA_COMPRESSION") or d.kafka_compression).lower(),
             topic_uploaded=_env_str("KAFKA_TOPIC_UPLOADED", d.topic_uploaded),
             topic_ingested=_env_str("KAFKA_TOPIC_INGESTED", d.topic_ingested),
             topic_dead_letter=_env_str("KAFKA_TOPIC_DLT", d.topic_dead_letter),
@@ -275,6 +285,9 @@ class Settings:
         if self.kafka_replication_factor < 1:
             raise ValueError("KAFKA_REPLICATION_FACTOR must be at least 1, "
                              f"got {self.kafka_replication_factor}")
+        if self.kafka_compression not in KAFKA_COMPRESSIONS:
+            raise ValueError(f"KAFKA_COMPRESSION must be one of {', '.join(KAFKA_COMPRESSIONS)}, "
+                             f"got {self.kafka_compression!r}")
         if self.redis_url:
             redis_tls_options(self.redis_url, self.redis_ca_cert)
         return self

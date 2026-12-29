@@ -2,12 +2,20 @@
 # long NGINX timeouts for the Streamlit WebSocket and gets cookie affinity, the add-on's class, the host
 # and TLS. ingress.yaml adds the read API's Ingress on a host of its own, because the dashboard's page
 # paths (/runs, /suites, /trends, /diff) are also API paths.
+# The dashboard has no login of its own (it asks for the API's token), so NGINX only admits the CIDRs in
+# whitelist-source-range (your office or VPN ranges); put your own access control in front before widening it.
+# Nothing here creates the TLS secrets evalh-ui-tls and evalh-api-tls: create them from your certificates,
+#   kubectl -n llm-eval-harness create secret tls evalh-ui-tls --cert=<file> --key=<file>
+# Without a secret NGINX serves its self-signed default certificate.
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1affinity
   value: cookie
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1session-cookie-name
   value: evalh-ui
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range
+  value: REPLACE_WITH_ALLOWED_CIDRS
 - op: replace
   path: /spec
   value:

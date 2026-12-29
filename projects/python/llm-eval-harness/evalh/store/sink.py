@@ -9,8 +9,16 @@ Per batch (up to --batch-size messages, or what arrived within one poll interval
      completed at most once, case results and the gate verdict with it);
   3. only after the COMMIT, commit the Kafka offsets (the last message of each partition, synchronously).
 A crash between 2 and 3 redelivers the batch and the inserts turn into no-ops: at-least-once delivery,
-exactly-once effect in the tables. A database error stops the sink without committing offsets (exit 5);
-with `restart: on-failure` or a Deployment it resumes from the last committed offset.
+exactly-once effect in the tables.
+
+While Postgres is away (unreachable, shutting down, out of connections) the sink waits and tries the same
+batch again, 1 s to 30 s apart, with nothing committed and nothing lost; its heartbeat goes on, because a
+restart would not bring the database back. After 15 minutes it ends (exit 5) without a commit all the same:
+when the password or the host has changed, only a new start reads the new DATABASE_URL.
+
+A record that Postgres can never hold is another matter: when a batch is refused, its records are written one
+by one and the bad one is counted as rejected. Any other database error (a missing table) stops the sink
+without a commit (exit 5).
 """
 
 from __future__ import annotations
@@ -22,12 +30,28 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import psycopg
+
 from ..distributed import messages as m
 from ..distributed.kafka_client import ClientFactory, KafkaSettings
 from ..health import Heartbeat
 from .results_store import ResultsStore, SaveCounts
 
 SINK_GROUP = "evalh-results-sink"
+OUTAGE_WAIT_S = (1.0, 30.0)  # first and longest pause while the database is away
+OUTAGE_LIMIT_S = 900.0        # then the sink ends, so that a new start reads its settings again
+
+
+def _is_refusal(exc: BaseException) -> bool:
+    """The record is at fault: Postgres is there and will refuse it every time."""
+    if isinstance(exc, psycopg.Error):
+        # psycopg files 54, program limit exceeded (a value too long for an index), under OperationalError.
+        return isinstance(exc, (psycopg.DataError, psycopg.IntegrityError)) or (exc.sqlstate or "").startswith("54")
+    return isinstance(exc, (ValueError, TypeError, LookupError, AttributeError, RecursionError))
+
+
+def _is_outage(exc: BaseException) -> bool:
+    return isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError)) and not _is_refusal(exc)
 
 
 @dataclass
@@ -85,8 +109,8 @@ class ResultsSink:
                     if self.exit_when_idle_s is not None and now - last_msg >= self.exit_when_idle_s:
                         break
                     continue
-                last_msg = now
                 self.process(batch)
+                last_msg = time.monotonic()  # after the write: it may have waited for the database
         finally:
             self.close()
         return self.stats
@@ -121,8 +145,10 @@ class ResultsSink:
             except m.MessageError as exc:
                 self.stats.rejected += 1
                 self.log(f"results-sink: rejected {msg.topic()}[{msg.partition()}]@{msg.offset()}: {exc}")
-        # Raises on a database error: nothing below runs, so no offset is committed.
-        counts = self.store.apply_messages(items) if items else SaveCounts()
+        # Raises on any other database error: nothing below runs, so no offset is committed.
+        counts = self._write(items) if items else SaveCounts()
+        if counts is None:  # told to stop while the database was away: the next sink reads the batch again
+            return SaveCounts()
         self.saved.add(counts)
         self.stats.batches += 1
         self.stats.messages += len(batch)
@@ -136,6 +162,51 @@ class ResultsSink:
                 self.stats.commit_failures += 1
                 self.log(f"results-sink: commit failed for {msg.topic()}[{msg.partition()}]@{msg.offset()}: {exc}")
         return counts
+
+    def _write(self, items: list[tuple[str, dict[str, Any]]]) -> SaveCounts | None:
+        """The batch in one transaction, waiting out an outage of up to OUTAGE_LIMIT_S.
+        None when the sink was stopped meanwhile."""
+        (delay, longest), started = OUTAGE_WAIT_S, time.monotonic()
+        while True:
+            try:
+                try:
+                    return self.store.apply_messages(items)
+                except Exception as exc:
+                    if not _is_refusal(exc):
+                        raise
+                return self._write_one_by_one(items)
+            except Exception as exc:
+                if not _is_outage(exc) or time.monotonic() - started >= OUTAGE_LIMIT_S:
+                    raise
+                self.log(f"results-sink: database unavailable, trying again in {delay:g} s: {str(exc).strip()}")
+            if self._pause(delay):
+                return None
+            delay = min(delay * 2, longest)
+
+    def _write_one_by_one(self, items: list[tuple[str, dict[str, Any]]]) -> SaveCounts:
+        """After a refused batch. Records written before an outage are no-ops when they come again."""
+        counts, refused = SaveCounts(), []
+        for msg_type, payload in items:
+            try:
+                counts.add(self.store.apply_messages([(msg_type, payload)]))
+            except Exception as exc:
+                if not _is_refusal(exc):
+                    raise
+                refused.append(f"{msg_type} {payload.get('trial_id') or payload.get('run_id')}: "
+                               f"{type(exc).__name__}: {str(exc).strip()}")
+        self.stats.rejected += len(refused)
+        for line in refused:
+            self.log(f"results-sink: rejected, Postgres cannot hold it: {line}")
+        return counts
+
+    def _pause(self, seconds: float) -> bool:
+        """Wait with the heartbeat going; True when the sink was told to stop."""
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            self.heartbeat.beat()
+            if self.stop_event.wait(min(left, 5.0)):
+                return True
+        return self.stop_event.is_set()
 
     def _update_lag(self) -> None:
         try:

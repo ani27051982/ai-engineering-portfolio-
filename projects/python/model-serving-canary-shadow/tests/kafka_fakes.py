@@ -13,6 +13,7 @@ from typing import Any
 
 PARTITION_EOF = -191
 MSG_TIMED_OUT = -192
+MSG_SIZE_TOO_LARGE = 10
 
 
 class FakeKafkaError:
@@ -27,6 +28,10 @@ class FakeKafkaError:
 
     def __str__(self) -> str:
         return f"KafkaError(code={self._code}, {self._reason})"
+
+
+class FakeKafkaException(Exception):
+    """args[0] is the KafkaError, as in confluent_kafka.KafkaException."""
 
 
 class FakeMessage:
@@ -62,9 +67,12 @@ class FakeMessage:
 
 
 class FakeProducer:
-    """mode: "ok", "buffer_full" (produce raises BufferError) or "down" (delivery fails)."""
+    """mode: "ok", "buffer_full" (produce raises BufferError) or "down" (delivery fails).
+    A value over ``max_bytes`` is refused at once, like librdkafka's message.max.bytes."""
 
-    def __init__(self, partitions: int = 6, mode: str = "ok") -> None:
+    def __init__(self, partitions: int = 6, mode: str = "ok",
+                 max_bytes: int = 1_000_000) -> None:
+        self.max_bytes = max_bytes
         self.partitions = partitions
         self.mode = mode
         self.messages: list[FakeMessage] = []
@@ -77,6 +85,8 @@ class FakeProducer:
                 **_: Any) -> None:
         if self.mode == "buffer_full":
             raise BufferError("Local: Queue full")
+        if len(value or b"") > self.max_bytes:
+            raise FakeKafkaException(FakeKafkaError(MSG_SIZE_TOO_LARGE, "Message too large"))
         partition = zlib.crc32(key or b"") % self.partitions
         offset = self._offsets.get((topic, partition), 0)
         self._offsets[(topic, partition)] = offset + 1

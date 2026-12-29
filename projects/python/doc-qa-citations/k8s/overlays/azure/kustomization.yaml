@@ -3,7 +3,7 @@ kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server (pgvector), Azure Cache for Redis (TLS on
 # 6380) and Event Hubs through its Kafka endpoint (9093). Replace every REPLACE_WITH_... and <...>
 # placeholder with the values from
-#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server. The runtime secret holds
 # DATABASE_URL (sslmode=require), REDIS_URL (rediss://) and the KAFKA_* client settings; External
 # Secrets Operator syncs it into the Secret docqa-secrets that the pods read.

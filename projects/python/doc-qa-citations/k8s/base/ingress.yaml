@@ -1,5 +1,6 @@
 # One entry point: / goes to the web UI, whose nginx forwards /api/ to docqa-api. The
-# ingress class (and TLS) is set per environment; overlays/local uses ingress-nginx.
+# ingress class (and TLS) is set per environment; overlays/local uses ingress-nginx. Only uploads
+# need a key, so the cloud overlays also restrict who may connect.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

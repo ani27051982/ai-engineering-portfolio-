@@ -101,7 +101,7 @@ def decode(message: Any, expected_type: str, *, key_field: str | None = None,
         raise PoisonMessage("record has no value")
     try:
         payload = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # also not UTF-8, or nested too deeply
         raise PoisonMessage(f"value is not JSON: {exc}") from exc
     try:
         schemas.validate(expected_type, version, payload)

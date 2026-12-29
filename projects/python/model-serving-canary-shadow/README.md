@@ -27,9 +27,10 @@ The gateway runs in two modes. With no external services it is one process with 
 
 ```mermaid
 flowchart LR
-    subgraph PIPE["Training pipeline: make pipeline, Airflow DAG or seed job"]
+    subgraph PIPE["Training pipeline: make pipeline or Airflow DAG"]
         TR["train"] --> RG["register"] --> SH["start shadow"]
     end
+    SEED["Seed job<br/>v1 (production) and v2"] --> PG
 
     OP["Operator"] --> UI["Release Control UI (Streamlit)<br/>overview, canary and shadow,<br/>model versions, playground"]
     UI -->|"HTTP /admin/*, /predict<br/>X-Admin-Token from the session"| GW
@@ -38,9 +39,9 @@ flowchart LR
     GW <-->|"router state, cached 2 s<br/>pub/sub invalidation, release lock"| RD[("Redis DB 3<br/>msg:router:*, msg:lock:*")]
     GW -->|"serves response"| PROD["Production model"]
     GW -.->|"shadow copy, logged only"| CAND["Candidate model"]
-    GW -->|"canary share by hash of request id"| CAND
+    GW -->|"canary share by hash of the caller's id"| CAND
 
-    PROD -->|"prediction.logged"| KP[["model-serving.predictions<br/>6 partitions, key = request id"]]
+    PROD -->|"prediction.logged"| KP[["model-serving.predictions<br/>6 partitions, key = id of the call"]]
     CAND -->|"prediction.logged"| KP
     KP --> LC["Log consumer group<br/>python -m app.log_consumer"]
     LC -->|"invalid records"| DLQ[["model-serving.predictions.dlq"]]
@@ -65,23 +66,23 @@ flowchart LR
 | Mode | Who serves the caller | What else happens | `route` in the response |
 |------|-----------------------|-------------------|-------------------------|
 | `off` | production | nothing | `production` |
-| `shadow` | production | candidate scores a copy after the response is built; result is logged only | `shadow` |
+| `shadow` | production | candidate scores a copy on background threads; result is logged only | `shadow` |
 | `canary` | candidate for `canary_percent` of routing keys, production for the rest | with `CANARY_MIRROR=true` (default) the other version also scores a copy so comparisons stay paired | `canary` or `production` |
 
 ## Design decisions
 
-* **Sticky, hash based canary split.** The routing key is the `X-Request-ID` header (or `request_id` in the body, or a generated id). It is hashed with SHA-256 into 10,000 buckets, so a caller always lands on the same version, the split has 0.01 percent resolution, and raising the percentage only adds callers to the canary; nobody flips back and forth.
-* **Shadow work never touches the response.** The candidate's copy runs as a FastAPI background task after the response has been built. Its exceptions are caught, counted and logged. Tests assert that a candidate which inverts every probability, or raises on every call, leaves the returned results byte for byte unchanged.
-* **Paired comparisons.** Agreement and probability delta are computed only over requests that both versions scored, matched by request id. Mirroring in canary mode keeps that true outside shadow mode too.
-* **Gates combine online and offline evidence.** Promotion needs a minimum number of paired samples, a minimum agreement rate, a maximum candidate error rate, a maximum mean probability delta, and a held out ROC AUC that is not worse than production's by more than a margin (read from the registry). A failed promotion returns HTTP 409 with every check and its value.
-* **Registry is the source of truth for production.** Promotion moves the `production` pointer and pushes the old version onto a history stack, so rollback is a single pointer move that needs no retraining or redeploy. In Postgres both happen in one transaction with a row in `model_release_audit` that records who did it and the gate evidence. The production version in Redis is only a cache: every Redis read reconciles it with the registry, so a promotion made by the training pipeline or by hand in SQL is picked up too.
-* **Pluggable registry.** The gateway depends on a `ModelRegistry` protocol. `LocalFileRegistry` needs nothing beyond joblib; `PostgresRegistry` stores versions, metrics (JSONB) and the artifact (bytea, or a file under `ARTIFACT_DIR` with its SHA-256) and is used when `DATABASE_URL` is set; `MlflowRegistry` maps the same operations onto MLflow versions, the `production` alias and a history tag, and is used only when `mlflow` is importable and `MLFLOW_TRACKING_URI` is set. `REGISTRY_BACKEND` forces one of them.
+* **Sticky, hash based canary split.** The routing key is the `X-Request-ID` header or `request_id` in the body, which wins when both are sent (or a generated id): 1 to 200 characters without control characters, else 422. It is hashed with SHA-256 into 10,000 buckets, so a caller always lands on the same version, the split has 0.01 percent resolution, and raising the percentage only adds callers to the canary; nobody flips back and forth.
+* **Shadow work never touches the response.** The candidate's copy is queued for four threads of their own, so a slow candidate makes neither a caller nor a health check wait. When 200 copies are waiting, further ones are dropped and counted (`gateway_mirror_dropped_total`). If no copy was finished for 10 seconds, the model hangs: the dropped ones are then logged as its errors, so it does not pass the error gate on what it answered before (the threads come back with a restart of the gateway). The threads share the process, so a candidate that burns CPU still takes CPU time. Its exceptions are caught, counted and logged. Tests assert that a candidate which inverts every probability, or raises on every call, leaves the returned results byte for byte unchanged.
+* **Paired comparisons.** Agreement and probability delta are computed only over requests that both versions scored, matched by the id of the call, so a pair always has the same input. Mirroring in canary mode keeps that true outside shadow mode too.
+* **Gates combine online and offline evidence.** Promotion needs a minimum number of paired samples, a minimum agreement rate, a maximum candidate error rate, a maximum mean probability delta, and a held out ROC AUC that is not worse than production's by more than a margin (read from the registry). The gates compare exact values; only the report is rounded. An answer of NaN, or outside 0 to 1, counts as an error. A failed promotion returns HTTP 409 with every check and its value.
+* **Registry is the source of truth for production.** Promotion moves the `production` pointer and pushes the old version onto a history stack, so rollback is a single pointer move that needs no retraining or redeploy. In Postgres both happen in one transaction with a row in `model_release_audit` that records who did it and the gate evidence. The production version in Redis is only a cache: every Redis read reconciles it with the registry, so a promotion made by the training pipeline or by hand in SQL is picked up too. A promotion or rollback names the version it was decided on and is refused if production has moved in the meantime; a rollback first loads the model it goes back to.
+* **Pluggable registry.** The gateway depends on a `ModelRegistry` protocol. `LocalFileRegistry` needs nothing beyond joblib; `PostgresRegistry` stores versions, metrics (JSONB) and the artifact (bytea, or a file under `ARTIFACT_DIR` with its SHA-256) and is used when `DATABASE_URL` is set; `MlflowRegistry` maps the same operations onto MLflow versions, the `production` alias and a history tag, and is used only when `mlflow` is importable and `MLFLOW_TRACKING_URI` is set. `REGISTRY_BACKEND` forces one of them: if that one cannot be used, the process stops instead of serving the models of another.
 * **Admin API is opt in.** Admin endpoints require `X-Admin-Token`, compared in constant time. If `ADMIN_TOKEN` is not set they return 503 instead of running unprotected.
-* **Stateless replicas, shared state.** (This replaces the earlier "deliberately single process" design.) A replica keeps only caches. Router state lives in one Redis key per model; a replica reads it through a 2 second local cache, and every write is followed by a pub/sub message on which all replicas drop their cache, so a change made on one replica is seen by the next request on any other. Promote, rollback, router changes and comparison resets take a Redis lock (SET NX PX with a random token, released by a compare and delete script), so two admins cannot promote and roll back at the same time; the loser gets HTTP 409.
+* **Stateless replicas, shared state.** (This replaces the earlier "deliberately single process" design.) A replica keeps only caches. Router state lives in one Redis key per model; a replica reads it through a 2 second local cache, and every write is followed by a pub/sub message on which all replicas drop their cache, so a change made on one replica is seen by the next request on any other. Promote, rollback, router changes and comparison resets take a Redis lock (SET NX PX with a random token, released by a compare and delete script), so two admins cannot promote and roll back at the same time; the loser gets HTTP 409. They read the state from Redis under the lock, never from the cache, and refuse to act if the lock expired in the meantime.
 * **Comparison windows instead of clearing a log.** Each router state carries a `window_id`. Every prediction record is tagged with the window it was made in, and `/admin/compare` reports on the current window only. Changing the candidate, promoting, rolling back and `/admin/compare/reset` start a new window; nothing is deleted, so old windows stay in Postgres for later analysis.
-* **One record per request id per window and version.** The log is unique on `(model_name, window_id, request_id, version)`. That is what makes the Kafka consumer idempotent, and it also means a caller who sends the same request id twice in one window is counted once. The traffic script reuses the request ids `caller-0` to `caller-299`, so in a local run canary traffic sent in the same window as the shadow phase was skipped as duplicates; the shared demo below therefore starts the canary phase with `/admin/compare/reset`.
+* **One record per call and version.** The gateway gives every `POST /predict` an id of its own, which the served record and its mirror copy share. The log is unique on `(model_name, window_id, request_id, version)` with that id, which makes the Kafka consumer idempotent while a caller who comes back is counted every time. The id that the caller sent only decides the canary bucket; it is kept beside it (`caller_id` in Postgres, the `correlation-id` header in Kafka). Gateways of the version before migration 3 still log the caller's id as the request id, so after a rolling update start a new window (`POST /admin/compare/reset`).
 * **Kafka is off the request path.** The producer is asynchronous with a bounded local queue: `/predict` never waits for the broker. If the queue is full the record is dropped and counted rather than slowing callers. The log is evidence for a release decision, not a ledger, and the gates require a minimum number of paired samples, so a few lost records delay a promotion rather than corrupt it. Without Kafka but with `DATABASE_URL`, a background writer in each replica inserts the records into Postgres directly (`PREDICTION_LOG=postgres`, same table, same report).
-* **Offline mode is unchanged.** With none of the service variables set, the router state lives in memory plus `router_state.json`, the registry is local files and the log is in memory, exactly as before. All 59 original tests run in that mode.
+* **Offline mode is unchanged.** With none of the service variables set, the router state lives in memory plus `router_state.json`, the registry is local files and the log is in memory, exactly as before. The offline tests run in that mode.
 
 ## Quick start
 
@@ -165,6 +166,8 @@ done
 # alice and erin get "model_version":"v2","route":"canary"; the rest get v1.
 # Repeating a caller always returns the same version.
 
+# Naming another candidate_version without a mode sets mode off and percent 0:
+# a new version does not inherit the old one's share.
 make traffic          # local run: 53 of 300 callers (17.7 percent) were routed to the canary
 
 # promote: gates are evaluated again, then v2 becomes production
@@ -189,7 +192,7 @@ curl -s localhost:8000/health
 # {"status":"ok","production_version":"v1","candidate_version":"v3","mode":"shadow","canary_percent":0.0}
 ```
 
-If the gateway is not running, step 3 writes the router state file instead and the gateway starts with the candidate in shadow mode (offline mode only: that fallback does not write to Redis, so in shared mode run step 3 against a live replica). On an empty registry the pipeline first registers a baseline as production. `pipelines/retrain_dag.py` wires the same three steps into an Airflow DAG (weekly schedule); Airflow is not a dependency and the import is guarded.
+If nothing listens at `SERVING_URL`, step 3 writes the router state file instead and the gateway starts with the candidate in shadow mode (offline mode only: with `DATABASE_URL` set step 3 does not write the file and fails until a replica answers). A gateway that answers and refuses (wrong token, busy lock) fails the step. On an empty registry the pipeline first registers a baseline as production. `pipelines/retrain_dag.py` wires the same three steps into an Airflow DAG (weekly schedule); Airflow is not a dependency and the import is guarded.
 
 ### Shared mode: two replicas, Postgres, Redis and Kafka
 
@@ -197,8 +200,8 @@ This walkthrough was run locally against PostgreSQL 16 (database `model_serving`
 
 ```bash
 make migrate
-# applied: 001_model_registry.sql, 002_prediction_log.sql
-# schema version: 2
+# applied: 001_model_registry.sql, 002_prediction_log.sql, 003_prediction_log_caller.sql
+# schema version: 3
 make seed-postgres     # trains and registers v1 (production) and v2 in Postgres; --if-empty skips a seeded registry
 
 make log-consumer                              # terminal 2: creates the topics, joins group model-serving-log-writer
@@ -226,23 +229,23 @@ Excerpt of the report, computed in SQL from the records both replicas published 
 
 ```json
 {
-  "window_id": "5065da433baa4ad5",
+  "window_id": "2b3b4a5b0bad4642",
   "log_backend": "postgres",
   "logged_records": 602,
   "paired_samples": 301,
   "agreement_rate": 0.9801,
   "mean_probability_delta": 0.0391,
   "versions": {
-    "v1": {"served": 301, "latency_ms": {"p50": 12.441, "p95": 18.524}},
-    "v2": {"mirrored": 301, "latency_ms": {"p50": 0.587, "p95": 0.904}}
+    "v1": {"served": 301, "latency_ms": {"p50": 7.244, "p95": 8.638}},
+    "v2": {"mirrored": 301, "latency_ms": {"p50": 0.41, "p95": 0.472}}
   },
   "promotion_gates": {"passed": true}
 }
 ```
 
-The rows came from both replicas (`select replica, role, count(*) from prediction_log where window_id = '5065da433baa4ad5' group by 1, 2`): gw-a 150 served and 150 mirror, gw-b 151 served and 151 mirror.
+The rows came from both replicas (`select replica, role, count(*) from prediction_log where window_id = '2b3b4a5b0bad4642' group by 1, 2`): gw-a 150 served and 150 mirror, gw-b 151 served and 151 mirror.
 
-Canary routing is the same on every replica, because the bucket depends only on the request id:
+Canary routing is the same on every replica, because the bucket depends only on the caller's id:
 
 ```bash
 curl -s -X POST localhost:8001/admin/router -H "X-Admin-Token: $ADMIN_TOKEN" \
@@ -250,12 +253,12 @@ curl -s -X POST localhost:8001/admin/router -H "X-Admin-Token: $ADMIN_TOKEN" \
 # alice and erin get v2 "route":"canary" on port 8000 and on port 8001; bob, carol and dave get v1
 
 curl -s -X POST localhost:8000/admin/compare/reset -H "X-Admin-Token: $ADMIN_TOKEN"
-# {"cleared":true,"window_id":"383fdc9416fa441b"}
+# {"cleared":true,"window_id":"ac1ab66578264119"}
 make traffic-shared    # local run: 247 production, 53 canary
 curl -s localhost:8000/admin/compare -H "X-Admin-Token: $ADMIN_TOKEN"
 # paired_samples 300, agreement_rate 0.98, mean_probability_delta 0.0392, logged_records 600
-# v1: served 247, mirrored 53, p50 13.659 ms, p95 21.536 ms
-# v2: served 53, mirrored 247, p50 0.674 ms, p95 0.951 ms; promotion_gates passed
+# v1: served 247, mirrored 53, p50 7.981 ms, p95 12.484 ms
+# v2: served 53, mirrored 247, p50 0.482 ms, p95 0.543 ms; promotion_gates passed
 
 curl -s -X POST localhost:8000/admin/promote -H "X-Admin-Token: $ADMIN_TOKEN"   # promoted v2 from v1
 curl -s localhost:8001/health                                                   # production_version v2
@@ -263,9 +266,9 @@ curl -s -X POST localhost:8001/admin/rollback -H "X-Admin-Token: $ADMIN_TOKEN"  
 curl -s localhost:8000/health                                                   # production_version v1
 ```
 
-`/admin/models` now includes the audit trail from Postgres, newest first: rollback v2 to v1 by `gw-b`; promote v1 to v2 by `gw-a` with details `{"window_id": "383fdc9416fa441b", "agreement_rate": 0.98, "paired_samples": 300, "candidate_error_rate": 0.0, "mean_probability_delta": 0.0392}`; promote (none) to v1 by `scripts.train`; register v2 (artifact 2,298 bytes) and v1 (904,281 bytes).
+`/admin/models` now includes the audit trail from Postgres, newest first: rollback v2 to v1 by `gw-b`; promote v1 to v2 by `gw-a` with details `{"window_id": "ac1ab66578264119", "agreement_rate": 0.98, "paired_samples": 300, "candidate_error_rate": 0.0, "mean_probability_delta": 0.0392}`; promote (none) to v1 by `scripts.train`; register v2 (artifact 2,298 bytes) and v1 (904,281 bytes).
 
-The same run, seen from Kafka: the `customer-42` records landed on partition 5 of `model-serving.predictions` (offsets 0 and 1, served and mirror copy), and `model-serving.releases` holds a `model.promoted` event with the gate evidence followed by a `model.rolled_back` event, both keyed by the model name. Gateway gw-a's `/metrics` after the run showed `gateway_kafka_events{outcome="delivered"} 911`, the same as `enqueued`, with no drops. The log consumer's `/metrics` on port 9102 showed `log_consumer_lag` 0 on all 6 partitions. Stopping a replica with Ctrl-C flushes the producer and closes the pool ("Application shutdown complete"); the consumer finishes its batch, commits and exits on SIGTERM.
+The same run, seen from Kafka: the two records of the `customer-42` call landed on partition 3 of `model-serving.predictions` (offsets 0 and 1, served and mirror copy), and `model-serving.releases` holds a `model.promoted` event with the gate evidence followed by a `model.rolled_back` event, both keyed by the model name. Gateway gw-a's `/metrics` after the run showed `gateway_kafka_events{outcome="delivered"} 601`, the same as `enqueued`, with no drops. The log consumer's `/metrics` on port 9102 showed `log_consumer_lag` 0 on all 6 partitions. Stopping a replica with Ctrl-C finishes the queued mirror copies, flushes the producer and closes the pool ("Application shutdown complete"); the consumer finishes its batch, commits and exits on SIGTERM.
 
 ## Web UI
 
@@ -274,7 +277,7 @@ The same run, seen from Kafka: the `customer-42` records landed on partition 5 o
 | Page | What it shows and does | Endpoints |
 |------|------------------------|-----------|
 | Overview | production and candidate version, mode and canary target; the live traffic split of the current comparison window (requests answered per version); gate verdict with paired samples, agreement and mean probability delta; per version served, mirrored, errors, error rate, p50 and p95 latency | `/health`, `/admin/compare` |
-| Canary and shadow | a router form (candidate, mode, canary percent); agreement rate, mean probability delta, candidate error rate, latency per version as a chart; every promotion gate with its value and threshold; Promote (behind a confirmation, refused with the failing gates listed when the gateway answers 409), Roll back (disabled when there is no earlier production version) and Reset window | `/admin/router`, `/admin/compare`, `/admin/models`, `/admin/promote`, `/admin/rollback`, `/admin/compare/reset` |
+| Canary and shadow | a router form (candidate, mode, canary percent); agreement rate, mean probability delta, candidate error rate, latency per version as a chart; every promotion gate with its value and threshold; Promote (behind a confirmation, refused with the failing gates listed when the gateway answers 409), Roll back (disabled when there is no earlier production version), both of which send the production version that the page showed, and Reset window | `/admin/router`, `/admin/compare`, `/admin/models`, `/admin/promote`, `/admin/rollback`, `/admin/compare/reset` |
 | Model versions | every registered version with its stage (production, candidate in shadow or canary, previous production, registered), held out accuracy, ROC AUC and F1 as a table and chart, the rollback stack, the release audit trail (Postgres registry) and training parameters | `/admin/models`, `/admin/router` |
 | Prediction playground | sends one row (or the bundled sample row of the public breast cancer dataset) to `/predict` with a chosen request id and shows the version, route and probability; "Route these ids" sends the row once per id to show the sticky canary split | `/predict` |
 
@@ -284,7 +287,7 @@ When the gateway is down every page says so instead of showing stale or made-up 
 make run                                 # terminal 1: the gateway on :8000 (ADMIN_TOKEN=dev-admin-token)
 make ui-install                          # once: pip install -r frontend/requirements-dev.txt
 make ui                                  # terminal 2: http://localhost:8501, API_BASE_URL=http://localhost:8000
-make ui-test ui-lint                     # 61 tests (AppTest + respx), ruff check and format check
+make ui-test ui-lint                     # 66 tests (AppTest + respx), ruff check and format check
 ```
 
 In Docker Compose the UI is the `release-ui` service on port 8501 (it calls `gateway-a`); in Kubernetes it is the `release-ui` Deployment and Service, published by the `model-serving` Ingress, which routes `/` to the UI only: the UI reaches the gateway through the in-cluster `model-gateway` Service, so the admin API is not exposed through the Ingress. The image is `python:3.13.5-slim` based, runs as user 10001 and has a `HEALTHCHECK` on `/_stcore/health`.
@@ -295,16 +298,16 @@ The UI was exercised here against a live gateway (offline mode, local registry) 
 
 ### PostgreSQL (`DATABASE_URL`)
 
-Postgres is the system of record: the registry and the prediction log must survive restarts, be shared by every replica, and be queried with SQL. Plain numbered SQL files in `migrations/` are applied by `python -m app.migrate` (or on gateway start when `DB_MIGRATE_ON_START=true`) under a Postgres advisory lock, so replicas starting together do not race. Applied files are recorded in `schema_migrations` with a checksum, and a changed file stops the run.
+Postgres is the system of record: the registry and the prediction log must survive restarts, be shared by every replica, and be queried with SQL. Plain numbered SQL files in `migrations/` are applied by `python -m app.migrate` (or on gateway start when `DB_MIGRATE_ON_START=true`) under a Postgres advisory lock, so replicas starting together do not race. A migration that has to wait for a table gives way after half a second and tries again, so it does not hold up the replicas that are still writing. Applied files are recorded in `schema_migrations` with a checksum, and a changed file stops the run.
 
 | Table | What it holds | Notes |
 |-------|---------------|-------|
 | `registered_models` | one row per model: `production_version` and `production_history` (int array used as a rollback stack) | foreign key to `model_versions`; `FOR UPDATE` on this row serializes registrations and pointer moves |
 | `model_versions` | version number, description, `metrics` and `params` as JSONB, the artifact as `bytea` or as a path under `ARTIFACT_DIR`, its SHA-256 and size | primary key `(model_name, version_number)`; a check allows exactly one of bytea or path; the hash is verified on load |
 | `model_release_audit` | every register, promote and rollback: from and to version, actor (replica id or script), details as JSONB (the gate evidence for a promotion) | index on `(model_name, occurred_at DESC, id DESC)` for the newest first listing in `/admin/models` |
-| `prediction_log` | model, window id, request id, version, role (served or mirror), route, prediction, probability, latency, error, event id, replica, time | unique `(model_name, window_id, request_id, version)` makes writes idempotent and serves the report's filter and pairing; BRIN index on `logged_at` for time range scans |
+| `prediction_log` | model, window id, request id (one per call), the caller's id, version, role (served or mirror), route, prediction, probability, latency, error, event id, replica, time | unique `(model_name, window_id, request_id, version)` makes writes idempotent and serves the report's filter and pairing; BRIN index on `logged_at` for time range scans |
 
-The comparison report (`app/pg_log.py`) is one SQL statement over the current window: a self join on request id pairs production and candidate rows, and `percentile_cont` gives p50 and p95 latency. An integration test checks that it returns the same report as the in-memory implementation for the same records. Artifacts are stored in the table by default (a few hundred KB here); set `ARTIFACT_DIR` to a shared volume to keep large ones out of the database.
+The comparison report (`app/pg_log.py`) is three SELECTs in one read only snapshot over the current window: a self join on request id pairs production and candidate rows, and `percentile_cont` gives p50 and p95 latency. An integration test checks that it returns the same report as the in-memory implementation for the same records. Without Kafka the background writer keeps its rows while Postgres is away and writes them when it is back, as long as they fit its queue; a row that the table refuses is dropped alone. The gateway ends a statement after 20 seconds, less than the release lock lives. Connections notice a host that vanished within seconds, and `/predict` keeps using the models and the router state it has. Artifacts are stored in the table by default (a few hundred KB here); set `ARTIFACT_DIR` to a shared volume to keep large ones out of the database.
 
 ### Redis (`REDIS_URL`, DB 3, key prefix `msg:`)
 
@@ -316,7 +319,7 @@ Redis holds small, hot, shared state that changes rarely and is read on every re
 | `msg:router-changed:<model>` | pub/sub channel; every write publishes the new generation | messages only |
 | `msg:lock:release:<model>` | release lock token | `PX` 30 s (`RELEASE_LOCK_TTL_S`), deleted on release only by its owner |
 
-Each replica caches the router state for `ROUTER_CACHE_TTL_S` (2 s) and drops the cache when a pub/sub message arrives, so a change is normally visible on the next request; the TTL bounds staleness if a message is lost. If Redis is down, `/predict` keeps routing on the last state the replica saw (retrying Redis every 5 seconds), a replica with no cached state serves production only, and admin writes return 503 because the lock and the shared state cannot be updated safely. A busy release lock returns 409. With no `REDIS_URL` the gateway uses the original memory plus `router_state.json` store and a process local lock.
+Each replica caches the router state for `ROUTER_CACHE_TTL_S` (2 s) and drops the cache when a pub/sub message arrives, so a change is normally visible on the next request; the TTL bounds staleness if a message is lost. One read at a time refreshes the cache, on a thread of its own; the request that starts it waits for it for one second at most, all others use the copy they have, so a Redis or Postgres that hangs does not hold up the traffic. If Redis is down, `/predict` keeps routing on the last state the replica saw (retrying Redis every 5 seconds), a replica with no cached state serves production only, and admin writes return 503 because the lock and the shared state cannot be updated safely. A busy release lock returns 409. With no `REDIS_URL` the gateway uses the original memory plus `router_state.json` store and a process local lock.
 
 ## Kafka design
 
@@ -324,22 +327,22 @@ Kafka carries the prediction log from the gateways to Postgres and announces rel
 
 | Topic | Partitions | Key | Event types | Retention |
 |-------|-----------|-----|-------------|-----------|
-| `model-serving.predictions` | 6 | request id | `prediction.logged` (served and mirror copy) | 3 days |
+| `model-serving.predictions` | 6 | request id (one per call) | `prediction.logged` (served and mirror copy) | 3 days |
 | `model-serving.predictions.dlq` | 1 | original key | records the consumer could not store | 14 days |
 | `model-serving.releases` | 1 | model name | `model.promoted`, `model.rolled_back` | 90 days |
 
 * **Ordering.** Keying by request id puts the served record and its mirror copy on the same partition; their order does not matter to the report, which pairs by request id. Release events share one key per model, so promote and rollback are read in the order they happened.
-* **Producer.** `acks=all`, idempotence on, lz4, `linger.ms=20`. The gateway's producer (`AsyncPublisher`) is asynchronous: a poll thread handles delivery reports, the local queue is bounded (`KAFKA_BUFFER_MESSAGES`), and a full queue drops the record and counts it instead of blocking `/predict`.
+* **Producer.** `acks=all`, idempotence on, `linger.ms=20`, compression from `KAFKA_COMPRESSION` (lz4; the Azure overlay sets gzip, because Event Hubs accepts only gzip or none). The gateway's producer (`AsyncPublisher`) is asynchronous: a poll thread handles delivery reports, the local queue is bounded (`KAFKA_BUFFER_MESSAGES`), and a full queue drops the record and counts it instead of blocking `/predict`.
 * **Delivery semantics.** At least once from the topic to Postgres, with an idempotent consumer. `python -m app.log_consumer` reads a batch (`KAFKA_LOG_CONSUMER_BATCH`, default 500), inserts it in one statement with `ON CONFLICT DO NOTHING` on the unique key, commits the transaction, and only then commits the offsets (explicitly, max offset plus one per partition). A crash between the two replays the batch, and the duplicates are ignored. The group uses cooperative sticky assignment.
-* **Retry and dead letter flow.** A record that is not valid JSON, has the wrong `event-type` or `schema-version` header, fails its JSON Schema, or whose key does not match its request id is poison: it goes to the DLQ at once. A transient database error (connection lost, timeout) is retried with exponential backoff (`KAFKA_RETRY_BACKOFF_MS` to `KAFKA_RETRY_BACKOFF_MAX_MS`, `KAFKA_MAX_ATTEMPTS` tries); if it still fails, the consumer stops without committing and exits with code 2, so the batch is redelivered after a restart and nothing is lost. If Postgres rejects the batch itself (a data or integrity error), the consumer writes it row by row and sends only the rejected rows to the DLQ with reason `rejected-by-database`. DLQ records keep the original value and headers and add `dlq-reason`, `dlq-error-type`, `dlq-error-message`, `dlq-attempts`, `dlq-original-topic`, `dlq-original-partition`, `dlq-original-offset`, `dlq-original-timestamp`, `dlq-consumer-group` and `dlq-failed-at`.
+* **Retry and dead letter flow.** A record that is not valid JSON, has the wrong `event-type` or `schema-version` header, fails its JSON Schema, or whose key does not match its request id is poison: it goes to the DLQ at once. While the database is away (connection lost, timeout, a migration that is not applied yet) the consumer waits and tries again with a growing pause (`KAFKA_RETRY_BACKOFF_MS` to `KAFKA_RETRY_BACKOFF_MAX_MS`), nothing is dead-lettered, and a shutdown ends the wait without a commit. Any other error is tried `KAFKA_MAX_ATTEMPTS` times; then the consumer stops without committing and exits with code 2, so the batch is redelivered after a restart and nothing is lost. If Postgres rejects the batch itself (a data or integrity error), the consumer writes it row by row and sends only the rejected rows to the DLQ with reason `rejected-by-database`. DLQ records keep the original value and headers and add `dlq-reason`, `dlq-error-type`, `dlq-error-message`, `dlq-attempts`, `dlq-original-topic`, `dlq-original-partition`, `dlq-original-offset`, `dlq-original-timestamp`, `dlq-consumer-group` and `dlq-failed-at`. A record that is too large for the DLQ with these headers goes there without its value (`dlq-value-omitted`), so it cannot block its partition.
 * **Schema evolution.** JSON Schemas (Draft 2020-12) live in `schemas/` as `<event type>.v<N>.json`. Producers validate before sending and put the version in the `schema-version` header; the consumer validates against the version the header names and accepts every version that has a file. The schemas are closed (`additionalProperties: false`), so a new optional field is added to the existing file and deployed to consumers before producers send it; a breaking change is a new `v2` file that consumers learn first, and `v1` is removed when nothing produces it any more.
 * **Lag and metrics.** The gateway exports `gateway_kafka_events{outcome}` (enqueued, delivered, delivery_failed, dropped_buffer_full, dropped_invalid, errors, in_buffer). The consumer serves `/metrics` and `/healthz` on port 9102 with `log_consumer_*_total` counters (consumed, inserted, duplicates, poison, rejected_by_database, dead_lettered, db_retries, batches, committed_batches, commit_failures, consumer_errors) and `log_consumer_lag{partition}`, computed in the consumer's own loop every 10 seconds.
 * **When the broker is down.** `/predict` is unaffected. Records wait in the producer's queue and are delivered when the broker returns; after 30 seconds (`message.timeout.ms`) undelivered records fail and are counted as `delivery_failed`, and a full queue drops new records. The comparison then simply has fewer samples, and the gates' minimum sample count holds a promotion back until there is enough evidence. Release events are produced the same way, after the registry change has committed, so a broker outage never blocks a promotion or rollback; the audit table in Postgres is the durable record. The consumer keeps polling and resumes from its committed offsets.
 
-Topics are created by `python -m app.log_consumer --create-topics` (the Makefile target uses it) or by the log consumer at startup when `KAFKA_CREATE_TOPICS=true` (the AWS and Google Cloud overlays), with `KAFKA_REPLICATION_FACTOR` replicas (1 locally, 3 on MSK and Managed Kafka), by the `kafka-init` service in compose, and by a Job in the local Kubernetes overlay. A real `prediction.logged` record from the shared run above (partition 5, offset 0), with headers `event-type: prediction.logged`, `schema-version: 1`, `content-type: application/json`, `producer: model-serving-gateway`, `correlation-id: customer-42`:
+Topics are created by `python -m app.log_consumer --create-topics` (the Makefile target uses it) or by the log consumer at startup when `KAFKA_CREATE_TOPICS=true` (the AWS and Google Cloud overlays), with `KAFKA_REPLICATION_FACTOR` replicas (1 locally, 3 on MSK and Managed Kafka), by the `kafka-init` service in compose, and by a Job in the local Kubernetes overlay. A real `prediction.logged` record from the shared run above (partition 3, offset 0), with headers `event-type: prediction.logged`, `schema-version: 1`, `content-type: application/json`, `producer: model-serving-gateway`, `correlation-id: customer-42`:
 
 ```json
-{"error":null,"event_id":"f5a275a8-826d-47ea-b920-677502cd0d07","latency_ms":19.0992,"model_name":"breast-cancer-classifier","occurred_at":"2026-12-16T04:47:25.462246Z","prediction":1,"probability":0.99,"replica":"gw-b","request_id":"customer-42","role":"served","route":"shadow","version":"v1","window_id":"5065da433baa4ad5"}
+{"error":null,"event_id":"3d0e3075-4937-4b8a-87d1-6b61208a0823","latency_ms":9.7621,"model_name":"breast-cancer-classifier","occurred_at":"2026-12-29T13:48:49.535685Z","prediction":1,"probability":0.99,"replica":"gw-b","request_id":"43571bc78f2f4f6792d175a1fed724dd","role":"served","route":"shadow","version":"v1","window_id":"2b3b4a5b0bad4642"}
 ```
 
 The Kafka paths are tested two ways: offline with a fake producer and consumer (`tests/kafka_fakes.py`), and against a live local Apache Kafka 3.9.0 broker in `tests/integration/test_kafka_pipeline.py`.
@@ -387,6 +390,7 @@ Locally everything is plaintext (`PLAINTEXT` Kafka, `redis://`, no `sslmode`), a
 | `KAFKA_SASL_MECHANISM` | unset | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`; required with a `SASL_*` protocol |
 | `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD` | unset | required with a `SASL_*` protocol; the password is never logged or shown in the settings' repr |
 | `KAFKA_SSL_CA_LOCATION` | unset | CA file for a broker certificate outside the system trust store (`SSL` or `SASL_SSL` only) |
+| `KAFKA_COMPRESSION` | `lz4` | `none`, `gzip`, `snappy`, `lz4` or `zstd`; Azure Event Hubs accepts only `gzip` or `none` |
 | `KAFKA_REPLICATION_FACTOR` | `1` | replicas of the topics the service creates (3 on MSK and Managed Kafka) |
 | `KAFKA_CREATE_TOPICS` | `false` | the log consumer creates missing topics at startup, like `--create-topics` |
 | `REDIS_URL` | unset | `rediss://` turns on TLS with certificate verification (ElastiCache, Azure Cache for Redis on 6380, Memorystore on 6378) |
@@ -413,10 +417,10 @@ k8s/overlays/gcp    GKE: Workload Identity (iam.gke.io/gcp-service-account), gce
 
 The overlays expect the infrastructure from `infra/terraform/` (one directory per cloud) and use its names: namespace `model-serving`, a ServiceAccount named after the project, `model-serving-canary-shadow` (the cloud identity trusts `system:serviceaccount:model-serving:model-serving-canary-shadow`), database `model_serving_canary_shadow`, and the runtime secret it writes to each cloud's secret store. Each overlay adds that ServiceAccount with the cloud's workload identity annotation and runs the gateway, the log consumer and the seed Job under it; a SecretStore and an ExternalSecret sync the runtime secret plus an operator-managed secret holding `ADMIN_TOKEN` into `model-serving-secrets`, the Secret the pods already read (the base's placeholder Secret is removed, and because the Secret comes after the ConfigMap in `envFrom`, its `DATABASE_URL`, `REDIS_URL` and `KAFKA_*` values win). Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`.
 
-The base Ingress publishes only the UI. In the cloud overlays the ingress also sends the gateway's public paths (`/predict`, `/health`, `/livez`) to the gateway; the admin API and `/metrics` stay inside the cluster, where the UI reaches them through the `model-gateway` Service. The UI backend gets sticky sessions and long timeouts for Streamlit's WebSocket: ALB target group stickiness and a 300 s idle timeout on AWS, NGINX cookie affinity on the UI's Ingress on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP.
+The base Ingress publishes only the UI. In the cloud overlays the ingress also sends the gateway's public paths (`/predict`, `/health`, `/livez`) to the gateway; the admin API and `/metrics` stay inside the cluster, where the UI reaches them through the `model-gateway` Service. `/predict` has no login, and each call is evidence for a promotion, so every cloud ingress admits only the source ranges you set (`REPLACE_WITH_ALLOWED_CIDRS` on AWS and Azure, a Cloud Armor policy on Google Cloud); put your own access control in front before widening them. The UI backend gets sticky sessions and long timeouts for Streamlit's WebSocket: ALB target group stickiness and a 300 s idle timeout on AWS, NGINX cookie affinity on the UI's Ingress on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP.
 
 - **AWS:** MSK with SASL/SCRAM on port 9096 (the Terraform default). MSK has topic auto-creation off, so the overlay sets `KAFKA_CREATE_TOPICS=true` and `KAFKA_REPLICATION_FACTOR=3` and the log consumer creates the three topics. TLS-only (9094) is a config change; IAM auth (9098) is not supported by this client.
-- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. Topics are event hubs: create `model-serving.predictions` (6 partitions), `model-serving.predictions.dlq` and `model-serving.releases` with Terraform's `kafka_topics`; the overlay sets `KAFKA_CREATE_TOPICS=false`.
+- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. Topics are event hubs: create `model-serving.predictions` (6 partitions), `model-serving.predictions.dlq` and `model-serving.releases` with Terraform's `kafka_topics`; the overlay sets `KAFKA_CREATE_TOPICS=false` and `KAFKA_COMPRESSION=gzip`.
 - **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement (startup would stop with that error). The overlay overrides it in the gateway and log consumer containers with SASL/PLAIN, the service account email and a service account key from the secret `model-serving-kafka-sasl`, which Managed Kafka accepts. Memorystore's CA arrives as `REDIS_CA_CERT`.
 
 Every overlay renders with `kubectl kustomize` (base 12 objects, local 21, aws 15, azure 16, gcp 19); none was applied to a real cluster, and no managed service was contacted.
@@ -428,15 +432,15 @@ Every overlay renders with `kubectl kustomize` (base 12 objects, local 21, aws 1
 | GET | `/health` | none | 200 with router state, 503 when no production model exists (readiness) |
 | GET | `/livez` | none | `{"status":"alive"}` while the process runs (liveness) |
 | GET | `/metrics` | none | Prometheus text counters and gauges, including Kafka, log writer and Redis store gauges |
-| POST | `/predict` | none | `{features, request_id?}` returns `{prediction, probability, model_version, route, request_id}`; `probability` is P(class 1) |
-| GET, POST | `/admin/router` | token | read or change `candidate_version`, `mode`, `canary_percent`, `clear_candidate` |
+| POST | `/predict` | none | `{features, request_id?}` returns `{prediction, probability, model_version, route, request_id}`; `probability` is P(class 1). 422 for numbers that are not finite 32 bit floats, more than 10,000 of them or a request id over 200 characters; 413 for a body over 1 MB |
+| GET, POST | `/admin/router` | token | read or change `candidate_version`, `mode`, `canary_percent`, `clear_candidate`; 409 for a candidate that cannot be loaded or reads another number of features than production |
 | GET | `/admin/compare` | token | comparison report plus gate evaluation |
 | POST | `/admin/compare/reset` | token | start a fresh comparison window; returns the new `window_id` |
-| POST | `/admin/promote` | token | promote the candidate if every gate passes, else 409; 409 also when another release holds the lock, 503 when Redis is down |
-| POST | `/admin/rollback` | token | restore the previous production version, else 409 if there is none |
+| POST | `/admin/promote` | token | promote the candidate if every gate passes, else 409; 409 also when another release holds the lock, 503 when Redis or the registry is down. Optional body `{expected_production}`: 409 if production is another version now, so a call that is sent twice acts once |
+| POST | `/admin/rollback` | token | restore the previous production version, else 409 if there is none or it cannot be loaded; `expected_production` as above |
 | GET | `/admin/models` | token | registered versions, metrics and production history; `release_audit` with the Postgres registry |
 
-Changing the candidate, promoting and rolling back start a new comparison window. Switching between shadow and canary for the same candidate keeps it.
+Changing the candidate, promoting and rolling back start a new comparison window. A new candidate starts with mode `off` and 0 percent unless the same call sets them. Switching between shadow and canary for the same candidate keeps it.
 
 ## Configuration
 
@@ -477,11 +481,12 @@ Changing the candidate, promoting and rolling back start a new comparison window
 | `KAFKA_LOG_CONSUMER_GROUP` | `model-serving-log-writer` | consumer group of `app.log_consumer` |
 | `KAFKA_LOG_CONSUMER_BATCH` | `500` | records per database write |
 | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset | Kafka security (see [Managed services](#managed-services-kafka-redis-and-postgresql-over-tls)) |
+| `KAFKA_COMPRESSION` | `lz4` | compression of what the producers send |
 | `KAFKA_REPLICATION_FACTOR`, `KAFKA_CREATE_TOPICS` | `1`, `false` | topic creation by the log consumer |
 | `REDIS_CA_CERT` | unset | CA for a `rediss://` server: PEM text or a file path |
-| `KAFKA_MAX_ATTEMPTS` | `5` | database write attempts before the consumer stops |
+| `KAFKA_MAX_ATTEMPTS` | `5` | write attempts before the consumer stops, for an error that is not a database outage (those are waited out) |
 | `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS` | `200`, `5000` | exponential backoff between attempts |
-| `KAFKA_PUBLISH_TIMEOUT_S` | `10.0` | wait for synchronous sends (DLQ) and for the flush on shutdown |
+| `KAFKA_PUBLISH_TIMEOUT_S` | `10.0` | wait for a synchronous send (DLQ); the flush on shutdown waits 5 seconds |
 | `LOG_CONSUMER_METRICS_PORT` | `9102` | consumer `/metrics` and `/healthz` port |
 | `SCHEMA_DIR` | `schemas/` | JSON Schema directory |
 
@@ -491,26 +496,27 @@ Changing the candidate, promoting and rolling back start a new comparison window
 make test             # offline: python -m pytest
 ```
 
-Offline: **171 run, 27 skipped**. No service is needed: the 27 integration tests skip themselves, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service. The 171 are the 59 original tests (routing in every mode, canary stickiness and share within 1.5 points of the target over 20,000 keys, shadow never changing returned results even with an inverted or crashing candidate, promotion blocked by each gate and allowed when all pass, rollback restoring the previous version and surviving a restart, admin authentication on every admin endpoint, the local registry, the MLflow fallback, the training script and the pipeline) plus 54 newer ones: event encoding and schema validation, the publishers with a fake producer (buffer full, broker down, invalid payload), the gateway publishing served and mirror records and release events, the log consumer with a fake consumer (commit after write, poison and database rejections to the DLQ with headers, retries, stopping without a commit), settings, migration discovery, Redis down handling, and parsing every Kubernetes and compose file, plus 16 for managed services (Kafka security settings and validation in every client config, the replication factor, `rediss://` and `REDIS_CA_CERT`, `sslmode`); the cloud overlays add 26 files to the manifest parsing, and `tests/test_mlflow_and_worker_entry.py` (10) and `tests/test_pipeline_scripts.py` (6) add 16.
+Offline: **225 run, 47 skipped**. No service is needed: the 47 integration tests skip themselves, and an autouse fixture removes `DATABASE_URL`, `REDIS_URL` and `KAFKA_BOOTSTRAP_SERVERS` so offline tests never touch a real service. They cover routing in every mode, canary stickiness and share within 1.5 points of the target over 20,000 keys, shadow never changing returned results even with an inverted, crashing, slow or hanging candidate, what `/predict` refuses, promotion blocked by each gate and allowed when all pass, releases that must be refused (production moved, sent twice, a damaged model) or survive a failing store, admin authentication on every admin endpoint, the registries, the training script (also stopped half way) and the pipeline, event encoding and schemas, the publishers and the log consumer with fake Kafka clients (outage, poison, rejected and oversized records), the security settings of the managed services, and every Kubernetes and compose file.
 
 Integration tests run against real local services and are selected by pytest markers (`postgres`, `redis`, `kafka`). Each test uses its own Postgres schema, its own Redis key prefix under `msg:` and its own Kafka topics and consumer group, and removes them afterwards.
 
 | Command | Needs | Tests |
 |---------|-------|--------------------|
-| `make test-integration` (`DATABASE_URL=... REDIS_URL=... python -m pytest -m "postgres or redis" tests/integration`) | PostgreSQL, Redis | 25, 2 skipped (the Kafka tests) |
+| `make test-integration` (`DATABASE_URL=... REDIS_URL=... python -m pytest -m "postgres or redis" tests/integration`) | PostgreSQL, Redis | 45, 2 skipped (the Kafka tests) |
 | `make test-kafka` (all three variables, `python -m pytest -m kafka tests/integration`) | Kafka, PostgreSQL, Redis | 2 passed |
-| `make test-all` (all three variables, `python -m pytest`) | all three | 198 |
+| `make test-all` (all three variables, `python -m pytest`) | all three | 272 |
 
-The 27 integration tests cover the Postgres registry (migrations applied once, concurrent registrations getting distinct versions, artifacts in bytea and on disk with hash checks, promote and rollback with audit rows, the train script seeding once, the `sslmode` of the URL reaching libpq), the prediction log (the SQL report equal to the in-memory report, idempotent inserts, constraints, the direct writer), Redis router state (seeding, pub/sub reaching another store, the release lock admitting one holder and released only by it), two gateway apps sharing Redis and Postgres (shadow, compare, promote and rollback across both, a window reset and the canary split seen by both, a promotion refused with 409 while the lock is held), and the full path from two gateways through a live Kafka broker and the log consumer into Postgres, plus poison and database rejected records reaching the DLQ. An earlier set of 25 was run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 on localhost. GitHub Actions runs the offline suite on Python 3.12 and 3.13.
+The 47 integration tests cover the Postgres registry (migrations applied once, concurrent registrations getting distinct versions, artifacts in bytea and on disk with hash checks, promote and rollback with audit rows, the train script seeding once, the `sslmode` of the URL reaching libpq), the prediction log (the SQL report equal to the in-memory report, idempotent inserts, constraints, the direct writer with refused rows and during an outage, callers who come back, migration 3 beside a writer of the previous version), Redis router state (seeding, pub/sub reaching another store, the release lock admitting one holder and released only by it, a registry outage that does not hold up requests, late reads), two gateway apps sharing Redis and Postgres (shadow, compare, promote and rollback across both, a window reset and the canary split seen by both, a promotion refused with 409 while the lock is held, after it expired, or on an old state), and the full path from two gateways through a live Kafka broker and the log consumer into Postgres, plus poison and database rejected records reaching the DLQ. They were run here against PostgreSQL 16, Redis 7 and Apache Kafka 3.9.0 on localhost. GitHub Actions runs the offline suite on Python 3.12 and 3.13.
 
-The web UI has its own suite in `frontend/tests` (`make ui-test`): **61 passed** (local run). It covers the HTTP client against a mocked gateway (respx: the token header, error mapping for 401, 409 with the gate detail, 422, 503, timeouts and an unreachable gateway), the table builders on the gateway's response shapes, and every page run with `streamlit.testing.v1.AppTest` (offline gateway, missing token, empty window, router change request body, promote confirmation and blocked promotion, rollback, window reset, the models and audit tables, playground validation and the multi-id routing table). `ruff check` and `ruff format --check` pass.
+The web UI has its own suite in `frontend/tests` (`make ui-test`): **66 passed** (local run). It covers the HTTP client against a mocked gateway (respx: the token header, error mapping for 401, 409 with the gate detail, 422, 503, timeouts and an unreachable gateway), the table builders on the gateway's response shapes, and every page run with `streamlit.testing.v1.AppTest` (offline gateway, missing token, empty window, router change request body, promote confirmation and blocked promotion, rollback with the version the page showed, window reset, the models and audit tables, playground validation and the multi-id routing table). `ruff check` and `ruff format --check` pass.
 
 ## Project structure
 
 ```
 app/
   main.py          FastAPI app, request models, admin auth, wiring of stores and publishers
-  service.py       prediction, mirroring, compare, promote, rollback
+  service.py       prediction, compare, promote, rollback
+  mirror.py        background threads for shadow and mirror scoring
   routing.py       modes, hash bucketing, route decision
   router_store.py  router state: local file store, or Redis with cache, pub/sub and release lock
   comparison.py    in-memory prediction log and comparison report
@@ -523,8 +529,9 @@ app/
   events/          codec, JSON Schema registry, topic and client config, publishers, sink
   training.py      dataset, baseline and challenger models, offline metrics
   metrics.py       Prometheus text counters
+  outage.py        tells a database outage from refused data
   config.py        settings from environment variables
-migrations/        001_model_registry.sql, 002_prediction_log.sql
+migrations/        001_model_registry.sql, 002_prediction_log.sql, 003_prediction_log_caller.sql
 schemas/           prediction.logged, model.promoted, model.rolled_back (v1)
 scripts/           train.py, send_traffic.py
 pipelines/         steps.py, run_pipeline.py, retrain_dag.py (Airflow example)

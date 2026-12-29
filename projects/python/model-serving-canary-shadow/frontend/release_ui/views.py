@@ -144,6 +144,11 @@ def latency_long(report: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["version", "percentile", "latency_ms"])
 
 
+def _exact(value: Any) -> str:
+    """Not cut to 4 digits: an error rate of 0.010033 fails a limit of 0.01."""
+    return f"{value:g}" if isinstance(value, float) else number(value)
+
+
 def gate_table(gates: dict[str, Any] | None) -> pd.DataFrame:
     rows = []
     for check in (gates or {}).get("checks", []):
@@ -152,8 +157,8 @@ def gate_table(gates: dict[str, Any] | None) -> pd.DataFrame:
             {
                 "gate": GATE_LABELS.get(name, name),
                 "result": "skipped" if check.get("skipped") else ("pass" if check.get("passed") else "fail"),
-                "value": number(check.get("value"), 4),
-                "threshold": number(check.get("threshold"), 4),
+                "value": _exact(check.get("value")),
+                "threshold": _exact(check.get("threshold")),
             }
         )
     return pd.DataFrame(rows, columns=["gate", "result", "value", "threshold"])

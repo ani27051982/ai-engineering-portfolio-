@@ -65,7 +65,8 @@ spec:
             httpGet: {path: /livez, port: http}
             periodSeconds: 2
             failureThreshold: 30
-          # ready only when the store answers (GET /health counts documents in Postgres)
+          # ready only when the store answers (GET /health counts documents in Postgres);
+          # a Redis or Kafka outage does not make the pod unready
           readinessProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 10
@@ -89,6 +90,8 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        # Uploads are spooled here while they arrive (at most 21 MB each, only with a valid
+        # key); a pod whose emptyDir outgrows its limit is evicted.
         - name: tmp
           emptyDir:
-            sizeLimit: 64Mi
+            sizeLimit: 1Gi

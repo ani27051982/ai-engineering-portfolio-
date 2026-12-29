@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/model-serving/prediction.logged.v1.json",
   "title": "prediction.logged v1",
-  "description": "One version scoring one request: the served prediction or its shadow or canary mirror copy. Kafka key: request_id. Header schema-version: 1.",
+  "description": "One version scoring one request: the served prediction or its shadow or canary mirror copy. request_id is one per POST /predict call; the id that the caller sent is in the correlation-id header. Kafka key: request_id. Header schema-version: 1.",
   "type": "object",
   "additionalProperties": false,
   "required": ["event_id", "occurred_at", "model_name", "window_id", "request_id", "version",

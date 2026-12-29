@@ -5,12 +5,12 @@
 import json
 import xml.etree.ElementTree as ET
 
-from evalh.judge import StandInJudge
-from evalh.report import junit_xml, markdown_summary, percentile, to_baseline, write_reports
+from evalh.judge import JudgeResult, StandInJudge
+from evalh.report import console_summary, junit_xml, markdown_summary, percentile, to_baseline, write_reports
 from evalh.runner import run_suite, trial_seed
 from evalh.suite import parse_suite
 from evalh.targets import SupportAgent
-from evalh.trace import Trace
+from evalh.trace import ToolCall, Trace
 
 FLAKY_SUITE = parse_suite({
     "suite": "mini",
@@ -93,3 +93,70 @@ def test_junit_marks_failures_and_baseline_strips_traces():
 
 def test_trace_total_tokens():
     assert Trace(input_tokens=3, output_tokens=4).to_dict()["total_tokens"] == 7
+
+
+JUDGED = parse_suite({"suite": "judged", "trials": 2, "cases": [
+    {"id": "a", "input": "hi", "critical": True, "judge": {"rubric": "is polite"}}]})
+
+
+class Scripted:
+    """Gives one prepared trace (or raises) per call."""
+
+    name = "scripted"
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def run(self, case_input, seed, case_id=""):
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_a_trial_the_judge_could_not_grade_does_not_pass():
+    class Down:
+        label = "down"
+
+        def grade(self, spec, user_message, answer):
+            return JudgeResult(None, "", "judge_error: HTTP 400", 1)
+
+    results = run_suite(JUDGED, Scripted(Trace(output="garbage"), Trace(output="garbage")), Down())
+    case = results["cases"][0]
+    assert (case["passed"], case["judge_errors"], case["mean_judge_score"]) == (0, 2, None)
+    assert case["failures"] == ["judge_error: HTTP 400"]
+
+
+def test_an_answer_that_breaks_a_check_fails_the_trial_not_the_run():
+    suite = parse_suite({"suite": "s", "cases": [{"id": "a", "input": "hi", "checks": [
+        {"type": "tool_called", "tool": "t", "args": {"order_id": "1"}}]}]})
+    odd = Trace(output="x", tool_calls=[ToolCall("t", "order_id=1")])  # args as text, from a target of our own
+    results = run_suite(suite, Scripted(odd), StandInJudge(), trials=1)
+    assert results["cases"][0]["failures"][0].startswith("error: tool_called check could not be evaluated: ")
+    assert results["summary"]["trial_errors"] == 1
+
+
+def test_trials_without_a_result_are_counted_and_left_out_of_the_latency():
+    suite = parse_suite({"suite": "s", "trials": 3, "cases": [
+        {"id": "a", "input": "hi", "checks": [{"type": "contains", "value": "x"}]}]})
+    ok = Trace(output="x", latency_ms=100.0, input_tokens=5, output_tokens=5)
+    results = run_suite(suite, Scripted(ok, ConnectionError("refused"), ok), StandInJudge(), concurrency=1)
+    s = results["summary"]
+    assert s["trial_errors"] == 1 and s["latency_ms"] == {"p50": 100.0, "p95": 100.0}
+    assert s["tokens"]["mean_per_trial"] == 10.0 and results["cases"][0]["mean_latency_ms"] == 100.0
+    assert "Trials without a result: 1" in console_summary(results)
+    down = run_suite(suite, Scripted(*[ConnectionError("refused")] * 3), StandInJudge(), concurrency=1)
+    assert down["summary"]["latency_ms"] == {"p50": None, "p95": None}
+    assert ET.fromstring(junit_xml(down)).find(".//testcase").get("time") == "0.000"
+    assert "| Latency p50 / p95 | n/a / n/a |" in markdown_summary(down)
+
+
+def test_control_characters_in_a_failure_keep_the_reports_readable():
+    suite = parse_suite({"suite": "s", "trials": 1, "cases": [
+        {"id": "a", "input": "hi", "checks": [{"type": "contains", "value": "x"}]}]})
+    results = run_suite(suite, Scripted(RuntimeError("bad \x1b[31m red\nline2 | x \ud800")), StandInJudge())
+    text = ET.fromstring(junit_xml(results)).find(".//failure").text
+    assert "bad  [31m red line2 | x" in text
+    row = next(line for line in markdown_summary(results).splitlines() if line.startswith("| a |"))
+    assert row.endswith(" |") and "red line2 \\| x" in row
+    assert "\x1b" not in console_summary(results)

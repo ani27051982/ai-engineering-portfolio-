@@ -60,7 +60,11 @@ jobs:
           fi
           echo "gate failed as expected"
       - name: Demo day (alerts fire and resolve)
-        run: java -jar target/llm-eval-observability-toolkit-0.1.0.jar demo --out reports/demo.json > /dev/null
+        run: |
+          java -jar target/llm-eval-observability-toolkit-0.1.0.jar demo --out reports/demo.json > /dev/null
+          jq -r '.alerts[] | "\(.rule) fired \(.fired_at) \(.state) \(.resolved_at)"' reports/demo.json
+          jq -e '[.alerts[] | select(.fired_at != null and .state == "resolved") | .rule] | sort ==
+            ["docs-assistant-daily-budget", "invoice-error-rate", "judge-pass-rate-drop", "pii-leak", "support-p95-latency"]' reports/demo.json
       - uses: actions/upload-artifact@v4
         with:
           name: java-llmobs-reports

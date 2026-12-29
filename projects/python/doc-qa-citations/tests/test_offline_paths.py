@@ -99,8 +99,10 @@ def test_rate_limit_counts_within_a_window_and_reports_retry_after():
     first = cache.hit_rate_limit("ask", "id", limit=1, window_s=60, now=120.0)
     second = cache.hit_rate_limit("ask", "id", limit=1, window_s=60, now=125.0)
     assert first.allowed and first.remaining == 0
-    assert not second.allowed and second.retry_after_s == 60
-    assert cache.stats()["rate_limited"] == 1
+    assert not second.allowed and second.retry_after_s == 55  # until the window ends
+    late = cache.hit_rate_limit("ask", "id", limit=1, window_s=60, now=179.5)
+    assert not late.allowed and late.retry_after_s == 1
+    assert cache.stats()["rate_limited"] == 2
 
 
 def test_cached_embedder_embeds_each_text_once():
@@ -458,6 +460,9 @@ class PgStoreDouble:
     def search_vector(self, vector, depth):
         return [(self.chunks[1], 0.8), (self.chunks[2], 0.7)]
 
+    def embedder_name(self):
+        return "fake"
+
     def term_idf(self, terms):
         return {terms[0]: 2.0} if terms else {}
 
@@ -471,6 +476,10 @@ def test_pg_modes_rank_with_fts_vector_or_both(tmp_path):
         def embed(self, texts):
             return np.ones((len(texts), 2), dtype=np.float32)
 
+    class Blank(Embedder):
+        def embed(self, texts):
+            return np.zeros((len(texts), 2), dtype=np.float32)
+
     settings = make_settings(tmp_path)
     retriever = Retriever(PgStoreDouble(chunks), Embedder(), settings)
     assert retriever.has_pg and "pg" in retriever.modes()
@@ -482,6 +491,10 @@ def test_pg_modes_rank_with_fts_vector_or_both(tmp_path):
     both = retriever.search("text", "pg", 2)
     assert both[0].chunk.id == 1 and both[0].fts.rank == 2 and both[0].vector.rank == 1
     assert retriever.search("   ", "pg", 2) == []
+
+    retriever.query_embedder = Blank()
+    assert retriever.search("???", "pg-vector", 5) == []  # its cosine distance would be NaN
+    assert [h.chunk.id for h in retriever.search("???", "pg", 5)] == [0, 1]
 
     idf = retriever.idf_for("text other", "pg")
     assert idf("text") == 2.0 and idf("missing") == 2.0

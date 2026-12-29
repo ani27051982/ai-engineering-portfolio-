@@ -78,7 +78,7 @@ def producer_config(settings: Settings, role: str) -> dict[str, Any]:
         "acks": "all",
         "enable.idempotence": True,
         "linger.ms": 5,
-        "compression.type": "lz4",
+        "compression.type": settings.kafka_compression,
         "error_cb": _error_logger(f"{role} producer"),
     }
     if role == "analytics":
@@ -101,7 +101,7 @@ def consumer_config(settings: Settings, group_id: str, role: str) -> dict[str, A
         "auto.offset.reset": "earliest",
         "partition.assignment.strategy": "cooperative-sticky",
         "session.timeout.ms": 45000,
-        "max.poll.interval.ms": 300000,  # a large PDF with a remote embedder takes a while
+        "max.poll.interval.ms": 300000,  # longer than the worker's RECORD_DEADLINE_S
         "error_cb": _error_logger(f"{role} consumer"),
     }
 
@@ -116,6 +116,13 @@ def make_consumer(settings: Settings, group_id: str, role: str) -> Any:
     from confluent_kafka import Consumer
 
     return Consumer(consumer_config(settings, group_id, role))
+
+
+def position_of(msg: Any) -> Any:
+    """Where a record is, for Consumer.seek: the next poll returns it again."""
+    from confluent_kafka import TopicPartition
+
+    return TopicPartition(msg.topic(), msg.partition(), msg.offset())
 
 
 def admin_config(settings: Settings, timeout_s: float = 15.0) -> dict[str, Any]:

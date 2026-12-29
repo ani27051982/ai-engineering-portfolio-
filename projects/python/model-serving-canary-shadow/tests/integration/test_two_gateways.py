@@ -52,6 +52,7 @@ def _send(clients, rows, n, prefix):
                                              "request_id": f"{prefix}-{i}"})
         assert resp.status_code == 200, resp.text
     for client in clients:
+        assert client.app.state.service.mirrors.wait(20)
         client.app.state.service.writer.flush()
 
 
@@ -136,3 +137,58 @@ def test_promotion_waits_for_the_release_lock(gateways, admin_headers, rows, red
     assert "gateway_release_lock_busy_total 1" in b.get("/metrics").text
     client.delete(lock_key)
     assert b.post("/admin/promote", headers=admin_headers).status_code == 200
+
+
+def test_a_replica_with_an_old_state_cannot_promote_on_it(gateways, admin_headers, rows,
+                                                          pg_registry):
+    a, b = gateways
+    a.post("/admin/router", json={"candidate_version": "v2", "mode": "shadow"},
+           headers=admin_headers)
+    assert _wait(lambda: b.get("/health").json()["candidate_version"] == "v2")
+    _send([a, b], rows, 30, "old")
+    store = b.app.state.service.store
+    store.close()  # b misses the message about the next change...
+    store._retry_at = time.monotonic() + 60  # ...and has just had a read error
+    assert a.post("/admin/router", json={"candidate_version": "v3", "mode": "shadow"},
+                  headers=admin_headers).status_code == 200
+    assert b.get("/health").json()["candidate_version"] == "v2"
+    r = b.post("/admin/promote", headers=admin_headers)
+    assert r.status_code == 409
+    failed = {c["gate"] for c in r.json()["detail"]["promotion_gates"]["checks"]
+              if not c["passed"]}
+    assert "min_samples" in failed  # v3 has no evidence yet
+    assert pg_registry.get_production() == "v1"
+
+
+def test_a_lock_that_expires_during_the_report_stops_the_promotion(
+        gateways, admin_headers, rows, redis_prefix, pg_registry, monkeypatch):
+    a, b = gateways
+    a.post("/admin/router", json={"candidate_version": "v2", "mode": "shadow"},
+           headers=admin_headers)
+    _send([a, b], rows, 30, "slow")
+    service = a.app.state.service
+    report = service._report
+    client = redis.Redis.from_url(INTEGRATION_ENV["REDIS_URL"])
+
+    def slow_report(state):
+        result = report(state)
+        client.delete(f"{redis_prefix}lock:release:{MODEL_NAME}")  # as if it took 30 s
+        return result
+
+    monkeypatch.setattr(service, "_report", slow_report)
+    r = a.post("/admin/promote", headers=admin_headers)
+    assert r.status_code == 409 and "expired" in r.json()["detail"]
+    assert pg_registry.get_production() == "v1"
+
+
+def test_an_admin_call_without_the_registry_is_refused(gateways, admin_headers, monkeypatch):
+    a, _ = gateways
+
+    def away():
+        raise ConnectionError("no route to host")
+
+    monkeypatch.setattr(a.app.state.service.registry, "get_production", away)
+    r = a.post("/admin/router", json={"candidate_version": "v2", "mode": "shadow"},
+               headers=admin_headers)
+    assert r.status_code == 503 and "cannot be read" in r.json()["detail"]
+    assert a.get("/health").status_code == 200  # requests go on

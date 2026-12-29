@@ -28,7 +28,7 @@ class TopicSpec:
 def topic_specs(settings: Settings) -> list[TopicSpec]:
     """The topics this service uses, with the partition counts docker compose creates.
 
-    predictions: 6 partitions, key = request id. The served record and its mirror copy
+    predictions: 6 partitions, key = request id (one per call). The served record and its mirror copy
     share a key, so they land on the same partition in order, and the consumer group
     can grow to 6 writers. releases: 1 partition, key = model name, so every consumer
     sees promotions and rollbacks in the order they happened.
@@ -82,7 +82,7 @@ def producer_config(settings: Settings, role: str) -> dict[str, Any]:
         "acks": "all",
         "enable.idempotence": True,
         "linger.ms": 20,
-        "compression.type": "lz4",
+        "compression.type": settings.kafka_compression,
         "error_cb": _error_logger(f"{role} producer"),
     }
     if role == "gateway":

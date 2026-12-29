@@ -11,12 +11,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .config import Settings
+from .pg_log import is_storable_id
 from .registry import ModelRegistry, build_registry
 from .routing import Mode
 from .service import ServiceError, ServingService
@@ -24,8 +27,16 @@ from .service import ServiceError, ServingService
 logger = logging.getLogger(__name__)
 
 
+MAX_BODY_BYTES = 1_000_000
+MAX_FEATURES = 10_000
+MAX_FLOAT32 = 3.4028234663852886e38  # scikit-learn's trees read 32 bit floats
+
+Feature = Annotated[float, Field(ge=-MAX_FLOAT32, le=MAX_FLOAT32, allow_inf_nan=False)]
+
+
 class PredictRequest(BaseModel):
-    features: list[float] = Field(min_length=1, description="One row of numeric features.")
+    features: list[Feature] = Field(min_length=1, max_length=MAX_FEATURES,
+                                    description="One row of finite numeric features.")
     request_id: str | None = Field(
         default=None,
         max_length=200,
@@ -39,6 +50,54 @@ class PredictResponse(BaseModel):
     model_version: str
     route: str = Field(description="production, shadow or canary")
     request_id: str
+
+
+class ReleaseRequest(BaseModel):
+    expected_production: str | None = Field(
+        default=None,
+        description="The production version the admin saw. If it is another one now (the same "
+                    "call was sent twice, or somebody was faster), the answer is 409.",
+    )
+
+
+class BodyLimitMiddleware:
+    """Refuses a body over the limit by its Content-Length, or as soon as that much has arrived."""
+
+    def __init__(self, app: ASGIApp, limit: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        detail = f"the request body is limited to {self.limit} bytes"
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        received = 0
+
+        async def limited() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.limit:
+                raise HTTPException(413, detail)
+            return message
+
+        if declared.isdigit() and int(declared[:20]) > self.limit:
+            await JSONResponse({"detail": detail}, 413)(scope, receive, send)
+            return
+        await self.app(scope, limited, send)
+
+
+def header_text(value: str | None) -> str | None:
+    """Header bytes reach us read as Latin-1; clients send UTF-8. The same id must fall into
+    the same bucket whether it comes in the header or in the body."""
+    if value is None:
+        return None
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return value
 
 
 class RouterUpdate(BaseModel):
@@ -68,6 +127,7 @@ def build_service(
         pool = owned_pool = make_pool(
             settings.database_url, settings.db_pool_min, settings.db_pool_max,
             application_name=f"model-serving-gateway-{settings.replica_id}"[:63],
+            statement_timeout_s=20,  # less than the release lock lives
         )
         if settings.db_migrate_on_start:
             migrate(pool)
@@ -156,6 +216,13 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.service = service
+    app.add_middleware(BodyLimitMiddleware)
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # Without the input: it may hold NaN or text that cannot be sent back as JSON.
+        return JSONResponse(status_code=422, content={"detail": [
+            {"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]})
 
     @app.exception_handler(ServiceError)
     async def _service_error(_: Request, exc: ServiceError) -> JSONResponse:
@@ -181,8 +248,9 @@ def create_app(
         return JSONResponse(status_code=200 if ok else 503, content=body)
 
     @app.get("/livez")
-    def livez() -> dict:
-        """Liveness: the process answers. Unlike /health it does not need a model."""
+    async def livez() -> dict:
+        """Liveness: the process answers. Unlike /health it needs no model, and it does not
+        wait for a thread of the pool that answers requests."""
         return {"status": "alive"}
 
     @app.get("/metrics", response_class=PlainTextResponse)
@@ -192,15 +260,13 @@ def create_app(
     @app.post("/predict", response_model=PredictResponse)
     def predict(
         body: PredictRequest,
-        background: BackgroundTasks,
         x_request_id: Annotated[str | None, Header()] = None,
     ) -> dict:
-        request_id = body.request_id or x_request_id or uuid.uuid4().hex
-        response, mirror_task = service.predict(body.features, request_id)
-        if mirror_task is not None:
-            # Runs after the response has been built, off the caller's result path.
-            background.add_task(mirror_task)
-        return response
+        request_id = body.request_id or header_text(x_request_id) or uuid.uuid4().hex
+        if not is_storable_id(request_id):
+            raise HTTPException(422, "the request id must be 1 to 200 characters without "
+                                     "control characters")
+        return service.predict(body.features, request_id)
 
     @app.get("/admin/router", dependencies=admin)
     def get_router() -> dict:
@@ -224,12 +290,12 @@ def create_app(
         return service.reset_comparison()
 
     @app.post("/admin/promote", dependencies=admin)
-    def promote() -> dict:
-        return service.promote()
+    def promote(body: ReleaseRequest | None = None) -> dict:
+        return service.promote(body.expected_production if body else None)
 
     @app.post("/admin/rollback", dependencies=admin)
-    def rollback() -> dict:
-        return service.rollback()
+    def rollback(body: ReleaseRequest | None = None) -> dict:
+        return service.rollback(body.expected_production if body else None)
 
     @app.get("/admin/models", dependencies=admin)
     def models() -> dict:

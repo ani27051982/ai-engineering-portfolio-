@@ -2,7 +2,7 @@
  "health": {
   "status": "ok",
   "source": "reports",
-  "detail": "results.json files under /tmp/evalh-reports",
+  "detail": "the run history can be read",
   "runs": 2,
   "version": "0.1.0"
  },

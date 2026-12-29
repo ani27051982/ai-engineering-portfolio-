@@ -15,9 +15,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from .config import Settings
+from .embeddings import EmbeddingError
 from .evaluation import evaluate, format_report, load_queries
+from .llm import LLMError
 from .retrieval import MODES, PG_MODES, Hit
 from .service import DocQA
+from .store import EmbedderMismatch
 
 
 def _rank(hit: Hit, mode: str) -> str:
@@ -313,10 +316,13 @@ def main(argv: list[str] | None = None, qa: DocQA | None = None) -> int:
         logging.basicConfig(level=logging.INFO,
                             format="%(asctime)s %(levelname)s %(name)s %(message)s")
     owned = qa is None and getattr(args, "needs_qa", True)
-    if owned:
-        qa = DocQA(_settings_from(args))
     try:
+        if owned:
+            qa = DocQA(_settings_from(args))  # embeds, if the stored vectors are another model's
         return args.func(qa, args)
+    except (LLMError, EmbeddingError, EmbedderMismatch) as exc:
+        print(f"model error: {exc}", file=sys.stderr)
+        return 1
     finally:
         if owned and qa is not None:
             qa.close()  # closes the Postgres pool

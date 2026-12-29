@@ -1,6 +1,7 @@
 # Creates each project's login role and database (on RDS) and runs CREATE EXTENSION IF NOT EXISTS vector in
-# every project database. Idempotent; re-run after each terraform apply that adds a project:
-#   kubectl -n platform-bootstrap delete job db-bootstrap --ignore-not-found
+# every project database. Idempotent; re-run after each terraform apply that adds a project or changes a
+# password. The ExternalSecret and its Secret go as well, or the Job reads the copy of up to an hour ago:
+#   kubectl -n platform-bootstrap delete externalsecret,secret,job db-bootstrap --ignore-not-found
 #   kubectl apply -k infra/k8s/db-bootstrap/overlays/<cloud>
 apiVersion: batch/v1
 kind: Job

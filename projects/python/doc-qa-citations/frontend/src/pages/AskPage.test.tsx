@@ -95,6 +95,22 @@ describe('Ask page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('mode pg needs PostgreSQL');
   });
 
+  it('shows a model outage as an error, not as a refusal', async () => {
+    server.use(
+      http.post('/api/ask', () =>
+        HttpResponse.json(
+          { detail: 'the answer model is unavailable or gave no usable answer; try again later' },
+          { status: 503 },
+        ),
+      ),
+    );
+    const { user } = renderApp('/');
+    await user.type(screen.getByLabelText('Question'), 'How long must passwords be?');
+    await user.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('the answer model is unavailable');
+    expect(screen.queryByText(/declined to answer/)).not.toBeInTheDocument();
+  });
+
   it('says so when the API is offline', async () => {
     server.use(
       http.get('/api/health', () => HttpResponse.error()),

@@ -206,3 +206,63 @@ def test_source_selection_from_environment(tmp_path):
 def test_serve_command_is_wired():
     args = build_parser().parse_args(["serve", "--host", "0.0.0.0", "--port", "9000"])
     assert (args.command, args.host, args.port) == ("serve", "0.0.0.0", 9000)
+
+
+def test_a_published_api_refuses_to_start_without_a_token(reports):
+    with pytest.raises(ValueError, match="EVALH_API_TOKEN is not set"):
+        create_app(env_for(reports, EVALH_API_REQUIRE_TOKEN="true"))
+    with pytest.raises(ValueError, match="must be true or false"):
+        create_app(env_for(reports, EVALH_API_REQUIRE_TOKEN="maybe"))
+    create_app(env_for(reports, EVALH_API_REQUIRE_TOKEN="true", EVALH_API_TOKEN="t"))
+    assert main(["serve"], env_for(reports, EVALH_API_REQUIRE_TOKEN="true")) == 2
+
+
+def test_health_says_nothing_about_where_the_store_is(client):
+    assert client.get("/health").json()["detail"] == "the run history can be read"
+    src = PostgresSource(DbSettings(url="postgresql://dbuser:p@127.0.0.1:1/dbname", connect_timeout_s=1))
+    with TestClient(create_app({}, source=src)) as c:
+        for path in ("/health", "/runs"):
+            assert not any(word in c.get(path).text for word in ("127.0.0.1", "dbuser", "dbname"))
+
+
+def test_the_transport_of_a_memory_run_is_shown(tmp_path):
+    assert main(["run", str(SUITE_PATH), "--target", "demo", "--trials", "1", "--transport", "memory", "--out",
+                 str(tmp_path / "m")], STUB) == 0
+    with TestClient(create_app(env_for(tmp_path))) as c:
+        assert c.get("/runs").json()[0]["transport"] == "memory"
+
+
+def test_a_run_is_gated_against_the_baseline_of_its_own_judge(reports, tmp_path):
+    base = json.loads(BASELINE_PATH.read_text())
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "a.json").write_text(json.dumps(base))
+    (tmp_path / "b" / "a.live.json").write_text(json.dumps({**base, "judge": "live judge", "agent_llm": "live"}))
+    run = json.loads((reports / "demo" / "results.json").read_text())
+    for name, change in (("stand-in", {}), ("live", {"judge": "live judge", "agent_llm": "live"})):
+        (tmp_path / "r" / name).mkdir(parents=True)
+        (tmp_path / "r" / name / "results.json").write_text(json.dumps({**run, **change}))
+    env = {**env_for(tmp_path / "r"), "EVALH_BASELINES_DIR": str(tmp_path / "b")}
+    with TestClient(create_app(env)) as c:
+        refs = {r["run_id"]: r["gate"]["baseline_ref"] for r in c.get("/runs").json()}
+    assert refs == {"stand-in": "baseline file a.json", "live": "baseline file a.live.json"}
+
+
+def test_run_counts_cover_the_whole_history(reports, tmp_path):
+    for name in ("a", "b", "c"):
+        shutil.copytree(reports / "demo", tmp_path / name)
+    data = json.loads((tmp_path / "a" / "results.json").read_text())
+    data.update(suite="older-suite", created_at="2000-01-01T00:00:00+00:00")
+    (tmp_path / "a" / "results.json").write_text(json.dumps(data))
+    with TestClient(create_app(env_for(tmp_path, EVALH_API_MAX_RUNS="1"))) as c:
+        assert c.get("/health").json()["runs"] == 3
+        suites = {s["name"]: s for s in c.get("/suites").json()}
+        assert (suites["support-agent"]["runs"], suites["older-suite"]["runs"]) == (2, 1)
+        assert suites["older-suite"]["latest"][0]["run_id"] == "a"
+
+
+def test_livez_does_not_need_a_worker_thread():
+    """The other endpoints run on worker threads, which can all be waiting for the store."""
+    import inspect
+
+    route = next(r for r in create_app({}).routes if getattr(r, "path", "") == "/livez")
+    assert inspect.iscoroutinefunction(route.endpoint)

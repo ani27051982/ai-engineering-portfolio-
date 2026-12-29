@@ -11,6 +11,9 @@ from typing import Annotated, Any, Literal, Union
 import yaml
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
@@ -49,6 +52,26 @@ class Regex(_Model):
         return value
 
 
+def _refs(node: Any) -> list[str]:
+    """Every $ref string of a schema, wherever it stands."""
+    if isinstance(node, dict):
+        own = [node["$ref"]] if isinstance(node.get("$ref"), str) else []
+        return own + [r for v in node.values() for r in _refs(v)]
+    return [r for v in node for r in _refs(v)] if isinstance(node, list) else []
+
+
+def _dangling_ref(schema: dict[str, Any]) -> str | None:
+    """The first $ref inside the schema that points nowhere; check_schema does not look."""
+    resolver = Registry().resolver_with_root(DRAFT202012.create_resource(schema))
+    for ref in _refs(schema):
+        if ref.startswith("#"):
+            try:
+                resolver.lookup(ref)
+            except Unresolvable:
+                return ref
+    return None
+
+
 class JsonSchema(_Model):
     type: Literal["json_schema"]
     json_schema: dict[str, Any] = Field(alias="schema")
@@ -60,6 +83,9 @@ class JsonSchema(_Model):
             Draft202012Validator.check_schema(value)
         except SchemaError as exc:
             raise ValueError(f"invalid JSON schema: {exc.message}") from exc
+        dangling = None if "$id" in str(value) else _dangling_ref(value)
+        if dangling:
+            raise ValueError(f"invalid JSON schema: $ref {dangling!r} points nowhere")
         return value
 
 
@@ -180,12 +206,46 @@ def parse_suite(raw: Any, source: str = "<suite>") -> Suite:
         raise SuiteError("\n".join(lines)) from None
 
 
+def _refuse_repeated_keys(node: yaml.Node | None, seen: set[int]) -> None:
+    """YAML keeps the last of two equal keys without a word; a second `checks:` would drop the first."""
+    if node is None or id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, yaml.MappingNode):
+        first: dict[tuple[str, str], int] = {}
+        for key, value in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                name, line = (key.tag, key.value), key.start_mark.line + 1
+                if name in first and key.tag != "tag:yaml.org,2002:merge":
+                    raise SuiteError(f"key '{key.value}' on line {line} repeats the one on line {first[name]}: "
+                                     "only the last would count")
+                first[name] = line
+            _refuse_repeated_keys(value, seen)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            _refuse_repeated_keys(item, seen)
+
+
+def _parse_yaml(text: str) -> Any:
+    loader = yaml.SafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        _refuse_repeated_keys(node, set())
+        return None if node is None else loader.construct_document(node)
+    finally:
+        loader.dispose()
+
+
 def load_suite(path: str | Path) -> Suite:
     path = Path(path)
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = _parse_yaml(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise SuiteError(f"{path}: file not found") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SuiteError(f"{path}: cannot be read: {exc}") from None
+    except SuiteError as exc:
+        raise SuiteError(f"{path}: {exc}") from None
     except yaml.YAMLError as exc:
         raise SuiteError(f"{path}: invalid YAML: {exc}") from None
     return parse_suite(raw, str(path))

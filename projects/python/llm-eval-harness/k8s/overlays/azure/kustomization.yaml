@@ -3,7 +3,7 @@ kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on 6380) and Event
 # Hubs through its Kafka endpoint (9093). Replace every REPLACE_WITH_... and <...> placeholder with the
 # values from
-#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
 namespace: llm-eval-harness
 resources:
@@ -41,6 +41,11 @@ patches:
       kind: Job
       name: evalh-eval-demo
   - path: configmap-patch.yaml
+  # The read API is published here: it does not start without EVALH_API_TOKEN.
+  - path: api-token-patch.yaml
+    target:
+      kind: Deployment
+      name: evalh-api
   - path: ingress-patch.yaml
     target:
       kind: Ingress

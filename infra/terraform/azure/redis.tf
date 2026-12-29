@@ -3,9 +3,10 @@
 # Azure Cache for Redis reachable only through a private endpoint, TLS 1.2+ on port 6380, non-TLS port
 # off. Basic is a single node for dev; Standard and Premium are replicated.
 #
-# Note: Microsoft has announced the retirement of Azure Cache for Redis in favour of Azure Managed Redis
-# (azurerm_managed_redis). Azure Managed Redis offers one database per instance, so projects would separate
-# their keys by prefix instead of database index. See infra/README.md.
+# Note: Azure Cache for Redis retires on September 30, 2028, and since April 1, 2026 Microsoft refuses new
+# caches in tenants that never had one, so the apply stops here for them. Its successor, Azure Managed Redis
+# (azurerm_managed_redis), offers one database per instance, so projects would separate their keys by prefix
+# instead of database index. See infra/terraform/azure/README.md.
 
 locals {
   redis_sku = var.high_availability && var.redis_sku_name == "Basic" ? "Standard" : var.redis_sku_name

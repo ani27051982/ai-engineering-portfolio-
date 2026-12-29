@@ -26,7 +26,7 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: /metrics
     spec:
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 45   # preStop 5 s, then mirrors, Kafka and the log are flushed
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

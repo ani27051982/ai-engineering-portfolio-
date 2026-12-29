@@ -62,13 +62,29 @@ def fit_and_evaluate(kind: str) -> tuple[Any, dict[str, float], dict[str, Any]]:
     return model, evaluate(model, X_test, y_test), params
 
 
-def bootstrap(registry: ModelRegistry) -> list[ModelVersion]:
-    """Register a baseline and a challenger; make the baseline production if none is set."""
-    registered = []
-    for kind, description in (
-        ("baseline", "Random forest baseline"),
-        ("challenger", "Scaled logistic regression challenger"),
-    ):
+SEED = (
+    ("baseline", "Random forest baseline"),
+    ("challenger", "Scaled logistic regression challenger"),
+)
+
+
+def seed_unfinished(registry: ModelRegistry) -> bool:
+    """True for an empty registry, and for one that holds only the first part of the seed
+    (the job was stopped): no production version yet, or no challenger."""
+    found = [v.description for v in registry.list_versions()]
+    wanted = [description for _, description in SEED]
+    return found == wanted[:len(found)] and (len(found) < len(wanted)
+                                             or registry.get_production() is None)
+
+
+def bootstrap(registry: ModelRegistry, resume: bool = False) -> list[ModelVersion]:
+    """Train and register v1 and v2; v1 becomes production if there is none, before v2 is
+    trained, so a seed that stops half way still leaves a model to serve.
+    ``resume`` keeps the versions that an earlier, stopped seed has registered."""
+    registered = registry.list_versions() if resume else []
+    for kind, description in SEED[len(registered):]:
+        if registered and registry.get_production() is None:
+            registry.set_production(registered[0].version)
         model, metrics, params = fit_and_evaluate(kind)
         registered.append(registry.register(model, metrics, params, description))
     if registry.get_production() is None:

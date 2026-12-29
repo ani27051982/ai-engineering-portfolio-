@@ -13,7 +13,12 @@ from app.config import Settings
 from app.events import MODEL_PROMOTED, MODEL_ROLLED_BACK, PREDICTION_LOGGED
 from app.events.codec import PoisonMessage, decode, encode
 from app.events.kafka import PARTITION_EOF, consumer_config, producer_config, topic_specs
-from app.events.publishers import AsyncPublisher, PublishError, SyncPublisher
+from app.events.publishers import (
+    MSG_SIZE_TOO_LARGE,
+    AsyncPublisher,
+    PublishError,
+    SyncPublisher,
+)
 from app.events.schemas import SchemaError, registry
 from app.events.sink import prediction_payload
 from tests.kafka_fakes import FakeMessage, FakeProducer
@@ -91,6 +96,18 @@ def test_poison_messages_are_recognised():
             decode(msg, PREDICTION_LOGGED, key_field="request_id")
 
 
+def test_compression_can_be_chosen(monkeypatch):
+    s = Settings(kafka_bootstrap_servers="localhost:9092")
+    assert producer_config(s, "gateway")["compression.type"] == "lz4"
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "ns.servicebus.windows.net:9093")
+    monkeypatch.setenv("KAFKA_COMPRESSION", "gzip")  # Azure Event Hubs
+    for role in ("gateway", "log-consumer"):
+        assert producer_config(Settings.from_env(), role)["compression.type"] == "gzip"
+    monkeypatch.setenv("KAFKA_COMPRESSION", "gzp")
+    with pytest.raises(ValueError, match="KAFKA_COMPRESSION"):
+        Settings.from_env()
+
+
 def test_client_settings():
     s = Settings(kafka_bootstrap_servers="localhost:9092")
     prod = producer_config(s, "gateway")
@@ -105,10 +122,11 @@ def test_client_settings():
         producer_config(Settings(), "gateway")
 
 
-def test_partition_eof_code_matches_the_library():
+def test_error_codes_match_the_library():
     from confluent_kafka import KafkaError
 
     assert PARTITION_EOF == KafkaError._PARTITION_EOF
+    assert MSG_SIZE_TOO_LARGE == KafkaError.MSG_SIZE_TOO_LARGE
 
 
 def test_async_publisher_never_raises_and_counts():

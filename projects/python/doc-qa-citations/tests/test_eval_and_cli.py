@@ -43,7 +43,16 @@ def test_eval_report_on_sample(sample_qa):
     for metrics in report["retrieval"].values():
         assert all(0.0 <= v <= 1.0 for v in metrics.values())
         assert metrics["recall@5"] >= metrics["recall@1"]
+    # the table in the README; a changed splitter, tokenizer or ranking shows here
+    table = {mode: [round(m[k], 3) for k in ("recall@1", "recall@3", "recall@5", "mrr@10",
+                                             "ndcg@5")]
+             for mode, m in report["retrieval"].items()}
+    assert table["bm25"] == table["hybrid"] == pytest.approx([0.984, 1, 1, 1, 0.998], abs=1e-3)
+    assert table["vector"] == pytest.approx([0.938, 0.984, 1, 0.964, 0.974], abs=1e-3)
     answers = report["answers"]
+    assert answers["answered"] == 26
+    assert answers["citation_page_precision"] == pytest.approx(0.964, abs=1e-3)
+    assert answers["answers_citing_a_relevant_page"] == pytest.approx(0.812, abs=1e-3)
     assert answers["citation_validity"] == 1.0  # the stand-in only emits valid citations
     assert answers["refused_unanswerable"] == report["unanswerable"]
     assert len(report["details"]) == report["queries"]

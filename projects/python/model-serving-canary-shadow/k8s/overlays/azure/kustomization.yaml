@@ -2,8 +2,9 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # AKS with Azure Database for PostgreSQL Flexible Server, Azure Cache for Redis (TLS on
 # 6380) and Event Hubs through its Kafka endpoint (9093).
-# Replace every REPLACE_WITH_... and <...> placeholder with the values from
-#   terraform -chdir=../../../../../../infra/terraform/azure output -json workloads
+# Replace every REPLACE_WITH_... and <...> placeholder with the values
+# from (run in the project folder)
+#   terraform -chdir=../../../infra/terraform/azure output -json workloads
 # (client_id, secret_name), tenant_id, key_vault_uri and acr_login_server.
 namespace: model-serving
 resources:
@@ -32,6 +33,7 @@ configMapGenerator:
       - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
+      - KAFKA_COMPRESSION=gzip   # the Kafka endpoint accepts gzip or none, not the default lz4
       - "KAFKA_CREATE_TOPICS=false"
 secretGenerator:
   - name: model-serving-secrets

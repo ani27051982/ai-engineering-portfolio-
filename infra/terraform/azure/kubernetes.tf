@@ -67,6 +67,23 @@ resource "azurerm_kubernetes_cluster" "main" {
     }
   }
 
+  # Creates the Ingress class webapprouting.kubernetes.azure.com, see enable_app_routing.
+  dynamic "web_app_routing" {
+    for_each = var.enable_app_routing ? [1] : []
+    content {
+      dns_zone_ids = []
+    }
+  }
+
+  # The Gateways of the shared sign-in read their TLS certificates from Key Vault through this add-on. The Gateway API
+  # itself is switched on with one az command (infra/README.md, step 3): the provider has no setting for it.
+  dynamic "key_vault_secrets_provider" {
+    for_each = var.enable_sign_in ? [1] : []
+    content {
+      secret_rotation_enabled = true
+    }
+  }
+
   network_profile {
     network_plugin      = "azure"
     network_plugin_mode = "overlay"

@@ -2,7 +2,8 @@
 
 """Judge-result cache in Redis.
 
-A judge verdict depends only on the judge (provider, model and prompt version), the rubric and reference,
+A judge verdict depends only on the judge (provider, model, prompt version, and the server when it is not
+the provider's own), the rubric and reference,
 the customer message and the agent's answer. CachedJudge hashes exactly those into the key
 
     <prefix>judge:v1:<sha256 of the canonical JSON of the six fields>
@@ -28,7 +29,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from .judge import Judge, JudgeResult
+from .judge import Judge, JudgeResult, check_verdict
 from .suite import JudgeSpec
 
 KEY_VERSION = "v1"
@@ -79,9 +80,10 @@ class CachedJudge:
         if raw is not None:
             try:
                 data = json.loads(raw)
+                score, reason = check_verdict(data)
                 self._count("hit")
-                return JudgeResult(data["score"], data["reason"], None, data.get("attempts", 1), cache="hit")
-            except (ValueError, KeyError, TypeError):
+                return JudgeResult(score, reason, None, data.get("attempts", 1), cache="hit")
+            except (ValueError, RecursionError):
                 pass  # an entry we cannot read is treated as a miss and overwritten
         result = self.inner.grade(spec, user_message, answer)
         result.cache = "miss"

@@ -196,13 +196,15 @@ class SupportAgent:
         allowed = {t.name for t in self.tools}
         try:
             for _ in range(MAX_STEPS):
-                resp = self.llm.complete(system, messages, self.tools, temperature=0.0, seed=seed)
+                resp = self.llm.complete(system, messages, self.tools, seed=seed)
                 trace.input_tokens += resp.input_tokens
                 trace.output_tokens += resp.output_tokens
                 trace.tokens_estimated = trace.tokens_estimated or resp.estimated
                 turn: dict[str, Any] = {"role": "assistant", "content": resp.text}
                 if resp.tool_calls:
                     turn["tool_calls"] = [{"id": c.id, "name": c.name, "args": c.args} for c in resp.tool_calls]
+                    if resp.provider_content:  # thinking blocks must go back with the tool calls they led to
+                        turn["provider_content"] = resp.provider_content
                 messages.append(turn)
                 if not resp.tool_calls:
                     trace.output = resp.text
@@ -225,6 +227,6 @@ class SupportAgent:
                 trace.error = f"agent did not produce an answer within {MAX_STEPS} steps"
         except Exception as exc:  # provider errors become a failed trial, not a crashed run
             trace.error = f"{type(exc).__name__}: {exc}"
-        trace.messages = messages
+        trace.messages = [{k: v for k, v in m.items() if k != "provider_content"} for m in messages]
         trace.latency_ms = round((time.perf_counter() - started) * 1000, 3)
         return trace

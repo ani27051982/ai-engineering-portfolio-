@@ -14,12 +14,16 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlparse
+from typing import Any
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 
 SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+# Used where DATABASE_URL names no value of its own: a database host that vanishes without closing its
+# connections then costs seconds, not the operating system's quarter of an hour.
+TCP_TIMEOUTS = {"keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3, "tcp_user_timeout": 30_000}
 
 
 class StoreError(RuntimeError):
@@ -32,6 +36,9 @@ class DbSettings:
     schema: str = "public"
     pool_max: int = 5
     connect_timeout_s: float = 10.0
+    pool_timeout_s: float = 30.0       # how long a caller waits for a connection
+    tcp_user_timeout_ms: int = TCP_TIMEOUTS["tcp_user_timeout"]
+    statement_timeout_ms: int = 0      # 0: none, a migration may take its time
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> DbSettings | None:
@@ -41,17 +48,43 @@ class DbSettings:
         schema = env.get("EVALH_DB_SCHEMA", "public").strip() or "public"
         if not SCHEMA_RE.match(schema):
             raise ValueError(f"EVALH_DB_SCHEMA must be a lower-case identifier, got {schema!r}")
+        try:
+            parts = conninfo_to_dict(url)
+        except psycopg.Error:  # its message quotes the URL
+            raise ValueError("DATABASE_URL is not a connection string libpq can read") from None
+        if any("@" in str(parts.get(key) or "") for key in ("host", "port", "dbname")):
+            raise ValueError("DATABASE_URL: write @ and / in the user name or password as %40 and %2F")
         return cls(url=url, schema=schema, pool_max=int(env.get("EVALH_DB_POOL_MAX", "5")),
                    connect_timeout_s=float(env.get("EVALH_DB_CONNECT_TIMEOUT_S", "10")))
 
     @property
     def sslmode(self) -> str:
         """The sslmode DATABASE_URL asks for ("prefer" when it names none, as libpq does)."""
-        return parse_qs(urlparse(self.url).query).get("sslmode", ["prefer"])[0]
+        return str(self._parts().get("sslmode") or "prefer")
 
     def describe(self) -> str:
-        """The URL without its password, for log lines."""
-        return re.sub(r"//([^:/@]+):[^@]*@", r"//\1:***@", self.url) + f" (schema {self.schema})"
+        """The URL without its password, for log lines. Built from the parts libpq reads, never by editing the
+        URL, so no form of writing the password ends up in a log."""
+        p = self._parts()
+        host = str(p.get("host") or "").rpartition("@")[2]
+        port = f":{p['port']}" if p.get("port") else ""
+        user = f"{p.get('user') or ''}{':***' if p.get('password') else ''}"
+        return (f"postgresql://{user}{'@' if user else ''}{host}{port}/"
+                f"{str(p.get('dbname') or '').rpartition('@')[2]} (schema {self.schema})")
+
+    def _parts(self) -> dict[str, Any]:
+        try:
+            return conninfo_to_dict(self.url)
+        except psycopg.Error:
+            return {}
+
+    def connection_kwargs(self) -> dict[str, Any]:
+        """Schema and timeouts. What the URL sets itself wins, except the connect timeout and the schema."""
+        given = self._parts()
+        tcp = {**TCP_TIMEOUTS, "tcp_user_timeout": self.tcp_user_timeout_ms}
+        return {**{k: v for k, v in tcp.items() if k not in given},
+                "options": f"-c search_path={self.schema} -c statement_timeout={self.statement_timeout_ms}",
+                "connect_timeout": max(1, int(self.connect_timeout_s))}
 
 
 def open_pool(settings: DbSettings) -> ConnectionPool:
@@ -65,8 +98,11 @@ def open_pool(settings: DbSettings) -> ConnectionPool:
         settings.url,
         min_size=1,
         max_size=max(1, settings.pool_max),
-        kwargs={"options": f"-c search_path={settings.schema}",
-                "connect_timeout": max(1, int(settings.connect_timeout_s))},
+        timeout=settings.pool_timeout_s,
+        kwargs=settings.connection_kwargs(),
+        # Tests a connection before it is handed out: the server, a proxy or a failover may have closed it
+        # while it was idle, for example during a long run whose results are the first write.
+        check=ConnectionPool.check_connection,
         name="evalh",
         open=False,
     )

@@ -15,3 +15,5 @@ data:
   KAFKA_SECURITY_PROTOCOL: "SASL_SSL"
   KAFKA_SASL_MECHANISM: "PLAIN"
   KAFKA_CREATE_TOPICS: "false"
+  # Event Hubs accepts only gzip or none; with the default (lz4) every produce request would fail.
+  KAFKA_COMPRESSION: "gzip"

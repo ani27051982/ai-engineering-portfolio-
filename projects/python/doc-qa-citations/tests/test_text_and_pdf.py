@@ -4,6 +4,7 @@
 
 import io
 
+import pytest
 from pypdf import PdfReader
 
 from docqa.text import (
@@ -11,8 +12,10 @@ from docqa.text import (
     sentences,
     split_sentences,
     stem,
+    storable,
     strip_repeated_lines,
     tokenize,
+    words,
 )
 from scripts.build_sample_pdfs import main as build_main
 from scripts.pdfwriter import parse_source, render_pdf
@@ -82,3 +85,49 @@ def test_committed_sample_pdfs_match_their_source(capsys):
 
 def test_sentences_helper():
     assert sentences("One two. Three four.") == ["One two.", "Three four."]
+
+
+@pytest.mark.parametrize("word", ["terms", "items", "forms", "systems", "casino", "yes"])
+def test_a_word_that_ends_like_an_abbreviation_ends_its_sentence(word):
+    assert sentences(f"Read the {word}. The fee is 5 EUR.") == [
+        f"Read the {word}.", "The fee is 5 EUR."]
+
+
+def test_abbreviations_are_whole_words():
+    assert len(sentences("Ask Dr. Weber (approx. 5 minutes). See No. 7, e.g. on Monday.")) == 2
+    assert sentences("Is it covered? No. Ask the shop.") == [
+        "Is it covered?", "No.", "Ask the shop."]
+
+
+def test_values_in_a_repeated_layout_are_kept():
+    pages = [f"Larkspur price list\nProduct {name}\nPrice\n{price} EUR\nPage {n} of 3"
+             for n, (name, price) in enumerate([("alpha", 10), ("beta", 20), ("gamma", 30)], 1)]
+    text = "\n".join(strip_repeated_lines(pages))
+    assert [f"{p} EUR" in text for p in (10, 20, 30)] == [True] * 3
+    assert "Page" not in text and "Larkspur" not in text  # the running header and footer
+
+
+def test_bare_page_numbers_go_and_bare_values_stay():
+    bodies = ["Leave rules.", "Travel rules.", "Device rules."]
+    assert strip_repeated_lines([f"{b}\n- {n} -" for n, b in enumerate(bodies, 7)]) == bodies
+    counts = [f"{b}\n{v}" for b, v in zip(bodies, (5, 5, 5))]
+    assert strip_repeated_lines(counts) == counts
+
+
+def test_superscripts_and_fractions_are_not_turned_into_other_numbers():
+    text = normalize_page("The load is 10\u2075 N on 20 m\u00b2, 1\u00bd cups. The \ufb01le.")
+    assert text == "The load is 10\u2075 N on 20 m\u00b2, 1\u00bd cups. The file."
+    assert words("10\u2075 N on 20 m\u00b2") == ["10", "5", "n", "on", "20", "m2"]
+    assert normalize_page("Leave: 27\u2460 days.") == "Leave: 27\u2460 days."  # a footnote mark
+    assert words("27\u2460 days") == ["27", "1", "days"]
+
+
+def test_words_of_other_scripts_are_whole_tokens():
+    assert tokenize("Die Größe des Cafés") == ["die", "größ", "des", "café"]
+    assert tokenize("कितने दिन") == ["कितने", "दिन"]
+    assert sentences("छुट्टी 27 दिन है। होटल 160 यूरो है।") == ["छुट्टी 27 दिन है।", "होटल 160 यूरो है।"]
+
+
+def test_storable_replaces_what_a_database_refuses_and_keeps_the_length():
+    raw = "a\x00b\ud800c"
+    assert storable(raw) == "a b\ufffdc" and len(storable(raw)) == len(raw)

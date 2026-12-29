@@ -8,18 +8,23 @@
 Every test works in a schema of its own (docqa_test_<random>) and drops it afterwards.
 """
 
+import shutil
 import threading
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
 from docqa.api import create_app
 from docqa.blobs import BlobCorrupt, BlobMissing
 from docqa.embeddings import HashingEmbedder
-from docqa.migrate import MigrationError, applied_versions, discover, migrate
+from docqa.migrate import MIGRATIONS_DIR, MigrationError, applied_versions, discover, migrate
+from docqa.outage import is_outage, is_slow_statement
 from docqa.pgstore import PgStore
 from docqa.service import DocQA
-from tests.conftest import API_KEY, DATABASE_URL, SAMPLE_DIR, pg_settings
+from docqa.store import EmbedderMismatch
+from docqa.text import TEXT_VERSION
+from tests.conftest import API_KEY, DATABASE_URL, SAMPLE_DIR, OtherEmbedder, pg_settings
 
 pytestmark = [
     pytest.mark.postgres,
@@ -39,10 +44,11 @@ def _store(schema: str) -> PgStore:
 
 def test_migrations_apply_once_and_detect_edits(pg_schema):
     first = migrate(DATABASE_URL, pg_schema)
-    assert [m.version for m in first] == [m.version for m in discover()] == [1, 2]
+    assert [m.version for m in first] == [m.version for m in discover()] == [1, 2, 3]
     assert migrate(DATABASE_URL, pg_schema) == []  # nothing pending
     assert applied_versions(DATABASE_URL, pg_schema) == [(1, "documents_and_chunks"),
-                                                         (2, "question_events")]
+                                                         (2, "question_events"),
+                                                         (3, "text_version")]
     store = _store(pg_schema)
     try:
         with store.pool.connection() as conn:
@@ -263,3 +269,124 @@ def test_api_on_postgres_uploads_and_answers_from_the_pg_mode(tmp_path, pg_schem
                            ).status_code == 200
     finally:
         qa.close()
+
+
+def test_a_question_without_a_word_has_no_neighbours(pg_sample_qa):
+    for mode in ("pg", "pg-fts", "pg-vector"):  # the cosine distance to a zero vector is NaN
+        assert pg_sample_qa.search("???", mode, 5) == []
+
+
+def test_text_in_other_scripts_is_found_in_every_mode(tmp_path, pg_schema):
+    qa = DocQA(pg_settings(tmp_path, pg_schema))
+    try:
+        qa.ingest_bytes(b"*** --- ***", "rule.txt")  # a passage with a zero vector
+        qa.ingest_bytes("Die Größe beträgt genau zwölf Meter.".encode(), "masse.txt")
+        qa.ingest_bytes("कर्मचारियों को हर साल 27 दिन की छुट्टी मिलती है।".encode(), "leave.txt")
+        for question, slug in (("Größe zwölf", "masse"), ("साल छुट्टी", "leave")):
+            for mode in ("pg", "pg-fts", "pg-vector", "bm25", "hybrid"):
+                assert qa.search(question, mode, 1)[0].chunk.slug == slug, (question, mode)
+        assert all(h.chunk.slug != "rule" for h in qa.search("Größe", "pg-vector", 5))
+        answer = qa.ask("हर साल कितने दिन की छुट्टी मिलती है?")
+        assert answer.mode == "pg" and "27 दिन" in answer.answer
+    finally:
+        qa.close()
+
+
+def test_a_correction_that_equals_another_file_retires_the_old_version(tmp_path, pg_schema):
+    qa = DocQA(pg_settings(tmp_path, pg_schema))
+    try:
+        qa.ingest_bytes(b"The limit is 100 EUR per night.", "a.txt")
+        old = qa.ingest_bytes(b"The limit is 200 EUR per night.", "b.txt").document
+        result = qa.ingest_bytes(b"The limit is 100 EUR per night.", "b.txt")
+        assert not result.created and result.replaced == old.id
+        assert [d.source for d in qa.store.list_documents()] == ["a.txt"]
+        assert qa.store.revision() == 3
+    finally:
+        qa.close()
+
+
+def test_vectors_of_two_models_with_the_same_length_are_not_mixed(tmp_path, pg_schema):
+    settings = pg_settings(tmp_path, pg_schema)
+    running = DocQA(settings)
+    try:
+        running.ingest_bytes(b"The office opens at seven.", "office.txt")
+        DocQA(settings, embedder=OtherEmbedder(1024)).close()  # re-embeds the corpus
+        for call in (lambda: running.ingest_bytes(b"Parking is free.", "parking.txt"),
+                     lambda: running.search("office", "pg-vector", 1),
+                     lambda: running.search("office", "vector", 1)):
+            with pytest.raises(EmbedderMismatch):
+                call()
+        assert running.store.counts()["documents"] == 1
+        assert running.search("office", "pg-fts", 1)
+    finally:
+        running.close()
+
+
+def test_a_database_of_the_previous_release_keeps_working_and_is_rebuilt(tmp_path, pg_schema):
+    before = tmp_path / "before"
+    before.mkdir()
+    for name in ("001_documents_and_chunks.sql", "002_question_events.sql"):
+        shutil.copy(MIGRATIONS_DIR / name, before)
+    migrate(DATABASE_URL, pg_schema, before)
+    data = b"The office opens at seven."
+    settings = pg_settings(tmp_path, pg_schema)
+    qa = DocQA(settings)  # applies migration 003
+    try:
+        document = qa.ingest_bytes(data, "office.txt").document
+        with qa.store.pool.connection() as conn:
+            # what a replica of the previous release writes while both run: no text_version
+            conn.execute("INSERT INTO documents (id, slug, title, source, content_type, sha256, "
+                         "pages) VALUES (%s, 'x', 'x', 'x.txt', 'text/plain', %s, 1)",
+                         ("a" * 16, "a" * 64))
+            conn.execute("UPDATE documents SET text_version = DEFAULT")
+            conn.execute("UPDATE chunks SET text = 'old rules'")
+        assert qa.store.text_version("a" * 16) == 1
+        again = qa.ingest_bytes(data, "office.txt")
+        assert again.created and again.document.id == document.id and again.replaced is None
+        assert qa.store.text_version(document.id) == TEXT_VERSION
+        assert [c.text for c in qa.store.load_chunks()[0]] == [data.decode()]
+        assert not qa.ingest_bytes(data, "office.txt").created
+    finally:
+        qa.close()
+
+
+def test_an_ingested_job_is_counted_while_its_document_is_stored(tmp_path, pg_schema):
+    qa = DocQA(pg_settings(tmp_path, pg_schema))
+    try:
+        for text in (b"The limit is 100 EUR.", b"The limit is 120 EUR."):
+            doc = qa.ingest_bytes(text, "limits.txt").document
+            qa.store.start_attempt(doc.id, doc.sha256, doc.source, 1)
+            qa.store.finish_job(doc.id, doc.sha256, doc.source, "ingested", 1)
+        assert qa.store.job_counts() == {"queued": 0, "ingested": 1, "failed": 0}
+    finally:
+        qa.close()
+
+
+def test_an_outage_is_told_from_data_that_postgres_refuses(pg_schema):
+    store = _store(pg_schema)
+
+    def error_of(sql, args=()):
+        with pytest.raises(psycopg.Error) as caught, store.pool.connection() as conn:
+            conn.execute(sql, args)
+        return caught.value
+
+    try:
+        assert is_outage(error_of("SELECT pg_terminate_backend(pg_backend_pid())"))
+        assert is_outage(error_of("SELECT 1 FROM not_migrated_yet"))
+        with store.pool.connection() as conn:
+            conn.execute("SELECT 1 FROM corpus_state FOR UPDATE")  # a dropped one is replaced
+            assert conn.execute("SHOW statement_timeout").fetchone()[0] == "1min"
+            assert conn.execute("SHOW lock_timeout").fetchone()[0] == "30s"
+            with conn.transaction():
+                conn.execute("LOCK TABLE chunks")
+                waiting = error_of("SET lock_timeout = 50; SELECT 1 FROM chunks")
+        assert is_outage(waiting) and not is_slow_statement(waiting)
+        assert is_slow_statement(error_of("SET statement_timeout = 50; SELECT pg_sleep(5)"))
+        assert not is_outage(error_of("SELECT %s::text", ("a\x00b",)))
+        assert not is_outage(error_of("INSERT INTO ingest_jobs (doc_id, sha256, source, status) "
+                                      "VALUES ('a', 'b', 'c', 'unknown')"))
+    finally:
+        store.close()
+    with pytest.raises(psycopg.OperationalError) as refused:
+        psycopg.connect("postgresql://x@127.0.0.1:1/x", connect_timeout=2)
+    assert is_outage(refused.value) and not is_outage(ValueError("a bug"))

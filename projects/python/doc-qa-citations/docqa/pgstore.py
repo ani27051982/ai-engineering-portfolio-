@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 import threading
 from collections.abc import Iterable
 from datetime import datetime
@@ -34,18 +33,28 @@ from psycopg_pool import ConnectionPool
 from .blobs import BlobCorrupt, BlobError, BlobMissing, _SHA256
 from .config import postgres_sslmode
 from .ingest import Chunk, ParsedDocument
-from .migrate import check_schema_name, migrate, set_search_path
-from .store import JOB_STATUSES, ChunkRow, DocumentRow, IngestResult, JobRow
-from .text import tokenize
+from .migrate import check_schema_name, connection_timeouts, migrate, set_search_path
+from .store import (
+    JOB_STATUSES,
+    ChunkRow,
+    CorpusChanged,
+    DocumentRow,
+    EmbedderMismatch,
+    IngestResult,
+    JobRow,
+)
+from .text import MAX_TOKEN_CHARS, TEXT_VERSION, storable, tokenize, words
 
 _DOC_COLUMNS = (
     "d.id, d.slug, d.title, d.source, d.content_type, d.sha256, d.pages, "
     "(SELECT count(*) FROM chunks c WHERE c.doc_id = d.id), d.created_at"
 )
 _CHUNK_COLUMNS = "c.id, c.doc_id, d.slug, d.title, c.page, c.start_char, c.end_char, c.text"
-_WORD = re.compile(r"[a-z0-9]+")
 _JOB_COLUMNS = ("doc_id, sha256, source, status, attempts, error, correlation_id, "
                 "created_at, updated_at")
+POOL_TIMEOUT_S = 10.0  # how long a request waits for a connection before it fails
+STATEMENT_TIMEOUT_MS = 60_000  # not for a full re-embedding
+LOCK_TIMEOUT_MS = 30_000  # shorter, so that waiting for another transaction is told from slow work
 
 
 def _iso(value: datetime) -> str:
@@ -67,11 +76,6 @@ def _as_array(value) -> np.ndarray:
     return np.asarray(value, dtype=np.float32)
 
 
-def _clean(text: str) -> str:
-    """Postgres text cannot hold NUL; a space keeps every character offset valid."""
-    return text.replace("\x00", " ")
-
-
 def chunk_terms(title: str, text: str) -> list[str]:
     """Distinct terms of a chunk exactly as the in-process BM25 index sees it."""
     return sorted(set(tokenize(f"{title} {text}")))
@@ -82,10 +86,11 @@ def tsquery_any(query: str) -> str | None:
 
     plainto_tsquery and websearch_to_tsquery AND every word, which makes a natural
     language question match almost nothing; BM25 is a disjunction, so this is too.
-    Only [a-z0-9] words reach the string, so no tsquery operator can be injected.
+    Only letters, digits and the marks inside a word reach the string, so no tsquery
+    operator can be injected.
     """
-    words = sorted(set(_WORD.findall(query.lower())))
-    return " | ".join(words) if words else None
+    terms = sorted({w[:MAX_TOKEN_CHARS] for w in words(query)})
+    return " | ".join(terms) if terms else None
 
 
 class PgStore:
@@ -100,7 +105,9 @@ class PgStore:
             migrate(conninfo, self.schema)
         self.pool = ConnectionPool(
             conninfo, min_size=min_size, max_size=max_size, open=True,
-            kwargs={"autocommit": True, "row_factory": tuple_row},
+            timeout=POOL_TIMEOUT_S,
+            kwargs={"autocommit": True, "row_factory": tuple_row,
+                    **connection_timeouts(conninfo)},
             configure=self._configure, check=ConnectionPool.check_connection,
             name=f"docqa-{self.schema}")
         self.pool.wait(timeout=30)
@@ -109,6 +116,8 @@ class PgStore:
     def _configure(self, conn: psycopg.Connection) -> None:
         register_vector(conn)
         set_search_path(conn, self.schema)
+        conn.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        conn.execute(f"SET lock_timeout = {LOCK_TIMEOUT_MS}")
 
     def close(self) -> None:
         self.pool.close()
@@ -180,51 +189,91 @@ class PgStore:
 
     def add_document(self, doc: ParsedDocument, chunks: list[Chunk], embeddings: np.ndarray,
                      embedder: str) -> IngestResult:
-        """Insert a parsed document in one transaction. The same content again is a no-op;
-        a changed file with the same source name replaces the previous version."""
-        doc_id = doc.sha256[:16]
-        title = _clean(doc.title)
-        with self.pool.connection() as conn:
+        """Insert a parsed document in one transaction. The same content again is a no-op,
+        unless an older TEXT_VERSION read it: then it is stored anew. A changed file with the
+        same source name replaces the previous version. Raises EmbedderMismatch when the
+        vectors of the other documents come from another embedder."""
+        for last in (False, True):
             try:
-                with conn.transaction():
-                    existing = conn.execute(
-                        f"SELECT {_DOC_COLUMNS} FROM documents d WHERE d.sha256 = %s",
-                        (doc.sha256,)).fetchone()
-                    if existing:
-                        return IngestResult(_doc(existing), created=False)
-                    # Lock the previous version, if any, so two writers of one file name
-                    # replace it one after the other.
-                    previous = conn.execute(
-                        "SELECT id FROM documents WHERE source = %s FOR UPDATE",
-                        (doc.source,)).fetchone()
-                    if previous:
-                        conn.execute("DELETE FROM documents WHERE id = %s", (previous[0],))
-                    self._ensure_dim(conn, int(embeddings.shape[1]), replacing_all=False)
-                    conn.execute(
-                        "INSERT INTO documents (id, slug, title, source, content_type, sha256, "
-                        "pages) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                        (doc_id, doc.slug, title, doc.source, doc.content_type, doc.sha256,
-                         len(doc.pages)))
-                    with conn.cursor() as cur:
-                        cur.executemany(
-                            "INSERT INTO pages (doc_id, page, text) VALUES (%s, %s, %s)",
-                            [(doc_id, n, _clean(t)) for n, t in enumerate(doc.pages, start=1)])
-                        cur.executemany(
-                            "INSERT INTO chunks (doc_id, page, ord, start_char, end_char, title, "
-                            "text, terms, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                            [(doc_id, c.page, c.ord, c.start, c.end, title, _clean(c.text),
-                              chunk_terms(title, c.text), embeddings[i].astype(np.float32))
-                             for i, c in enumerate(chunks)])
-                    self._bump(conn, embedder)
-                    row = conn.execute(f"SELECT {_DOC_COLUMNS} FROM documents d WHERE d.id = %s",
-                                       (doc_id,)).fetchone()
+                with self.pool.connection() as conn, conn.transaction():
+                    return self._insert_document(conn, doc, chunks, embeddings, embedder)
             except psycopg.errors.UniqueViolation:
-                # Another worker stored the same bytes between our check and our insert.
-                existing_doc = self.get_document(doc_id)
-                if existing_doc is None or existing_doc.sha256 != doc.sha256:
+                # Another worker stored the same bytes, or another version of the file name,
+                # between our check and our insert: look again, now that it is committed.
+                if last:
                     raise
-                return IngestResult(existing_doc, created=False)
-        return IngestResult(_doc(row), created=True, replaced=previous[0] if previous else None)
+        raise AssertionError("unreachable")
+
+    def _insert_document(self, conn: psycopg.Connection, doc: ParsedDocument,
+                         chunks: list[Chunk], embeddings: np.ndarray,
+                         embedder: str) -> IngestResult:
+        doc_id = doc.sha256[:16]
+        title = storable(doc.title)
+        # Lock the previous version, if any, so two writers of one file name replace it one
+        # after the other.
+        rows = conn.execute("SELECT id, sha256, text_version FROM documents "
+                            "WHERE source = %s OR sha256 = %s ORDER BY id FOR UPDATE",
+                            (doc.source, doc.sha256)).fetchall()
+        if any(sha == doc.sha256 and version >= TEXT_VERSION for _, sha, version in rows):
+            return IngestResult(self._select_document(conn, doc_id), created=False)
+        replaced = [r[0] for r in rows]
+        conn.execute("DELETE FROM documents WHERE id = ANY(%s)", (replaced,))
+        self._check_embedder(conn, embedder, doc_id)
+        self._ensure_dim(conn, int(embeddings.shape[1]), replacing_all=False)
+        conn.execute(
+            "INSERT INTO documents (id, slug, title, source, content_type, sha256, "
+            "pages, text_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (doc_id, doc.slug, title, doc.source, doc.content_type, doc.sha256,
+             len(doc.pages), TEXT_VERSION))
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO pages (doc_id, page, text) VALUES (%s, %s, %s)",
+                [(doc_id, n, storable(t)) for n, t in enumerate(doc.pages, start=1)])
+            cur.executemany(
+                "INSERT INTO chunks (doc_id, page, ord, start_char, end_char, title, "
+                "text, terms, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(doc_id, c.page, c.ord, c.start, c.end, title, storable(c.text),
+                  chunk_terms(title, c.text), embeddings[i].astype(np.float32))
+                 for i, c in enumerate(chunks)])
+        # Last, because every other writer waits for this row until the commit.
+        conn.execute("SELECT 1 FROM corpus_state FOR UPDATE")
+        self._check_embedder(conn, embedder, doc_id)
+        self._bump(conn, embedder)
+        return IngestResult(self._select_document(conn, doc_id), created=True,
+                            replaced=next((i for i in replaced if i != doc_id), None))
+
+    @staticmethod
+    def _check_embedder(conn: psycopg.Connection, embedder: str, doc_id: str) -> None:
+        stored = conn.execute("SELECT embedder FROM corpus_state").fetchone()[0]
+        if stored != embedder and conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM chunks WHERE doc_id <> %s)", (doc_id,)
+                ).fetchone()[0]:
+            raise EmbedderMismatch(stored, embedder)
+
+    @staticmethod
+    def _select_document(conn: psycopg.Connection, doc_id: str) -> DocumentRow:
+        return _doc(conn.execute(f"SELECT {_DOC_COLUMNS} FROM documents d WHERE d.id = %s",
+                                 (doc_id,)).fetchone())
+
+    def text_version(self, doc_id: str) -> int:
+        """The TEXT_VERSION a stored document was read with (1 before it was recorded)."""
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT text_version FROM documents WHERE id = %s",
+                               (doc_id,)).fetchone()
+        return row[0] if row else 1
+
+    def drop_other_version(self, source: str, sha256: str) -> str | None:
+        """Delete the document of this file name if it has other content than ``sha256``;
+        returns its id. For a file whose new content is stored under another name."""
+        with self.pool.connection() as conn, conn.transaction():
+            if conn.execute("SELECT 1 FROM documents WHERE sha256 = %s FOR SHARE",
+                            (sha256,)).fetchone() is None:
+                return None  # the new content was replaced in the meantime
+            row = conn.execute("DELETE FROM documents WHERE source = %s AND sha256 <> %s "
+                               "RETURNING id", (source, sha256)).fetchone()
+            if row:
+                self._bump(conn)
+        return row[0] if row else None
 
     def delete_document(self, doc_id: str) -> bool:
         with self.pool.connection() as conn, conn.transaction():
@@ -253,15 +302,30 @@ class PgStore:
             return chunks, None
         return chunks, np.stack([_as_array(r[8]) for r in rows])
 
+    def chunk_texts(self) -> list[tuple[int, str]]:
+        """Id and text of every chunk, without the vectors."""
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT id, text FROM chunks ORDER BY id").fetchall()
+
+    def mixed_vectors(self) -> bool:
+        return False  # the column has one dimension
+
     def replace_embeddings(self, ids: list[int], embeddings: np.ndarray, embedder: str) -> None:
+        """Replace the vectors of every chunk; CorpusChanged if ``ids`` are no longer all."""
         with self.pool.connection() as conn, conn.transaction():
-            total = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-            changed = self._ensure_dim(conn, int(embeddings.shape[1]),
-                                       replacing_all=len(set(ids)) == total)
+            conn.execute("SET LOCAL statement_timeout = 0")  # may rebuild the HNSW index
+            conn.execute("SET LOCAL lock_timeout = 0")
+            changed = self._ensure_dim(conn, int(embeddings.shape[1]), replacing_all=True)
             with conn.cursor() as cur:
                 cur.executemany("UPDATE chunks SET embedding = %s WHERE id = %s",
                                 [(embeddings[i].astype(np.float32), cid)
                                  for i, cid in enumerate(ids)])
+            # A document stored meanwhile either committed before this lock and is counted, or
+            # waits for it and then sees the new embedder's name.
+            conn.execute("SELECT 1 FROM corpus_state FOR UPDATE")
+            now = {r[0] for r in conn.execute("SELECT id FROM chunks")}
+            if now != set(ids):
+                raise CorpusChanged("chunks were added or removed while they were re-embedded")
             if changed:  # every row has a vector again
                 conn.execute("ALTER TABLE chunks ALTER COLUMN embedding SET NOT NULL")
             self._bump(conn, embedder)
@@ -305,7 +369,8 @@ class PgStore:
                 "  ORDER BY embedding <=> %s LIMIT %s) nn "
                 "JOIN chunks c ON c.id = nn.id JOIN documents d ON d.id = c.doc_id "
                 "ORDER BY nn.distance, c.id", (q, q, n)).fetchall()
-        return [(ChunkRow(*r[:8]), 1.0 - float(r[8])) for r in rows]
+        # A passage without a single word has a zero vector, and its cosine distance is NaN.
+        return [(ChunkRow(*r[:8]), 1.0 - float(r[8])) for r in rows if not math.isnan(r[8])]
 
     def term_idf(self, terms: Iterable[str]) -> dict[str, float]:
         """Lucene style idf of each term, ln(1 + (N - df + 0.5) / (df + 0.5)), with N the
@@ -365,6 +430,18 @@ class PgStore:
                 f"RETURNING {_JOB_COLUMNS}", (doc_id, sha256, source, correlation_id)).fetchone()
         return _job(row)
 
+    def start_attempt(self, doc_id: str, sha256: str, source: str, attempt: int,
+                      correlation_id: str | None = None) -> None:
+        """Record that a worker begins attempt number ``attempt``, before it does: a record
+        that kills its worker is recognised when it is delivered again."""
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO ingest_jobs (doc_id, sha256, source, status, attempts, "
+                "correlation_id) VALUES (%s, %s, %s, 'queued', %s, %s) "
+                "ON CONFLICT (doc_id) DO UPDATE SET status = 'queued', "
+                "attempts = excluded.attempts, updated_at = now()",
+                (doc_id, sha256, source, attempt, correlation_id))
+
     def finish_job(self, doc_id: str, sha256: str, source: str, status: str, attempts: int,
                    error: str | None = None, correlation_id: str | None = None) -> None:
         """Record the worker's outcome (ingested or failed); creates the row if missing."""
@@ -385,9 +462,12 @@ class PgStore:
         return [_job(r) for r in rows]
 
     def job_counts(self) -> dict[str, int]:
+        """Uploads by status; one whose document has been replaced since is not counted."""
         with self.pool.connection() as conn:
-            rows = conn.execute("SELECT status, count(*) FROM ingest_jobs GROUP BY status"
-                                ).fetchall()
+            rows = conn.execute(
+                "SELECT status, count(*) FROM ingest_jobs j WHERE status <> 'ingested' "
+                "OR EXISTS (SELECT 1 FROM documents d WHERE d.id = j.doc_id) GROUP BY status"
+                ).fetchall()
         counts = {status: 0 for status in JOB_STATUSES}
         counts.update(dict(rows))
         return counts

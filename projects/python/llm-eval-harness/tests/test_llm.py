@@ -7,7 +7,9 @@ import json
 import httpx
 import pytest
 
-from evalh.llm import AnthropicMessages, LLMError, OpenAIChat, ToolSpec, make_llm, resolve_provider
+from evalh.llm import AnthropicMessages, LLMError, OpenAIChat, ToolSpec, _post, make_llm, resolve_provider
+from evalh.suite import CaseInput
+from evalh.targets import SupportAgent
 
 TOOL = ToolSpec("lookup_order", "Look up an order", {"type": "object", "properties": {"order_id": {"type": "string"}}})
 HISTORY = [
@@ -76,8 +78,9 @@ def test_anthropic_request_shape_and_parsing():
     assert (resp.input_tokens, resp.output_tokens) == (200, 30)
 
 
-def test_http_error_and_bad_shape_raise_llm_error():
+def test_http_error_and_bad_shape_raise_llm_error(monkeypatch):
     _, transport = recorder({"error": {"message": "overloaded"}}, status=529)
+    monkeypatch.setattr("evalh.llm.RETRY_DELAYS_S", (0.0, 0.0))
     with pytest.raises(LLMError, match="HTTP 529"):
         AnthropicMessages("k", transport=transport).complete("", [{"role": "user", "content": "hi"}])
     _, transport = recorder({"unexpected": True})
@@ -97,3 +100,79 @@ def test_provider_resolution_and_factory():
     assert llm.label == "openai:gpt-4o-mini"
     with pytest.raises(LLMError, match="needs ANTHROPIC_API_KEY"):
         make_llm("anthropic", {})
+
+
+USER = [{"role": "user", "content": "hi"}]
+
+
+def test_anthropic_sends_no_temperature_and_leaves_room_for_thinking():
+    seen, transport = recorder({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"})
+    llm = AnthropicMessages("k", transport=transport)
+    assert llm.complete("s", USER, temperature=0.0, max_tokens=200).text == "ok"
+    assert "temperature" not in seen["body"] and seen["body"]["max_tokens"] >= 4096 + 200
+
+
+@pytest.mark.parametrize("response", [
+    {"stop_reason": "refusal", "content": []},
+    {"stop_reason": "max_tokens", "content": []},
+    {"stop_reason": "max_tokens", "content": [{"type": "text", "text": "The refund is"}]},
+    {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": "", "signature": "x"}]},
+    {"stop_reason": "max_tokens", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": {}}]},
+])
+def test_anthropic_refused_cut_off_or_empty_answers_are_errors(response):
+    _, transport = recorder(response)
+    with pytest.raises(LLMError, match="declined|cut off|empty"):
+        AnthropicMessages("k", transport=transport).complete("s", USER)
+
+
+@pytest.mark.parametrize("choice", [
+    {"finish_reason": "length", "message": {"content": "The refund is"}},
+    {"finish_reason": "content_filter", "message": {"content": ""}},
+    {"finish_reason": "stop", "message": {"content": None, "refusal": "I cannot help"}},
+    {"finish_reason": "stop", "message": {"content": ""}},
+])
+def test_openai_refused_cut_off_or_empty_answers_are_errors(choice):
+    _, transport = recorder({"choices": [choice]})
+    with pytest.raises(LLMError, match="declined|cut off|withheld|empty"):
+        OpenAIChat("k", transport=transport).complete("s", USER)
+
+
+def test_thinking_blocks_go_back_unchanged_with_the_tool_calls():
+    blocks = [{"type": "thinking", "thinking": "", "signature": "sig"},
+              {"type": "tool_use", "id": "tu1", "name": "lookup_order", "input": {"order_id": "QM-1001"}}]
+    replies = [{"stop_reason": "tool_use", "content": blocks},
+               {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Shipped."}]}]
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=replies[len(bodies) - 1])
+
+    llm = AnthropicMessages("k", transport=httpx.MockTransport(handler))
+    trace = SupportAgent("good", llm).run(CaseInput(message="Where is QM-1001?"), 1)
+    assert trace.error is None and trace.output == "Shipped."
+    assert bodies[1]["messages"][1] == {"role": "assistant", "content": blocks}
+    assert all("provider_content" not in message for message in trace.messages)
+
+
+def test_an_overloaded_provider_is_tried_again_and_a_bad_request_is_not(monkeypatch):
+    waits, statuses = [], [529, 429, 200]
+
+    def handler(request):
+        status = statuses.pop(0)
+        return httpx.Response(status, headers={"retry-after": "3"} if status == 429 else {},
+                              json={"content": [{"type": "text", "text": "ok"}]} if status == 200 else {})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert _post(client, "https://x.test", {}, {}, sleep=waits.append)["content"][0]["text"] == "ok"
+    assert waits == [0.5, 3.0]
+    statuses[:] = [400, 200]
+    with pytest.raises(LLMError, match="HTTP 400"):
+        _post(client, "https://x.test", {}, {}, sleep=waits.append)
+    assert statuses == [200]
+
+
+def test_label_names_a_server_that_is_not_the_providers_own_without_its_login():
+    assert OpenAIChat("k").label == "openai:gpt-4o-mini"
+    a = OpenAIChat("k", "m", "https://user:pw@one.test/v1")
+    assert a.label == "openai:m at one.test/v1" != OpenAIChat("k", "m", "https://two.test/v1").label

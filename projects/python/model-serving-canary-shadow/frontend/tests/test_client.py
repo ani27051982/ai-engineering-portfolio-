@@ -86,20 +86,20 @@ def test_timeout_is_reported():
         GatewayClient(BASE, transport=httpx.MockTransport(slow)).health()
 
 
-def test_predict_sends_features_and_request_id(mock):
+@pytest.mark.parametrize("request_id", ["alice", "josé"])  # a header holds ASCII only
+def test_predict_sends_features_and_request_id(mock, request_id):
     route = mock.post("/predict").respond(
         json={
             "prediction": 1,
             "probability": 0.9,
             "model_version": "v1",
             "route": "production",
-            "request_id": "alice",
+            "request_id": request_id,
         }
     )
-    out = GatewayClient(BASE).predict([1.0, 2.0], "alice")
+    out = GatewayClient(BASE).predict([1.0, 2.0], request_id)
     request = route.calls.last.request
-    assert json.loads(request.content) == {"features": [1.0, 2.0]}
-    assert request.headers["X-Request-ID"] == "alice"
+    assert json.loads(request.content) == {"features": [1.0, 2.0], "request_id": request_id}
     assert out["model_version"] == "v1"
 
 
@@ -117,6 +117,13 @@ def test_clear_candidate(mock):
     route = mock.post("/admin/router").respond(json={"mode": "off"})
     GatewayClient(BASE, "t").configure_router(clear_candidate=True)
     assert json.loads(route.calls.last.request.content) == {"clear_candidate": True}
+
+
+@pytest.mark.parametrize("action", ["promote", "rollback"])
+def test_a_release_names_the_production_version_the_admin_saw(mock, action):
+    route = mock.post(f"/admin/{action}").respond(json={})
+    getattr(GatewayClient(BASE, "t"), action)("v3")
+    assert json.loads(route.calls.last.request.content) == {"expected_production": "v3"}
 
 
 @pytest.mark.parametrize(

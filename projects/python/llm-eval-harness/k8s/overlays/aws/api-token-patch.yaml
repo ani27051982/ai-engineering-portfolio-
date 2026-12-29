@@ -1,0 +1,16 @@
+# This overlay publishes the read API, whose answers hold prompts, agent answers and tool arguments. The
+# reference is not optional: without the key EVALH_API_TOKEN in the operator-managed secret the pod does not
+# start, and with an empty value `evalh serve` refuses to start, instead of answering everybody.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: EVALH_API_REQUIRE_TOKEN
+    value: "true"
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: EVALH_API_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: evalh-secrets
+        key: EVALH_API_TOKEN

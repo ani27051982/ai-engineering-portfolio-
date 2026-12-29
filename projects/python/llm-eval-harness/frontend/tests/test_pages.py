@@ -71,6 +71,15 @@ def test_overview_shows_latest_gate_per_agent(api, page):
     assert len(at.dataframe) == 1
 
 
+def test_overview_counts_the_whole_history_and_names_the_newest_runs(api, page, bodies):
+    api.get("/runs").respond(json=[dict(bodies["runs"][0], run_id=f"r{i}") for i in range(200)])
+    api.get("/suites").respond(json=[dict(bodies["suites"][0], runs=740)])
+    at = page("pages/overview.py")
+    assert not at.exception
+    assert {m.label: m.value for m in at.metric}["Runs"] == "740"
+    assert "Suites, agents and gates are those of the newest 200 runs." in _texts(at.caption)
+
+
 def test_overview_without_runs(api, page):
     api.get("/runs").respond(json=[])
     at = page("pages/overview.py")
@@ -111,6 +120,22 @@ def test_runs_page_switches_run_and_filters_cases(api, page):
     assert any(s.startswith("Passed against") for s in _texts(at.success))
     at.pills(key="case_status").set_value(["fail"]).run()
     assert "No cases with the selected status." in _texts(at.info)
+
+
+def test_runs_page_says_what_was_not_measured(api, page, bodies):
+    summary = dict(
+        bodies["run_regressed"]["summary"],
+        trial_errors=3,
+        judge_errors=1,
+        latency_ms={"p50": None, "p95": None},
+        by_tag={},
+    )
+    api.get("/runs/regressed").respond(json=dict(bodies["run_regressed"], summary=summary))
+    at = page("pages/runs.py")
+    assert not at.exception
+    assert {m.label: m.value for m in at.metric}["Latency p50 / p95 ms"] == "n/a / n/a"
+    assert any("3 trial(s) without a result, 1 that the judge" in w for w in _texts(at.warning))
+    assert "No tag figures are stored for this run." in _texts(at.info)
 
 
 def test_runs_page_offline(page):

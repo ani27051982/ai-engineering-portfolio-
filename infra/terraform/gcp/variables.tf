@@ -54,7 +54,7 @@ variable "labels" {
 }
 
 variable "projects" {
-  description = "Project slugs to provision. Each gets a Cloud SQL database and user, a Redis database index, an Artifact Registry repository, a Google service account bound to its Kubernetes service account through GKE Workload Identity and a Secret Manager secret. Append new slugs at the end: the list position is the project's Redis database index."
+  description = "Project slugs to provision. Each gets a Cloud SQL database and login role, a Redis database index, an Artifact Registry repository, a Google service account bound to its Kubernetes service account through GKE Workload Identity and a Secret Manager secret. Append new slugs at the end: the list position is the project's Redis database index."
   type        = list(string)
   default = [
     "multi-tenant-llm-gateway",
@@ -108,6 +108,18 @@ variable "bootstrap_namespace" {
   description = "Namespace of the database bootstrap Job (infra/k8s/db-bootstrap)."
   type        = string
   default     = "platform-bootstrap"
+}
+
+variable "enable_sign_in" {
+  description = "Create what the shared sign-in (shared/sign-in-gateway) needs: a database and login role for Keycloak, a Secret Manager secret with the KC_* settings, a Google service account for identity/identity-secrets that may read only that secret, and two Artifact Registry repositories (sign-in-gateway, sign-in-keycloak). The cloud overlays of order-saga-ai need it. Keycloak uses no Redis, so it takes none of the 16 project slots."
+  type        = bool
+  default     = false
+}
+
+variable "keycloak_bootstrap_admin" {
+  description = "Keep KC_BOOTSTRAP_ADMIN_USERNAME and KC_BOOTSTRAP_ADMIN_PASSWORD in Keycloak's secret. Its first start makes a temporary admin from them; set false once a real admin exists."
+  type        = bool
+  default     = true
 }
 
 variable "high_availability" {

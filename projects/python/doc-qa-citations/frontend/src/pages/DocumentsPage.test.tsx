@@ -7,7 +7,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import { failedJob, ingestedAfterQueue, queuedJob } from '../test/fixtures';
+import { failedJob, ingestedAfterQueue, queuedJob, uploadedAgain } from '../test/fixtures';
 import { renderApp } from '../test/render';
 import { KEY, server } from '../test/server';
 
@@ -107,6 +107,35 @@ describe('Documents page', () => {
     await user.upload(screen.getByLabelText(/^File/), new File(['%PDF'], 'broken.pdf'));
     await user.click(screen.getByRole('button', { name: 'Upload' }));
     expect(await screen.findByText(/Failed after 1 attempt\(s\): IngestError/)).toBeInTheDocument();
+  });
+
+  it('says when a newer version replaced an upload before it was polled', async () => {
+    const replaced = { ...queuedJob, status: 'replaced', attempts: 1, event: undefined };
+    server.use(
+      http.post('/api/documents', () => HttpResponse.json(queuedJob, { status: 202 })),
+      http.get(`/api/documents/${queuedJob.id}`, () => HttpResponse.json(replaced)),
+    );
+    const { user } = renderApp('/documents', { apiKey: KEY });
+    await user.upload(screen.getByLabelText(/^File/), markdownFile());
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    await waitFor(
+      () => expect(screen.getByText(/newer version of the same file/)).toBeInTheDocument(),
+      { timeout: 5_000 },
+    );
+  });
+
+  it('says when a duplicate retired the old version of its file name', async () => {
+    server.use(
+      http.post('/api/documents', () =>
+        HttpResponse.json({ ...uploadedAgain, replaced: '0123456789abcdef' }),
+      ),
+    );
+    const { user } = renderApp('/documents', { apiKey: KEY });
+    await user.upload(screen.getByLabelText(/^File/), markdownFile());
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('already in the store as "Calibration Laboratory Rules"');
+    expect(status).toHaveTextContent('The earlier version 0123456789abcdef was removed.');
   });
 
   it('shows an error when the API is offline', async () => {

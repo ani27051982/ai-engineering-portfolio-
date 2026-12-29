@@ -20,7 +20,8 @@ from docqa.events.kafka import (
 
 KAFKA_VARS = ("KAFKA_BOOTSTRAP_SERVERS", "KAFKA_SECURITY_PROTOCOL", "KAFKA_SASL_MECHANISM",
               "KAFKA_SASL_USERNAME", "KAFKA_SASL_PASSWORD", "KAFKA_SSL_CA_LOCATION",
-              "KAFKA_REPLICATION_FACTOR", "KAFKA_CREATE_TOPICS", "REDIS_URL", "REDIS_CA_CERT")
+              "KAFKA_REPLICATION_FACTOR", "KAFKA_CREATE_TOPICS", "KAFKA_COMPRESSION", "REDIS_URL",
+              "REDIS_CA_CERT")
 PASSWORD = "not-a-real-password"
 MSK = {"KAFKA_BOOTSTRAP_SERVERS": "b-1.example.kafka.region.amazonaws.com:9096",
        "KAFKA_SECURITY_PROTOCOL": "SASL_SSL", "KAFKA_SASL_MECHANISM": "SCRAM-SHA-512",
@@ -105,6 +106,7 @@ def test_ssl_without_sasl(env):
      "KAFKA_SSL_CA_LOCATION"),
     ({"KAFKA_REPLICATION_FACTOR": "0"}, "KAFKA_REPLICATION_FACTOR"),
     ({"KAFKA_REPLICATION_FACTOR": "three"}, "KAFKA_REPLICATION_FACTOR"),
+    ({"KAFKA_COMPRESSION": "brotli"}, "KAFKA_COMPRESSION"),
     ({"REDIS_URL": "http://cache:6379"}, "REDIS_URL"),
 ])
 def test_bad_settings_fail_at_startup(env, values, message):
@@ -191,3 +193,11 @@ def test_postgres_sslmode():
     assert postgres_sslmode("postgresql://u:p@db:5432/doc_qa_citations?sslmode=require") \
         == "require"
     assert postgres_sslmode("postgresql://u:p@localhost:5432/docqa") == "prefer"
+
+
+@pytest.mark.parametrize("compression", ["gzip", "none"])
+def test_compression_setting_reaches_every_producer(env, compression):
+    # Event Hubs accepts nothing else; the azure overlay sets gzip.
+    settings = env(**MSK, KAFKA_COMPRESSION=compression)
+    for role in ("api", "worker", "analytics"):
+        assert producer_config(settings, role)["compression.type"] == compression

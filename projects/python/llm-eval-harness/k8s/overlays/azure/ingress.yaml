@@ -1,9 +1,12 @@
 # The read API (`evalh serve`) on its own host. Every endpoint but /livez and /health needs the
-# X-API-Token header when EVALH_API_TOKEN is set (from the operator-managed secret).
+# X-API-Token header (EVALH_API_TOKEN, from the operator-managed secret). That is one shared token and no
+# login, so NGINX only admits the CIDRs in whitelist-source-range (your office or VPN ranges).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: evalh-api
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:

@@ -30,8 +30,8 @@ g.arrow([(1280,724),(1222,724)]); g.arrow([(730,724),(672,724)])
 Y0,Y1=869,1024
 g.box(40,Y0,390,Y1,"Reports",["results.json with traces,","summary.md (step","summary), junit.xml"],'green')
 g.box(440,Y0,720,Y1,"Baseline",["baselines/*.json, or","latest passing run","on main in Postgres"],'gray')
-g.box(770,Y0,1180,Y1,"Regression gate",["fail if pass rate drops > 0.05,","a passing critical case fails,","or judge score drops > 0.25"],'red',w=4,step=8)
-g.box(1230,Y0,1470,Y1,"CI result",["diff table;","exit 0 pass,","exit 1 regression"],'green')
+g.box(770,Y0,1180,Y1,"Regression gate",["fail if pass rate drops > 0.05,","judge > 0.25, a critical case","fails, or a trial has no result"],'red',w=4,step=8)
+g.box(1230,Y0,1470,Y1,"CI result",["diff table;","exit 0 pass,","exit 1 gate failed"],'green')
 g.box(1520,Y0,1760,Y1,"Stored run",["run, cases, trials,","judge scores and","verdict in Postgres"],'blue')
 g.arrow([(245,799),(245,867)],"results",(257,802))
 g.arrow([(245,834),(975,834),(975,867)])
@@ -75,7 +75,7 @@ g.d.text((40,2182),"Kubernetes (kustomize): base = workers (HPA), results sink, 
 g.foot(2234,"1 suite  •  2 validate  •  3 run trials  •  4 agent and tools  •  5 rule checks  •  6 judge  •  7 aggregate  •  8 gate against the baseline",
        "Commands: evalh run | compare | baseline | validate | worker | results-sink | trend | topics | migrate | judge-cache | healthcheck | serve",
        "Local run: demo passes the gate (54 of 54 trials), demo-regressed fails it (18 of 54); a repeat run took all 18 judge verdicts from Redis",
-       "Synthetic data, stand-in agent and judge (not models). 156 tests: 132 offline, 24 on local Postgres, Redis and Kafka; dashboard: 37 (run here).")
+       "Synthetic data, stand-in agent and judge (not models). 322 tests: 291 offline, 31 on local Postgres, Redis and Kafka; dashboard: 39 (run here).")
 # ---- lines between the bands, drawn after every band so no band covers them ---------------
 g.arrow([(1140,305),(1140,356),(630,356),(630,407)],"run(case, seed)",(980,332))
 g.arrow([(1138,356),(1500,356),(1500,407)])

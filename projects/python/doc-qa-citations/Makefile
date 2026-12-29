@@ -4,6 +4,8 @@ DOCQA_DB ?= var/docqa.db
 DOCQA_API_KEY ?= dev-api-key
 DOCQA_BLOB_DIR ?= var/blobs
 KAFKA ?= localhost:9092
+# A local PostgreSQL with pgvector. For the one of docker compose, add
+#   PG=postgresql://docqa:docqa-local@localhost:5432/docqa
 PG ?= postgresql://portfolio:portfolio@localhost:5432/docqa
 REDIS ?= redis://localhost:6379/5
 Q ?= How many days of annual leave do full-time employees get?
@@ -61,6 +63,7 @@ test-kafka:
 	KAFKA_BOOTSTRAP_SERVERS=$(KAFKA) $(PYTHON) -m pytest -m kafka
 
 # PostgreSQL (pgvector) as the store and Redis as the cache, e.g. `docker compose up -d postgres redis`
+# and `make migrate PG=postgresql://docqa:docqa-local@localhost:5432/docqa` (the same PG for the others)
 migrate:
 	DATABASE_URL=$(PG) $(PYTHON) -m docqa migrate
 

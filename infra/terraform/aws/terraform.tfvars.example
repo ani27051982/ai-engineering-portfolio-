@@ -17,6 +17,9 @@ cluster_admin_principal_arns         = ["arn:aws:iam::111122223333:role/platform
 # Deploy a subset while trying things out.
 # projects = ["doc-qa-citations", "streaming-rag-service", "incident-response-agents"]
 
+# The shared sign-in (Keycloak and its gateway), which the cloud overlays of order-saga-ai need.
+# enable_sign_in = true
+
 # scram works with every Kafka client; iam needs the MSK IAM signer in the client.
 kafka_auth_mode = "scram"
 

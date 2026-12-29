@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 KAFKA_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+KAFKA_COMPRESSIONS = ("none", "gzip", "snappy", "lz4", "zstd")
 KAFKA_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
 
 
@@ -201,6 +202,7 @@ class Settings:
     topic_predictions_dlq: str = "model-serving.predictions.dlq"
     topic_releases: str = "model-serving.releases"
     kafka_buffer_messages: int = 100_000
+    kafka_compression: str = "lz4"  # Azure Event Hubs accepts only gzip or none
     log_consumer_group: str = "model-serving-log-writer"
     log_consumer_batch: int = 500
     max_attempts: int = 5
@@ -246,6 +248,9 @@ class Settings:
         if self.kafka_replication_factor < 1:
             raise ConfigError(f"KAFKA_REPLICATION_FACTOR must be at least 1, "
                               f"got {self.kafka_replication_factor}")
+        if self.kafka_compression not in KAFKA_COMPRESSIONS:
+            raise ConfigError(f"KAFKA_COMPRESSION must be one of {', '.join(KAFKA_COMPRESSIONS)}, "
+                              f"got {self.kafka_compression!r}")
         if self.redis_url:
             redis_tls_options(self.redis_url, self.redis_ca_cert)
         return self
@@ -287,6 +292,7 @@ class Settings:
             topic_predictions=_env_str("KAFKA_TOPIC_PREDICTIONS", d.topic_predictions),
             topic_predictions_dlq=_env_str("KAFKA_TOPIC_PREDICTIONS_DLQ", d.topic_predictions_dlq),
             topic_releases=_env_str("KAFKA_TOPIC_RELEASES", d.topic_releases),
+            kafka_compression=_env_str("KAFKA_COMPRESSION", d.kafka_compression),
             kafka_buffer_messages=_env_int("KAFKA_BUFFER_MESSAGES", d.kafka_buffer_messages),
             log_consumer_group=_env_str("KAFKA_LOG_CONSUMER_GROUP", d.log_consumer_group),
             log_consumer_batch=_env_int("KAFKA_LOG_CONSUMER_BATCH", d.log_consumer_batch),

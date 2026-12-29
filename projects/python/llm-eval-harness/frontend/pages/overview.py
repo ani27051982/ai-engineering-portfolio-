@@ -11,7 +11,8 @@ from eval_ui import state, views
 st.title("Eval overview")
 st.caption("Latest run of each agent under test, its regression gate verdict, and the most recent runs.")
 
-runs = state.read_or_stop("runs", None, None, 200)
+NEWEST = 200  # runs read for this page
+runs = state.read_or_stop("runs", None, None, NEWEST)
 if not runs:
     st.info(
         "No runs in the history yet. Run a suite with `make eval` (report files) or `make eval-db` "
@@ -22,10 +23,15 @@ if not runs:
 latest = views.latest_per_agent(runs)
 failing = [r for r in latest if r["gate"].get("evaluated") and not r["gate"].get("passed")]
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Runs", len(runs), border=True)
+total = len(runs)
+if total == NEWEST:  # there may be more: the suites carry the count of the whole history
+    total = max(total, sum(s["runs"] for s in state.read_or_stop("suites")))
+c1.metric("Runs", total, border=True)
 c2.metric("Suites", len({r["suite"] for r in runs}), border=True)
 c3.metric("Agents", len(latest), border=True)
 c4.metric("Failing gates (latest)", len(failing), border=True)
+if total > len(runs):
+    st.caption(f"Suites, agents and gates are those of the newest {len(runs)} runs.")
 
 st.subheader("Latest run per agent")
 for run in latest:

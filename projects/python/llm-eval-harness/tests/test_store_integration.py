@@ -8,6 +8,7 @@ The module works in a schema of its own (evalh_it_<random>), created by the migr
 afterwards, so it never touches the tables of a real deployment in the same database.
 """
 
+import copy
 import json
 import shutil
 
@@ -15,12 +16,17 @@ import pytest
 from psycopg import sql
 
 from evalh.cli import main
-from evalh.distributed.cluster import run_on_memory_bus
+from evalh.distributed import messages as m
+from evalh.distributed.cluster import memory_settings, run_on_memory_bus
 from evalh.distributed.coordinator import publish_run_completed
+from evalh.distributed.kafka_client import ensure_topics
+from evalh.distributed.memory import MemoryBus
 from evalh.gate import GateThresholds, compare
 from evalh.judge import StandInJudge
 from evalh.runner import run_suite
 from evalh.store import migrate as mig
+from evalh.store.db import DbSettings
+from evalh.store.results_store import ResultsStore
 from evalh.store.sink import ResultsSink
 from evalh.wiring import build_target
 from tests.conftest import BASELINE_PATH, DATABASE_URL, SUITE_PATH
@@ -193,6 +199,112 @@ def test_cli_reports_a_missing_schema(pg_env, capsys):
     env, _ = pg_env
     assert main(["trend", "support-agent", "--source", "postgres"], {**env, "EVALH_DB_SCHEMA": "evalh_it_absent"}) == 5
     assert "run `python -m evalh migrate` first" in capsys.readouterr().err
+
+
+def trial_messages(demo_suite, run_id):
+    """trial.completed payloads of one run, as a worker sends them."""
+    results = local_run(demo_suite, "demo")
+    return [{"run_id": run_id, "trial_id": f"{run_id}:{c['id']}:{t['trial']}", "suite": "support-agent",
+             "target": "demo", "case_id": c["id"], "trial": t["trial"], "worker_id": "w", "attempts": 1,
+             "judge": "j", "outcome": copy.deepcopy(t), "completed_at": "2026-12-29T10:00:00+00:00"}
+            for c in results["cases"] for t in c["trial_results"]]
+
+
+def test_an_answer_jsonb_cannot_hold_is_stored_with_the_characters_replaced(pg_env, demo_suite):
+    _, store = pg_env
+    msg = trial_messages(demo_suite, "it-nul")[0]
+    msg["outcome"]["trace"]["output"] = "x\x00y\ud800"
+    msg["outcome"]["failures"] = ["bad \x00"]
+    assert store.apply_messages([(m.TRIAL_COMPLETED, msg)]).trials_inserted == 1
+    assert one(store, "SELECT trace->>'output', failures->>0 FROM trials WHERE run_id = 'it-nul'") == \
+        ("x\ufffdy\ufffd", "bad \ufffd")
+
+
+def test_the_sink_stores_the_good_records_around_one_postgres_refuses(pg_env, demo_suite):
+    """A token count above 32 bits passes the JSON Schema; before, it stopped the sink for every run."""
+    _, store = pg_env
+    bus, settings = MemoryBus(), memory_settings()
+    ensure_topics(settings, bus)
+    good, bad, last = trial_messages(demo_suite, "it-poison")[:3]
+    bad["outcome"]["trace"]["total_tokens"] = 2**40
+    for p in (good, bad, last):
+        p.update(schema_version=1, type=m.TRIAL_COMPLETED, agent_llm="a")
+        value, headers = m.encode(m.TRIAL_COMPLETED, p, producer_id="t")
+        bus.producer({}).produce(settings.results_topic, value=value, key=b"it-poison", headers=headers)
+    sink = ResultsSink(settings, bus, store, group_id="it-sink-poison", exit_when_idle_s=0.5, poll_timeout_s=0.05,
+                       log=lambda _: None)
+    stats = sink.run()
+    assert stats.rejected == 1 and sum(bus.committed("it-sink-poison").values()) == 3
+    assert store.run_counts("it-poison")["trials"] == 2
+
+
+def test_a_run_is_stored_although_the_idle_connection_was_closed(pg_env, demo_suite):
+    """A long run leaves the pooled connection idle; a server restart or a proxy closes it meanwhile."""
+    import psycopg
+
+    env, _ = pg_env
+    store = ResultsStore.open(DbSettings.from_env({**env, "EVALH_DB_POOL_MAX": "1"}))
+    try:
+        pid = one(store, "SELECT pg_backend_pid()")[0]
+        with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+            assert conn.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone()[0]
+        _, counts = save(store, local_run(demo_suite, "demo"), "it-idle", branch="idle")
+        assert counts.runs_completed == 1
+    finally:
+        store.close()
+
+
+def test_the_baseline_is_of_the_same_target_and_of_a_complete_run(pg_env, demo_suite):
+    _, store = pg_env
+    good = local_run(demo_suite, "demo")
+    save(store, good, "it-target-a", branch="targets")
+    save(store, {**good, "target": "http://other/chat"}, "it-target-b", branch="targets")
+    # Passed under a version whose gate did not look at judge errors and unreachable agents.
+    ungraded = {**good, "summary": {**good["summary"], "judge_errors": 3}}
+    store.save_run(ungraded, run_id="it-target-c", transport="local", git_sha=None, branch="targets", gate_passed=True)
+    down = copy.deepcopy(good)
+    down["cases"][-1]["failures"] = ["target error: ConnectError: refused"]
+    store.save_run(down, run_id="it-target-d", transport="local", git_sha=None, branch="targets", gate_passed=True)
+
+    def ref(target):
+        return store.latest_passing_baseline("support-agent", "targets", target)[1]
+
+    assert "(it-target-a," in ref("demo") and "(it-target-b," in ref("http://other/chat")
+    assert "on targets of target http://other/chat (it-target-b," in ref("never-run")
+
+
+def test_a_kafka_run_is_stored_with_its_lost_trials_and_the_whole_summary(pg_env, demo_suite):
+    _, store = pg_env
+
+    class Down:
+        name = "demo"
+
+        def __init__(self):
+            self.inner, _ = build_target("demo", STUB)
+
+        def run(self, case_input, seed, case_id=""):
+            if case_id == "off-topic-request":
+                raise ConnectionError("refused")
+            return self.inner.run(case_input, seed, case_id)
+
+    results, bus, settings = run_on_memory_bus(demo_suite, "demo", lambda n: (Down(), "a"), JUDGE, workers=2, seed=7)
+    run_id = results["distributed"]["run_id"]
+    verdict = compare(results, BASELINE, GateThresholds())
+    assert not verdict.passed and "this run is incomplete: 3 trial(s) have no result" in verdict.failures
+    publish_run_completed(settings, bus, results, transport="memory", gate_passed=False,
+                          gate_failures=verdict.failures, gate_metrics=verdict.metrics, baseline="b", git_sha=None)
+    ResultsSink(settings, bus, store, group_id="it-sink-lost", exit_when_idle_s=0.5, poll_timeout_s=0.05,
+                log=lambda _: None).run()
+    assert store.run_counts(run_id)["trials"] == 54
+    lost = one(store, "SELECT count(*), min(failures->>0) FROM trials WHERE run_id = %s AND case_id = %s",
+               (run_id, "off-topic-request"))
+    assert lost[0] == 3 and lost[1].startswith("error: dead-lettered")
+    run = store.get_run(run_id)
+    assert run["summary"]["by_tag"] and run["summary"]["latency_ms"]["p50"] and run["gate"]["metrics"]
+    # A result that arrives after the coordinator stopped waiting changes nothing.
+    late = {**trial_messages(demo_suite, run_id)[0], "case_id": "off-topic-request"}
+    late["trial_id"] = f"{run_id}:off-topic-request:1"
+    assert store.apply_messages([(m.TRIAL_COMPLETED, late)]).trials_duplicate == 1
 
 
 @pytest.fixture(scope="module", autouse=True)

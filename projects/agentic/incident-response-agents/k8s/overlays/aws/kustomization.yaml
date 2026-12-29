@@ -16,10 +16,10 @@ resources:
   - kafka-topics-job.yaml
 images:
   - name: incident-response-agents
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/incident-response-agents
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/incident-response-agents
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: incident-response-agents-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/incident-response-agents-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/incident-response-agents-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: agentops-config

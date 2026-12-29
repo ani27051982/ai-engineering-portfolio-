@@ -14,7 +14,7 @@ import numpy as np
 from .bm25 import BM25
 from .config import Settings
 from .embeddings import Embedder
-from .store import ChunkRow, Store
+from .store import ChunkRow, CorpusChanged, EmbedderMismatch, Store
 from .text import tokenize
 
 Mode = Literal["bm25", "vector", "hybrid", "pg", "pg-fts", "pg-vector"]
@@ -86,6 +86,8 @@ class _Index:
     chunks: list[ChunkRow]
     bm25: BM25
     matrix: np.ndarray | None
+    embedder: str | None  # that built the matrix
+    has_words: np.ndarray | None  # False for a passage without a single word: a zero vector
 
 
 class Retriever:
@@ -117,15 +119,24 @@ class Retriever:
         return lambda term: table.get(term, fallback)
 
     def ensure_embeddings(self) -> int:
-        """Re-embed every chunk if the store was built with a different embedder."""
-        stored = self.store.embedder_name()
-        if stored is None or stored == self.embedder.name:
-            return 0
-        chunks, _ = self.store.load_chunks()
-        if chunks:
-            vectors = self.embedder.embed([c.text for c in chunks])
-            self.store.replace_embeddings([c.id for c in chunks], vectors, self.embedder.name)
-        return len(chunks)
+        """Re-embed every chunk if the store was built with a different embedder, or if an
+        older release left vectors of two embedders in it."""
+        for last in (False, False, True):
+            stored = self.store.embedder_name()
+            if stored is None or (stored == self.embedder.name
+                                  and not self.store.mixed_vectors()):
+                return 0
+            chunks = self.store.chunk_texts()
+            if not chunks:
+                return 0
+            vectors = self.embedder.embed([text for _, text in chunks])
+            try:
+                self.store.replace_embeddings([i for i, _ in chunks], vectors, self.embedder.name)
+                return len(chunks)
+            except CorpusChanged:
+                if last:
+                    raise
+        raise AssertionError("unreachable")
 
     def index(self) -> _Index:
         revision = self.store.revision()
@@ -137,7 +148,8 @@ class Retriever:
                     k1=self.settings.bm25_k1,
                     b=self.settings.bm25_b,
                 )
-                self._index = _Index(revision, chunks, bm25, matrix)
+                self._index = _Index(revision, chunks, bm25, matrix, self.store.embedder_name(),
+                                     None if matrix is None else matrix.any(axis=1))
             return self._index
 
     def idf(self, term: str) -> float:
@@ -149,10 +161,19 @@ class Retriever:
     def _vector_ranking(self, idx: _Index, query: str, n: int) -> list[tuple[int, float]]:
         if idx.matrix is None:
             return []
+        self._check_embedder(idx.embedder)
         q = self.query_embedder.embed([query])[0]
+        if not q.any():  # not a single word: nothing is near it
+            return []
         sims = idx.matrix @ q
-        order = np.argsort(-sims, kind="stable")[:n]
+        order = np.argsort(-sims, kind="stable")
+        order = order[idx.has_words[order]][:n]
         return [(int(i), float(sims[i])) for i in order]
+
+    def _check_embedder(self, stored: str | None) -> None:
+        """Another process may re-embed the corpus while this one runs."""
+        if stored is not None and stored != self.embedder.name:
+            raise EmbedderMismatch(stored, self.embedder.name)
 
     def _pg_search(self, query: str, mode: str, k: int) -> list[Hit]:
         if not self.has_pg:
@@ -163,8 +184,9 @@ class Retriever:
         fts = self.store.search_fts(query, depth) if mode in ("pg", "pg-fts") else []  # type: ignore[attr-defined]
         vector = []
         if mode in ("pg", "pg-vector"):
+            self._check_embedder(self.store.embedder_name())
             q = self.query_embedder.embed([query])[0]
-            vector = self.store.search_vector(q, depth)  # type: ignore[attr-defined]
+            vector = self.store.search_vector(q, depth) if q.any() else []  # type: ignore[attr-defined]
         rows = {c.id: c for c, _ in fts} | {c.id: c for c, _ in vector}
         fts_info = {c.id: RankScore(r, s) for r, (c, s) in enumerate(fts, start=1)}
         vector_info = {c.id: RankScore(r, s) for r, (c, s) in enumerate(vector, start=1)}

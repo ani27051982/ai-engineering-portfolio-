@@ -54,8 +54,9 @@ spec:
                 name: docqa-config
             - secretRef:
                 name: docqa-secrets
-          # The poll loop touches WORKER_HEARTBEAT_FILE at most every 5 seconds; a file
-          # older than a minute means the loop is stuck.
+          # The poll loop touches WORKER_HEARTBEAT_FILE at most every 5 seconds, and a thread
+          # does while a record is processed, for at most 270 seconds. A file older than a
+          # minute means that the worker is stuck.
           readinessProbe:
             exec:
               command: ["sh", "-c", "test -n \"$(find /tmp/docqa-worker.heartbeat -mmin -1 2>/dev/null)\""]

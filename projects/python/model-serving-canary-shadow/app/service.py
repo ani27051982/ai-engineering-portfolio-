@@ -18,15 +18,18 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+import uuid
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
 
-from .comparison import PredictionLog, PredictionRecord, build_report
+from .comparison import PredictionLog, PredictionRecord, build_report, rounded
 from .config import Settings
 from .gates import evaluate_gates
 from .metrics import Metrics
+from .mirror import MirrorPool
+from .outage import is_outage
 from .registry import ModelRegistry, RegistryError
 from .router_store import (
     LocalRouterStore,
@@ -38,6 +41,8 @@ from .router_store import (
 from .routing import Mode, RouterState, choose_route
 
 logger = logging.getLogger(__name__)
+
+MIRROR_WAIT_S = 1.0  # a report waits this long for copies this replica has queued
 
 
 class ServiceError(Exception):
@@ -63,7 +68,9 @@ class ServingService:
         self.log = PredictionLog(settings.log_capacity)
         self.metrics = Metrics()
         self._models: dict[str, Any] = {}
+        self._model_lock = threading.Lock()  # not _lock: a request must not wait for an admin
         self._lock = threading.RLock()
+        self.mirrors = MirrorPool()
         self.store: RouterStore = router_store or LocalRouterStore(
             settings.resolved_state_file, registry
         )
@@ -85,7 +92,7 @@ class ServingService:
     def _model(self, version: str) -> Any:
         model = self._models.get(version)
         if model is None:
-            with self._lock:
+            with self._model_lock:
                 model = self._models.get(version)
                 if model is None:
                     model = self.registry.load(version)
@@ -119,18 +126,22 @@ class ServingService:
         model = self._model(version)
         x = np.asarray(features, dtype=float).reshape(1, -1)
         start = time.perf_counter()
-        proba = model.predict_proba(x)[0]
+        proba = np.asarray(model.predict_proba(x)[0], dtype=float)
         latency_ms = (time.perf_counter() - start) * 1000
+        # NaN would pass every comparison unseen, and the prediction log refuses it.
+        if not np.all((proba >= 0) & (proba <= 1 + 1e-9)):
+            raise ValueError(f"{version} returned values that are no probabilities")
         classes = list(getattr(model, "classes_", range(len(proba))))
         positive_idx = classes.index(1) if 1 in classes else len(proba) - 1
         prediction = int(classes[int(np.argmax(proba))])
-        return prediction, float(proba[positive_idx]), latency_ms
+        return prediction, min(1.0, float(proba[positive_idx])), latency_ms
 
-    def _record(self, request_id, version, role, route, window_id, result=None, error=None,
-                latency=0.0):
+    def _record(self, call_id, caller_id, version, role, route, window_id, result=None,
+                error=None, latency=0.0):
         prediction, probability = (result[0], result[1]) if result else (None, None)
         record = PredictionRecord(
-            request_id=request_id,
+            request_id=call_id,
+            caller_id=caller_id,
             version=version,
             role=role,
             route=route,
@@ -149,10 +160,8 @@ class ServingService:
         if self.events is not None:
             self.events.prediction(record)
 
-    def predict(
-        self, features: Sequence[float], request_id: str
-    ) -> tuple[dict[str, Any], Callable[[], None] | None]:
-        """Score a request. Returns the response and an optional background mirror task."""
+    def predict(self, features: Sequence[float], caller_id: str) -> dict[str, Any]:
+        """Score a request. A shadow or mirror copy is only queued here."""
         state = self.state
         if state.production_version is None:
             raise ServiceError(503, "no production model is registered; run training first")
@@ -161,7 +170,10 @@ class ServingService:
         if expected is not None and len(features) != expected:
             raise ServiceError(422, f"expected {expected} features, got {len(features)}")
 
-        decision = choose_route(state, request_id, self.settings.canary_mirror)
+        # The caller's id only picks the bucket. The call gets an id of its own, shared by the
+        # versions that score it, so a caller who comes back is counted every time.
+        call_id = uuid.uuid4().hex
+        decision = choose_route(state, caller_id, self.settings.canary_mirror)
         route = decision.route.value
         window = state.window_id
         start = time.perf_counter()
@@ -169,48 +181,49 @@ class ServingService:
             prediction, probability, latency = self._score(decision.serve_version, features)
         except Exception as exc:
             latency = (time.perf_counter() - start) * 1000
-            self._record(request_id, decision.serve_version, "served", route, window,
+            self._record(call_id, caller_id, decision.serve_version, "served", route, window,
                          error=repr(exc), latency=latency)
             self.metrics.inc("gateway_prediction_errors_total", version=decision.serve_version, role="served")
             raise ServiceError(500, f"model {decision.serve_version} failed to score request") from exc
 
-        self._record(request_id, decision.serve_version, "served", route, window,
+        self._record(call_id, caller_id, decision.serve_version, "served", route, window,
                      (prediction, probability), latency=latency)
         self.metrics.inc("gateway_requests_total", version=decision.serve_version, route=route)
 
-        response = {
+        mirror_version = decision.mirror_version
+        if mirror_version and not self.mirrors.submit(
+                lambda: self._mirror(mirror_version, list(features), call_id, caller_id, route,
+                                     window)):
+            self.metrics.inc("gateway_mirror_dropped_total", version=mirror_version)
+            if self.mirrors.stuck():
+                # Evidence: a candidate that hangs must not pass the error gate on the copies
+                # that it answered before.
+                self._record(call_id, caller_id, mirror_version, "mirror", route, window,
+                             error="not scored: the threads for copies hang")
+
+        return {
             "prediction": prediction,
             "probability": round(probability, 6),
             "model_version": decision.serve_version,
             "route": route,
-            "request_id": request_id,
+            "request_id": caller_id,
         }
 
-        mirror_task = None
-        if decision.mirror_version:
-            mirror_version = decision.mirror_version
-            features_copy = list(features)
-
-            def mirror_task() -> None:
-                self._mirror(mirror_version, features_copy, request_id, route, window)
-
-        return response, mirror_task
-
-    def _mirror(self, version: str, features: list[float], request_id: str, route: str,
-                window_id: str = "") -> None:
+    def _mirror(self, version: str, features: list[float], call_id: str, caller_id: str,
+                route: str, window_id: str) -> None:
         """Score a copy of the request. Never raises and never touches the response."""
         start = time.perf_counter()
         try:
             prediction, probability, latency = self._score(version, features)
         except Exception as exc:  # a broken candidate must not affect callers
             latency = (time.perf_counter() - start) * 1000
-            self._record(request_id, version, "mirror", route, window_id, error=repr(exc),
-                         latency=latency)
+            self._record(call_id, caller_id, version, "mirror", route, window_id,
+                         error=repr(exc), latency=latency)
             self.metrics.inc("gateway_prediction_errors_total", version=version, role="mirror")
             logger.warning("mirror scoring failed for %s: %r", version, exc)
             return
-        self._record(request_id, version, "mirror", route, window_id, (prediction, probability),
-                     latency=latency)
+        self._record(call_id, caller_id, version, "mirror", route, window_id,
+                     (prediction, probability), latency=latency)
         self.metrics.inc("gateway_mirror_predictions_total", version=version)
 
     # ---- admin ----------------------------------------------------------------
@@ -226,8 +239,13 @@ class ServingService:
             raise ServiceError(409, str(exc)) from exc
         except RouterStoreUnavailable as exc:
             raise ServiceError(503, str(exc)) from exc
+        except Exception as exc:
+            if is_outage(exc):
+                raise ServiceError(503, f"the registry is not available: {exc}") from exc
+            raise
 
     def _put(self, state: RouterState) -> None:
+        self.store.renew_lock()  # loading a model may have taken long: still the holder?
         self.store.put(state)
         self._refresh_gauges(state)
 
@@ -239,7 +257,7 @@ class ServingService:
         clear_candidate: bool = False,
     ) -> dict[str, Any]:
         with self._exclusive():
-            current = self.state
+            current = self.store.read_locked()
             new = RouterState(**vars(current))
             if clear_candidate:
                 new.candidate_version = None
@@ -252,6 +270,9 @@ class ServingService:
                 if candidate_version == new.production_version:
                     raise ServiceError(409, "candidate must differ from the production version")
                 new.candidate_version = candidate_version
+                if candidate_version != current.candidate_version:
+                    # Nothing is known about it yet: it does not inherit the old one's share.
+                    new.mode, new.canary_percent = Mode.OFF, 0.0
             if mode is not None:
                 new.mode = Mode(mode)
             if canary_percent is not None:
@@ -261,24 +282,47 @@ class ServingService:
             if new.mode is not Mode.OFF and new.candidate_version is None:
                 raise ServiceError(409, f"mode '{new.mode.value}' needs a candidate_version")
 
-            if new.candidate_version:
-                self._model(new.candidate_version)  # fail fast if it cannot load
+            if new.candidate_version and (new.mode is not Mode.OFF
+                                          or new.candidate_version != current.candidate_version):
+                self._check_candidate(new)  # but a bad candidate can always be switched off
             if new.candidate_version != current.candidate_version:
                 new.window_id = new_window_id()  # a new candidate starts a new comparison
                 self.log.clear()
             self._put(new)
             return new.to_dict()
 
+    def _load_for_admin(self, version: str) -> Any:
+        """Load a version before anything changes, or refuse the action."""
+        try:
+            return self._model(version)
+        except Exception as exc:
+            if is_outage(exc):
+                raise
+            raise ServiceError(409, f"{version} cannot be loaded, nothing was changed: "
+                                    f"{exc!r}") from exc
+
+    def _check_candidate(self, new: RouterState) -> None:
+        """Refuse a candidate that cannot load or that reads other inputs than production."""
+        needs = getattr(self._load_for_admin(new.candidate_version), "n_features_in_", None)
+        gets = self.expected_features(new.production_version) if new.production_version else None
+        if None not in (needs, gets) and needs != gets:
+            raise ServiceError(409, f"{new.candidate_version} needs {needs} features, production "
+                                    f"{new.production_version} gets {gets}")
+
     def reset_comparison(self) -> dict[str, Any]:
         with self._exclusive():
-            new = RouterState(**vars(self.state))
+            new = self.store.read_locked()
             new.window_id = new_window_id()
             self.log.clear()
             self._put(new)
             return {"cleared": True, "window_id": new.window_id}
 
-    def compare(self, state: RouterState | None = None) -> dict[str, Any]:
-        state = state or self.state
+    def compare(self) -> dict[str, Any]:
+        """The report for people; the gates in it were evaluated on the exact values."""
+        return rounded(self._report(self.state))
+
+    def _report(self, state: RouterState) -> dict[str, Any]:
+        self.mirrors.wait(MIRROR_WAIT_S)
         prod, cand = state.production_version, state.candidate_version
         if self.pg_log is not None:
             try:
@@ -306,16 +350,35 @@ class ServingService:
         except RegistryError:
             return {}
 
-    def promote(self) -> dict[str, Any]:
+    def _check_expected(self, state: RouterState, expected: str | None) -> None:
+        """The admin may say which production version they saw. If it is another one now
+        (somebody was faster, or the same call was sent twice), nothing is done."""
+        if expected is not None and state.production_version != expected:
+            raise ServiceError(409, f"production is {state.production_version}, not {expected}: "
+                                    "nothing was changed")
+
+    def _save_after_release(self, new: RouterState) -> None:
+        """The production pointer has moved: a router store that fails now does not undo that.
+        Every replica takes the production version from the registry within the cache time."""
+        self.log.clear()
+        try:
+            self._put(new)
+        except (ReleaseLockBusy, RouterStoreUnavailable) as exc:
+            logger.warning("%s is production, but the router state was not saved: %s",
+                           new.production_version, exc)
+
+    def promote(self, expected_production: str | None = None) -> dict[str, Any]:
         with self._exclusive():
-            state = self.state
-            report = self.compare(state)
+            state = self.store.read_locked()
+            self._check_expected(state, expected_production)
+            report = self._report(state)
             gates = report["promotion_gates"]
             if not gates["passed"]:
                 self.metrics.inc("gateway_promotions_blocked_total")
                 raise ServiceError(
                     409, {"message": "promotion blocked by gates", "promotion_gates": gates}
                 )
+            report = rounded(report)
             previous = state.production_version
             candidate = state.candidate_version
             cand_stats = report["versions"].get(candidate, {})
@@ -325,19 +388,19 @@ class ServingService:
                 "mean_probability_delta": report["mean_probability_delta"],
                 "candidate_error_rate": cand_stats.get("error_rate"),
             }
-            if getattr(self.registry, "records_audit", False):
-                self.registry.set_production(
-                    candidate, details={"window_id": state.window_id, **evidence}
-                )
-            else:
-                self.registry.set_production(candidate)
-            new = RouterState(production_version=candidate, window_id=new_window_id())
-            self.log.clear()
-            self._put(new)
+            details = ({"details": {"window_id": state.window_id, **evidence}}
+                       if getattr(self.registry, "records_audit", False) else {})
+            self.store.renew_lock()  # the report may have taken long: still the holder?
+            try:
+                self.registry.set_production(candidate, expected=previous, **details)
+            except RegistryError as exc:
+                raise ServiceError(409, str(exc)) from exc
             self.metrics.inc("gateway_promotions_total")
             if self.events is not None:
                 self.events.promoted(previous, candidate, state.window_id, evidence)
             logger.info("promoted %s (previous production %s)", candidate, previous)
+            new = RouterState(production_version=candidate, window_id=new_window_id())
+            self._save_after_release(new)
             return {
                 "promoted": candidate,
                 "previous_production": previous,
@@ -345,21 +408,26 @@ class ServingService:
                 "router": new.to_dict(),
             }
 
-    def rollback(self) -> dict[str, Any]:
+    def rollback(self, expected_production: str | None = None) -> dict[str, Any]:
         with self._exclusive():
-            current = self.state.production_version
+            state = self.store.read_locked()
+            self._check_expected(state, expected_production)
+            current = state.production_version
+            history = self.registry.production_history()
+            if not history:
+                raise ServiceError(409, "no earlier production version to roll back to")
+            self._load_for_admin(history[-1])  # a damaged model must not become production
+            self.store.renew_lock()
             try:
-                restored = self.registry.rollback_production()
+                restored = self.registry.rollback_production(expected=current)
             except RegistryError as exc:
                 raise ServiceError(409, str(exc)) from exc
-            self._model(restored)
-            new = RouterState(production_version=restored, window_id=new_window_id())
-            self.log.clear()
-            self._put(new)
             self.metrics.inc("gateway_rollbacks_total")
             if self.events is not None:
                 self.events.rolled_back(current, restored)
             logger.warning("rolled back production from %s to %s", current, restored)
+            new = RouterState(production_version=restored, window_id=new_window_id())
+            self._save_after_release(new)
             return {
                 "rolled_back_from": current,
                 "production_version": restored,
@@ -389,8 +457,11 @@ class ServingService:
         return self.metrics.render()
 
     def close(self) -> None:
-        """Graceful shutdown: flush the Kafka producer and the Postgres writer, stop the
-        Redis listener."""
+        """Graceful shutdown: finish the queued mirror copies, flush the Kafka producer and
+        the Postgres writer, stop the Redis listener."""
+        left = self.mirrors.close()
+        if left:
+            logger.warning("%d mirror copies were not scored before shutdown", left)
         if self.events is not None:
             left = self.events.close(5.0)
             if left:

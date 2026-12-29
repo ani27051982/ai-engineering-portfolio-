@@ -152,7 +152,8 @@ resource "aws_eks_node_group" "default" {
     max_unavailable = 1
   }
 
-  # The cluster autoscaler or Karpenter owns desired_size after the first apply.
+  # desired_size counts only at the first apply. Nothing installed here changes it afterwards: scale by hand
+  # (see infra/README.md) or install the cluster autoscaler or Karpenter, which then own it.
   lifecycle {
     ignore_changes = [scaling_config[0].desired_size]
   }
@@ -164,12 +165,14 @@ resource "aws_eks_node_group" "default" {
 }
 
 # bootstrap_self_managed_addons = false installs nothing by default, so the networking add-ons are managed
-# here: the CNI and kube-proxy before the nodes (nodes only turn Ready with a CNI), CoreDNS after them.
+# here: the CNI and kube-proxy before the nodes (nodes only turn Ready with a CNI), CoreDNS after them. The
+# CNI enforces NetworkPolicies only when told to; without the setting the projects' policies have no effect.
 resource "aws_eks_addon" "networking" {
   for_each = toset(["vpc-cni", "kube-proxy"])
 
   cluster_name                = aws_eks_cluster.main.name
   addon_name                  = each.value
+  configuration_values        = each.value == "vpc-cni" ? jsonencode({ enableNetworkPolicy = "true" }) : null
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "PRESERVE"
 }

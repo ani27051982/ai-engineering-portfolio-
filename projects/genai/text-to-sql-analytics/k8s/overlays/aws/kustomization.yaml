@@ -24,10 +24,10 @@ resources:
   - ingress.yaml
 images:
   - name: text-to-sql-analytics
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/text-to-sql-analytics
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/text-to-sql-analytics
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: text-to-sql-analytics-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/text-to-sql-analytics-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/text-to-sql-analytics-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: sql-config

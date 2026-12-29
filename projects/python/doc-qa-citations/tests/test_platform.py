@@ -20,7 +20,8 @@ QUESTION = {"question": "How many days of annual leave do full-time employees ge
 def test_migration_files_are_numbered_and_checksummed(tmp_path):
     migrations = discover()
     assert [(m.version, m.name) for m in migrations] == [(1, "documents_and_chunks"),
-                                                         (2, "question_events")]
+                                                         (2, "question_events"),
+                                                         (3, "text_version")]
     assert all(len(m.checksum) == 64 for m in migrations)
     assert "USING hnsw (embedding vector_cosine_ops)" in migrations[0].sql
     (tmp_path / "1_bad.sql").write_text("SELECT 1;")
@@ -38,6 +39,7 @@ def test_tsquery_is_a_disjunction_of_plain_words():
     assert tsquery_any("Hotel limit: Paris & (London)!") == "hotel | limit | london | paris"
     assert tsquery_any("!!! ???") is None
     assert tsquery_any("a:* | b <-> c") == "a | b | c"  # operators never get through
+    assert tsquery_any("Größe: कितने & दिन!") == "größe | कितने | दिन"
 
 
 def test_chunk_terms_use_the_bm25_tokenizer():

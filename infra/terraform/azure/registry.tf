@@ -1,8 +1,9 @@
 # Author: Animesh Kumar Dubey
 
 # One Azure Container Registry for all projects. ACR creates a repository on first push, so each project
-# pushes to <login_server>/<project-slug> (see the acr_repositories output). The admin user is off; the AKS
-# kubelet identity pulls with AcrPull (granted before the cluster exists) and CI pushes with its own Entra identity (AcrPush).
+# pushes its API image to <login_server>/<slug> and its web UI image to <login_server>/<slug>-ui (see the
+# workloads and sign_in outputs). The admin user is off; the AKS kubelet identity pulls with AcrPull (granted before the
+# cluster exists) and CI pushes with its own Entra identity (AcrPush).
 
 resource "azurerm_container_registry" "main" {
   name                = "${var.name_prefix}${local.env_short}${local.suffix}"

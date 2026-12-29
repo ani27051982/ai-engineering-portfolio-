@@ -1,10 +1,11 @@
 # Author: Animesh Kumar Dubey
 
-# One Artifact Registry Docker repository per project, immutable tags, vulnerability scanning and cleanup
+# One Artifact Registry Docker repository per project (and, with enable_sign_in, one each for the sign-in gateway and
+# Keycloak), immutable tags, vulnerability scanning and cleanup
 # policies. GKE nodes pull with roles/artifactregistry.reader (see kubernetes.tf).
 
 resource "google_artifact_registry_repository" "project" {
-  for_each = local.projects
+  for_each = toset(concat(keys(local.projects), local.sign_in_images))
 
   repository_id = each.key
   location      = var.region

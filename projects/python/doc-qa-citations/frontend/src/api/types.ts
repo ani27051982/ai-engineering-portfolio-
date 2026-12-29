@@ -40,12 +40,13 @@ export interface DocumentRow {
   status: 'ingested';
 }
 
-/** A Kafka-mode upload that is not ingested yet (queued or failed). */
+/** A Kafka-mode upload without a stored document: queued, failed, or replaced by a newer
+ * version of the same file since it was ingested. */
 export interface IngestJob {
   id: string;
   sha256: string;
   source: string;
-  status: 'queued' | 'ingested' | 'failed';
+  status: 'queued' | 'ingested' | 'failed' | 'replaced';
   attempts: number;
   error: string | null;
   correlation_id: string | null;

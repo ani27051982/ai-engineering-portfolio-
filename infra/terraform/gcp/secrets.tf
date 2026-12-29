@@ -19,9 +19,10 @@ locals {
     }
   }
 
-  bootstrap_projects = join("\n", [
-    for slug, p in local.projects : "${p.database} ${p.db_user} ${random_password.postgres_project[slug].result}"
-  ])
+  bootstrap_projects = join("\n", concat(
+    [for slug, p in local.projects : "${p.database} ${p.db_user} ${random_password.postgres_project[slug].result}"],
+    local.bootstrap_sign_in,
+  ))
 
   secret_replication_kms = var.kms_key_name == null ? [] : [var.kms_key_name]
 }
@@ -82,7 +83,7 @@ resource "google_secret_manager_secret_version" "db_bootstrap" {
     PGPASSWORD = random_password.postgres_admin.result
     PGSSLMODE  = "require"
     PROJECTS   = local.bootstrap_projects
-    # Terraform created the databases and users; the Job adds grants and the extension.
+    # Terraform already created the databases; the Job creates roles, grants and the extension.
     CREATE_DATABASES = "false"
   })
 }

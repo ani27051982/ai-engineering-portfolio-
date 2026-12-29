@@ -1,0 +1,30 @@
+# The scripts behind every project's 90% gate and coverage badge. A project's workflow runs only when that
+# project changes, so a change to the scripts is tested here, on small sample reports.
+#
+# Author: Animesh Kumar Dubey
+name: shared / coverage scripts
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/**"
+      - ".github/workflows/coverage-scripts.yml"
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - ".github/workflows/coverage-scripts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: bash -n .github/scripts/publish_coverage_badges.sh
+      - name: Tests on sample reports and a repository on disk
+        run: python3 .github/scripts/test_coverage_badge.py

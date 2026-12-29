@@ -7,7 +7,8 @@
 NX makes the acquire atomic; EX means a coordinator that dies releases the lock by itself after the TTL
 (default 120 s). While the run is in progress a background thread extends the TTL every third of it, and
 release deletes the key, both through Lua scripts that act only if the key still holds this owner's token,
-so a coordinator whose lock expired can never extend or delete another coordinator's lock.
+so a coordinator whose lock expired can never extend or delete another coordinator's lock. The renewal ends
+after MAX_HOLD_S: a coordinator that hangs must not keep its commit locked for good.
 """
 
 from __future__ import annotations
@@ -15,8 +16,11 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 import uuid
 from typing import Any
+
+MAX_HOLD_S = 6 * 3600
 
 RELEASE_LUA = """
 if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end
@@ -64,8 +68,10 @@ class RunLock:
         return bool(self._release(keys=[self.key], args=[self.token]))
 
     def start_renewal(self) -> None:
+        ends = time.monotonic() + MAX_HOLD_S
+
         def renew() -> None:
-            while not self._stop.wait(self.ttl_s / 3):
+            while not self._stop.wait(self.ttl_s / 3) and time.monotonic() < ends:
                 try:
                     if not self.extend():
                         self.lost = True

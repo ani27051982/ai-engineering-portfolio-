@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import sys
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+import traceback
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -31,35 +33,60 @@ from .store.results_store import ResultsStore
 from .suite import SuiteError, load_suite
 from .wiring import build_judge, build_target
 
-EXIT_OK, EXIT_GATE_FAILED, EXIT_USAGE, EXIT_KAFKA, EXIT_LOCKED, EXIT_STORE = 0, 1, 2, 3, 4, 5
+# 1 means one thing only: the gate compared and said no. Whatever kept it from comparing has a code of its own.
+EXIT_OK, EXIT_GATE_FAILED, EXIT_USAGE, EXIT_KAFKA, EXIT_LOCKED, EXIT_STORE, EXIT_CRASHED = 0, 1, 2, 3, 4, 5, 6
 TRANSPORTS = ("local", "memory", "kafka")
+
+
+def _at_least(least: int, most: int = 2**63 - 1) -> Callable[[str], int]:
+    def parse(raw: str) -> int:
+        value = int(raw)
+        if not least <= value <= most:
+            raise argparse.ArgumentTypeError(f"must be from {least} to {most}, got {value}")
+        return value
+
+    parse.__name__ = "int"  # argparse names the type in "invalid int value"
+    return parse
+
+
+def _between(least: float, most: float) -> Callable[[str], float]:
+    """A finite number in a range; with nan or inf as a limit the gate would mean nothing."""
+    def parse(raw: str) -> float:
+        value = float(raw)
+        if not math.isfinite(value) or not least <= value <= most:
+            raise argparse.ArgumentTypeError(f"must be from {least:g} to {most:g}, got {raw}")
+        return value
+
+    parse.__name__ = "float"
+    return parse
 
 
 def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--target", help="demo, demo-regressed or an http(s) URL (default: the suite's target)")
-    p.add_argument("--trials", type=int, help="trials per case (default: the suite's trials)")
-    p.add_argument("--concurrency", type=int, default=4, help="trials run in parallel (default 4)")
-    p.add_argument("--seed", type=int, default=7, help="base seed for per-trial seeds (default 7)")
+    p.add_argument("--trials", type=_at_least(1, 100_000), help="trials per case (default: the suite's trials)")
+    p.add_argument("--concurrency", type=_at_least(1, 1000), default=4, help="trials run in parallel (default 4)")
+    p.add_argument("--seed", type=_at_least(-2**63), default=7, help="base seed for per-trial seeds (default 7)")
     p.add_argument("--transport", choices=TRANSPORTS, default="local",
                    help="local: in-process thread pool (default); kafka: publish trials to workers over Kafka; "
                         "memory: coordinator and workers in this process over an in-memory bus")
-    p.add_argument("--workers", type=int, default=2, help="workers started by the memory transport (default 2)")
-    p.add_argument("--timeout", type=float, default=600.0,
+    p.add_argument("--workers", type=_at_least(1, 1000), default=2,
+                   help="workers started by the memory transport (default 2)")
+    p.add_argument("--timeout", type=_between(0.001, 7 * 24 * 3600), default=600.0,
                    help="kafka/memory: seconds to wait for all results before marking the rest as errors")
 
 
 def _add_db_baseline_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--baseline-from-db", action="store_true",
-                   help="gate against the latest passing run of the suite on --baseline-branch in Postgres "
-                        "(needs DATABASE_URL), instead of a baseline file")
+                   help="gate against the latest passing run of the suite on --baseline-branch in Postgres, the "
+                        "same target first (needs DATABASE_URL), instead of a baseline file")
     p.add_argument("--baseline-branch", default="main", help="branch for --baseline-from-db (default main)")
 
 
 def _add_gate_options(p: argparse.ArgumentParser) -> None:
     d = gate.GateThresholds()
-    p.add_argument("--max-pass-rate-drop", type=float, default=d.max_pass_rate_drop,
+    p.add_argument("--max-pass-rate-drop", type=_between(0, 1), default=d.max_pass_rate_drop,
                    help=f"allowed absolute drop in pass rate (default {d.max_pass_rate_drop})")
-    p.add_argument("--max-judge-drop", type=float, default=d.max_judge_drop,
+    p.add_argument("--max-judge-drop", type=_between(0, 4), default=d.max_judge_drop,
                    help=f"allowed drop in mean judge score (default {d.max_judge_drop})")
 
 
@@ -103,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tr = sub.add_parser("trend", help="print the pass-rate and judge-score history of a suite")
     tr.add_argument("suite_name", help="suite name as in the suite file (for example support-agent)")
-    tr.add_argument("--last", type=int, help="show only the last N runs")
+    tr.add_argument("--last", type=_at_least(1), help="show only the last N runs")
     tr.add_argument("--source", choices=("auto", "postgres", "kafka"), default="auto",
                     help="auto: Postgres when DATABASE_URL is set, otherwise the evalh.runs topic")
     tr.add_argument("--by-case", action="store_true",
@@ -131,13 +158,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_json(path: str) -> dict[str, Any]:
+def _load_run(path: str, what: str) -> dict[str, Any]:
+    """A results.json or a baseline file, complete enough to be compared; exit 2 otherwise."""
+    if not path.strip():
+        raise ValueError(f"the path of {what} is empty (an unset variable?)")
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise SuiteError(f"{path}: file not found") from None
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise SuiteError(f"{path}: invalid JSON: {exc}") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SuiteError(f"{path}: cannot be read: {exc}") from None
+    return gate.check_run(data, f"{what} {path}")
 
 
 def _execute(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]:
@@ -189,19 +222,19 @@ def _open_store(env: Mapping[str, str], what: str) -> ResultsStore:
     return ResultsStore.open(db)
 
 
-def _resolve_baseline(args: argparse.Namespace, suite: str,
+def _resolve_baseline(args: argparse.Namespace, suite: str, target: str,
                       store: ResultsStore | None) -> tuple[dict[str, Any] | None, str | None]:
     """The baseline to gate against and how to name it: a file, the latest passing run in Postgres, or none."""
-    if args.baseline and args.baseline_from_db:
+    if args.baseline is not None and args.baseline_from_db:
         raise ValueError("use either a baseline file or --baseline-from-db, not both")
-    if args.baseline:
-        return _load_json(args.baseline), args.baseline
+    if args.baseline is not None:  # an empty path is a mistake, never "no gate asked for"
+        return _load_run(args.baseline, "the baseline"), args.baseline
     if not args.baseline_from_db:
         return None, None
     assert store is not None
-    found = store.latest_passing_baseline(suite, args.baseline_branch)
+    found = store.latest_passing_baseline(suite, args.baseline_branch, target)
     if found is None:
-        raise ValueError(f"no passing run of suite {suite!r} on branch {args.baseline_branch!r} in Postgres; "
+        raise ValueError(f"no complete passing run of suite {suite!r} on branch {args.baseline_branch!r} in Postgres; "
                          "gate against a baseline file until one has been recorded")
     return found
 
@@ -244,7 +277,8 @@ def _step_summary(env: Mapping[str, str], markdown: str) -> None:
 
 
 def cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    suite_name = load_suite(args.suite).suite
+    suite = load_suite(args.suite)
+    suite_name = suite.suite
     db = DbSettings.from_env(env)
     persist = db is not None and (args.store == "direct" or (args.store == "auto" and args.transport != "kafka"))
     if args.baseline_from_db and db is None:
@@ -254,7 +288,7 @@ def cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
         if persist:
             assert store is not None
             store.migrate()  # idempotent; fails fast before any agent call when the database is unreachable
-        baseline, baseline_ref = _resolve_baseline(args, suite_name, store)
+        baseline, baseline_ref = _resolve_baseline(args, suite_name, args.target or suite.target, store)
         with _run_lock(env, suite_name):
             return _run_and_report(args, env, baseline, baseline_ref, store if persist else None,
                                    sink_note=db is not None and not persist and args.store == "auto")
@@ -313,7 +347,8 @@ def _publish_run(args: argparse.Namespace, env: Mapping[str, str], results: dict
         part, offset = publish_run_completed(
             args._settings, args._bus, results, transport=args.transport,
             gate_passed=None if gate_result is None else gate_result.passed,
-            gate_failures=gate_result.failures if gate_result else [], baseline=baseline_ref,
+            gate_failures=gate_result.failures if gate_result else [],
+            gate_metrics=gate_result.metrics if gate_result else None, baseline=baseline_ref,
             git_sha=git_sha(env), branch=git_branch(env))
         print(f"\nPublished run.completed to {args._settings.runs_topic} (partition {part}, offset {offset})")
     except (DeliveryError, KafkaUnavailable, MessageError) as exc:
@@ -321,12 +356,12 @@ def _publish_run(args: argparse.Namespace, env: Mapping[str, str], results: dict
 
 
 def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    results = _load_json(args.results)
-    if not args.baseline and not args.baseline_from_db:
+    results = _load_run(args.results, "the run")
+    if args.baseline is None and not args.baseline_from_db:
         raise ValueError("compare needs a baseline file or --baseline-from-db")
     store = _open_store(env, "--baseline-from-db") if args.baseline_from_db else None
     try:
-        baseline, ref = _resolve_baseline(args, results["suite"], store)
+        baseline, ref = _resolve_baseline(args, results["suite"], str(results.get("target") or ""), store)
     finally:
         if store is not None:
             store.close()
@@ -338,13 +373,16 @@ def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
 
 def cmd_baseline(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    if args.from_results:
-        results = _load_json(args.from_results)
+    if args.from_results is not None:
+        results = _load_run(args.from_results, "the run")
     elif args.suite:
         results = _execute(args, env)
         print(report.console_summary(results))
     else:
         raise SuiteError("baseline needs a suite to run or --from-results")
+    holes = gate.holes(results)
+    if holes:  # a case that failed because nothing was measured would never count as regressed again
+        raise ValueError(f"no baseline written, the run is incomplete: {'; '.join(holes)}")
     base = report.to_baseline(results)
     report.write_json(base, Path(args.out))
     s = base["summary"]
@@ -501,6 +539,23 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     except _redis_errors() as exc:
         print(f"error: redis: {exc}", file=sys.stderr)
         return EXIT_STORE
+    except _kafka_errors() as exc:
+        print(f"error: kafka: {exc}", file=sys.stderr)
+        return EXIT_KAFKA
+    except OSError as exc:  # an output directory or a summary file that cannot be written
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except Exception:  # a bug: Python would exit 1, which here means "the gate failed"
+        traceback.print_exc()
+        return EXIT_CRASHED
+
+
+def _kafka_errors() -> tuple[type[BaseException], ...]:
+    try:
+        from confluent_kafka import KafkaException
+    except ImportError:  # only the kafka transport needs the package
+        return ()
+    return (KafkaException,)
 
 
 def _redis_errors() -> tuple[type[BaseException], ...]:

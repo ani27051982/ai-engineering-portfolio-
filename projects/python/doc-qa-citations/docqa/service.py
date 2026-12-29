@@ -19,10 +19,19 @@ from .answer import (
 from .cache import CachedEmbedder, RedisCache, build_cache
 from .config import Settings
 from .embeddings import Embedder, build_embedder
-from .ingest import IngestError, chunk_page, iter_files, parse_document
-from .llm import ChatClient, LLMError, build_chat_client
+from .ingest import (
+    IngestError,
+    ParseLimits,
+    check_supported,
+    chunk_page,
+    content_hash,
+    iter_files,
+    parse_document,
+)
+from .llm import ChatClient, build_chat_client
 from .retrieval import Hit, Retriever
 from .store import IngestResult, Store, open_store
+from .text import TEXT_VERSION
 
 
 @dataclass(frozen=True)
@@ -54,9 +63,9 @@ class DocQA:
         query_embedder = CachedEmbedder(self.embedder, self.cache) if self.cache else None
         self.retriever = Retriever(self.store, self.embedder, self.settings, query_embedder)
         if self.retriever.ensure_embeddings():
-            self._corpus_changed()
+            self.corpus_changed()
 
-    def _corpus_changed(self) -> None:
+    def corpus_changed(self) -> None:
         """Called after a write that changes what retrieval sees: cached answers keyed by
         the previous revision become unreachable."""
         if self.cache is not None:
@@ -67,11 +76,31 @@ class DocQA:
 
     # ingestion --------------------------------------------------------------------------
 
+    def find_stored(self, sha256: str, filename: str) -> IngestResult | None:
+        """The document with this content, if it is stored and was read with the current text
+        rules. An earlier version stored under ``filename`` is then out of date and deleted."""
+        existing = self.store.get_document(sha256[:16])
+        if (existing is None or existing.sha256 != sha256
+                or self.store.text_version(existing.id) < TEXT_VERSION):
+            return None
+        replaced = self.store.drop_other_version(Path(filename).name, sha256)
+        if replaced:
+            self.corpus_changed()
+        elif self.store.get_document(existing.id) is None:  # replaced by another process
+            return None
+        return IngestResult(existing, created=False, replaced=replaced)
+
     def ingest_bytes(self, data: bytes, filename: str) -> IngestResult:
-        doc = parse_document(data, filename)
-        existing = self.store.get_document(doc.sha256[:16])
-        if existing and existing.sha256 == doc.sha256:
-            return IngestResult(existing, created=False)  # no chunking or embedding again
+        check_supported(filename)
+        sha256 = content_hash(data)
+        found = self.find_stored(sha256, filename)
+        if found:
+            return found  # no parsing, chunking or embedding again
+        # Content that older text rules read keeps the name and title it is stored under.
+        outdated = self.store.get_document(sha256[:16])
+        doc = parse_document(data, outdated.source if outdated else filename, ParseLimits(
+            self.settings.max_pdf_pages, self.settings.max_document_chars,
+            self.settings.parse_timeout_s))
         chunks = [
             chunk
             for number, text in enumerate(doc.pages, start=1)
@@ -83,7 +112,11 @@ class DocQA:
         vectors = self.embedder.embed([c.text for c in chunks])
         result = self.store.add_document(doc, chunks, vectors, self.embedder.name)
         if result.created:
-            self._corpus_changed()
+            self.corpus_changed()
+        if not result.created or outdated:  # stored under another name, perhaps
+            found = self.find_stored(sha256, filename)
+            if found and found.replaced:
+                return IngestResult(result.document, result.created, found.replaced)
         return result
 
     def ingest_paths(self, paths: list[Path], recursive: bool = False) -> list[PathResult]:
@@ -121,10 +154,9 @@ class DocQA:
                 f"support {support:.3f} is below MIN_SUPPORT {self.settings.min_support:.2f}",
                 support, name, hits,
             )
-        try:
-            raw = self.answerer.answer(question, hits, idf)
-        except LLMError as exc:
-            return refusal(question, f"generator error: {exc}", support, name, hits)
+        # An LLMError goes to the caller: an outage of the model says nothing about whether
+        # the documents hold the answer, so it is not a refusal.
+        raw = self.answerer.answer(question, hits, idf)
         return postprocess(question, raw, hits, support=support, generator=name,
                            policy=self.settings.citation_policy)
 
@@ -144,8 +176,7 @@ class DocQA:
         if cached is not None:
             return cached, True
         body = self.ask(question, k, mode).to_dict()
-        if not (body["reason"] or "").startswith("generator error"):  # do not cache outages
-            self.cache.set_answer(key, body)
+        self.cache.set_answer(key, body)
         return body, False
 
     def health(self) -> dict:

@@ -25,7 +25,7 @@ class _Shifted:
     def __getattr__(self, name): return getattr(self._d, name)
 
 
-g=D(1800,1810+DY,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
+g=D(1800,1855+DY,"Model Serving: shadow, canary, promote, roll back","Python • FastAPI • scikit-learn • PostgreSQL • Redis • Kafka • Docker • Kubernetes • offline mode: local files and memory")
 # web UI band (unshifted)
 g.band("Operators: Release Control web UI (frontend/, Streamlit)",140,330,1)
 Y0,Y1=172,315
@@ -40,13 +40,13 @@ g.band("Request path: stateless gateway replicas",140,330,0)
 g.band("Candidate and Kafka log",350,650,1)
 g.band("Shared state",670,900,0)
 g.band("Compare and release",920,1180,1)
-g.band("Training pipeline",1230,1430,0)
-g.band("Deployment (not run here: no Docker daemon or cluster)",1450,1555,1)
+g.band("Training pipeline and seed job",1230,1475,0)
+g.band("Deployment (not run here: no Docker daemon or cluster)",1495,1600,1)
 
 # request path
 Y0,Y1=172,315
-g.box(40,Y0,300,Y1,"Client",["POST /predict","features + request id"],'gray')
-g.box(360,Y0,760,Y1,"Gateway replicas",["gw-a, gw-b, ... (HPA 2 to 6);","SHA-256 of the request id;","router state cached 2 s"],'blue',w=4,step=1)
+g.box(40,Y0,300,Y1,"Client",["POST /predict, features;","its id picks the bucket"],'gray')
+g.box(360,Y0,760,Y1,"Gateway replicas",["gw-a, gw-b, ... (HPA 2 to 6);","SHA-256 of the caller's id;","router state cached 2 s"],'blue',w=4,step=1)
 g.box(820,Y0,1170,Y1,"Production model",["serves the caller","(off, shadow, and the","rest of canary traffic)"],'blue',step=2)
 g.box(1230,Y0,1760,Y1,"Response",["prediction, probability,","model version, route:","production, shadow or canary"],'green',w=4)
 g.arrow([(300,243),(358,243)]); g.arrow([(760,243),(818,243)]); g.arrow([(1170,243),(1228,243)])
@@ -55,9 +55,9 @@ g.arrow([(640,315-DY),(640,170)],"HTTP /admin/*, /predict (X-Admin-Token)",(652,
 
 # second version and the log
 Y0,Y1=380,520
-g.box(360,Y0,760,Y1,"Candidate model",["shadow: scores a copy after","the response, logged only;","canary: serves its share"],'purp',w=4,step=3)
-g.box(820,Y0,1250,Y1,"model-serving.predictions",["prediction.logged, 6 partitions,","key = request id; acks=all,","idempotent, never blocks"],'teal',w=4,step=4)
-g.box(1310,Y0,1760,Y1,"Log consumer group",["python -m app.log_consumer;","batch insert, then commit;","retries with backoff"],'blue',w=4,step=5)
+g.box(360,Y0,760,Y1,"Candidate model",["shadow: scores a copy on its","own threads, logged only;","canary: serves its share"],'purp',w=4,step=3)
+g.box(820,Y0,1250,Y1,"model-serving.predictions",["prediction.logged, 6 partitions,","key = id of the call; acks=all,","idempotent, never blocks"],'teal',w=4,step=4)
+g.box(1310,Y0,1760,Y1,"Log consumer group",["python -m app.log_consumer;","batch insert, then commit;","waits out an outage"],'blue',w=4,step=5)
 g.box(820,545,1250,635,"predictions.dlq",["poison or rejected rows + error headers"],'red')
 g.arrow([(560,315),(560,378)],"shadow copy or canary share",(572,330),dash=True)
 g.arrow([(760,450),(818,450)])
@@ -94,22 +94,24 @@ g.d.text((1058,1136),"model.promoted with the gate evidence, model.rolled_back",
 g.arrow([(1215,1085),(1215,1098)]); g.arrow([(1605,1085),(1605,1098)])
 
 # training pipeline
-Y0,Y1=1260,1415
-g.box(40,Y0,450,Y1,"Run it",["make pipeline, the Airflow","DAG, or the seed job","(train.py --if-empty)"],'gray')
-g.box(510,Y0,980,Y1,"Train",["logistic regression or","random forest (scikit-learn),","held-out ROC AUC saved"],'purp')
+Y0,Y1=1260,1458
+g.box(40,Y0,450,1350,"Run it",["make pipeline or the Airflow DAG"],'gray')
+g.box(40,1368,450,Y1,"Seed job",["train.py --if-empty: v1 and v2"],'gray')
+g.box(510,Y0,980,1400,"Train",["logistic regression or","random forest (scikit-learn),","held-out ROC AUC saved"],'purp')
 g.box(1040,Y0,1390,Y1,"Model registry",["Postgres with DATABASE_URL,","else local files;","MLflow when configured"],'purp',w=4)
 g.box(1450,Y0,1760,Y1,"Start shadow",["POST /admin/router on","any replica; all of","them switch at once"],'gray')
-g.arrow([(450,1337),(508,1337)]); g.arrow([(980,1337),(1038,1337)],"register",(972,1236)); g.arrow([(1390,1337),(1448,1337)])
+g.arrow([(450,1305),(508,1305)]); g.arrow([(980,1330),(1038,1330)],"register",(972,1236)); g.arrow([(1390,1359),(1448,1359)])
+g.arrow([(450,1430),(1038,1430)],"registers both, v1 is production",(600,1434))
 
 # deployment
-g.d.text((40,1482),"Docker: multi-stage image, non-root, HEALTHCHECK. Compose: Postgres (pgvector image), Redis, Kafka (KRaft) + topic init,",font=_f(18),fill=(31,41,55))
-g.d.text((40,1508),"seed job, gateway-a, gateway-b, log-consumer, release-ui. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB,",font=_f(18),fill=(31,41,55))
-g.d.text((40,1530),"log-consumer, seed Job, release-ui, Ingress; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind",font=_f(18),fill=(31,41,55))
+g.d.text((40,1527),"Docker: multi-stage image, non-root, HEALTHCHECK. Compose: Postgres (pgvector image), Redis, Kafka (KRaft) + topic init,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1553),"seed job, gateway-a, gateway-b, log-consumer, release-ui. Kubernetes (kustomize): base = gateway Deployment, HPA, PDB,",font=_f(18),fill=(31,41,55))
+g.d.text((40,1575),"log-consumer, seed Job, release-ui, Ingress; overlays/local adds Postgres, Redis and Kafka StatefulSets for kind",font=_f(18),fill=(31,41,55))
 
-g.foot(1575,"1 route  •  2 production serves  •  3 candidate scores  •  4 publish  •  5 write the log  •  6 compare  •  7 gates  •  8 promote  •  9 roll back",
+g.foot(1620,"1 route  •  2 production serves  •  3 candidate scores  •  4 publish  •  5 write the log  •  6 compare  •  7 gates  •  8 promote  •  9 roll back",
        "Admin endpoints need X-Admin-Token  •  with no DATABASE_URL, REDIS_URL or Kafka it runs as one process with local files and memory",
        "Releases are gated: a candidate is promoted only when every gate passes, and rollback is one call",
-       "Demo model on scikit-learn's breast cancer dataset. 198 tests: 171 offline, 27 against local Postgres, Redis and Kafka; web UI: 61 tests.")
+       "Demo model on scikit-learn's breast cancer dataset. 272 tests: 225 offline, 47 against local Postgres, Redis and Kafka; web UI: 66 tests.")
 g.key([('blue',"UI, gateway, production model, log consumer, Postgres"),('purp',"candidate model, training, model registry"),('teal',"Kafka topics, comparison"),
        ('red',"dead letters, promotion gates, Redis"),('green',"response, promotion"),('amber',"roll back"),
        ('gray',"people, clients, ingress, pipeline start and end"),('band',"layer")],
@@ -119,8 +121,8 @@ im=Image.new('RGB',(g.img.width+120,g.img.height),'white'); im.paste(g.img,(0,0)
 # register_step writes the version and its artifact to the Postgres registry
 g.arrow([(1300,1470),(1300,1415),(1810,1415),(1810,1000),(1762,1000)],"version, metrics, artifact",(1312,1419))
 # start_shadow_step calls the admin API of any gateway replica
-g.arrow([(1760,1547),(1900,1547),(1900,356),(720,356),(720,380)],"POST /admin/router",(1240,333))
+g.arrow([(1760,1569),(1900,1569),(1900,356),(720,356),(720,380)],"POST /admin/router",(1240,333))
 # compose and the Kubernetes base run release-ui, the gateways, the log consumer and the seed job
-g.arrow([(1780,1712),(1838,1712),(1838,235),(1782,235)],"runs",(1846,1100),dash=True)
-for y in (453,660,1610): g.arrow([(1838,y),(1782,y)],dash=True)
+g.arrow([(1780,1757),(1838,1757),(1838,235),(1782,235)],"runs",(1846,1100),dash=True)
+for y in (453,660,1650): g.arrow([(1838,y),(1782,y)],dash=True)
 g.save(sys.argv[1])

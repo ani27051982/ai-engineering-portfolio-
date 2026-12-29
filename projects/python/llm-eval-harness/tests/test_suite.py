@@ -64,3 +64,32 @@ def test_file_errors(tmp_path):
     bad.write_text("suite: [unclosed\n")
     with pytest.raises(SuiteError, match="invalid YAML"):
         load_suite(bad)
+
+
+def test_a_repeated_key_is_an_error(tmp_path):
+    path = tmp_path / "s.yaml"
+    path.write_text("suite: s\ncases:\n  - id: a\n    input: hi\n    critical: true\n"
+                    "    checks: [{type: contains, value: x}]\n    checks: [{type: contains, value: y}]\n")
+    with pytest.raises(SuiteError, match="key 'checks' on line 7 repeats the one on line 6"):
+        load_suite(path)
+
+
+def test_yaml_anchors_and_merges_still_load(tmp_path):
+    path = tmp_path / "s.yaml"
+    path.write_text("suite: s\ncases:\n  - &a {id: a, input: hi, checks: [{type: contains, value: x}]}\n"
+                    "  - {<<: *a, id: b}\n")
+    assert [c.id for c in load_suite(path).cases] == ["a", "b"]
+
+
+def test_a_schema_reference_that_points_nowhere_is_an_error():
+    def suite(ref):
+        return minimal(checks=[{"type": "json_schema", "schema": {"$ref": ref, "$defs": {"a": {"type": "object"}}}}])
+
+    parse_suite(suite("#/$defs/a"))
+    with pytest.raises(SuiteError, match="points nowhere"):
+        parse_suite(suite("#/$defs/b"))
+
+
+def test_a_directory_is_reported_as_a_suite_error(tmp_path):
+    with pytest.raises(SuiteError, match="cannot be read"):
+        load_suite(tmp_path)

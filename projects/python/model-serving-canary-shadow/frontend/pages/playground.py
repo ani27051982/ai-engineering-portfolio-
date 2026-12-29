@@ -37,7 +37,7 @@ with left:
         placeholder="[12.75, 16.7, 82.51, ...] or comma separated numbers",
     )
     request_id = st.text_input(
-        "Request id (X-Request-ID)",
+        "Request id",
         value="playground-1",
         help="The canary split hashes this id, so the same id always gets the same version.",
     )

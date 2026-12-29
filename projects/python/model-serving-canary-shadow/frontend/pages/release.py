@@ -58,6 +58,8 @@ def _summary(action: str, result: dict) -> str:
 
 
 production = router.get("production_version")
+# What the page showed when the button was pressed: this run may have read something newer.
+seen_production = st.session_state.get("seen_production", production)
 versions = [v["version"] for v in models.get("versions", []) if v["version"] != production]
 
 st.subheader("Router")
@@ -162,16 +164,18 @@ with a1:
         "I reviewed the evidence above", key="confirm_promote", disabled=not router.get("candidate_version")
     )
     if st.button("Promote", type="primary", disabled=not (ok and router.get("candidate_version"))):
-        _write("Promote", lambda: state.client().promote())
+        _write("Promote", lambda: state.client().promote(seen_production))
 with a2:
     st.markdown("**Roll back production**")
     history = models.get("production_history") or []
     st.caption(f"Restores {history[-1]}." if history else "No earlier production version to restore.")
     ok_rb = st.checkbox("Roll back now", key="confirm_rollback", disabled=not history)
     if st.button("Roll back", disabled=not (ok_rb and history)):
-        _write("Rollback", lambda: state.client().rollback())
+        _write("Rollback", lambda: state.client().rollback(seen_production))
 with a3:
     st.markdown("**Start a new comparison window**")
     st.caption("Old records stay in the log; the report reads only the new window.")
     if st.button("Reset window"):
         _write("Reset window", lambda: state.client().reset_compare())
+
+st.session_state["seen_production"] = production

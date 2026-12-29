@@ -1,9 +1,15 @@
 # AKS application routing add-on (managed NGINX). The base Ingress stays the web UI's (its nginx also
 # serves the API under /api/): it keeps the 21m body size and gets the add-on's class, the host, TLS
 # and a read timeout matching the UI's proxy. ingress.yaml adds the API's own host.
+# Only uploads need a key (X-API-Key): /ask, /search and the document list have no login, on both hosts.
+# So NGINX only admits the CIDRs in whitelist-source-range (your office or VPN ranges); put your own access
+# control in front before widening it.
 - op: add
   path: /metadata/annotations/nginx.ingress.kubernetes.io~1proxy-read-timeout
   value: "120"
+- op: add
+  path: /metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range
+  value: REPLACE_WITH_ALLOWED_CIDRS
 - op: replace
   path: /spec
   value:

@@ -37,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         print("[2/3] register  :", json.dumps(registered, sort_keys=True))
     shadow = start_shadow_step(
-        registered, args.serving_url, os.getenv("ADMIN_TOKEN"), state_file
+        registered, args.serving_url, os.getenv("ADMIN_TOKEN"),
+        None if os.getenv("DATABASE_URL") else state_file,  # shared mode does not read it
     )
     print("[3/3] shadow    :", json.dumps(shadow, sort_keys=True))
     return 0

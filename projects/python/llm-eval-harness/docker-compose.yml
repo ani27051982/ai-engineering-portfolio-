@@ -19,7 +19,8 @@
 #   docker compose up -d eval-ui              # the dashboard and its API; runs appear as they are stored
 #   docker compose down            # add -v to drop the Postgres volume
 #
-# The agent and judge default to the offline stand-ins; set LLM_PROVIDER and pass a key to use a model.
+# The agent and judge default to the offline stand-ins. To use a model, set LLM_PROVIDER and JUDGE_PROVIDER
+# (openai or anthropic) and the key of that provider in the shell or in .env, and record a baseline for it.
 # From the host: Kafka on localhost:9094, Postgres on localhost:5433, Redis on localhost:6380.
 x-evalh: &evalh
   build: .
@@ -30,6 +31,11 @@ x-evalh: &evalh
     REDIS_URL: redis://redis:6379/0
     LLM_PROVIDER: ${LLM_PROVIDER:-stub}
     JUDGE_PROVIDER: ${JUDGE_PROVIDER:-stub}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    OPENAI_MODEL: ${OPENAI_MODEL:-}
+    OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     GIT_SHA: ${GIT_SHA:-}
     GIT_BRANCH: ${GIT_BRANCH:-main}
 
@@ -110,7 +116,7 @@ services:
       <<: *evalh-env
       EVALH_HEARTBEAT_FILE: /tmp/evalh/heartbeat
     healthcheck:
-      test: ["CMD", "python", "-m", "evalh", "healthcheck", "--max-age", "660"]
+      test: ["CMD", "python", "-m", "evalh", "healthcheck", "--max-age", "960"]
       interval: 30s
       timeout: 10s
       start_period: 30s

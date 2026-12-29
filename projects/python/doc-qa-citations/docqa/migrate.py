@@ -21,10 +21,22 @@ from pathlib import Path
 
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _FILE = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
 _SCHEMA = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+
+# Used when DATABASE_URL names none, so that a database host that vanishes without closing its
+# connections costs seconds, not the operating system's hours.
+_TIMEOUTS = {"connect_timeout": 5, "keepalives_idle": 30, "keepalives_interval": 10,
+             "keepalives_count": 3, "tcp_user_timeout": 30_000}
+
+
+def connection_timeouts(conninfo: str) -> dict[str, int]:
+    given = conninfo_to_dict(conninfo)
+    return {name: value for name, value in _TIMEOUTS.items() if name not in given}
 
 
 class MigrationError(RuntimeError):
@@ -71,7 +83,7 @@ def migrate(conninfo: str, schema: str = "public",
     migrations = discover(directory)
     lock_key = zlib.crc32(f"docqa-migrations:{check_schema_name(schema)}".encode())
     applied_now: list[Migration] = []
-    with psycopg.connect(conninfo, autocommit=True) as conn:
+    with psycopg.connect(conninfo, autocommit=True, **connection_timeouts(conninfo)) as conn:
         conn.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
         try:
             conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
@@ -100,7 +112,7 @@ def migrate(conninfo: str, schema: str = "public",
 
 
 def applied_versions(conninfo: str, schema: str = "public") -> list[tuple[int, str]]:
-    with psycopg.connect(conninfo, autocommit=True) as conn:
+    with psycopg.connect(conninfo, autocommit=True, **connection_timeouts(conninfo)) as conn:
         set_search_path(conn, schema)
         return [(v, n) for v, n in conn.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version").fetchall()]

@@ -10,7 +10,7 @@ import pytest
 
 from app.db import applied_versions, discover, migrate
 from app.pg_registry import PostgresRegistry
-from app.registry import RegistryError, build_registry
+from app.registry import ProductionChanged, RegistryError, build_registry
 
 pytestmark = pytest.mark.postgres
 
@@ -77,6 +77,20 @@ def test_production_pointer_history_and_audit(pg_pool, models):
     assert audit[3]["details"] == {"paired_samples": 120}
     assert audit[3]["actor"] == "replica-a"
     assert sum(a["action"] == "register" for a in audit) == 3
+
+
+def test_a_change_decided_on_another_production_version_is_refused(pg_pool, models):
+    reg = PostgresRegistry(pg_pool, "m")
+    for name in ("baseline", "similar", "flipped"):
+        reg.register(models[name])
+    reg.set_production("v1", expected=None)
+    reg.set_production("v2", expected="v1")
+    with pytest.raises(ProductionChanged):
+        reg.set_production("v3", expected="v1")
+    with pytest.raises(ProductionChanged):
+        reg.rollback_production(expected="v3")
+    assert (reg.get_production(), reg.production_history()) == ("v2", ["v1"])
+    assert reg.rollback_production(expected="v2") == "v1"
 
 
 def test_artifact_files_are_checked_against_their_hash(pg_pool, models, tmp_path):

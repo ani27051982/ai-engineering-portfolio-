@@ -10,6 +10,7 @@ the same broker do not see each other's records.
 
 import json
 import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -194,3 +195,26 @@ def test_corrupt_upload_goes_to_the_dead_letter_topic(live):
     assert headers["dlt-original-topic"] == settings.topic_uploaded
     assert headers["event-type"] == "document.uploaded"
     assert dead.key() == response.json()["id"].encode()
+
+
+def test_a_database_outage_is_waited_out_on_a_real_consumer(live):
+    settings, client, _ = live
+    worker = RunningWorker(settings)
+    store, left = worker.worker.qa.store, [5]  # more than KAFKA_MAX_ATTEMPTS
+    real = store.start_attempt
+
+    def away(*args, **kwargs):
+        if left[0] > 0:
+            left[0] -= 1
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(*args, **kwargs)
+
+    store.start_attempt = away
+    ids = [client.post("/documents", files={"file": (name, data)}, headers=HEADERS).json()["id"]
+           for name, data in ((PDF.name, PDF.read_bytes()), ("a.txt", b"Parking is free."),
+                              ("b.txt", b"Lunch is at noon."))]
+    for doc_id in ids:
+        assert wait_for_status(client, doc_id, worker)["status"] == "ingested"
+    stats = worker.stop()
+    assert stats.waits == 5 and stats.dead_lettered == 0
+    assert stats.consumed == stats.ingested == stats.committed == 3  # none skipped, none twice

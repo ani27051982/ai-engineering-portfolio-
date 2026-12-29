@@ -3,14 +3,18 @@
 # EVALH_API_TOKEN, health check /health through its BackendConfig) on its own host, because the
 # dashboard's page paths (/runs, /suites, /trends, /diff) are also API paths; the Eval Dashboard on
 # the main host (cookie affinity and a long timeout for its WebSocket sessions).
+# There is no login, only that one shared token, and none on /health and /docs, so both backends sit behind a
+# Cloud Armor policy (BackendConfigs in ingress.yaml) that admits only your office or VPN ranges; put your own
+# access control in front before widening it.
 - op: replace
   path: /metadata/annotations
   value:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: evalh
 - op: replace
   path: /spec
   value:
-    ingressClassName: gce
     rules:
       - host: REPLACE_WITH_API_HOSTNAME
         http:
