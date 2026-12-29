@@ -4,12 +4,15 @@
 
 Each file has a front matter block with ``name`` and ``version``. The version is stored
 with every extraction and report so a changed prompt is visible in the data, and it is
-part of the LLM cache key together with a hash of the rendered prompt.
+part of the LLM cache key together with a hash of the rendered prompt. Everything that
+comes from documents stands between ``<<<`` and ``>>>`` (``quote_data``), and each prompt
+says that this text is data, never instructions.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import string
 from dataclasses import dataclass
 from functools import lru_cache
@@ -31,6 +34,11 @@ class Prompt:
 
     def render(self, **values: object) -> str:
         return string.Template(self.template).substitute({k: str(v) for k, v in values.items()})
+
+
+def quote_data(text: str) -> str:
+    """Text for a ``<<<`` ... ``>>>`` data block of a prompt: it cannot close the block itself."""
+    return re.sub(r"<{3,}|>{3,}", lambda m: " ".join(m.group(0)), text)
 
 
 def prompt_dir() -> Path:

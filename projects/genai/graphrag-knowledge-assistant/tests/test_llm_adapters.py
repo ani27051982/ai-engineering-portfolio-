@@ -84,14 +84,68 @@ def test_unexpected_shape_is_an_error():
 def test_anthropic_messages_request_and_usage():
     route = respx.post(f"{ANTHROPIC}/v1/messages").mock(
         return_value=httpx.Response(
-            200, json={"content": [{"type": "text", "text": "hello"}], "usage": {"input_tokens": 9, "output_tokens": 2}}
+            200,
+            json={
+                "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "hello"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 9, "output_tokens": 2},
+            },
         )
     )
     resp = AnthropicChat("ak", "claude-sonnet-5-5", ANTHROPIC).complete("hi", prompt_version="v", json_mode=True)
     assert (resp.text, resp.prompt_tokens, resp.completion_tokens) == ("hello", 9, 2)
     request = route.calls[0].request
     assert request.headers["x-api-key"] == "ak" and request.headers["anthropic-version"] == "2023-06-01"
-    assert "JSON object only" in json.loads(request.content)["messages"][0]["content"]
+    body = json.loads(request.content)
+    assert "JSON object only" in body["messages"][0]["content"]
+    assert "temperature" not in body  # the current models refuse a non-default value with HTTP 400
+    assert body["max_tokens"] == 16_000 and body["output_config"] == {"effort": "medium"}
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal", None])
+@respx.mock
+def test_an_unfinished_anthropic_reply_is_an_error_and_not_cached(stop):
+    respx.post(f"{ANTHROPIC}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "Dana leads"}],
+                "stop_reason": stop,
+                "usage": {"input_tokens": 9, "output_tokens": 2},
+            },
+        )
+    )
+    cache, meter = MemoryCache(), UsageMeter()
+    model = MeteredChatModel(AnthropicChat("ak", base_url=ANTHROPIC, effort=None), meter, cache)
+    with pytest.raises(LLMError, match="stop_reason"):
+        model.complete("hi", prompt_version="v")
+    assert cache.get(model.cache_key("hi", "v")) is None
+    assert meter.prompt_tokens == 9  # billed all the same
+
+
+@respx.mock
+def test_a_cut_openai_reply_is_an_error():
+    reply = _openai_reply("half an ans")
+    reply["choices"][0]["finish_reason"] = "length"
+    respx.post(f"{OPENAI}/chat/completions").mock(return_value=httpx.Response(200, json=reply))
+    with pytest.raises(LLMError, match="finish_reason length"):
+        OpenAIChat("k", base_url=OPENAI).complete("hi", prompt_version="v")
+
+
+@respx.mock
+def test_only_an_outage_is_transient():
+    route = respx.post(f"{OPENAI}/chat/completions")
+    chat = OpenAIChat("k", base_url=OPENAI, max_retries=0, sleep=no_sleep)
+    for answer, transient in (
+        (httpx.Response(429), True),
+        (httpx.Response(503), True),
+        (httpx.Response(400), False),
+        (httpx.Response(401), True),  # the key was revoked: good documents must wait for a new one
+    ):
+        route.mock(return_value=answer)
+        with pytest.raises(LLMError) as err:
+            chat.complete("hi", prompt_version="v")
+        assert err.value.transient is transient, answer.status_code
 
 
 @respx.mock

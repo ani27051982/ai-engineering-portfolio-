@@ -5,7 +5,8 @@
 An answer is split into sentences; each sentence must end with one or more ``[n]``
 markers that name a numbered source the answerer was given. A sentence with no marker,
 or with a number outside the sources, is dropped. If nothing valid remains the answer
-becomes a refusal. The same check runs on the stand-in's output and on a model's.
+becomes a refusal. The same check runs on the stand-in's output and on a model's. A model's
+sentence is also dropped when it shares no term at all with the sources it cites.
 """
 
 from __future__ import annotations
@@ -50,6 +51,22 @@ def check_citations(answer: str, allowed: set[int]) -> tuple[list[CheckedSentenc
             continue
         kept.append(CheckedSentence(clean, list(dict.fromkeys(numbers))))
     return kept, dropped
+
+
+def drop_unsupported(
+    kept: list[CheckedSentence], sources: dict[int, str]
+) -> tuple[list[CheckedSentence], list[CheckedSentence]]:
+    """Returns (kept, dropped): a sentence without a single term of a source it cites is made up
+    or follows an instruction hidden in a document."""
+    good: list[CheckedSentence] = []
+    dropped: list[CheckedSentence] = []
+    for sentence in kept:
+        terms = set(tokenize(sentence.text))
+        if terms & set(tokenize(" ".join(sources[n] for n in sentence.citations))):
+            good.append(sentence)
+        else:
+            dropped.append(CheckedSentence(sentence.text, sentence.citations, False, "not in the cited source"))
+    return good, dropped
 
 
 def _sentences(text: str) -> list[str]:

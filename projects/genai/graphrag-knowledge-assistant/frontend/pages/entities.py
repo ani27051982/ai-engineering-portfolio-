@@ -56,11 +56,11 @@ except ApiError as exc:
         state.show_error(exc)
     st.stop()
 
-st.header(entity["name"])
+st.header(views.plain(entity["name"]))
 st.badge(entity["type"].lower(), color="green")
-st.write(entity.get("description") or "")
+st.markdown(views.plain(entity.get("description") or ""))
 if entity.get("aliases"):
-    st.caption("Also called: " + ", ".join(entity["aliases"]))
+    st.caption("Also called: " + views.plain(", ".join(entity["aliases"])))
 cols = st.columns(4)
 cols[0].metric("Degree", entity["degree"])
 cols[1].metric("Relations", len(entity["neighbours"]))
@@ -110,7 +110,7 @@ with communities_tab:
         except ApiError:
             titles = {}
         for c in sorted(entity["communities"], key=lambda c: c["level"]):
-            st.markdown(f"- level {c['level']}: `{c['id']}` {titles.get(c['id'], '')}")
+            st.markdown(f"- level {c['level']}: `{c['id']}` {views.plain(titles.get(c['id'], ''))}")
         st.caption("Their reports are on the Communities and reports page.")
     else:
         st.caption("This entity is in no community yet.")

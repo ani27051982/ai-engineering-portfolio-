@@ -29,7 +29,7 @@ configMapGenerator:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
       - "KAFKA_TOPIC_PREFIX=kg."
       - KAFKA_SECURITY_PROTOCOL=PLAINTEXT
-      - KAFKA_CREATE_TOPICS=false          # topics come from a Job (local) or Terraform / an admin
+      - KAFKA_CREATE_TOPICS=false          # topics come from a Job (local); the cloud overlays let the workers create them
       - KAFKA_MAX_ATTEMPTS=3
       - "REDIS_KEY_PREFIX=kg:"
       - DB_SCHEMA=public
@@ -41,6 +41,7 @@ configMapGenerator:
       - OPENAI_MODEL=gpt-4o-mini
       - OPENAI_EMBED_MODEL=text-embedding-3-small
       - ANTHROPIC_MODEL=claude-sonnet-5-5
+      - ANTHROPIC_EFFORT=medium            # empty for a model without the setting
       - ROUTER_USE_LLM=false
       - COMMUNITY_DEBOUNCE_S=5
       - COMMUNITY_MAX_WAIT_S=60

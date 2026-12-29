@@ -14,6 +14,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
+from confluent_kafka import TopicPartition
+
 
 @dataclass
 class FakeMessage:
@@ -110,6 +112,7 @@ class FakeConsumer:
         self.topics: list[str] = []
         self.position: dict[tuple[str, int], int] = {}
         self.closed = False
+        self.paused: set[tuple[str, int]] = set()
         self.commits: list[tuple[str, int, int]] = []
 
     def subscribe(self, topics: list[str]) -> None:
@@ -121,10 +124,22 @@ class FakeConsumer:
     def poll(self, timeout: float = 0) -> FakeMessage | None:
         for (topic, partition), pos in sorted(self.position.items()):
             log = self.broker.logs.get((topic, partition), [])
-            if pos < len(log):
+            if pos < len(log) and (topic, partition) not in self.paused:
                 self.position[(topic, partition)] = pos + 1
                 return log[pos]
         return None
+
+    def assignment(self) -> list[TopicPartition]:
+        return [TopicPartition(topic, partition) for topic, partition in sorted(self.position)]
+
+    def pause(self, partitions: list[TopicPartition]) -> None:
+        self.paused |= {(p.topic, p.partition) for p in partitions}
+
+    def resume(self, partitions: list[TopicPartition]) -> None:
+        self.paused -= {(p.topic, p.partition) for p in partitions}
+
+    def seek(self, partition: TopicPartition) -> None:
+        self.position[(partition.topic, partition.partition)] = partition.offset
 
     def commit(self, message: FakeMessage | None = None, asynchronous: bool = True) -> None:
         if message is None:

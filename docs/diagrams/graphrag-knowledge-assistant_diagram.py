@@ -35,7 +35,7 @@ g.band("Indexing pipeline",640,828,1)
 Y0,Y1=672,813
 X=[(40,356),(400,716),(760,1076),(1120,1436),(1480,1760)]
 box(X[0][0],Y0,X[0][1],Y1,"Chunk",["section aware, 160 tokens;","content hash per doc;","unchanged docs skipped"],'blue',step=1)
-box(X[1][0],Y0,X[1][1],Y1,"Extract",["prompt extract_graph.v1,","strict pydantic models,","one retry, then skip"],'blue',step=2)
+box(X[1][0],Y0,X[1][1],Y1,"Extract",["prompt extract_graph.v2,","strict pydantic models,","one retry, then skip"],'blue',step=2)
 box(X[2][0],Y0,X[2][1],Y1,"Resolve",["union-find on names,","aliases and tokens; name","cosine >= 0.88"],'blue',step=3)
 box(X[3][0],Y0,X[3][1],Y1,"Communities",["hand-written seeded","Louvain, levels L0..L2,","connectivity split"],'blue',step=4)
 box(X[4][0],Y0,X[4][1],Y1,"Reports",["one per community;","extractive or LLM;","reused if unchanged"],'blue',step=5)
@@ -73,8 +73,8 @@ for i in range(3): g.arrow([(X5[i][1],1466),(X5[i+1][0]-2,1466)])
 
 g.foot(1572,"UI: Streamlit over HTTP  •  1 chunk  •  2 extract  •  3 resolve  •  4 communities  •  5 reports  •  6 route  •  7 answer gate",
        "Kafka mode: POST /documents stores and publishes kg.document.ingested (202); without Kafka the API indexes in the request (201)",
-       "Offline stand-ins, 48 questions: auto fact recall 1.000, refusals 1.000, citations 1.000; naive baseline 0.361",
-       "Stand-in numbers show retrieval structure, not LLM quality. 148 offline and 22 integration tests, 42 UI tests.")
+       "Offline stand-ins, 48 questions: auto fact recall 1.000, refusals 1.000, citations 1.000",
+       "Stand-in numbers show retrieval structure, not LLM quality. 227 offline and 32 integration tests, 49 UI tests.")
 # ---- lines between the bands, drawn after every band so no band covers them ---------------
 g.arrow([(330,313),(330,346),(1090,346),(1090,402)],"HTTP (API_BASE_URL)",(1104,346))
 # CLI and FastAPI (sync mode) into the pipeline
@@ -100,6 +100,8 @@ g.arrow([(198,1287),(198,1320),(918,1320),(918,1289)],"mode",(210,1298))
 g.arrow([(918,1320),(1278,1320),(1278,1289)])
 g.arrow([(1620,1396),(1620,1344),(1700,1344),(1700,1289)],"scores every question in every mode",(1270,1352))
 g.arrow([(600,1396),(600,1344),(1098,1344),(1098,1055)],"write graph, then commit offset",(612,1350))
+# the community worker writes communities and reports into the same store
+g.arrow([(1180,1396),(1180,1344),(1100,1344)])
 g.key([('gray','Sources, CLI, UI session and the evaluation'),('blue','Web app, API and the indexing pipeline'),('purp','LLM providers; Kafka topics (double outline) and workers'),
        ('green','Stores, and the read endpoints added for the UI'),('amber','Query path: router and the three search modes'),('red','Redis, and the answer gate'),('band','A layer')],
       [('solid','A call or data, in the direction of the arrow'),('dash','LLM call, skipped when the answer is in the cache')])

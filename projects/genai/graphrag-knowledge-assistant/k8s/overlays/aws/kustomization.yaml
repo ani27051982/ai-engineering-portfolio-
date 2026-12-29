@@ -15,10 +15,10 @@ resources:
   - ingress.yaml
 images:
   - name: graphrag-knowledge-assistant
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/graphrag-knowledge-assistant
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/graphrag-knowledge-assistant
     newTag: REPLACE_WITH_IMAGE_TAG
   - name: graphrag-knowledge-assistant-ui
-    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/graphrag-knowledge-assistant-ui
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/REPLACE_WITH_PREFIX/graphrag-knowledge-assistant-ui
     newTag: REPLACE_WITH_IMAGE_TAG
 configMapGenerator:
   - name: graphrag-config
@@ -33,6 +33,9 @@ configMapGenerator:
       - KAFKA_SASL_MECHANISM=SCRAM-SHA-512
       - KAFKA_REPLICATION_FACTOR=3
       - KAFKA_CREATE_TOPICS=true          # MSK has auto-creation off; the workers create the topics
+      # The proxies whose X-Forwarded-For names the client (uvicorn): the rate limit counts requests
+      # without an API key per client address. The ALB's nodes have addresses of the VPC.
+      - FORWARDED_ALLOW_IPS=REPLACE_WITH_VPC_CIDR
 patches:
   - target:
       kind: ServiceAccount

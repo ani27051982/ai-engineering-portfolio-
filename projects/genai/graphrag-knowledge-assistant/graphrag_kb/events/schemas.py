@@ -87,7 +87,7 @@ def decode(expected_type: str, value: bytes | None, headers: list[tuple[str, byt
         raise SchemaError("record has no value")
     try:
         payload = json.loads(value)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: thousands of nested brackets
         raise SchemaError(f"value is not JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise SchemaError("value is not a JSON object")

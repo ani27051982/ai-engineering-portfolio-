@@ -8,14 +8,20 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from confluent_kafka import KafkaException
+
 from ..config import Settings
 from ..models import Document
-from .kafka import make_producer
+from .kafka import is_too_large, make_producer
 from .schemas import encode, new_event
 
 
 class PublishError(RuntimeError):
-    pass
+    """The broker did not acknowledge the record: it is away, or refuses writes for now."""
+
+
+class RecordTooLarge(RuntimeError):
+    """The broker never accepts this record, so publishing it again does not help."""
 
 
 class EventPublisher:
@@ -45,15 +51,29 @@ class EventPublisher:
         def on_delivery(err: Any, msg: Any) -> None:
             if err is not None:
                 result["error"] = str(err)
+                result["too_large"] = is_too_large(err)
             else:
                 result.update(topic=msg.topic(), partition=msg.partition(), offset=msg.offset())
 
-        self.producer.produce(
-            topic, key=key.encode(), value=value, headers=base_headers + list(headers or []), on_delivery=on_delivery
-        )
+        try:
+            self.producer.produce(
+                topic,
+                key=key.encode(),
+                value=value,
+                headers=base_headers + list(headers or []),
+                on_delivery=on_delivery,
+            )
+        except KafkaException as exc:  # the client's own size limit
+            if exc.args and is_too_large(exc.args[0]):
+                raise RecordTooLarge(f"a record for {topic} is too large: {exc}") from exc
+            raise PublishError(f"publishing to {topic} failed: {exc}") from exc
+        except BufferError as exc:
+            raise PublishError(f"publishing to {topic} failed: the producer queue is full") from exc
         deadline = time.monotonic() + self.timeout_s
         while not result and time.monotonic() < deadline:
             self.producer.poll(0.05)
+        if result.get("too_large"):
+            raise RecordTooLarge(f"a record for {topic} is too large: {result['error']}")
         if "error" in result:
             raise PublishError(f"delivery to {topic} failed: {result['error']}")
         if not result:

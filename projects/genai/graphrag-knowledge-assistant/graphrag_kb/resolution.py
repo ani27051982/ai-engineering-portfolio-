@@ -5,15 +5,18 @@
 Surface forms of the same type are merged (union-find) when any of these holds:
 
 1. their normalised names are equal ("the Payments team" and "Payments"),
-2. one form is a declared alias of the other ("Ledger" for "Ledger API"),
-3. their stemmed name tokens are equal ("Brightline Payment" and "Brightline Payments"),
+2. their stemmed name tokens are equal ("Brightline Payment" and "Brightline Payments"),
+3. one form is a declared alias of the other ("Ledger" for "Ledger API"), unless two
+   different things declare the same alias,
 4. one form's tokens are a strict subset of exactly one other form's tokens ("Whitlock"
    inside "Dana Whitlock"), or
 5. the cosine similarity of their name embeddings reaches the threshold.
 
 Two forms that carry different numbers ("INC-2041" and "INC-2058") are never merged,
 whatever their similarity, because identifiers that differ by a digit are different things.
-Entities of different types are never merged.
+That holds for whole groups too: "Postgres" can join "Postgres 14" or "Postgres 16", but it
+never joins the two with each other. The same goes for a "+" or "#" after a name ("C", "C++"
+and "C#"). Entities of different types are never merged.
 """
 
 from __future__ import annotations
@@ -32,14 +35,16 @@ _TRAILING = re.compile(r"\s+(?:team|service|ltd|limited|inc|llc|gmbh|plc|corp|co
 
 
 def normalise_name(name: str) -> str:
-    value = re.sub(r"[^\w\s\-]", " ", name.lower())
+    value = re.sub(r"(?<=\w)\++", lambda m: " plus " * len(m.group(0)), name.lower())
+    value = re.sub(r"(?<=\w)#(?!\w)", " sharp ", value)
+    value = re.sub(r"[^\w\s\-]", " ", value)
     value = re.sub(r"\s+", " ", value).strip()
     value = _LEADING.sub("", value)
     previous = None
     while previous != value:
         previous = value
         value = _TRAILING.sub("", value)
-    return value
+    return value or name.lower().strip()  # a name of punctuation only
 
 
 def name_tokens(name: str) -> frozenset[str]:
@@ -50,6 +55,11 @@ def _numbers(name: str) -> frozenset[str]:
     return frozenset(re.findall(r"\d+", name))
 
 
+def _marks(name: str) -> tuple[str, ...]:
+    """The "plus" and "sharp" that ``normalise_name`` made of "+" and "#"."""
+    return tuple(w for w in name.split() if w in {"plus", "sharp"})
+
+
 def entity_id(entity_type: str, name: str) -> str:
     digest = hashlib.sha1(f"{entity_type}|{normalise_name(name)}".encode()).hexdigest()
     return f"e_{digest[:12]}"
@@ -58,6 +68,7 @@ def entity_id(entity_type: str, name: str) -> str:
 class _UnionFind:
     def __init__(self, items: list[str]) -> None:
         self.parent = {i: i for i in items}
+        self.numbers = {i: _numbers(i) for i in items}  # per root: the numbers of its group
 
     def find(self, item: str) -> str:
         while self.parent[item] != item:
@@ -72,6 +83,12 @@ class _UnionFind:
             if rb < ra:
                 ra, rb = rb, ra
             self.parent[rb] = ra
+            self.numbers[ra] = self.numbers[ra] or self.numbers[rb]
+
+    def may_join(self, a: str, b: str) -> bool:
+        """False when the two groups carry different numbers."""
+        na, nb = self.numbers[self.find(a)], self.numbers[self.find(b)]
+        return not na or not nb or na == nb
 
 
 @dataclass
@@ -111,7 +128,8 @@ def resolve(
 
     def merge(a: str, b: str, rule: str) -> None:
         if uf.find(a) != uf.find(b):
-            if _numbers(a) != _numbers(b) and _numbers(a) and _numbers(b):
+            norm_a, norm_b = a.split("|", 1)[1], b.split("|", 1)[1]
+            if not uf.may_join(a, b) or _marks(norm_a) != _marks(norm_b):
                 return
             uf.union(a, b)
             merges.append((a, b, rule))
@@ -123,20 +141,25 @@ def resolve(
     for group in by_type.values():
         norm_of = {k: k.split("|", 1)[1] for k in group}
         index = {norm: k for k, norm in norm_of.items()}
-        # rule 2: declared aliases
-        for key in group:
-            for alias in sorted(forms[key].aliases):
-                other = index.get(normalise_name(alias))
-                if other and other != key:
-                    merge(key, other, "alias")
-        # rule 3 and 4: token equality and unique strict subset
         tokens = {k: name_tokens(norm_of[k]) for k in group}
+        # rule 2: token equality
+        for key in group:
+            for other in group:
+                if tokens[key] and other != key and tokens[other] == tokens[key]:
+                    merge(key, other, "tokens")
+        # rule 3: declared aliases, unless two different things declare the same one
+        declared: dict[str, list[str]] = defaultdict(list)
+        for key in group:
+            for alias in {normalise_name(a) for a in forms[key].aliases}:
+                if alias in index and index[alias] != key:
+                    declared[alias].append(key)
+        for alias in sorted(declared):
+            if len({uf.find(key) for key in declared[alias]}) == 1:
+                merge(declared[alias][0], index[alias], "alias")
+        # rule 4: unique strict subset
         for key in group:
             if not tokens[key]:
                 continue
-            equal = [o for o in group if o != key and tokens[o] == tokens[key]]
-            for other in equal:
-                merge(key, other, "tokens")
             supersets = [o for o in group if o != key and tokens[key] < tokens[o]]
             if len(supersets) == 1:
                 merge(supersets[0], key, "subset")
@@ -187,9 +210,9 @@ def resolve(
 
     def lookup(ext: ChunkExtraction, name: str) -> str | None:
         low = name.lower()
-        for ent in ext.output.entities:
-            if ent.name.lower() == low or low in (a.lower() for a in ent.aliases):
-                return form_to_entity.get(f"{ent.type}|{normalise_name(ent.name)}")
+        named = [e for e in ext.output.entities if e.name.lower() == low]  # a name beats an alias
+        for ent in named or [e for e in ext.output.entities if low in (a.lower() for a in e.aliases)]:
+            return form_to_entity.get(f"{ent.type}|{normalise_name(ent.name)}")
         return None
 
     relations: dict[tuple[str, str, str], Relation] = {}

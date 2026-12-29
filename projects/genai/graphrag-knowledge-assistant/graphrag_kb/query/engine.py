@@ -14,18 +14,19 @@ import logging
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from ..chunking import chunk_body
 from ..config import Settings
 from ..embeddings import Embedder
-from ..llm.base import ChatModel, UsageMeter
+from ..llm.base import ChatModel, UsageMeter, forget
 from ..models import Chunk, IndexStats
-from ..prompts import load_prompt
+from ..prompts import load_prompt, quote_data
+from ..reports import relation_sentence
 from ..store.base import GraphStore
-from ..text import content_terms, count_tokens, idf, split_sentences, support, tokenize
-from .citations import REFUSAL, check_citations, grounded
+from ..text import content_terms, count_tokens, first_sentence, idf, split_sentences, support, tokenize
+from .citations import REFUSAL, check_citations, drop_unsupported, grounded
 from .global_search import (
     MapPoint,
     choose_level,
@@ -77,9 +78,10 @@ class QueryResult:
     latency_ms: float = 0.0
     graph_revision: int = 0
     generator: str = ""
+    context: list[Chunk] = field(default_factory=list, repr=False)  # for the evaluation, not part of the API
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {k: v for k, v in asdict(replace(self, context=[])).items() if k != "context"}
 
 
 @dataclass
@@ -110,6 +112,22 @@ class QueryEngine:
         self.settings = settings
         self.model = chat_model
         self.meter = meter or UsageMeter()
+        # what an answer depends on besides the graph and the question (answer cache key)
+        prompts = [load_prompt(name).version for name in ("answer", "global_map", "global_reduce", "route")]
+        limits = {
+            k: getattr(settings, k)
+            for k in (
+                "router_use_llm",
+                "naive_top_k",
+                "local_max_hops",
+                "local_token_budget",
+                "global_token_budget",
+                "global_community_level",
+                "global_max_points",
+                "min_support",
+            )
+        }
+        self.answered_with = f"{self.generator}|{embedder.name}|{prompts}|{limits}"
         self._names: tuple[int, NameIndex] | None = None
         self._lock = threading.Lock()
 
@@ -134,28 +152,43 @@ class QueryEngine:
         if not question:
             raise ValueError("question is empty")
         started = time.perf_counter()
-        before = self.meter.snapshot()
-        if mode == "auto":
-            chosen = self.route(question)
-        elif mode in MODES:
-            chosen = Route(mode, "explicit", "mode given by the caller")
-        else:
-            raise ValueError(f"mode must be auto, naive, local or global, got {mode!r}")
-        stats = self.store.index_stats()
-        vector = self.embedder.embed([question])[0]
-        if chosen.mode == "naive":
-            draft, extra = self._naive(question, vector, stats), {}
-        elif chosen.mode == "local":
-            draft, extra = self._local(question, vector, stats)
-        else:
-            draft, extra = self._global(question, stats)
-        result = self._finish(question, chosen, draft, stats)
-        for key, value in extra.items():
-            setattr(result, key, value)
-        result.llm_usage = self.meter.delta_since(before)
+        with self.meter.scope() as meter:
+            if mode == "auto":
+                chosen = self.route(question)
+            elif mode in MODES:
+                chosen = Route(mode, "explicit", "mode given by the caller")
+            else:
+                raise ValueError(f"mode must be auto, naive, local or global, got {mode!r}")
+            vector = self.embedder.embed([question])[0]
+            draft, extra, stats, revision = self._draft(question, chosen.mode, vector)
+            result = self._finish(question, chosen, draft, stats)
+            for key, value in extra.items():
+                setattr(result, key, value)
+            result.llm_usage = meter.snapshot()
         result.latency_ms = round((time.perf_counter() - started) * 1000, 2)
-        result.graph_revision = self.store.revision()
+        result.graph_revision = revision
         return result
+
+    def _draft(self, question: str, mode: str, vector: list[float]) -> tuple[_Draft, dict[str, Any], IndexStats, int]:
+        """The evidence of one graph revision. It takes several reads, so when the graph is
+        replaced in between, start again rather than mix two graphs."""
+        for last in (False, False, True):
+            revision = self.store.graph_revision()
+            stats = self.store.index_stats()
+            try:
+                if mode == "naive":
+                    draft, extra = self._naive(question, vector, stats), {}
+                elif mode == "local":
+                    draft, extra = self._local(question, vector, stats)
+                else:
+                    draft, extra = self._global(question, stats)
+            except KeyError:  # an entity or relation of the old graph is gone
+                if last or self.store.graph_revision() == revision:
+                    raise
+                continue
+            if last or self.store.graph_revision() == revision:
+                break
+        return draft, extra, stats, revision
 
     # ------------------------------------------------------------------ modes
 
@@ -180,7 +213,8 @@ class QueryEngine:
                 rel = plan.relations[rid]
                 cid = next((c for c in rel.chunk_ids if c in number), None)
                 if cid:
-                    items.append((split_sentences(rel.description)[0], number[cid]))
+                    names = plan.entities[rel.source_id].name, plan.entities[rel.target_id].name
+                    items.append((relation_sentence(rel, *names), number[cid]))
             per_path.append(items)
         path_sentences = list(dict.fromkeys(s for items in per_path for s in items))
         covered = set(tokenize(" ".join(s for s, _ in path_sentences)))
@@ -231,7 +265,9 @@ class QueryEngine:
             f"- ({p.score}) {p.description} [{', '.join(str(number[c]) for c in p.chunk_ids if c in number)}]"
             for p in chosen
         )
-        prompt = reduce_t.render(points=points_text or "(none)", sources=_sources(context), question=question)
+        prompt = reduce_t.render(
+            points=quote_data(points_text) or "(none)", sources=_sources(context), question=question
+        )
         tokens = count_tokens(prompt) + map_prompt_tokens(question, reports)
         draft = _Draft(
             context,
@@ -248,7 +284,9 @@ class QueryEngine:
 
     def _answer_prompt(self, question: str, context: list[Chunk], graph: str) -> tuple[str, str]:
         prompt_t = load_prompt("answer")
-        return prompt_t.render(graph_context=graph, sources=_sources(context), question=question), prompt_t.version
+        return prompt_t.render(
+            graph_context=quote_data(graph) or "(none)", sources=_sources(context), question=question
+        ), prompt_t.version
 
     def _finish(self, question: str, chosen: Route, draft: _Draft, stats: IndexStats) -> QueryResult:
         score = round(support(draft.support_terms, draft.core_evidence, stats.df, stats.n_chunks), 4)
@@ -262,6 +300,7 @@ class QueryEngine:
             reason=None,
             support=score,
             context_chunks=len(draft.context),
+            context=draft.context,
             prompt_tokens_estimate=draft.prompt_tokens,
             generator=self.generator,
         )
@@ -281,11 +320,16 @@ class QueryEngine:
                 result.reason = f"{', '.join(absent)} does not appear in the retrieved evidence"
                 return result
         if self.model is not None:
-            response = self.model.complete(draft.prompt, prompt_version=draft.prompt_version, max_tokens=700)
+            response = self.model.complete(draft.prompt, prompt_version=draft.prompt_version, max_tokens=1000)
             text = response.text
         else:
             text = " ".join(f"{s} [{n}]" for s, n in draft.standin_sentences) or REFUSAL
         kept, dropped = check_citations(text, set(range(1, len(draft.context) + 1)))
+        if self.model is not None:
+            kept, unsupported = drop_unsupported(kept, {n: c.text for n, c in enumerate(draft.context, 1)})
+            dropped += unsupported
+            if not kept:
+                forget(self.model, draft.prompt, draft.prompt_version)
         result.dropped_sentences = [asdict(d) for d in dropped]
         if not kept:
             result.reason = "the answer had no sentence with a valid citation"
@@ -384,9 +428,9 @@ def _description_candidates(plan: LocalPlan, context: list[Chunk]) -> list[tuple
     out = []
     for match in plan.matched:
         ent = plan.entities.get(match.entity_id)
-        if not ent or not ent.description:
+        first = first_sentence(ent.description) if ent else ""
+        if not first:
             continue
-        first = split_sentences(ent.description)[0]
         for n, chunk in enumerate(context, 1):
             if first in chunk.text:
                 out.append((first, n))
@@ -395,7 +439,7 @@ def _description_candidates(plan: LocalPlan, context: list[Chunk]) -> list[tuple
 
 
 def _sources(context: list[Chunk]) -> str:
-    return "\n\n".join(f"[{n}] {c.text}" for n, c in enumerate(context, 1)) or "(none)"
+    return quote_data("\n\n".join(f"[{n}] {c.text}" for n, c in enumerate(context, 1))) or "(none)"
 
 
 def _title(chunk: Chunk) -> str:

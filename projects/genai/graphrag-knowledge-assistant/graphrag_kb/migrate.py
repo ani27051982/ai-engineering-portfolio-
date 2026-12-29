@@ -23,6 +23,7 @@ from pathlib import Path
 
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _FILE = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
@@ -66,6 +67,23 @@ def check_schema_name(schema: str) -> str:
     return schema
 
 
+# Used unless DATABASE_URL sets them. Without them a database host that vanishes without
+# closing its connections blocks a caller for as long as TCP retries (15 minutes and more).
+_CONNECT_DEFAULTS = {
+    "connect_timeout": "5",
+    "keepalives_idle": "20",
+    "keepalives_interval": "5",
+    "keepalives_count": "3",
+    "tcp_user_timeout": "30000",
+}
+
+
+def with_timeouts(conninfo: str) -> str:
+    """The connection string with timeouts for a host that does not answer."""
+    given = conninfo_to_dict(conninfo)
+    return make_conninfo(conninfo, **{k: v for k, v in _CONNECT_DEFAULTS.items() if k not in given})
+
+
 def set_search_path(conn: psycopg.Connection, schema: str) -> None:
     conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(check_schema_name(schema))))
 
@@ -75,7 +93,7 @@ def migrate(conninfo: str, schema: str = "public", dim: int = 384, directory: Pa
     migrations = discover(directory)
     lock_key = zlib.crc32(f"graphrag-migrations:{check_schema_name(schema)}".encode())
     applied_now: list[Migration] = []
-    with psycopg.connect(conninfo, autocommit=True) as conn:
+    with psycopg.connect(with_timeouts(conninfo), autocommit=True) as conn:
         conn.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
         try:
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -108,6 +126,15 @@ def migrate(conninfo: str, schema: str = "public", dim: int = 384, directory: Pa
 
 
 def applied_versions(conninfo: str, schema: str = "public") -> list[tuple[int, str]]:
-    with psycopg.connect(conninfo, autocommit=True) as conn:
+    with psycopg.connect(with_timeouts(conninfo), autocommit=True) as conn:
         set_search_path(conn, schema)
         return [(v, n) for v, n in conn.execute("SELECT version, name FROM schema_migrations ORDER BY version")]
+
+
+def pending_migrations(conninfo: str, schema: str = "public") -> list[Migration]:
+    """The migrations of this version that ``schema`` does not have yet."""
+    try:
+        done = {v for v, _ in applied_versions(conninfo, schema)}
+    except psycopg.errors.UndefinedTable:
+        done = set()
+    return [m for m in discover() if m.version not in done]

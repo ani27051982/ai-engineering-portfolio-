@@ -227,6 +227,7 @@ class Chunk:
     text: str
     tokens: int
     embedding: list[float] | None = None
+    embedder: str | None = None  # the name of the embedder that made ``embedding``
 
 
 @dataclass
@@ -325,6 +326,7 @@ class ExtractionRun:
     prompt_version: str
     docs_seen: int = 0
     docs_extracted: int = 0
+    docs_deleted: int = 0
     chunks_extracted: int = 0
     chunks_skipped: int = 0
     llm_calls: int = 0
@@ -335,8 +337,9 @@ class ExtractionRun:
     reports_reused: int = 0
     started_at: str = ""
     finished_at: str = ""
-    status: str = "running"
+    status: str = "running"  # running | succeeded | partial | failed
     graph_revision: int = 0
+    failures: list[str] = field(default_factory=list)  # "doc_id: error" of documents that stay pending
 
 
 @dataclass
@@ -346,6 +349,33 @@ class Path:
 
     entity_ids: tuple[str, ...]
     relation_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class IndexState:
+    """How far the graph and the communities are behind the stored documents.
+
+    ``index_revision`` counts changes to the stored chunks (a document indexed or deleted)
+    and is written in the same transaction as the change; ``graph_index_revision`` is its
+    value when the last graph rebuild started. The embedder names say who made the stored
+    entity and report vectors (None: not known). ``unrecorded_chunks``: a replica of the previous
+    version wrote chunks during a rolling update; it does not count ``index_revision``."""
+
+    index_revision: int = 0
+    graph_index_revision: int = 0
+    graph_revision: int = 0
+    community_revision: int = 0
+    entity_embedder: str | None = None
+    report_embedder: str | None = None
+    unrecorded_chunks: bool = False
+
+    @property
+    def graph_stale(self) -> bool:
+        return self.graph_index_revision < self.index_revision or self.unrecorded_chunks
+
+    @property
+    def communities_stale(self) -> bool:
+        return self.community_revision < self.graph_revision
 
 
 @dataclass

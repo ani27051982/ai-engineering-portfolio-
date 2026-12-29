@@ -191,3 +191,148 @@ def test_api_on_postgres(pg_store):
     r = client.post("/documents", json={"content": doc}, headers={"X-API-Key": API_KEY})
     assert r.status_code == 201
     assert any(d["doc_id"] == "team-ops" and d["indexed"] for d in client.get("/documents").json())
+
+
+def _in_threads(*calls) -> tuple[list, float]:
+    """Runs the calls at the same time; returns their results or exceptions, and the seconds."""
+    results: list = [None] * len(calls)
+    barrier = threading.Barrier(len(calls))
+
+    def run(i: int) -> None:
+        barrier.wait()
+        try:
+            results[i] = calls[i]()
+        except Exception as exc:
+            results[i] = exc
+
+    started = time.perf_counter()
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(len(calls))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    return results, time.perf_counter() - started
+
+
+def test_more_rebuilds_than_pooled_connections_do_not_block_each_other(pg_store):
+    rt = pg_runtime(pg_store)
+    rt.indexer.index(corpus_docs())
+    question = "Who leads the team that owns the Ledger API?"
+    results, seconds = _in_threads(*[rt.indexer.rebuild_graph] * 6, lambda: rt.engine.query(question).answer)
+    assert not [r for r in results if isinstance(r, Exception)] and "Dana Whitlock" in results[-1]
+    assert seconds < 15
+
+
+def test_concurrent_uploads_are_all_indexed(pg_store):
+    rt = pg_runtime(pg_store)
+    client = TestClient(create_app(rt), raise_server_exceptions=False)
+    headers = {"X-API-Key": API_KEY}
+    docs = corpus_docs()[:8]
+    calls = [lambda d=d: client.post("/documents", json={"content": d.content}, headers=headers) for d in docs]
+    results, _ = _in_threads(*calls, lambda: client.post("/index", json={}, headers=headers))
+    assert [getattr(r, "status_code", r) for r in results] == [201] * 8 + [200]
+    assert all(d["indexed"] for d in client.get("/documents").json())
+    state = pg_store.index_state()
+    assert not state.graph_stale and not state.communities_stale
+
+
+def test_concurrent_community_rebuilds_of_two_processes(pg_store, pg_schema):
+    other = PostgresStore(DATABASE_URL, schema=pg_schema)
+    first, second = pg_runtime(pg_store), pg_runtime(other)
+    first.indexer.index(corpus_docs()[:10])
+    results, _ = _in_threads(*[first.indexer.rebuild_communities, second.indexer.rebuild_communities] * 2)
+    other.close()
+    assert not [r for r in results if isinstance(r, Exception)]
+    assert pg_store.community_revision() == pg_store.graph_revision()
+
+
+def test_a_database_of_the_previous_version_is_upgraded_and_repaired():
+    """The state a crash of the previous version left: a document indexed but not in the graph."""
+    if not DATABASE_URL:
+        pytest.skip("DATABASE_URL is not set")
+    from .conftest import unique
+
+    schema = unique("kg_test")
+    first_only = [m for m in discover() if m.version == 1]
+    migrate(DATABASE_URL, schema)  # the current schema, to build the data with
+    store = PostgresStore(DATABASE_URL, schema=schema)
+    try:
+        rt = pg_runtime(store)
+        rt.indexer.index(corpus_docs())
+        with psycopg.connect(DATABASE_URL, autocommit=True, options=f"-csearch_path={schema},public") as conn:
+            conn.execute(
+                "ALTER TABLE graph_meta DROP COLUMN index_revision, DROP COLUMN graph_index_revision,"
+                " DROP COLUMN entity_embedder, DROP COLUMN report_embedder, DROP COLUMN revision_key"
+            )
+            conn.execute("ALTER TABLE chunks DROP COLUMN embedder")
+            conn.execute("ALTER TABLE extraction_runs DROP COLUMN docs_deleted, DROP COLUMN failures")
+            conn.execute("DELETE FROM schema_migrations WHERE version > %s", (first_only[0].version,))
+            conn.execute("DELETE FROM entities WHERE name = 'Payments'")
+            assert [m.version for m in migrate(DATABASE_URL, schema)] == [2, 3, 4]
+            assert store.index_state().graph_stale and store.runs()[0].failures == []
+            run = rt.indexer.index(corpus_docs())
+            assert run.docs_extracted == 0 and "Payments" in {e.name for e in store.entities()}
+            assert not store.index_state().graph_stale
+            # a replica of the previous version that still serves during the rolling update
+            key = store.revision_key()
+            conn.execute(
+                "INSERT INTO chunks (chunk_id, doc_id, ordinal, section, text, tokens)"
+                " VALUES ('team-payments#99', 'team-payments', 99, '', 'The old replica wrote this.', 5)"
+            )
+            conn.execute("UPDATE graph_meta SET revision = revision + 1, graph_revision = revision + 1, stats = stats")
+        assert store.revision_key() != key  # its graph write ends the cached answers too
+        rt.indexer.rebuild_graph()
+        assert all(c.embedding and c.embedder == rt.embedder.name for c in store.all_chunks())
+    finally:
+        store.drop_schema()
+        store.close()
+
+
+def test_the_pool_replaces_connections_that_the_server_closed(pg_store, monkeypatch):
+    from graphrag_kb.store import postgres
+
+    monkeypatch.setattr(postgres, "IDLE_CHECK_S", 0.0)
+    with pg_store.pool.connection() as conn:
+        pid = conn.info.backend_pid
+    with psycopg.connect(DATABASE_URL, autocommit=True) as admin:
+        admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,))
+    assert pg_store.stats()["documents"] == 0
+
+
+def test_a_database_that_is_away_is_an_outage_and_not_ready():
+    if not DATABASE_URL:
+        pytest.skip("DATABASE_URL is not set")
+    from graphrag_kb.outage import is_store_outage
+
+    store = PostgresStore("postgresql://portfolio:portfolio@localhost:1/none")
+    with pytest.raises(psycopg.OperationalError) as err:
+        store.stats()
+    assert is_store_outage(err.value)
+    client = TestClient(create_app(pg_runtime(store)), raise_server_exceptions=False)
+    assert client.get("/readyz").status_code == 503 and client.get("/healthz").status_code == 200
+    assert client.post("/query", json={"question": "Who leads the Payments team?"}).status_code == 503
+
+
+def test_another_embedder_makes_every_stored_vector_again(pg_store):
+    rt = pg_runtime(pg_store)
+    rt.indexer.index(corpus_docs()[:5])
+    embed = rt.embedder.embed
+    rt.embedder.name = "other"
+    rt.embedder.embed = lambda texts: [[-x for x in vector] for vector in embed(texts)]
+    rt.indexer.index([])
+    chunk, entity = pg_store.all_chunks()[0], pg_store.entities()[0]
+    assert chunk.embedder == "other" and pg_store.index_state().report_embedder == "other"
+    assert chunk.embedding == pytest.approx(rt.embedder.embed([chunk.text])[0], abs=1e-6)
+    assert pg_store.search_entities(entity.embedding, 1)[0][1] == pytest.approx(1.0, abs=1e-5)
+
+
+def test_chunks_left_by_a_stopped_replica_of_the_previous_version_reach_the_graph(pg_store):
+    """It stores chunks without counting ``index_revision``; it was stopped before the graph rebuild."""
+    rt = pg_runtime(pg_store)
+    rt.indexer.index(corpus_docs())
+    with pg_store.pool.connection() as conn:
+        conn.execute("DELETE FROM entities WHERE name = 'Payments'")
+        conn.execute("UPDATE chunks SET embedder = NULL WHERE doc_id = 'team-payments'")
+    run = rt.indexer.index_document("team-payments")
+    assert run.docs_extracted == 0 and "Payments" in {e.name for e in pg_store.entities()}
+    assert not pg_store.index_state().graph_stale

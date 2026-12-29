@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from ..extraction import parse_json_model
-from ..llm.base import ChatModel, LLMError
+from ..llm.base import ChatModel, LLMError, forget
 from ..models import RouteOutput
 from ..prompts import load_prompt
 from .local import NameIndex
@@ -50,12 +50,12 @@ def heuristic_route(question: str, names: NameIndex) -> Route:
 def route(question: str, names: NameIndex, model: ChatModel | None = None, use_llm: bool = False) -> Route:
     if use_llm and model is not None:
         prompt_t = load_prompt("route")
+        prompt = prompt_t.render(question=question)
         try:
-            response = model.complete(
-                prompt_t.render(question=question), prompt_version=prompt_t.version, json_mode=True, max_tokens=200
-            )
+            response = model.complete(prompt, prompt_version=prompt_t.version, json_mode=True, max_tokens=200)
             out = parse_json_model(response.text, RouteOutput)
             return Route(out.mode, "llm", out.reason[:200])
         except (LLMError, ValueError, ValidationError) as exc:
+            forget(model, prompt, prompt_t.version)
             logger.warning("LLM routing failed, using the heuristic: %s", str(exc)[:200])
     return heuristic_route(question, names)

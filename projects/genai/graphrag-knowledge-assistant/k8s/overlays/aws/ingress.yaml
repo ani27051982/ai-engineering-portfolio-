@@ -1,6 +1,8 @@
 # AWS Load Balancer Controller: an internet-facing ALB with TLS from ACM, routing to the
 # pod IPs. The API's paths go to the API (health check /readyz); everything else goes to the
 # web UI, whose Service sets its own health check (/_stcore/health) and sticky sessions.
+# Reading needs no login, on the API and in the web UI, so the ALB only admits the CIDRs in
+# inbound-cidrs (your office or VPN ranges); put your own access control in front before widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -12,6 +14,7 @@ metadata:
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account-id>:certificate/REPLACE_WITH_CERTIFICATE_ID
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     alb.ingress.kubernetes.io/healthcheck-path: /readyz
+    alb.ingress.kubernetes.io/inbound-cidrs: REPLACE_WITH_ALLOWED_CIDRS
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300   # Streamlit WebSocket sessions
 spec:
   ingressClassName: alb

@@ -16,6 +16,7 @@ from typing import Any
 import streamlit as st
 
 from .client import ApiError, KnowledgeClient
+from .views import plain
 
 DEFAULT_API_BASE_URL = "http://localhost:8000"
 KEY_STATE = "api_key"
@@ -61,13 +62,18 @@ def invalidate() -> None:
 
 
 def show_error(exc: ApiError) -> None:
-    if exc.unreachable:
+    if exc.timed_out:
+        st.warning(
+            f"{exc.message[0].upper()}{exc.message[1:]}. The API is running and may still be working on the "
+            "request: look at the Documents page before you send it again."
+        )
+    elif exc.unreachable:
         st.error(
             f"Knowledge API offline: {exc.message}. Start it with `make run` in the project folder "
             "and check API_BASE_URL."
         )
     else:
-        st.error(exc.message)
+        st.error(plain(exc.message))
 
 
 def sidebar() -> None:
@@ -83,7 +89,7 @@ def sidebar() -> None:
         try:
             ready = read("ready")
         except ApiError as exc:
-            st.error("Knowledge API offline" if exc.unreachable else exc.message)
+            st.error("Knowledge API offline" if exc.unreachable else plain(exc.message))
         else:
             if ready.get("ready"):
                 st.success(f"API ready: {ready.get('store')} store, graph revision {ready.get('graph_revision')}")

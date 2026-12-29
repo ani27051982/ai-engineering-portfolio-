@@ -37,7 +37,7 @@ def post_json(
             response = client.post(url, headers=headers, json=payload)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             if attempt > max_retries:
-                raise LLMError(f"request to {url} failed after {attempt} attempts: {exc}") from exc
+                raise LLMError(f"request to {url} failed after {attempt} attempts: {exc}", transient=True) from exc
             delay = min(max_backoff_s, backoff_s * 2 ** (attempt - 1))
             logger.warning("model call error %s, retry %d in %.1fs", type(exc).__name__, attempt, delay)
             sleep(delay)
@@ -52,7 +52,11 @@ def post_json(
             logger.warning("model call HTTP %d, retry %d in %.1fs", response.status_code, attempt, delay)
             sleep(delay)
             continue
-        raise LLMError(f"{url} returned HTTP {response.status_code}: {response.text[:300]}")
+        raise LLMError(
+            f"{url} returned HTTP {response.status_code}: {response.text[:300]}",
+            # a refused key (401) concerns every call until someone replaces it, not this one prompt
+            transient=response.status_code in RETRY_STATUS or response.status_code == 401,
+        )
 
 
 def _retry_after(response: httpx.Response) -> float | None:

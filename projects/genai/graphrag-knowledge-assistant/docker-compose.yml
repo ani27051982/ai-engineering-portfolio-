@@ -100,7 +100,8 @@ services:
       KAFKA_CREATE_TOPICS: "false"    # kafka-init owns the topics
       KG_API_KEYS: ${KG_API_KEYS:-dev-api-key}
       KG_SNAPSHOT: ""
-      # LLM_PROVIDER, OPENAI_API_KEY or ANTHROPIC_API_KEY switch the stand-ins to a model
+      # OPENAI_API_KEY or ANTHROPIC_API_KEY switches the stand-ins to a model; LLM_PROVIDER picks one
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     depends_on:

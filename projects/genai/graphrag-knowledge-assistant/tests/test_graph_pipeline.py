@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from graphrag_kb.community import build_adjacency, detect_communities, louvain, modularity
+from graphrag_kb.community import _split_disconnected, build_adjacency, detect_communities, louvain, modularity
 from graphrag_kb.models import Relation
 from graphrag_kb.reports import ExtractiveReporter, LLMReporter, report_inputs, strip_label
 from graphrag_kb.store.base import enumerate_paths_in_memory
@@ -66,6 +66,12 @@ def test_communities_are_connected():
     for c in communities:
         if len(c.entity_ids) > 1:
             assert c.entity_ids in (["a", "b"], ["c", "d"])
+
+
+def test_a_community_that_louvain_leaves_in_two_parts_is_split():
+    adjacency = build_adjacency(["a", "b", "c", "d"], [_rel(0, "a", "b"), _rel(1, "c", "d")])
+    split = _split_disconnected(adjacency, dict.fromkeys("abcd", "x"))
+    assert split["a"] == split["b"] != split["c"] == split["d"]
 
 
 def test_paths_are_simple_and_ordered():
@@ -135,8 +141,16 @@ def test_prune_removes_documents(fresh_runtime):
     rt = fresh_runtime()
     docs = corpus_docs()
     rt.indexer.index(docs)
+    only_there = {c.chunk_id for c in rt.store.all_chunks() if c.doc_id == docs[-1].doc_id}
     rt.indexer.index(docs[:-1], prune=True)
     assert rt.store.stats()["documents"] == 45
+    evidence = {c for r in rt.store.relations() for c in r.chunk_ids}
+    evidence |= {c.chunk_id for c in rt.store.all_claims()}
+    evidence |= {c for r in rt.store.reports() for f in r.findings for c in f.chunk_ids}
+    assert only_there and not only_there & evidence
+    expected = fresh_runtime()
+    expected.indexer.index(docs[:-1])
+    assert [e.name for e in rt.store.entities()] == [e.name for e in expected.store.entities()]
 
 
 def test_snapshot_round_trip(tmp_path, fresh_runtime):

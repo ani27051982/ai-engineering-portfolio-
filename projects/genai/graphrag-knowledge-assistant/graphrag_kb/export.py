@@ -9,6 +9,7 @@ import json
 from xml.sax.saxutils import escape, quoteattr
 
 from .store.base import GraphStore
+from .text import storable
 
 
 def _community_of(store: GraphStore, level: int) -> dict[str, str]:
@@ -79,4 +80,4 @@ def export_graphml(store: GraphStore, level: int = 0) -> str:
         out.append(f'      <data key="weight">{r.weight}</data>')
         out.append("    </edge>")
     out += ["  </graph>", "</graphml>"]
-    return "\n".join(out) + "\n"
+    return storable("\n".join(out)) + "\n"  # XML allows no control characters

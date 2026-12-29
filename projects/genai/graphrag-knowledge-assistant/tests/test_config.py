@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from graphrag_kb.config import ConfigError, KafkaSecurity, Settings, parse_redis_url, postgres_sslmode
+from graphrag_kb.events.kafka import topic_specs
 
 
 def test_defaults_are_offline():
@@ -120,3 +121,14 @@ def test_topic_creation_and_redis_ca_settings():
     s = Settings.from_env({"KAFKA_CREATE_TOPICS": "false", "KAFKA_REPLICATION_FACTOR": "3", "REDIS_CA_CERT": "pem"})
     assert (s.kafka_create_topics, s.kafka_replication_factor, s.redis_ca_cert) == (False, 3, "pem")
     assert Settings.from_env({}).kafka_create_topics is True
+
+
+def test_model_and_retention_settings():
+    s = Settings.from_env({})
+    assert s.anthropic_effort == "medium" and s.kafka_dlt_retention_days == 28 and s.kafka_model_outage_max_s == 3600
+    assert Settings.from_env({"ANTHROPIC_EFFORT": ""}).anthropic_effort is None
+    with pytest.raises(ConfigError, match="ANTHROPIC_EFFORT"):
+        Settings.from_env({"ANTHROPIC_EFFORT": "huge"})
+    seven = Settings.from_env({"KAFKA_DLT_RETENTION_DAYS": "7"})
+    dlt = next(t for t in topic_specs(seven) if t.name == seven.topic_ingested_dlt)
+    assert dlt.config["retention.ms"] == str(7 * 24 * 3600 * 1000)

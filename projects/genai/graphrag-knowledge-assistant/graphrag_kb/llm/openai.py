@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from .base import LLMError, LLMResponse
+from .base import LLMError, LLMReplyError, LLMResponse
 from .http import post_json
 
 
@@ -47,10 +47,18 @@ class OpenAIChat:
             self._client, self._url, headers=self._headers, payload=payload, max_retries=self._max_retries, **kwargs
         )
         try:
-            text = body["choices"][0]["message"]["content"] or ""
+            choice = body["choices"][0]
+            text = choice["message"]["content"] or ""
+            finish = choice.get("finish_reason") or "stop"
             usage = body.get("usage") or {}
-        except (KeyError, IndexError, TypeError) as exc:
-            raise LLMError("unexpected OpenAI response shape") from exc
+        except (AttributeError, KeyError, IndexError, TypeError) as exc:
+            raise LLMReplyError("unexpected OpenAI response shape") from exc
+        if finish != "stop":  # "length" (cut at max_tokens) or "content_filter"
+            raise LLMReplyError(
+                f"the OpenAI reply is incomplete (finish_reason {finish})",
+                prompt_tokens=int(usage.get("prompt_tokens", 0)),
+                completion_tokens=int(usage.get("completion_tokens", 0)),
+            )
         return LLMResponse(
             text=text,
             model=self.model,

@@ -7,7 +7,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from kg_ui import state
+from kg_ui import state, views
 from kg_ui.client import ApiError
 
 st.title("Documents")
@@ -81,8 +81,11 @@ if st.button("Run indexing", disabled=not has_key):
     else:
         state.invalidate()
         run = outcome["run"]
-        st.success(
+        done = st.warning if run.get("failures") else st.success
+        done(
             f"Run {run['status']}: {run['docs_seen']} documents seen, {run['docs_extracted']} extracted, "
             f"{run['reports_generated']} reports generated, graph revision {run['graph_revision']}."
         )
+        for failure in run.get("failures", []):
+            st.markdown(f"- failed and still pending: {views.plain(failure)}")
         st.json(outcome["stats"], expanded=False)

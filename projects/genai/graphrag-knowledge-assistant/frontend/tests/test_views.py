@@ -81,3 +81,11 @@ def test_evaluation_tables(bodies):
     misses = views.questions_frame(report, misses_only=True)
     assert len(every) == len(report["questions"]) and 0 < len(misses) < len(every)
     assert set(views.questions_frame(report, mode="local")["Mode"]) == {"local"}
+
+
+def test_text_from_documents_is_not_markdown():
+    image = "![x](https://evil.example/pixel.png)"
+    assert views.plain(image) == r"!\[x\](https://evil.example/pixel.png)"
+    shown = views.answer_markdown({"answer": f"Dana leads it. [1] {image} [2]"})
+    assert shown == r"Dana leads it. **[1]** !\[x\](https://evil.example/pixel.png) **[2]**"
+    assert views.plain("INC-2041: 47 minutes (p99 < 120 ms), $5") == r"INC-2041: 47 minutes (p99 \< 120 ms), \$5"

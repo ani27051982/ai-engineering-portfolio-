@@ -21,10 +21,10 @@ from typing import Protocol
 from pydantic import ValidationError
 
 from .extraction import parse_json_model
-from .llm.base import ChatModel
+from .llm.base import ChatModel, LLMReplyError, forget
 from .models import Claim, Community, CommunityReport, Entity, Finding, Relation, ReportOutput
-from .prompts import Prompt, load_prompt
-from .text import sha256_text, split_sentences
+from .prompts import Prompt, load_prompt, quote_data
+from .text import first_sentence, sha256_text
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +115,11 @@ def strip_label(sentence: str) -> str:
     return rest[:1].upper() + rest[1:]
 
 
+def relation_sentence(rel: Relation, source: str, target: str) -> str:
+    """The first sentence of the relation's evidence; a model may leave the description out."""
+    return first_sentence(rel.description, f"{source} {rel.type.lower().replace('_', ' ')} {target}.")
+
+
 class Reporter(Protocol):
     name: str
 
@@ -134,7 +139,7 @@ class ExtractiveReporter:
         names = {e.entity_id: e for e in item.entities}
         top = [e.name for e in item.entities[:3]]
         title = ", ".join(top[:-1]) + (f" and {top[-1]}" if len(top) > 1 else top[0])
-        summary = " ".join(split_sentences(e.description)[0] for e in item.entities[:3] if e.description)
+        summary = " ".join(first_sentence(e.description) for e in item.entities[:3] if e.description.strip())
         findings: list[Finding] = []
         for claim in item.claims:
             ent = names[claim.entity_id]
@@ -147,7 +152,7 @@ class ExtractiveReporter:
             findings.append(
                 Finding(
                     f"{src.name} {rel.type.lower().replace('_', ' ')} {dst.name}",
-                    split_sentences(rel.description)[0],
+                    relation_sentence(rel, src.name, dst.name),
                     rel.chunk_ids[:3],
                 )
             )
@@ -175,12 +180,19 @@ class LLMReporter:
 
     def report(self, item: ReportInput) -> CommunityReport:
         ents, rels, claims = item.render_sections()
-        prompt = self.prompt.render(entities=ents, relations=rels, claims=claims, max_findings=self.max_findings)
+        prompt = self.prompt.render(
+            entities=quote_data(ents),
+            relations=quote_data(rels),
+            claims=quote_data(claims),
+            max_findings=self.max_findings,
+        )
         allowed = item.chunk_ids()
         error = ""
         for attempt in (1, 2):
-            response = self.model.complete(prompt, prompt_version=self.prompt.version, json_mode=True, max_tokens=1500)
             try:
+                response = self.model.complete(
+                    prompt, prompt_version=self.prompt.version, json_mode=True, max_tokens=3000
+                )
                 out = parse_json_model(response.text, ReportOutput)
                 unknown = {cid for f in out.findings for cid in f.chunk_ids} - allowed
                 if unknown:
@@ -198,7 +210,8 @@ class LLMReporter:
                     self.name,
                     item.input_hash(self.name),
                 )
-            except (ValueError, ValidationError) as exc:
+            except (ValueError, ValidationError, LLMReplyError) as exc:
+                forget(self.model, prompt, self.prompt.version)
                 error = str(exc)[:300]
                 logger.warning("report for %s invalid (attempt %d): %s", item.community.community_id, attempt, error)
                 prompt = f"{prompt}\n\nYour previous reply was rejected: {error}\nReply again with valid JSON."

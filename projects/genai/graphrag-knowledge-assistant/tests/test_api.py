@@ -121,7 +121,7 @@ def test_metrics(make_client):
     client.post("/query", json={"question": "Who leads the Payments team?"})
     text = client.get("/metrics").text
     assert "kg_queries_total" in text and "kg_query_duration_seconds_bucket" in text
-    assert 'kg_graph_objects{kind="entities"}' in text or "kg_graph_objects" in text
+    assert 'kg_graph_objects{kind="entities"} 65' in text
 
 
 def test_entity_search_matches_names_and_aliases(make_client):

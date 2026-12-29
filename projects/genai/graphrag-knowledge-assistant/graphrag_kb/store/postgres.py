@@ -8,23 +8,24 @@ gives the same answers on either store. What only Postgres does here:
 * local search paths come from one recursive CTE over ``relations`` (edges walked from
   either end, simple paths only, up to LOCAL_MAX_HOPS), ordered like the in-memory walk;
 * chunk and entity search use HNSW indexes on cosine distance;
-* the graph rebuild is serialised across processes with an advisory lock, and every
-  replace (document index, graph, communities) is one transaction, so a reader sees the
-  old graph or the new one, never a mix;
+* graph rebuilds, and community rebuilds, are each serialised across processes with an
+  advisory lock, and every replace (document index, graph, communities) is one transaction;
 * extraction runs keep token and cost accounting in ``extraction_runs``.
 
 sslmode and other connection options come from DATABASE_URL as libpq reads them.
-Connections come from a small pool written here (psycopg-pool is not a dependency).
+Connections come from a small pool written here (psycopg-pool is not a dependency). The
+advisory locks are held on connections of their own, outside the pool, so that waiting for a
+lock never takes a connection from the holder or from a query.
 """
 
 from __future__ import annotations
 
-import queue
 import threading
+import time
 import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
 import numpy as np
@@ -33,7 +34,7 @@ from pgvector.psycopg import register_vector
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from ..migrate import check_schema_name, migrate
+from ..migrate import check_schema_name, migrate, with_timeouts
 from ..models import (
     Chunk,
     ChunkExtraction,
@@ -45,6 +46,7 @@ from ..models import (
     ExtractionOutput,
     ExtractionRun,
     Finding,
+    IndexState,
     IndexStats,
     Path,
     Relation,
@@ -74,6 +76,15 @@ LIMIT %(limit)s
 """
 
 
+STATEMENT_TIMEOUT_MS = 30_000
+LOCK_TIMEOUT_S = 300.0  # a community rebuild with a model can hold its lock for minutes
+IDLE_CHECK_S = 10.0  # a connection idle for longer is tested before it is handed out
+
+
+class PoolTimeout(psycopg.OperationalError):
+    """Every connection of the pool stayed in use for the whole wait."""
+
+
 def _vec(value: Any) -> list[float] | None:
     if value is None:
         return None
@@ -83,75 +94,131 @@ def _vec(value: Any) -> list[float] | None:
 
 
 class _Pool:
-    """A fixed-size connection pool: connections are opened lazily up to ``size`` and
-    handed out through a queue; a broken connection is discarded and replaced."""
+    """A fixed-size connection pool: connections are opened lazily up to ``size``; a broken
+    one is discarded, which lets a waiting caller open its replacement."""
 
     def __init__(self, conninfo: str, schema: str, size: int) -> None:
         self.conninfo = conninfo
         self.schema = schema
         self.size = max(2, size)
-        self._idle: queue.LifoQueue[psycopg.Connection] = queue.LifoQueue()
+        self._idle: list[tuple[psycopg.Connection, float]] = []  # (connection, idle since)
         self._opened = 0
-        self._lock = threading.Lock()
+        self._changed = threading.Condition()
         self._closed = False
 
-    def _open(self) -> psycopg.Connection:
+    def open(self) -> psycopg.Connection:
         conn = psycopg.connect(self.conninfo, autocommit=True)
-        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(self.schema)))
-        conn.execute("SET hnsw.ef_search = 100")
-        register_vector(conn)
+        try:
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(self.schema)))
+            conn.execute("SET hnsw.ef_search = 100")
+            conn.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(STATEMENT_TIMEOUT_MS)))
+            register_vector(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
+
+    def _take(self, timeout: float) -> tuple[psycopg.Connection, float] | None:
+        """An idle connection, or None when the caller may open a new one."""
+        deadline = time.monotonic() + timeout
+        with self._changed:
+            while True:
+                if self._closed:
+                    raise RuntimeError("the store is closed")
+                if self._idle:
+                    return self._idle.pop()
+                if self._opened < self.size:
+                    self._opened += 1
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PoolTimeout(f"no free database connection within {timeout:.0f} s")
+                self._changed.wait(remaining)
+
+    def _checkout(self, timeout: float) -> psycopg.Connection:
+        while True:
+            taken = self._take(timeout)
+            if taken is None:
+                try:
+                    return self.open()
+                except BaseException:
+                    self._forget()
+                    raise
+            conn, since = taken
+            if conn.closed or time.monotonic() - since > IDLE_CHECK_S:
+                try:  # the server may have restarted while the connection was idle
+                    conn.execute("SELECT 1")
+                except psycopg.Error:
+                    self._discard(conn)
+                    continue
+            return conn
 
     @contextmanager
     def connection(self, timeout: float = 30.0) -> Iterator[psycopg.Connection]:
-        if self._closed:
-            raise RuntimeError("the store is closed")
-        conn: psycopg.Connection | None = None
-        try:
-            conn = self._idle.get_nowait()
-        except queue.Empty:
-            with self._lock:
-                can_open = self._opened < self.size
-                if can_open:
-                    self._opened += 1
-            if can_open:
-                try:
-                    conn = self._open()
-                except Exception:
-                    with self._lock:
-                        self._opened -= 1
-                    raise
-            else:
-                conn = self._idle.get(timeout=timeout)
-        assert conn is not None
+        conn = self._checkout(timeout)
         try:
             yield conn
         except BaseException:
-            if conn.closed or conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
-                self._discard(conn)
-                conn = None
+            if not conn.closed and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                conn.close()
             raise
         finally:
-            if conn is not None:
-                if conn.closed:
-                    self._discard(conn)
-                else:
-                    self._idle.put(conn)
+            if conn.closed or self._closed:
+                self._discard(conn)
+            else:
+                with self._changed:
+                    self._idle.append((conn, time.monotonic()))
+                    self._changed.notify()
 
     def _discard(self, conn: psycopg.Connection) -> None:
         try:
             conn.close()
         finally:
-            with self._lock:
-                self._opened -= 1
+            self._forget()
+
+    def _forget(self) -> None:
+        with self._changed:
+            self._opened -= 1
+            self._changed.notify()
 
     def close(self) -> None:
-        self._closed = True
-        while True:
+        with self._changed:
+            self._closed = True
+            idle, self._idle = self._idle, []
+            self._changed.notify_all()
+        for conn, _ in idle:
+            conn.close()
+
+
+class _ClusterLock:
+    """An advisory lock across every process that uses the schema. Threads of one process
+    queue for it here first, so at most one connection per process waits in the database."""
+
+    def __init__(self, pool: _Pool, name: str) -> None:
+        self._pool = pool
+        self._key = zlib.crc32(f"{name}:{pool.schema}".encode())
+        self._local = threading.Lock()
+
+    @contextmanager
+    def held(self, timeout_s: float = LOCK_TIMEOUT_S) -> Iterator[None]:
+        deadline = time.monotonic() + timeout_s
+        if not self._local.acquire(timeout=timeout_s):
+            raise PoolTimeout(f"another thread kept the index lock for {timeout_s:.0f} s")
+        try:
+            conn = self._pool.open()
             try:
-                self._idle.get_nowait().close()
-            except queue.Empty:
-                break
+                remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+                conn.execute("SET statement_timeout = 0")
+                conn.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(remaining_ms)))
+                # the server drops the lock soon after a holder's host vanished
+                for option, value in (("idle", 20), ("interval", 5), ("count", 3)):
+                    conn.execute(f"SET tcp_keepalives_{option} = {value}")
+                conn.execute("SELECT pg_advisory_lock(%s)", (self._key,))
+                yield
+            finally:
+                conn.close()  # ends the session, which releases the lock
+        finally:
+            self._local.release()
 
 
 class PostgresStore:
@@ -164,8 +231,9 @@ class PostgresStore:
         self.dim = dim
         if auto_migrate:
             migrate(conninfo, schema, dim)
-        self.pool = _Pool(conninfo, self.schema, pool_size)
-        self._lock_key = zlib.crc32(f"graphrag-graph:{self.schema}".encode())
+        self.pool = _Pool(with_timeouts(conninfo), self.schema, pool_size)
+        self._graph_lock = _ClusterLock(self.pool, "graphrag-graph")
+        self._community_lock = _ClusterLock(self.pool, "graphrag-communities")
 
     # ------------------------------------------------------------------ helpers
 
@@ -222,20 +290,27 @@ class PostgresStore:
         return [self._doc(r) for r in self._all(f'SELECT {self._DOC} FROM documents ORDER BY doc_id COLLATE "C"')]
 
     def delete_document(self, doc_id: str) -> bool:
-        with self.pool.connection() as conn:
-            return conn.execute("DELETE FROM documents WHERE doc_id = %s", (doc_id,)).rowcount > 0
+        with self.pool.connection() as conn, conn.transaction():
+            deleted = conn.execute("DELETE FROM documents WHERE doc_id = %s", (doc_id,)).rowcount > 0
+            if deleted:
+                conn.execute("UPDATE graph_meta SET index_revision = index_revision + 1")
+            return deleted
 
     # ------------------------------------------------------------------ indexing
 
     def replace_document_index(
         self, doc_id: str, content_hash: str, chunks: list[Chunk], extractions: list[ChunkExtraction]
-    ) -> None:
+    ) -> bool:
         with self.pool.connection() as conn, conn.transaction():
+            # the row lock makes two runs over the same document take turns
+            row = conn.execute("SELECT content_hash FROM documents WHERE doc_id = %s FOR UPDATE", (doc_id,)).fetchone()
+            if row is None or row[0].strip() != content_hash:
+                return False
             conn.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
             with conn.cursor() as cur:
                 cur.executemany(
-                    "INSERT INTO chunks (chunk_id, doc_id, ordinal, section, text, tokens, embedding)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    "INSERT INTO chunks (chunk_id, doc_id, ordinal, section, text, tokens, embedding, embedder)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                     [
                         (
                             c.chunk_id,
@@ -245,6 +320,7 @@ class PostgresStore:
                             c.text,
                             c.tokens,
                             np.asarray(c.embedding, dtype=np.float32) if c.embedding is not None else None,
+                            c.embedder,
                         )
                         for c in chunks
                     ],
@@ -270,6 +346,15 @@ class PostgresStore:
             conn.execute(
                 "UPDATE documents SET indexed_hash = %s, updated_at = now() WHERE doc_id = %s", (content_hash, doc_id)
             )
+            conn.execute("UPDATE graph_meta SET index_revision = index_revision + 1")
+            return True
+
+    def set_chunk_embeddings(self, rows: list[tuple[str, str, list[float]]], embedder: str) -> None:
+        with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.executemany(
+                "UPDATE chunks SET embedding = %s, embedder = %s WHERE chunk_id = %s AND text = %s",
+                [(np.asarray(v, dtype=np.float32), embedder, chunk_id, text) for chunk_id, text, v in rows],
+            )
 
     def all_extractions(self) -> list[ChunkExtraction]:
         rows = self._all(
@@ -281,11 +366,11 @@ class PostgresStore:
             for r in rows
         ]
 
-    _CHUNK = "chunk_id, doc_id, ordinal, section, text, tokens, embedding"
+    _CHUNK = "chunk_id, doc_id, ordinal, section, text, tokens, embedding, embedder"
 
     @staticmethod
     def _chunk(row: tuple) -> Chunk:
-        return Chunk(row[0], row[1], row[2], row[3], row[4], row[5], _vec(row[6]))
+        return Chunk(row[0], row[1], row[2], row[3], row[4], row[5], _vec(row[6]), row[7])
 
     def all_chunks(self) -> list[Chunk]:
         return [
@@ -300,17 +385,22 @@ class PostgresStore:
         found = {r[0]: self._chunk(r) for r in rows}
         return {cid: found[cid] for cid in ids if cid in found}
 
-    @contextmanager
-    def graph_lock(self) -> Iterator[None]:
-        """Serialise graph and community rebuilds across every process using this schema."""
-        with self.pool.connection() as conn:
-            conn.execute("SELECT pg_advisory_lock(%s)", (self._lock_key,))
-            try:
-                yield
-            finally:
-                conn.execute("SELECT pg_advisory_unlock(%s)", (self._lock_key,))
+    def graph_lock(self) -> AbstractContextManager[None]:
+        """Serialise graph rebuilds across every process using this schema."""
+        return self._graph_lock.held()
 
-    def replace_graph(self, graph: ResolvedGraph, stats: IndexStats) -> int:
+    def community_lock(self) -> AbstractContextManager[None]:
+        """Serialise community rebuilds; a graph rebuild does not wait for their model calls."""
+        return self._community_lock.held()
+
+    def replace_graph(
+        self,
+        graph: ResolvedGraph,
+        stats: IndexStats,
+        *,
+        index_revision: int | None = None,
+        embedder: str | None = None,
+    ) -> int:
         with self.pool.connection() as conn, conn.transaction():
             for table in ("claims", "entity_mentions", "relations", "entities"):
                 conn.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
@@ -353,14 +443,20 @@ class PostgresStore:
                 )
             row = conn.execute(
                 "UPDATE graph_meta SET revision = revision + 1, graph_revision = revision + 1,"
-                " stats = %s RETURNING graph_revision",
-                (Jsonb({"n_chunks": stats.n_chunks, "df": stats.df}),),
+                " graph_index_revision = coalesce(%s, graph_index_revision), entity_embedder = %s,"
+                " revision_key = gen_random_uuid()::text, stats = %s RETURNING graph_revision",
+                (index_revision, embedder, Jsonb({"n_chunks": stats.n_chunks, "df": stats.df})),
             ).fetchone()
             assert row is not None
             return int(row[0])
 
     def replace_communities(
-        self, communities: list[Community], reports: list[CommunityReport], graph_revision: int
+        self,
+        communities: list[Community],
+        reports: list[CommunityReport],
+        graph_revision: int,
+        *,
+        embedder: str | None = None,
     ) -> int:
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("DELETE FROM communities")  # members and reports cascade
@@ -398,8 +494,9 @@ class PostgresStore:
                     ],
                 )
             row = conn.execute(
-                "UPDATE graph_meta SET revision = revision + 1, community_revision = %s RETURNING revision",
-                (graph_revision,),
+                "UPDATE graph_meta SET revision = revision + 1, community_revision = %s, report_embedder = %s,"
+                " revision_key = gen_random_uuid()::text RETURNING revision",
+                (graph_revision, embedder),
             ).fetchone()
             assert row is not None
             return int(row[0])
@@ -411,6 +508,7 @@ class PostgresStore:
         "prompt_version",
         "docs_seen",
         "docs_extracted",
+        "docs_deleted",
         "chunks_extracted",
         "chunks_skipped",
         "llm_calls",
@@ -423,6 +521,7 @@ class PostgresStore:
         "finished_at",
         "status",
         "graph_revision",
+        "failures",
     )
 
     def record_run(self, run: ExtractionRun) -> None:
@@ -460,6 +559,17 @@ class PostgresStore:
 
     def community_revision(self) -> int:
         return int(self._meta()[2])
+
+    def revision_key(self) -> str:
+        row = self._one("SELECT revision_key, revision FROM graph_meta")
+        return f"{row[0]}-{row[1]}" if row else ""
+
+    def index_state(self) -> IndexState:
+        row = self._one(
+            "SELECT index_revision, graph_index_revision, graph_revision, community_revision,"
+            " entity_embedder, report_embedder, EXISTS (SELECT 1 FROM chunks WHERE embedder IS NULL) FROM graph_meta"
+        )
+        return IndexState(*row) if row else IndexState()
 
     def index_stats(self) -> IndexStats:
         row = self._one("SELECT stats FROM graph_meta")
@@ -597,7 +707,7 @@ class PostgresStore:
             " LIMIT %(k)s",
             {"q": q, "k": k},
         )
-        return [(self._chunk(r), float(r[7])) for r in rows]
+        return [(self._chunk(r), float(r[8])) for r in rows]
 
     def search_entities(self, vector: list[float], k: int) -> list[tuple[Entity, float]]:
         q = np.asarray(vector, dtype=np.float32)
@@ -634,7 +744,8 @@ class PostgresStore:
 
     def ping(self) -> bool:
         try:
-            return self._one("SELECT 1") == (1,)
+            with self.pool.connection(timeout=2.0) as conn:
+                return conn.execute("SELECT 1").fetchone() == (1,)
         except Exception:
             return False
 

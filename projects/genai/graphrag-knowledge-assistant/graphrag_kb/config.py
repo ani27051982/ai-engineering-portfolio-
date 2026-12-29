@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 _TRUE = {"1", "true", "yes", "on"}
 _KAFKA_PROTOCOLS = {"PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"}
+_EFFORTS = {"", "low", "medium", "high", "xhigh", "max"}
 _KAFKA_MECHANISMS = {"PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"}
 
 
@@ -118,6 +119,8 @@ class Settings:
     kafka_publish_timeout_s: float = 10.0
     kafka_create_topics: bool = True
     kafka_replication_factor: int = 1
+    kafka_model_outage_max_s: float = 3600.0
+    kafka_dlt_retention_days: int = 28
     community_debounce_s: float = 5.0
     community_max_wait_s: float = 60.0
 
@@ -130,9 +133,10 @@ class Settings:
     anthropic_api_key: str | None = None
     anthropic_base_url: str = "https://api.anthropic.com"
     anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_effort: str | None = "medium"  # None: not sent (models without the setting)
     embeddings_provider: str = "hashing"
     embedding_dim: int = 384
-    http_timeout_s: float = 60.0
+    http_timeout_s: float = 180.0  # replies are not streamed, so this covers a whole answer
     http_max_retries: int = 3
     price_input_per_mtok: float = 0.0
     price_output_per_mtok: float = 0.0
@@ -221,6 +225,10 @@ class Settings:
         keys = tuple(k.strip() for k in _get(env, "KG_API_KEYS", "").split(",") if k.strip())
         eval_report = env.get("KG_EVAL_REPORT", "var/eval_report.json")
 
+        effort = env.get("ANTHROPIC_EFFORT", "medium").strip().lower()
+        if effort not in _EFFORTS:
+            raise ConfigError(f"ANTHROPIC_EFFORT must be empty or one of low, medium, high, xhigh, max, got {effort!r}")
+
         settings = cls(
             database_url=env.get("DATABASE_URL") or None,
             db_schema=_get(env, "DB_SCHEMA", "public"),
@@ -238,6 +246,8 @@ class Settings:
             kafka_publish_timeout_s=_float(env, "KAFKA_PUBLISH_TIMEOUT_S", 10.0),
             kafka_create_topics=_bool(env, "KAFKA_CREATE_TOPICS", True),
             kafka_replication_factor=_int(env, "KAFKA_REPLICATION_FACTOR", 1),
+            kafka_model_outage_max_s=_float(env, "KAFKA_MODEL_OUTAGE_MAX_S", 3600.0),
+            kafka_dlt_retention_days=_int(env, "KAFKA_DLT_RETENTION_DAYS", 28),
             community_debounce_s=_float(env, "COMMUNITY_DEBOUNCE_S", 5.0),
             community_max_wait_s=_float(env, "COMMUNITY_MAX_WAIT_S", 60.0),
             llm_provider=llm_provider,
@@ -248,9 +258,10 @@ class Settings:
             anthropic_api_key=anthropic_key,
             anthropic_base_url=_get(env, "ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/"),
             anthropic_model=_get(env, "ANTHROPIC_MODEL", "claude-sonnet-5-5"),
+            anthropic_effort=effort or None,
             embeddings_provider=embeddings,
             embedding_dim=_int(env, "EMBEDDING_DIM", 384),
-            http_timeout_s=_float(env, "HTTP_TIMEOUT_S", 60.0),
+            http_timeout_s=_float(env, "HTTP_TIMEOUT_S", 180.0),
             http_max_retries=_int(env, "HTTP_MAX_RETRIES", 3),
             price_input_per_mtok=_float(env, "LLM_PRICE_INPUT_PER_MTOK", 0.0),
             price_output_per_mtok=_float(env, "LLM_PRICE_OUTPUT_PER_MTOK", 0.0),

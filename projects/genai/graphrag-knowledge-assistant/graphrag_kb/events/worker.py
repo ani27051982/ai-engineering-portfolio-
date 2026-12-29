@@ -10,9 +10,12 @@ crash at any point replays the record; replays are harmless because indexing is 
 by content hash (an already indexed document is skipped).
 
 Failures: a record that fails schema validation, or names a document that is not stored,
-goes straight to the dead-letter topic. Any other error is retried with exponential
+goes straight to the dead-letter topic. Any other error of the record is retried with exponential
 backoff up to KAFKA_MAX_ATTEMPTS, then dead-lettered. Dead-letter records keep the
 original key, value and headers and add ``dlt-*`` headers describing the failure.
+An outage is not a failure of the record: while the database or the broker is away, or the
+model provider (for up to KAFKA_MODEL_OUTAGE_MAX_S), the worker waits with the capped backoff
+and tries the same record again.
 
 Community worker (group ``kg-communities``, topic ``kg.graph.updated``): a burst of
 graph updates triggers one community re-detection. It waits until no update has arrived
@@ -32,11 +35,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import psycopg
+from confluent_kafka import KafkaException, TopicPartition
+
 from ..config import Settings
 from ..indexer import Indexer
+from ..outage import is_model_outage, is_store_outage
 from ..store.base import GraphStore
-from .publisher import EventPublisher
-from .schemas import SchemaError, decode, new_event
+from .publisher import EventPublisher, PublishError, RecordTooLarge
+from .schemas import SchemaError, decode, header_map, new_event
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +53,7 @@ class PermanentError(Exception):
 
 
 def backoff_ms(attempt: int, base_ms: int, max_ms: int) -> int:
-    return min(max_ms, base_ms * (2 ** max(0, attempt - 1)))
+    return min(max_ms, base_ms * (2 ** min(30, max(0, attempt - 1))))
 
 
 def dlt_headers(msg: Any, error: BaseException, attempts: int, worker: str) -> list[tuple[str, bytes]]:
@@ -69,67 +76,187 @@ class WorkerStats:
     processed: int = 0
     retried: int = 0
     dead_lettered: int = 0
+    outage_waits: int = 0
     skipped: int = 0
     community_runs: int = 0
     committed: int = 0
 
 
+class _Stopped(Exception):
+    """The worker was asked to stop while it waited for an outage to end."""
+
+
 @dataclass
-class ExtractWorker:
+class _Worker:
+    """What both workers share: waiting, publishing to the dead-letter topic, committing."""
+
     consumer: Any
     publisher: EventPublisher
     indexer: Indexer
     settings: Settings
     sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
     stats: WorkerStats = field(default_factory=WorkerStats)
+    name: str = ""
+    should_stop: Callable[[], bool] = lambda: False
+    paused: set[tuple[str, int]] = field(default_factory=set)  # paused by a wait and not yet resumed
+
+    def attempt(self, work: Callable[[], Any], what: str) -> tuple[BaseException | None, int]:
+        """Run ``work`` until it succeeds, fails for good or used up KAFKA_MAX_ATTEMPTS; returns
+        (error, attempts). An outage uses up no attempt: the record is good and the next one
+        would fail as well, so the worker waits. A store or broker outage may last for ever; a
+        model outage ends after KAFKA_MODEL_OUTAGE_MAX_S, because a provider that always fails
+        on this one document looks the same."""
+        attempts = waits = 0
+        first_model_outage: float | None = None
+        while True:
+            try:
+                work()
+                return None, attempts + 1
+            except (LookupError, PermanentError) as exc:
+                return exc, attempts + 1
+            except Exception as exc:
+                outage = is_store_outage(exc) or isinstance(exc, PublishError)
+                if is_model_outage(exc):
+                    now = self.clock()
+                    first_model_outage = now if first_model_outage is None else first_model_outage
+                    outage = now - first_model_outage < self.settings.kafka_model_outage_max_s
+                if outage:
+                    waits += 1
+                    self.stats.outage_waits += 1
+                    logger.warning("waiting for an outage to end (%s, wait %d): %s", what, waits, exc)
+                    self.wait(self._backoff_s(waits))
+                    continue
+                attempts += 1
+                logger.warning("attempt %d for %s failed: %s", attempts, what, exc)
+                if attempts >= self.settings.kafka_max_attempts:
+                    return exc, attempts
+                self.stats.retried += 1
+                self.wait(self._backoff_s(attempts))
+
+    def _backoff_s(self, attempt: int) -> float:
+        return backoff_ms(attempt, self.settings.kafka_backoff_ms, self.settings.kafka_backoff_max_ms) / 1000
+
+    def wait(self, seconds: float) -> None:
+        """Sleep in short steps. The consumer is polled meanwhile with every partition paused,
+        so that the group does not take a waiting worker for a dead one."""
+        remaining = seconds
+        while remaining > 0:
+            if self.should_stop():
+                raise _Stopped
+            step = min(remaining, 1.0)
+            self.sleep(step)
+            remaining -= step
+            self._poll_paused()
+
+    def _poll_paused(self) -> None:
+        self._pause(self.consumer.assignment())
+        msg = self.consumer.poll(0)
+        if msg is not None and msg.error() is None:
+            # from a partition assigned just now: hand it back, it is read again after resume
+            position = TopicPartition(msg.topic(), msg.partition(), msg.offset())
+            self._pause([position])
+            self.consumer.seek(position)
+
+    def _pause(self, partitions: list[TopicPartition]) -> None:
+        self.consumer.pause(partitions)
+        self.paused |= {(p.topic, p.partition) for p in partitions}
+
+    def resume(self) -> None:
+        """Resume what a wait paused. The client keeps a partition paused while another member of
+        the group has it, so one that is away now is resumed when it comes back (``run_loop``)."""
+        if not self.paused:
+            return
+        back = [p for p in self.consumer.assignment() if (p.topic, p.partition) in self.paused]
+        if back:
+            self.consumer.resume(back)
+            self.paused -= {(p.topic, p.partition) for p in back}
+
+    def dead_letter(self, msg: Any, error: BaseException, attempts: int, topic: str) -> None:
+        key = (msg.key() or b"").decode("utf-8", "replace")
+        value = msg.value() or b""
+        headers = dlt_headers(msg, error, attempts, self.name)
+
+        def send() -> None:
+            try:
+                self.publisher.publish(topic, key, "", {}, headers=headers, raw_value=value)
+            except RecordTooLarge:
+                # the extra headers can push a record over the broker's limit: keep the failure and
+                # where the value is (dlt-original-topic, -partition and -offset)
+                omitted = [*headers, ("dlt-value-omitted", f"{len(value)} bytes".encode())]
+                try:
+                    self.publisher.publish(topic, key, "", {}, headers=omitted, raw_value=b"")
+                except RecordTooLarge:  # its own key or headers fill the limit: only the failure is left
+                    omitted = [(k, v) for k, v in omitted if k.startswith("dlt-")]
+                    self.publisher.publish(topic, "", "", {}, headers=omitted, raw_value=b"")
+
+        failed, _ = self.attempt(send, f"dead letter to {topic}")
+        if failed is not None:  # not committed, so the record is read again after a restart
+            raise failed
+        self.stats.dead_lettered += 1
+        logger.error(
+            "dead-lettered %s[%d]@%d after %d attempt(s): %s",
+            msg.topic(),
+            msg.partition(),
+            msg.offset(),
+            attempts,
+            error,
+        )
+
+    def commit(self, msg: Any) -> None:
+        try:
+            self.consumer.commit(message=msg, asynchronous=False)
+            self.stats.committed += 1
+        except KafkaException as exc:
+            # the group gave the partition away during a long record, or the broker is away: the
+            # record is read once more, and an indexed document is skipped then
+            logger.warning(
+                "could not commit %s[%d]@%d, it will be read again: %s", msg.topic(), msg.partition(), msg.offset(), exc
+            )
+
+
+@dataclass
+class ExtractWorker(_Worker):
     name: str = field(default_factory=lambda: f"extract@{socket.gethostname()}")
 
     def start(self) -> None:
         self.consumer.subscribe([self.settings.topic_ingested])
 
     def handle(self, msg: Any) -> str:
-        """Process one record and commit it. Returns "ok" or "dlt"."""
-        attempts = 0
-        error: BaseException | None = None
+        """Process one record and commit it. Returns "ok", "dlt", or "stopped" when the worker was
+        stopped during an outage: the record is not committed then and is read again."""
+        try:
+            return self._handle(msg)
+        except _Stopped:
+            logger.info("stopped while waiting; %s[%d]@%d stays", msg.topic(), msg.partition(), msg.offset())
+            return "stopped"
+        finally:
+            self.resume()
+
+    def _handle(self, msg: Any) -> str:
+        error: BaseException | None
         try:
             payload = decode("kg.document.ingested", msg.value(), msg.headers())
+            key = (msg.key() or b"").decode("utf-8", "replace")
+            if key and key != payload["doc_id"]:
+                raise SchemaError(f"key {key!r} does not match doc_id {payload['doc_id']!r}")
         except SchemaError as exc:
             error, attempts = exc, 1
         else:
-            key = (msg.key() or b"").decode("utf-8", "replace")
-            if key and key != payload["doc_id"]:
-                error, attempts = SchemaError(f"key {key!r} does not match doc_id {payload['doc_id']!r}"), 1
-            while error is None and attempts < self.settings.kafka_max_attempts:
-                attempts += 1
-                try:
-                    self._process(payload, msg)
-                    break
-                except (LookupError, PermanentError) as exc:
-                    error = exc
-                except Exception as exc:  # transient until proven otherwise
-                    logger.warning("attempt %d for %s failed: %s", attempts, payload["doc_id"], exc)
-                    if attempts >= self.settings.kafka_max_attempts:
-                        error = exc
-                    else:
-                        self.stats.retried += 1
-                        self.sleep(
-                            backoff_ms(attempts, self.settings.kafka_backoff_ms, self.settings.kafka_backoff_max_ms)
-                            / 1000
-                        )
+            error, attempts = self.attempt(lambda: self._process(payload, msg), payload["doc_id"])
         outcome = "ok"
         if error is not None:
-            self._dead_letter(msg, error, attempts, self.settings.topic_ingested_dlt)
+            self.dead_letter(msg, error, attempts, self.settings.topic_ingested_dlt)
             outcome = "dlt"
         else:
             self.stats.processed += 1
-        self.consumer.commit(message=msg, asynchronous=False)
-        self.stats.committed += 1
+        self.commit(msg)
         return outcome
 
     def _process(self, payload: dict[str, Any], msg: Any) -> None:
         doc_id = payload["doc_id"]
         run = self.indexer.index_document(doc_id)  # database write happens here
-        correlation = dict((k, v.decode()) for k, v in (msg.headers() or []) if v is not None).get("correlation-id")
+        correlation = header_map(msg.headers()).get("correlation-id")
         event = new_event(
             "kg.graph.updated",
             graph_revision=run.graph_revision,
@@ -143,35 +270,9 @@ class ExtractWorker:
         )
         logger.info("indexed %s -> graph revision %d", doc_id, run.graph_revision)
 
-    def _dead_letter(self, msg: Any, error: BaseException, attempts: int, topic: str) -> None:
-        self.publisher.publish(
-            topic,
-            (msg.key() or b"").decode("utf-8", "replace"),
-            "",
-            {},
-            headers=dlt_headers(msg, error, attempts, self.name),
-            raw_value=msg.value() or b"",
-        )
-        self.stats.dead_lettered += 1
-        logger.error(
-            "dead-lettered %s[%d]@%d after %d attempt(s): %s",
-            msg.topic(),
-            msg.partition(),
-            msg.offset(),
-            attempts,
-            error,
-        )
-
 
 @dataclass
-class CommunityWorker:
-    consumer: Any
-    publisher: EventPublisher
-    indexer: Indexer
-    settings: Settings
-    clock: Callable[[], float] = time.monotonic
-    sleep: Callable[[float], None] = time.sleep
-    stats: WorkerStats = field(default_factory=WorkerStats)
+class CommunityWorker(_Worker):
     name: str = field(default_factory=lambda: f"communities@{socket.gethostname()}")
     pending: dict[tuple[str, int], Any] = field(default_factory=dict)
     first_pending_at: float | None = None
@@ -189,17 +290,13 @@ class CommunityWorker:
         try:
             decode("kg.graph.updated", msg.value(), msg.headers())
         except SchemaError as exc:
-            self.publisher.publish(
-                self.settings.topic_graph_updated_dlt,
-                (msg.key() or b"").decode("utf-8", "replace"),
-                "",
-                {},
-                headers=dlt_headers(msg, exc, 1, self.name),
-                raw_value=msg.value() or b"",
-            )
-            self.stats.dead_lettered += 1
-            self.consumer.commit(message=msg, asynchronous=False)
-            self.stats.committed += 1
+            try:
+                self.dead_letter(msg, exc, 1, self.settings.topic_graph_updated_dlt)
+                self.commit(msg)
+            except _Stopped:
+                logger.info("stopped while waiting; %s[%d]@%d stays", msg.topic(), msg.partition(), msg.offset())
+            finally:
+                self.resume()
             return
         now = self.clock()
         self.pending[(msg.topic(), msg.partition())] = msg
@@ -219,44 +316,36 @@ class CommunityWorker:
         """Re-detect communities if the graph moved on, then commit the pending offsets."""
         if not self.pending:
             return "idle"
-        outcome = "skipped"
-        error: BaseException | None = None
-        for attempt in range(1, self.settings.kafka_max_attempts + 1):
-            try:
-                if self.store.community_revision() >= self.store.graph_revision():
-                    self.stats.skipped += 1
-                else:
-                    self.indexer.rebuild_communities()
-                    self.stats.community_runs += 1
-                    outcome = "rebuilt"
-                error = None
-                break
-            except Exception as exc:
-                error = exc
-                logger.warning("community re-detection attempt %d failed: %s", attempt, exc)
-                if attempt < self.settings.kafka_max_attempts:
-                    self.stats.retried += 1
-                    self.sleep(
-                        backoff_ms(attempt, self.settings.kafka_backoff_ms, self.settings.kafka_backoff_max_ms) / 1000
-                    )
+        try:
+            return self._flush()
+        except _Stopped:
+            logger.info("stopped while waiting; %d pending offset(s) stay uncommitted", len(self.pending))
+            return "stopped"
+        finally:
+            self.resume()
+
+    def _flush(self) -> str:
+        outcomes = []
+
+        def rebuild() -> None:
+            if self.store.community_revision() >= self.store.graph_revision():
+                self.stats.skipped += 1
+                outcomes.append("skipped")
+            else:
+                self.indexer.rebuild_communities()
+                self.stats.community_runs += 1
+                outcomes.append("rebuilt")
+
+        error, attempts = self.attempt(rebuild, "community re-detection")
         if error is not None:
             for msg in self.pending.values():
-                self.publisher.publish(
-                    self.settings.topic_graph_updated_dlt,
-                    (msg.key() or b"").decode("utf-8", "replace"),
-                    "",
-                    {},
-                    headers=dlt_headers(msg, error, self.settings.kafka_max_attempts, self.name),
-                    raw_value=msg.value() or b"",
-                )
-                self.stats.dead_lettered += 1
-            outcome = "dlt"
+                self.dead_letter(msg, error, attempts, self.settings.topic_graph_updated_dlt)
+            outcomes.append("dlt")
         for msg in self.pending.values():
-            self.consumer.commit(message=msg, asynchronous=False)
-            self.stats.committed += 1
+            self.commit(msg)
         self.pending.clear()
         self.first_pending_at = self.last_event_at = None
-        return outcome
+        return outcomes[-1]
 
 
 def run_loop(
@@ -270,11 +359,13 @@ def run_loop(
 ) -> int:
     """Poll until stopped, ``max_messages`` records were handled, or nothing arrived for
     ``idle_timeout_s``. Returns the number of records handled."""
+    worker.should_stop = should_stop
     worker.start()
     handled = 0
     last_activity = clock()
     try:
         while not should_stop():
+            worker.resume()  # a partition that was paused by a wait and came back only now
             msg = worker.consumer.poll(poll_timeout_s)
             if msg is not None and msg.error() is not None:
                 logger.warning("consumer error: %s", msg.error())
@@ -300,6 +391,25 @@ def run_loop(
     return handled
 
 
+def wait_for_schema(settings: Settings, should_stop: Callable[[], bool], sleep: Callable[[float], None]) -> bool:
+    """Wait until the database answers and has this version's migrations (during a rolling update
+    the workers can start before the API's migrate step). False when asked to stop."""
+    from ..migrate import pending_migrations
+
+    while not should_stop():
+        try:
+            pending = pending_migrations(settings.database_url or "", settings.db_schema)
+        except psycopg.OperationalError as exc:
+            logger.warning("waiting for the database: %s", exc)
+        else:
+            if not pending:
+                return True
+            names = ", ".join(f"{m.version:03d}_{m.name}" for m in pending)
+            logger.warning("waiting for migrations %s (python -m graphrag_kb migrate)", names)
+        sleep(2.0)
+    return False
+
+
 def run_worker(
     settings: Settings, role: str, *, max_messages: int | None = None, idle_timeout_s: float | None = None
 ) -> int:
@@ -313,9 +423,9 @@ def run_worker(
     if not settings.database_url:
         logger.error("the workers need DATABASE_URL: the API and the workers must share one store")
         return 2
-    if settings.kafka_create_topics:
-        ensure_topics(settings, replication=settings.kafka_replication_factor)
-    runtime = build_runtime(settings)
+    if role not in {"extract", "communities"}:
+        logger.error("unknown worker role %r", role)
+        return 2
     stopping = {"flag": False}
 
     def stop(signum: int, _frame: Any) -> None:
@@ -324,19 +434,21 @@ def run_worker(
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if not wait_for_schema(settings, lambda: stopping["flag"], time.sleep):
+        return 0
+    if settings.kafka_create_topics:
+        ensure_topics(settings, replication=settings.kafka_replication_factor)
+    runtime = build_runtime(settings)
     publisher = EventPublisher(make_producer(settings, role), role, settings.kafka_publish_timeout_s)
     worker: ExtractWorker | CommunityWorker
     if role == "extract":
         worker = ExtractWorker(
             make_consumer(settings, settings.extract_group, role), publisher, runtime.indexer, settings
         )
-    elif role == "communities":
+    else:
         worker = CommunityWorker(
             make_consumer(settings, settings.community_group, role), publisher, runtime.indexer, settings
         )
-    else:
-        logger.error("unknown worker role %r", role)
-        return 2
     try:
         handled = run_loop(
             worker, max_messages=max_messages, idle_timeout_s=idle_timeout_s, should_stop=lambda: stopping["flag"]

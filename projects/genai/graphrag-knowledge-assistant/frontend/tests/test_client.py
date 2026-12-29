@@ -106,3 +106,26 @@ def test_detail_message_shapes():
         "limit: too small; bad"
     )
     assert detail_message({"odd": True}) == "unexpected error"
+
+
+@pytest.mark.parametrize(
+    ("error", "timed_out"), [(httpx.ReadTimeout("slow"), True), (httpx.ConnectTimeout("gone"), False)]
+)
+def test_a_slow_api_is_not_an_unreachable_one(error, timed_out):
+    with respx.mock(base_url=BASE) as mock:
+        mock.post("/index").mock(side_effect=error)
+        with KnowledgeClient(BASE) as c, pytest.raises(ApiError) as err:
+            c.reindex()
+    assert err.value.timed_out is timed_out and err.value.unreachable is not timed_out
+
+
+def test_calls_that_wait_for_a_model_get_a_longer_timeout(api):
+    with KnowledgeClient(BASE) as c:
+        c.documents()
+        c.query("Who leads Payments?")
+        c.add_document("# T")
+        c.reindex()
+    waits = {
+        call.request.url.path + call.request.method: call.request.extensions["timeout"]["read"] for call in api.calls
+    }
+    assert waits == {"/documentsGET": 30.0, "/queryPOST": 300.0, "/documentsPOST": 300.0, "/indexPOST": 300.0}

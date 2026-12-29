@@ -18,20 +18,26 @@ import httpx
 KEY_HEADER = "X-API-Key"
 Mode = Literal["auto", "naive", "local", "global"]
 MODES: tuple[Mode, ...] = ("auto", "naive", "local", "global")
+READ_TIMEOUT_S = 30.0
+# questions, uploads and index runs wait for a model; the API gives one model call up to 180 s
+MODEL_TIMEOUT_S = 300.0
 
 
 class ApiError(Exception):
     """A request to the API failed."""
 
-    def __init__(self, message: str, status_code: int | None = None, detail: Any = None) -> None:
+    def __init__(
+        self, message: str, status_code: int | None = None, detail: Any = None, *, timed_out: bool = False
+    ) -> None:
         super().__init__(message)
+        self.timed_out = timed_out
         self.message = message
         self.status_code = status_code
         self.detail = detail
 
     @property
     def unreachable(self) -> bool:
-        return self.status_code is None
+        return self.status_code is None and not self.timed_out
 
     @property
     def not_found(self) -> bool:
@@ -71,7 +77,7 @@ class KnowledgeClient:
         base_url: str,
         api_key: str | None = None,
         *,
-        timeout: float = 30.0,
+        timeout: float = READ_TIMEOUT_S,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -95,12 +101,17 @@ class KnowledgeClient:
         params: dict[str, Any] | None = None,
         json: Any = None,
         ok: tuple[int, ...] = (200,),
+        timeout: float | None = None,
     ) -> httpx.Response:
         query = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
         try:
-            response = self._client.request(method, path, params=query, json=json)
+            response = self._client.request(
+                method, path, params=query, json=json, timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
+            )
+        except httpx.ConnectTimeout as exc:
+            raise ApiError(f"cannot reach the API at {self.base_url}: {exc}") from exc
         except httpx.TimeoutException as exc:
-            raise ApiError(f"the API at {self.base_url} did not answer in time") from exc
+            raise ApiError(f"the API at {self.base_url} did not answer in time", timed_out=True) from exc
         except httpx.HTTPError as exc:
             raise ApiError(f"cannot reach the API at {self.base_url}: {exc}") from exc
         if response.status_code in ok:
@@ -139,7 +150,7 @@ class KnowledgeClient:
     # ---- questions -----------------------------------------------------------------------
     def query(self, question: str, mode: Mode = "auto") -> dict[str, Any]:
         """POST /query. The answer cache's X-Cache header is added to the body as ``cache``."""
-        response = self._send("POST", "/query", json={"question": question, "mode": mode})
+        response = self._send("POST", "/query", json={"question": question, "mode": mode}, timeout=MODEL_TIMEOUT_S)
         return {**response.json(), "cache": response.headers.get("X-Cache")}
 
     # ---- writes (X-API-Key) --------------------------------------------------------------
@@ -148,8 +159,8 @@ class KnowledgeClient:
         body: dict[str, Any] = {"content": content, "source": source}
         if doc_id:
             body["doc_id"] = doc_id
-        response = self._send("POST", "/documents", json=body, ok=(200, 201, 202))
+        response = self._send("POST", "/documents", json=body, ok=(200, 201, 202), timeout=MODEL_TIMEOUT_S)
         return {**response.json(), "http_status": response.status_code}
 
     def reindex(self, mode: Literal["incremental", "full"] = "incremental") -> dict[str, Any]:
-        return self._send("POST", "/index", json={"mode": mode}).json()
+        return self._send("POST", "/index", json={"mode": mode}, timeout=MODEL_TIMEOUT_S).json()

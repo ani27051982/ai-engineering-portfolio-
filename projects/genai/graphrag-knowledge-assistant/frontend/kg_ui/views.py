@@ -151,19 +151,34 @@ def path_dot(entity_path: Iterable[Mapping[str, Any]], path_relations: Iterable[
 _CITE = re.compile(r"\s*\[(\d+)\]")
 
 
+# an underscore inside a word (MIN_SUPPORT) is not Markdown
+_MARKDOWN = re.compile(r"([\\`*\[\]<>$~]|(?<!\w)_|_(?!\w))")
+
+
+def plain(text: object) -> str:
+    """Text from documents or a model, for a Markdown element: an image or link in it stays text, so
+    a document cannot make a reader's browser call an address."""
+    return _MARKDOWN.sub(r"\\\1", str(text))
+
+
 def strip_citations(answer: str) -> str:
     return _CITE.sub("", answer).strip()
 
 
 def answer_markdown(result: Mapping[str, Any]) -> str:
     """The answer with its [n] markers as superscript-style bold references."""
-    return _CITE.sub(lambda m: f" **[{m.group(1)}]**", str(result.get("answer", ""))).strip()
+    answer = str(result.get("answer", ""))
+    parts, end = [], 0
+    for m in _CITE.finditer(answer):
+        parts += [plain(answer[end : m.start()]), f" **[{m.group(1)}]**"]
+        end = m.end()
+    return "".join([*parts, plain(answer[end:])]).strip()
 
 
 def route_label(result: Mapping[str, Any], asked: str) -> str:
     mode = result.get("mode")
     if asked == "auto":
-        return f"auto routed to {mode} ({result.get('routed_by')}: {result.get('route_reason')})"
+        return f"auto routed to {mode} ({result.get('routed_by')}: {plain(result.get('route_reason'))})"
     return f"{mode} (chosen by you)"
 
 

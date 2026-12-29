@@ -3,8 +3,8 @@
 """HTTP API (FastAPI).
 
 POST /documents   store a markdown document; with Kafka, publish kg.document.ingested and
-                  answer 202 (the extraction worker indexes it); without Kafka, index it
-                  incrementally in the request and answer 201 (200 when unchanged)
+                  answer 202 (the extraction worker indexes it); without Kafka, index this
+                  document in the request and answer 201 (200 when unchanged)
 POST /index       {"mode": "full" | "incremental"}: index the stored documents
 POST /query       {"question", "mode": auto|naive|local|global}: cited answer, entity path
 GET  /entities        search entities by name or alias (?q=, ?type=, ?limit=), most connected first
@@ -14,6 +14,9 @@ GET  /communities/{id}  one community: its full report, members and child commun
 GET  /evaluation      the last evaluation report written by `graphrag_kb eval` (KG_EVAL_REPORT), 404 if none
 GET  /documents       stored documents and whether each is indexed at its current hash
 GET  /healthz /readyz /metrics
+
+A request body over MAX_BODY_BYTES is refused with 413 before it is parsed. When the database
+or the model provider is away the answer is 503 or 502, not 500.
 """
 
 from __future__ import annotations
@@ -22,25 +25,81 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import asdict
 from typing import Any, Literal
 
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .cache import RateLimiter, answer_key
 from .chunking import make_document
+from .llm.base import LLMError
 from .metrics import Registry, default_registry
+from .outage import is_store_outage
 from .runtime import Runtime, build_runtime
 
 logger = logging.getLogger(__name__)
+
+# the longest document (500,000 characters): JSON may escape one character as 12 bytes (\ud83d\ude80)
+MAX_BODY_BYTES = 6_100_000
+
+Message = MutableMapping[str, Any]
+
+
+class BodyLimit:
+    """ASGI middleware: reads the body up to the limit before the application sees it, so an
+    oversized one never reaches the JSON parser, whatever its Content-Length says."""
+
+    def __init__(self, app: Any, max_bytes: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(
+        self, scope: Message, receive: Callable[[], Awaitable[Message]], send: Callable[[Message], Awaitable[None]]
+    ) -> None:
+        if scope["type"] != "http" or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope["headers"]).get(b"content-length", b"")
+        too_large = length.isdigit() and int(length) > self.max_bytes
+        body = bytearray()
+        more = not too_large
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":  # the client went away
+                return
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            if len(body) > self.max_bytes:
+                too_large, more = True, False
+        if too_large:
+            response = JSONResponse(
+                {"detail": f"the request body is larger than {self.max_bytes} bytes"},
+                status_code=413,
+                headers={"Connection": "close"},
+            )
+            await response(scope, receive, send)
+            return
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
 
 
 class DocumentIn(BaseModel):
     content: str = Field(min_length=1, max_length=500_000, description="markdown, optionally with front matter")
     doc_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,99}$")
-    source: str = Field(default="api", max_length=200)
+    source: str = Field(default="api", max_length=200, pattern=r"^[^\x00]*$")
 
 
 class IndexIn(BaseModel):
@@ -73,9 +132,18 @@ def create_app(
     app.state.runtime = rt
     app.state.registry = reg
     app.state.publisher = events
+    app.add_middleware(BodyLimit)
+
+    def valid_key(api_key: str | None) -> bool:
+        # bytes: compare_digest refuses text that is not ASCII. Headers arrive as Latin-1.
+        given = (api_key or "").encode("latin-1", "replace")
+        return bool(given) and any(hmac.compare_digest(given, k.encode()) for k in rt.settings.api_keys)
 
     def subject(request: Request, api_key: str | None) -> str:
-        return f"key:{api_key}" if api_key else f"ip:{request.client.host if request.client else 'unknown'}"
+        # only a valid key has a counter of its own; anything else counts for the address
+        if valid_key(api_key):
+            return f"key:{api_key}"
+        return f"ip:{request.client.host if request.client else 'unknown'}"
 
     def rate_limited(request: Request, response: Response, x_api_key: str | None = Header(default=None)) -> None:
         decision = limiter.check(subject(request, x_api_key))
@@ -87,10 +155,9 @@ def create_app(
             raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": str(decision.retry_after_s)})
 
     def require_key(x_api_key: str | None = Header(default=None)) -> None:
-        keys = rt.settings.api_keys
-        if not keys:
+        if not rt.settings.api_keys:
             raise HTTPException(503, "writes are disabled: set KG_API_KEYS")
-        if not x_api_key or not any(hmac.compare_digest(x_api_key, k) for k in keys):
+        if not valid_key(x_api_key):
             raise HTTPException(401, "missing or invalid X-API-Key")
 
     @app.get("/healthz")
@@ -101,7 +168,13 @@ def create_app(
     def readyz() -> JSONResponse:
         checks = {"store": rt.store.ping(), "cache": rt.cache.ping()}
         ready = checks["store"]  # the cache fails open, so it does not gate readiness
-        body = {"ready": ready, "checks": checks, **rt.describe(), "graph_revision": rt.store.graph_revision()}
+        revision = None
+        if ready:
+            try:
+                revision = rt.store.graph_revision()
+            except Exception:  # it went away since the ping, or is not migrated
+                ready = checks["store"] = False
+        body = {"ready": ready, "checks": checks, **rt.describe(), "graph_revision": revision}
         return JSONResponse(body, status_code=200 if ready else 503)
 
     @app.get("/metrics")
@@ -143,7 +216,10 @@ def create_app(
             "result": result,
         }
         stored = rt.store.get_document(doc.doc_id)
-        if stored and stored.indexed_hash == stored.content_hash:
+        state = rt.store.index_state()
+        # after a failed attempt the chunks may be stored but not yet in the graph
+        behind = state.graph_stale or (events is None and state.communities_stale)
+        if stored and stored.indexed_hash == stored.content_hash and not behind:
             response.status_code = 200
             return {**out, "status": "indexed"}
         if events is not None:
@@ -158,7 +234,7 @@ def create_app(
                 ) from exc
             response.status_code = 202
             return {**out, "status": "queued", "event": ack}
-        run = rt.indexer.index([], full=False)
+        run = rt.indexer.index([], only=doc.doc_id)
         reg.inc("kg_index_runs_total", labels={"mode": run.mode, "status": run.status})
         response.status_code = 201
         return {
@@ -177,7 +253,7 @@ def create_app(
     @app.post("/query", dependencies=[Depends(rate_limited)])
     def post_query(body: QueryIn, response: Response) -> dict[str, Any]:
         started = time.perf_counter()
-        key = answer_key(rt.store.revision(), body.mode, body.question)
+        key = answer_key(rt.store.revision_key(), rt.engine.answered_with, body.mode, body.question)
         cached = rt.cache.get(key)
         if cached is not None:
             reg.inc("kg_answer_cache_total", labels={"result": "hit"})
@@ -228,7 +304,7 @@ def create_app(
 
     @app.get("/entities/{entity_id}")
     def get_entity(entity_id: str) -> dict[str, Any]:
-        found = rt.store.get_entities([entity_id])
+        found = rt.store.get_entities([entity_id]) if "\x00" not in entity_id else {}
         if entity_id not in found:
             raise HTTPException(404, "unknown entity")
         ent = found[entity_id]
@@ -272,7 +348,7 @@ def create_app(
         }
 
     @app.get("/communities")
-    def get_communities(level: int | None = None) -> list[dict[str, Any]]:
+    def get_communities(level: int | None = Query(default=None, ge=0, le=100)) -> list[dict[str, Any]]:
         reports = {r.community_id: r for r in rt.store.reports(level)}
         out = []
         for c in rt.store.communities(level):
@@ -336,6 +412,26 @@ def create_app(
         except (OSError, ValueError) as exc:
             raise HTTPException(500, "the evaluation report could not be read") from exc
         return JSONResponse(data)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # without "input" and "ctx": they repeat what was sent, whatever its size
+        errors = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.exception_handler(psycopg.Error)
+    async def store_error(request: Request, exc: psycopg.Error) -> JSONResponse:
+        if not is_store_outage(exc):
+            return await unhandled(request, exc)
+        logger.warning("the store is unavailable on %s: %s", request.url.path, exc)
+        return JSONResponse(
+            {"detail": "the graph store is unavailable, retry later"}, status_code=503, headers={"Retry-After": "5"}
+        )
+
+    @app.exception_handler(LLMError)
+    async def model_error(request: Request, exc: LLMError) -> JSONResponse:
+        logger.error("model call failed on %s: %s", request.url.path, exc)
+        return JSONResponse({"detail": "the model provider gave no usable reply"}, status_code=502)
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception) -> JSONResponse:

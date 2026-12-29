@@ -31,9 +31,14 @@ def test_memory_cache_ttl_and_eviction():
 
 
 def test_answer_key_depends_on_revision_mode_and_normalised_question():
-    assert answer_key(3, "auto", "Who  leads Payments?") == answer_key(3, "auto", "who leads payments?")
-    assert answer_key(3, "auto", "q") != answer_key(4, "auto", "q")
-    assert answer_key(3, "auto", "q") != answer_key(3, "local", "q")
+    key = answer_key("a-3", "standin", "auto", "Who  leads Payments?")
+    assert key == answer_key("a-3", "standin", "auto", "who leads Payments?")
+    assert key != answer_key("a-4", "standin", "auto", "Who leads Payments?")
+    assert key != answer_key("b-3", "standin", "auto", "Who leads Payments?")
+    assert key != answer_key("a-3", "a model", "auto", "Who leads Payments?")
+    assert key != answer_key("a-3", "standin", "local", "Who leads Payments?")
+    # the guard for multi-word names reads the capitals, so they are part of the question
+    assert key != answer_key("a-3", "standin", "auto", "Who leads payments?")
 
 
 def test_rate_limiter_fixed_window():

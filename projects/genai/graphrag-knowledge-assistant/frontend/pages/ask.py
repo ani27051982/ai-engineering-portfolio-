@@ -18,6 +18,10 @@ EXAMPLES = (
     "What are the recurring root causes across incidents?",
 )
 RESULT_STATE = "ask_result"
+SUPPORT_HELP = (
+    "Weighted share of the question's terms that the retrieved evidence contains (rare terms count more). "
+    "It is measured before the answer is written; below the API's MIN_SUPPORT the question is refused."
+)
 
 
 def _use_example() -> None:
@@ -39,19 +43,19 @@ def _citations(result: dict[str, Any]) -> None:
         return
     for c in result["citations"]:
         mark = ":material/check_circle:" if c.get("grounded") else ":material/error:"
-        with st.expander(f"[{c['n']}] {c['title']} · {c['section']}", icon=mark):
-            st.write(c["snippet"])
+        with st.expander(f"[{c['n']}] {views.plain(c['title'])} · {views.plain(c['section'])}", icon=mark):
+            st.markdown(views.plain(c["snippet"]))
             st.caption(f"chunk `{c['chunk_id']}` · " + ("grounded" if c.get("grounded") else "not grounded"))
 
 
 def _one(result: dict[str, Any], asked: str) -> None:
     if result.get("refused"):
-        st.warning(f"Refused: {result.get('reason') or 'not enough support in the documents'}.")
+        st.warning(f"Refused: {views.plain(result.get('reason') or 'not enough support in the documents')}.")
     st.markdown(views.answer_markdown(result))
     citations = result.get("citations", [])
     cols = st.columns(5)
     cols[0].metric("Answered with", result.get("mode"))
-    cols[1].metric("Support", f"{result.get('support', 0):.2f}", help="Share of answer sentences backed by context.")
+    cols[1].metric("Support", f"{result.get('support', 0):.2f}", help=SUPPORT_HELP)
     cols[2].metric("Citations", f"{sum(1 for c in citations if c.get('grounded'))}/{len(citations)} grounded")
     cols[3].metric("Prompt tokens (est.)", result.get("prompt_tokens_estimate"))
     cols[4].metric("Latency", f"{result.get('latency_ms')} ms", help=f"Answer cache: {result.get('cache') or 'n/a'}")
@@ -65,7 +69,7 @@ def _one(result: dict[str, Any], asked: str) -> None:
         _citations(result)
     with tabs[1]:
         if result.get("entity_path"):
-            st.caption("Seeds: " + ", ".join(result.get("seeds", [])))
+            st.caption("Seeds: " + views.plain(", ".join(result.get("seeds", []))))
             st.graphviz_chart(views.path_dot(result["entity_path"], result.get("path_relations", [])))
         else:
             st.info(f"The {result.get('mode')} mode does not walk entity relations, so there is no path.")
@@ -73,13 +77,13 @@ def _one(result: dict[str, Any], asked: str) -> None:
         if result.get("communities"):
             titles = _community_titles()
             for cid in result["communities"]:
-                st.markdown(f"- `{cid}` {titles.get(cid, '')}")
+                st.markdown(f"- `{cid}` {views.plain(titles.get(cid, ''))}")
         else:
             st.info("No community reports were used for this answer.")
     with tabs[3]:
         if result.get("dropped_sentences"):
             for sentence in result["dropped_sentences"]:
-                st.markdown(f"- {sentence}")
+                st.markdown(f"- {views.plain(sentence['text'])} ({views.plain(sentence['issue'])})")
         else:
             st.caption("The citation validator dropped nothing.")
 
@@ -93,7 +97,7 @@ def _compare(results: dict[str, dict[str, Any]]) -> None:
             st.subheader(asked)
             st.caption(views.route_label(result, asked))
             if result.get("refused"):
-                st.warning(f"Refused: {result.get('reason')}")
+                st.warning(f"Refused: {views.plain(result.get('reason'))}")
             else:
                 st.markdown(views.answer_markdown(result))
             with st.expander(f"{len(result.get('citations', []))} citations"):
@@ -152,7 +156,7 @@ if submitted:
 shown = st.session_state.get(RESULT_STATE)
 if shown:
     st.divider()
-    st.markdown(f"**{shown['question']}**")
+    st.markdown(f"**{views.plain(shown['question'])}**")
     if shown["compare"]:
         _compare(shown["results"])
     else:

@@ -256,3 +256,39 @@ def test_documents_wrong_key(api, page):
     at.text_area(key="doc_content").input("# Ops\n\nText.")
     at = _submit(at, "Add document")
     assert any("Set the API key in the sidebar" in e for e in _texts(at.error))
+
+
+def test_ask_shows_dropped_sentences_and_no_images(api, page, bodies):
+    result = {k: v for k, v in bodies["query"]["local"].items() if k != "_x_cache"}
+    image = "![x](https://evil.example/pixel.png)"
+    result["citations"][0]["snippet"] = image
+    result["dropped_sentences"] = [
+        {"text": f"The moon is cheese {image}", "citations": [], "valid": False, "issue": "no citation"}
+    ]
+    api.post("/query").respond(json=result)
+    at = page("pages/ask.py")
+    at.text_area(key="question").input("Who leads the Payments team?")
+    _submit(at, "Ask")
+    shown = _texts(at.markdown)
+    assert any("The moon is cheese" in t and "(no citation)" in t and "{" not in t for t in shown)
+    assert not at.exception and not any("![" in t for t in shown)
+    support = next(m for m in at.metric if m.label == "Support")
+    assert "question's terms" in support.help
+
+
+def test_a_slow_index_run_is_not_reported_as_offline(api, page):
+    api.post("/index").mock(side_effect=httpx.ReadTimeout("slow"))
+    at = page("pages/documents.py", api_key="secret")
+    _submit(at, "Run indexing")
+    assert any("did not answer in time" in w for w in _texts(at.warning))
+    assert not any("offline" in e for e in _texts(at.error))
+
+
+def test_a_partial_index_run_names_the_documents_that_failed(api, page, bodies):
+    outcome = bodies["post_index"]
+    outcome["run"] |= {"status": "partial", "failures": ["bad-1: input is too long"]}
+    api.post("/index").respond(json=outcome)
+    at = page("pages/documents.py", api_key="secret")
+    _submit(at, "Run indexing")
+    assert any("Run partial" in w for w in _texts(at.warning))
+    assert any("bad-1: input is too long" in t for t in _texts(at.markdown))

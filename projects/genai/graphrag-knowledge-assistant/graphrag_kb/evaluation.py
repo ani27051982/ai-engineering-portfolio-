@@ -6,6 +6,9 @@ Per mode and question type:
 
 * fact recall: share of a question's gold facts found in the answer (normalised
   substring match), averaged over answerable questions;
+* retrieval recall: share of a question's gold facts that stand in the chunks the mode
+  retrieved, whatever the generator then wrote: it tells a search that missed the fact from a
+  generator that left it out;
 * evidence recall: share of a question's supporting documents that the answer cites;
 * citation validity: share of citations whose chunk contains at least half of the
   terms of the sentences that cite it (the citation check already drops citations
@@ -49,6 +52,7 @@ class QuestionScore:
     refused: bool
     refusal_correct: bool
     fact_recall: float | None
+    retrieval_recall: float | None
     evidence_recall: float | None
     citations: int
     grounded_citations: int
@@ -62,6 +66,7 @@ class QuestionScore:
 class Aggregate:
     questions: int = 0
     fact_recall: float | None = None
+    retrieval_recall: float | None = None
     evidence_recall: float | None = None
     citation_validity: float | None = None
     refusal_correctness: float | None = None
@@ -98,6 +103,10 @@ def score_question(q: Question, mode: str, result: QueryResult) -> QuestionScore
         recall, evidence = 0.0, 0.0
     else:
         recall, evidence = None, None
+    retrieved = None
+    if q.answerable:
+        found = " ".join(chunk.text for chunk in result.context)
+        retrieved = sum(contains_fact(found, f) for f in q.gold_facts) / len(q.gold_facts) if q.gold_facts else 1.0
     return QuestionScore(
         id=q.id,
         type=q.type,
@@ -106,6 +115,7 @@ def score_question(q: Question, mode: str, result: QueryResult) -> QuestionScore
         refused=result.refused,
         refusal_correct=result.refused != q.answerable,
         fact_recall=recall,
+        retrieval_recall=retrieved,
         evidence_recall=evidence,
         citations=len(result.citations),
         grounded_citations=sum(c.grounded for c in result.citations),
@@ -120,6 +130,7 @@ def aggregate(scores: list[QuestionScore]) -> Aggregate:
     if not scores:
         return Aggregate()
     recalls = [s.fact_recall for s in scores if s.fact_recall is not None]
+    retrieved = [s.retrieval_recall for s in scores if s.retrieval_recall is not None]
     evidence = [s.evidence_recall for s in scores if s.evidence_recall is not None]
     citations = sum(s.citations for s in scores)
     latencies = sorted(s.latency_ms for s in scores)
@@ -127,6 +138,7 @@ def aggregate(scores: list[QuestionScore]) -> Aggregate:
     return Aggregate(
         questions=len(scores),
         fact_recall=round(statistics.fmean(recalls), 3) if recalls else None,
+        retrieval_recall=round(statistics.fmean(retrieved), 3) if retrieved else None,
         evidence_recall=round(statistics.fmean(evidence), 3) if evidence else None,
         citation_validity=round(sum(s.grounded_citations for s in scores) / citations, 3) if citations else None,
         refusal_correctness=round(sum(s.refusal_correct for s in scores) / len(scores), 3),
@@ -164,21 +176,28 @@ def render_markdown(report: EvalReport) -> str:
         "",
     ]
     lines.append(
-        "| Mode | Fact recall | Evidence recall | Citation validity | Refusal correctness | "
+        "| Mode | Fact recall | Retrieval recall | Evidence recall | Citation validity | Refusal correctness | "
         "Prompt tokens (mean) | Latency ms (mean / p95) |"
     )
     lines.append(
-        "|------|-------------|-----------------|-------------------|---------------------|"
+        "|------|-------------|------------------|-----------------|-------------------|---------------------|"
         "---------------------|--------------------------|"
     )
     for mode, agg in report.overall.items():
         lines.append(
-            f"| {mode} | {_fmt(agg.fact_recall)} | {_fmt(agg.evidence_recall)} | "
+            f"| {mode} | {_fmt(agg.fact_recall)} | {_fmt(agg.retrieval_recall)} | {_fmt(agg.evidence_recall)} | "
             f"{_fmt(agg.citation_validity)} | {_fmt(agg.refusal_correctness)} | "
             f"{agg.mean_prompt_tokens:.0f} | {agg.mean_latency_ms:.1f} / {agg.p95_latency_ms:.1f} |"
         )
-    lines += ["", "Fact recall by question type (answerable questions); refusal correctness for unanswerable:", ""]
     types = [t for t in TYPES if any(t in by for by in report.by_type.values())]
+    answerable = [t for t in types if t != "unanswerable"]
+    lines += ["", "Retrieval recall by question type (are the gold facts in the retrieved chunks?):", ""]
+    lines.append("| Mode | " + " | ".join(answerable) + " |")
+    lines.append("|------|" + "|".join("---" for _ in answerable) + "|")
+    for mode, by in report.by_type.items():
+        cells = [_fmt(by[t].retrieval_recall) if t in by else "-" for t in answerable]
+        lines.append(f"| {mode} | " + " | ".join(cells) + " |")
+    lines += ["", "Fact recall by question type (answerable questions); refusal correctness for unanswerable:", ""]
     lines.append("| Mode | " + " | ".join(types) + " |")
     lines.append("|------|" + "|".join("---" for _ in types) + "|")
     for mode, by in report.by_type.items():
@@ -202,6 +221,8 @@ def render_markdown(report: EvalReport) -> str:
 def check_gate(
     report: EvalReport, min_fact_recall: float | None, min_refusal: float | None, mode: str = "auto"
 ) -> list[str]:
+    if min_fact_recall is None and min_refusal is None:
+        return []  # no gate was asked for
     agg = report.overall.get(mode)
     if agg is None:
         return [f"mode {mode} was not evaluated"]

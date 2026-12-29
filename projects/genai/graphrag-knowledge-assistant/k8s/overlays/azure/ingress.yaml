@@ -1,10 +1,21 @@
 # AKS application routing add-on (managed NGINX). Two Ingresses on one host: the API's
 # paths go to the API; everything else goes to the web UI, with cookie affinity and long
 # timeouts for its WebSocket sessions (NGINX annotations apply per Ingress).
+# Reading needs no login, on the API and in the web UI, so both Ingresses only admit the CIDRs in
+# whitelist-source-range (your office or VPN ranges); put your own access control in front before
+# widening it.
+# Nothing here creates the TLS secret graphrag-api-tls: create it from your certificate,
+#   kubectl -n graphrag-knowledge-assistant create secret tls graphrag-api-tls --cert=<file> --key=<file>
+# or let the add-on read it from Key Vault (annotation kubernetes.azure.com/tls-cert-keyvault-uri, which
+# creates a secret named keyvault-graphrag-api). Without a secret NGINX serves its self-signed certificate.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: graphrag-api
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
+    nginx.ingress.kubernetes.io/proxy-body-size: 7m   # the API itself refuses bodies over 6.1 MB
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"   # indexing in the request, or a slow model
 spec:
   ingressClassName: webapprouting.kubernetes.azure.com
   tls:
@@ -83,6 +94,7 @@ kind: Ingress
 metadata:
   name: graphrag-ui
   annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: REPLACE_WITH_ALLOWED_CIDRS
     nginx.ingress.kubernetes.io/affinity: cookie
     nginx.ingress.kubernetes.io/session-cookie-name: graphrag-ui
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"

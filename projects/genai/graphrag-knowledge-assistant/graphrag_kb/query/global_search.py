@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from ..extraction import parse_json_model
-from ..llm.base import ChatModel
+from ..llm.base import ChatModel, LLMReplyError, forget
 from ..models import CommunityReport, MapOutput
-from ..prompts import load_prompt
+from ..prompts import load_prompt, quote_data
 from ..text import FRAMING_WORDS, content_terms, count_tokens, normalise_for_match, support
 
 logger = logging.getLogger(__name__)
@@ -73,11 +73,12 @@ def map_llm(question: str, reports: list[CommunityReport], model: ChatModel) -> 
     points: list[MapPoint] = []
     for report in reports:
         allowed = {cid for f in report.findings for cid in f.chunk_ids}
-        prompt = prompt_t.render(question=question, report=render_report(report))
-        response = model.complete(prompt, prompt_version=prompt_t.version, json_mode=True, max_tokens=800)
+        prompt = prompt_t.render(question=question, report=quote_data(render_report(report)))
         try:
+            response = model.complete(prompt, prompt_version=prompt_t.version, json_mode=True, max_tokens=1500)
             out = parse_json_model(response.text, MapOutput)
-        except (ValueError, ValidationError) as exc:
+        except (ValueError, ValidationError, LLMReplyError) as exc:
+            forget(model, prompt, prompt_t.version)
             logger.warning("map output for %s rejected: %s", report.community_id, str(exc)[:200])
             continue
         for rank, point in enumerate(out.points):
@@ -107,4 +108,4 @@ def reduce_points(points: list[MapPoint], max_points: int, budget: int) -> list[
 
 def map_prompt_tokens(question: str, reports: list[CommunityReport]) -> int:
     prompt_t = load_prompt("global_map")
-    return sum(count_tokens(prompt_t.render(question=question, report=render_report(r))) for r in reports)
+    return sum(count_tokens(prompt_t.render(question=question, report=quote_data(render_report(r)))) for r in reports)

@@ -16,6 +16,7 @@ from dataclasses import replace
 import confluent_kafka
 import confluent_kafka.admin
 import httpx
+import psycopg
 import pytest
 import respx
 
@@ -23,11 +24,12 @@ from graphrag_kb.cli import main
 from graphrag_kb.events import kafka as kafka_mod
 from graphrag_kb.events.memory import FakeConsumer, FakeProducer, InMemoryBroker
 from graphrag_kb.events.publisher import DocumentPublisher
-from graphrag_kb.events.worker import run_worker
+from graphrag_kb.events.worker import run_worker, wait_for_schema
 from graphrag_kb.llm import UsageMeter, build_chat_model, build_embedder
 from graphrag_kb.llm.anthropic import AnthropicChat
 from graphrag_kb.llm.base import LLMError, LLMResponse
 from graphrag_kb.llm.openai import OpenAIChat, OpenAIEmbedder
+from graphrag_kb.migrate import discover
 from graphrag_kb.query.global_search import choose_level, map_llm
 from graphrag_kb.runtime import build_runtime
 from graphrag_kb.store.memory import MemoryStore
@@ -120,6 +122,7 @@ def wired(monkeypatch):
         return rt
 
     monkeypatch.setattr("graphrag_kb.runtime.build_runtime", runtime)
+    monkeypatch.setattr("graphrag_kb.migrate.pending_migrations", lambda conninfo, schema: [])
     handlers = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
     settings = offline_settings(kafka_bootstrap_servers="broker:9092", database_url="postgresql://db/kg")
     yield broker, store, settings, created, closed
@@ -151,6 +154,24 @@ def test_worker_signal_handler_stops_the_loop(wired, monkeypatch):
 
     monkeypatch.setattr("graphrag_kb.events.worker.run_loop", loop)
     assert run_worker(settings, "extract") == 0 and closed == [True]
+
+
+def test_worker_waits_for_the_database_and_its_migrations(wired, monkeypatch):
+    _, _, settings, created, _ = wired
+    answers = [psycopg.OperationalError("connection refused"), discover()[1:], []]
+    slept = []
+
+    def pending(conninfo, schema):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("graphrag_kb.migrate.pending_migrations", pending)
+    monkeypatch.setattr("graphrag_kb.events.worker.time.sleep", slept.append)
+    assert run_worker(settings, "extract", idle_timeout_s=0) == 0
+    assert answers == [] and slept == [2.0, 2.0] and created == [1]
+    assert wait_for_schema(settings, lambda: True, slept.append) is False
 
 
 def test_worker_needs_a_database_and_a_known_role(wired):

@@ -61,7 +61,7 @@ except ApiError as exc:
     st.stop()
 
 report = detail.get("report")
-st.header(report["title"] if report else selected)
+st.header(views.plain(report["title"]) if report else selected)
 cols = st.columns(4)
 cols[0].metric("Level", detail["level"])
 cols[1].metric("Members", detail["size"])
@@ -83,13 +83,13 @@ if detail.get("children"):
             )
 
 if report:
-    st.write(report["summary"])
+    st.markdown(views.plain(report["summary"]))
     generator = report.get("generator", "")
     st.caption(f"Report by `{generator}`" + (" (offline stand-in)" if views.is_stand_in(generator) else ""))
     st.subheader("Findings")
     for i, finding in enumerate(report["findings"], start=1):
-        with st.expander(f"{i}. {finding['summary']}"):
-            st.write(finding["explanation"])
+        with st.expander(f"{i}. {views.plain(finding['summary'])}"):
+            st.markdown(views.plain(finding["explanation"]))
             st.caption("Evidence: " + ", ".join(f"`{c}`" for c in finding["chunk_ids"]))
 else:
     st.info("This community has no report yet; the community worker writes one after it re-detects communities.")

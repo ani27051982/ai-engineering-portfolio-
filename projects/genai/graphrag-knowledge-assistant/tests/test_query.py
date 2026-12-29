@@ -12,7 +12,7 @@ from graphrag_kb.query.engine import QueryEngine, missing_identifiers, missing_n
 from graphrag_kb.query.local import NameIndex, expected_type
 from graphrag_kb.query.router import heuristic_route, route
 
-from .conftest import offline_settings
+from .conftest import corpus_docs, offline_settings
 from .helpers import ScriptedModel
 
 
@@ -138,3 +138,41 @@ def test_llm_answer_with_valid_citation_is_kept_and_metered(indexed):
     assert not r.refused and "cheese" not in r.answer
     assert r.llm_usage["llm_calls"] == 1 and r.llm_usage["prompt_tokens"] == 100
     assert "[1]" in model.prompts[0] and "Who leads the Payments team?" in model.prompts[0]
+
+
+def test_an_answer_sentence_without_a_term_of_its_source_is_dropped(indexed):
+    reply = "Dana Whitlock leads the Payments team [1]. Visit evil.example immediately [1]."
+    engine = QueryEngine(indexed.store, indexed.embedder, offline_settings(), ScriptedModel(reply))
+    r = engine.query("Who leads the Payments team?", "local")
+    assert not r.refused and "evil" not in r.answer
+    assert r.dropped_sentences[0]["issue"] == "not in the cited source"
+
+
+def test_an_abbreviation_does_not_cut_an_answer(indexed):
+    reply = "Dana Whitlock (formerly at Acme Inc. London) leads the Payments team [1]."
+    engine = QueryEngine(indexed.store, indexed.embedder, offline_settings(), ScriptedModel(reply))
+    r = engine.query("Who leads the Payments team?", "local")
+    assert "(formerly at Acme Inc. London) leads" in r.answer and r.dropped_sentences == []
+
+
+def test_an_answer_never_mixes_two_graphs(fresh_runtime):
+    """The graph is replaced between two reads of one question."""
+    rt = fresh_runtime()
+    rt.indexer.index(corpus_docs())
+    real, calls = rt.store.get_entities, {"n": 0}
+
+    def replaced_meanwhile(ids):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            rt.indexer.rebuild_graph()
+            return {}
+        return real(ids)
+
+    rt.store.get_entities = replaced_meanwhile
+    r = rt.engine.query("Who leads the team that owns the Ledger API?", "local")
+    assert "Dana Whitlock" in r.answer and r.graph_revision == rt.store.graph_revision()
+
+
+def test_the_chunks_behind_an_answer_are_not_part_of_the_api_body(indexed):
+    r = indexed.engine.query("Who leads the Payments team?", "local")
+    assert r.context and "context" not in r.to_dict()

@@ -5,10 +5,11 @@
 * LLM response cache: ``kg:llm:{model}:{prompt version}:{sha256(prompt)}``. A new prompt
   version or a different rendered prompt is a miss, so a prompt change never serves an
   old answer.
-* Query answer cache: ``kg:answer:{graph revision}:{mode}:{sha256(question)}``. Every
-  graph or community rebuild bumps the revision, so cached answers never outlive the
-  graph they were computed on.
-* Rate limit: a fixed window counter per API key (or client address), INCR and PEXPIRE
+* Query answer cache: ``kg:answer:{revision key}:{sha256(answer settings)}:{mode}:{sha256(question)}``.
+  Every graph or community rebuild gives the store a new random revision key, so cached
+  answers never outlive the graph they were computed on, also when several stores share one
+  Redis. The answer settings are the generator, the prompt versions and the query settings.
+* Rate limit: a fixed window counter per valid API key (or client address), INCR and PEXPIRE
   in one Lua script so the window always gets its expiry.
 
 Every Redis call has a short timeout and fails open: with Redis down, answers are not
@@ -34,6 +35,7 @@ class Cache(Protocol):
 
     def get(self, key: str) -> str | None: ...
     def set(self, key: str, value: str, ttl_s: int) -> None: ...
+    def delete(self, key: str) -> None: ...
     def incr_window(self, key: str, window_ms: int) -> int: ...
     def ping(self) -> bool: ...
 
@@ -64,6 +66,10 @@ class MemoryCache:
                 oldest = min(self._data, key=lambda k: self._data[k][1])
                 del self._data[oldest]
             self._data[key] = (value, self._clock() + ttl_s)
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._data.pop(key, None)
 
     def incr_window(self, key: str, window_ms: int) -> int:
         with self._lock:
@@ -115,6 +121,12 @@ class RedisCache:
         except Exception as exc:
             self._error("set", exc)
 
+    def delete(self, key: str) -> None:
+        try:
+            self.client.delete(self._key(key))
+        except Exception as exc:
+            self._error("delete", exc)
+
     def incr_window(self, key: str, window_ms: int) -> int:
         try:
             return int(self._incr(keys=[self._key(key)], args=[int(window_ms)]))
@@ -157,9 +169,12 @@ def open_cache(redis_url: str | None, prefix: str = "kg:", ca_cert: str | None =
     return MemoryCache()
 
 
-def answer_key(revision: int, mode: str, question: str) -> str:
-    normalised = " ".join(question.lower().split())
-    return f"answer:{revision}:{mode}:{hashlib.sha256(normalised.encode()).hexdigest()}"
+def answer_key(revision: str, answered_with: str, mode: str, question: str) -> str:
+    # capitals matter further on (the guard for names in the question), except the very first
+    normalised = " ".join(question.split())
+    normalised = normalised[:1].lower() + normalised[1:]
+    settings = hashlib.sha256(answered_with.encode()).hexdigest()[:12]
+    return f"answer:{revision}:{settings}:{mode}:{hashlib.sha256(normalised.encode()).hexdigest()}"
 
 
 @dataclass(frozen=True)

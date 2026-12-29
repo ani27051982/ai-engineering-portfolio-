@@ -51,6 +51,7 @@ def _offline_env(monkeypatch):
     """Offline tests never reach a provider or a service configured in the shell."""
     for name in _SERVICE_ENV:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KG_EVAL_REPORT", "")  # `eval` writes there by default: not into the repository
 
 
 def offline_settings(**overrides) -> Settings:

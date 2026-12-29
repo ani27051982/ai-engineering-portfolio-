@@ -32,7 +32,11 @@ configMapGenerator:
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
       - KAFKA_REPLICATION_FACTOR=3
-      - KAFKA_CREATE_TOPICS=true
+      - KAFKA_CREATE_TOPICS=true          # the workers create the topics
+      # The proxies whose X-Forwarded-For names the client (uvicorn): the rate limit counts requests
+      # without an API key per client address. The first two are
+      # Google's front ends; the header ends with the load balancer's own address (the Ingress's IP).
+      - FORWARDED_ALLOW_IPS=130.211.0.0/22,35.191.0.0/16,REPLACE_WITH_LOAD_BALANCER_IP
 patches:
   - target:
       kind: ServiceAccount

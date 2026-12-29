@@ -24,12 +24,19 @@ configMapGenerator:
     behavior: merge
     literals:
       # Event Hubs: SASL_SSL with PLAIN, user "$ConnectionString", password the namespace
-      # connection string (from the secret). Each topic is an event hub that Terraform
-      # creates (kafka_topics), so the workers do not create topics here.
+      # connection string (from the secret). Each topic is an event hub. The workers create the
+      # four topics through the Kafka admin API, which needs the Manage right that Terraform gives
+      # the SAS rule by default (eventhubs_allow_topic_admin). To create them with Terraform's
+      # kafka_topics instead, list the names, partitions and retention of the README and set
+      # KAFKA_CREATE_TOPICS=false. A Standard namespace keeps records for at most 7 days.
       - KAFKA_BOOTSTRAP_SERVERS=REPLACE_WITH_EVENTHUBS_NAMESPACE.servicebus.windows.net:9093
       - KAFKA_SECURITY_PROTOCOL=SASL_SSL
       - KAFKA_SASL_MECHANISM=PLAIN
-      - KAFKA_CREATE_TOPICS=false
+      - KAFKA_CREATE_TOPICS=true
+      - KAFKA_DLT_RETENTION_DAYS=7
+      # The proxies whose X-Forwarded-For names the client (uvicorn): the rate limit counts requests
+      # without an API key per client address. NGINX runs in the cluster.
+      - FORWARDED_ALLOW_IPS=REPLACE_WITH_POD_CIDR
 patches:
   - target:
       kind: ServiceAccount

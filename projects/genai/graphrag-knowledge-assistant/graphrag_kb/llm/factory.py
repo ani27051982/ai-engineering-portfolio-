@@ -6,19 +6,36 @@ the usage meter."""
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from ..config import Settings
 from ..embeddings import Embedder, HashingEmbedder
 from ..text import sha256_text
 from .anthropic import AnthropicChat
-from .base import ChatModel, LLMResponse, UsageMeter
+from .base import ChatModel, LLMReplyError, LLMResponse, UsageMeter
 from .openai import OpenAIChat, OpenAIEmbedder
+
+_FRESH: ContextVar[bool] = ContextVar("kg_fresh_replies", default=False)
+
+
+@contextmanager
+def fresh_replies(enabled: bool = True) -> Iterator[None]:
+    """Inside the ``with`` block replies are not read from the cache (they are still stored):
+    a full re-index asks the model again."""
+    token = _FRESH.set(enabled)
+    try:
+        yield
+    finally:
+        _FRESH.reset(token)
 
 
 class MeteredChatModel:
     """Adds the LLM response cache (keyed by model, prompt version and prompt hash) and
-    usage accounting to any ChatModel."""
+    usage accounting to any ChatModel. Callers that validate a reply ``forget`` it when it is
+    not usable, so a bad reply is not served again until its TTL ends."""
 
     def __init__(
         self, inner: ChatModel, meter: UsageMeter, cache: Any | None = None, cache_ttl_s: int = 7 * 24 * 3600
@@ -32,11 +49,15 @@ class MeteredChatModel:
     def cache_key(self, prompt: str, prompt_version: str) -> str:
         return f"llm:{self.name}:{prompt_version}:{sha256_text(prompt)}"
 
+    def forget(self, prompt: str, prompt_version: str) -> None:
+        if self.cache is not None:
+            self.cache.delete(self.cache_key(prompt, prompt_version))
+
     def complete(
         self, prompt: str, *, prompt_version: str, max_tokens: int = 1024, json_mode: bool = False
     ) -> LLMResponse:
         key = self.cache_key(prompt, prompt_version)
-        if self.cache is not None:
+        if self.cache is not None and not _FRESH.get():
             hit = self.cache.get(key)
             if hit is not None:
                 data = json.loads(hit)
@@ -49,9 +70,13 @@ class MeteredChatModel:
                 )
                 self.meter.record(response)
                 return response
-        response = self.inner.complete(
-            prompt, prompt_version=prompt_version, max_tokens=max_tokens, json_mode=json_mode
-        )
+        try:
+            response = self.inner.complete(
+                prompt, prompt_version=prompt_version, max_tokens=max_tokens, json_mode=json_mode
+            )
+        except LLMReplyError as exc:
+            self.meter.record(LLMResponse("", self.name, exc.prompt_tokens, exc.completion_tokens))
+            raise
         self.meter.record(response)
         if self.cache is not None:
             self.cache.set(
@@ -91,6 +116,7 @@ def build_chat_model(settings: Settings, meter: UsageMeter, cache: Any | None = 
             settings.anthropic_base_url,
             settings.http_timeout_s,
             settings.http_max_retries,
+            effort=settings.anthropic_effort,
         )
     else:
         return None

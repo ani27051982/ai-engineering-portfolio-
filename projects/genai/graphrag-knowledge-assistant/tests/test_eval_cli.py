@@ -8,13 +8,17 @@ from __future__ import annotations
 import json
 import xml.etree.ElementTree as ET
 
+import pytest
+
+from graphrag_kb.cache import MemoryCache
 from graphrag_kb.cli import main
 from graphrag_kb.evaluation import Question, check_gate, evaluate, load_questions, render_markdown, score_question
 from graphrag_kb.export import export_graphml, export_json
 from graphrag_kb.query.engine import QueryResult
+from graphrag_kb.runtime import build_runtime
 from scripts import generate_corpus
 
-from .conftest import CORPUS, QUESTIONS
+from .conftest import CORPUS, QUESTIONS, offline_settings
 
 
 def test_corpus_and_questions_match_the_generator():
@@ -104,3 +108,46 @@ def test_cli_eval_gate(tmp_path, capsys):
 def test_cli_commands_that_need_services(capsys):
     assert main(["migrate"]) == 2
     assert main(["worker"]) == 2
+
+
+@pytest.mark.parametrize("command", [["index", "--prune", "--corpus"], ["eval", "--index-corpus"]])
+def test_a_wrong_corpus_folder_deletes_nothing(tmp_path, capsys, command):
+    snap = str(tmp_path / "g.json")
+    assert main(["--snapshot", snap, "index", "--corpus", str(CORPUS)]) == 0
+    assert main(["--snapshot", snap, *command, str(tmp_path / "nope")]) == 2
+    assert "no *.md documents" in capsys.readouterr().err
+    assert main(["--snapshot", snap, "stats"]) == 0
+    assert json.loads(capsys.readouterr().out)["documents"] == 46
+
+
+def test_eval_writes_the_report_that_the_api_serves(tmp_path, monkeypatch):
+    report = tmp_path / "var" / "report.json"
+    monkeypatch.setenv("KG_EVAL_REPORT", str(report))
+    snap = str(tmp_path / "g.json")
+    assert main(["--snapshot", snap, "eval", "--index-corpus", str(CORPUS), "--modes", "naive"]) == 0  # no gate asked
+    assert json.loads(report.read_text())["overall"]["naive"]["questions"] == 48
+
+
+def test_retrieval_recall_reads_the_chunks_not_the_answer(indexed):
+    questions = [q for q in load_questions(QUESTIONS) if q.type == "multi_hop"]
+    five = evaluate(indexed.engine, questions, ("naive",)).overall["naive"]
+    wide = build_runtime(offline_settings(naive_top_k=20), store=indexed.store, cache=MemoryCache())
+    twenty = evaluate(wide.engine, questions, ("naive",)).overall["naive"]
+    assert (five.fact_recall, five.retrieval_recall) == (0.0, 0.278)
+    assert twenty.retrieval_recall == 0.806 and twenty.fact_recall < 0.2
+
+
+def test_a_failed_document_makes_index_exit_1(tmp_path, monkeypatch, capsys):
+    from graphrag_kb.extraction import PatternExtractor
+
+    real = PatternExtractor.extract
+
+    def extract(self, chunk, doc):
+        if doc.doc_id == "team-search":
+            raise ValueError("cannot be read")
+        return real(self, chunk, doc)
+
+    monkeypatch.setattr(PatternExtractor, "extract", extract)
+    assert main(["--snapshot", str(tmp_path / "g.json"), "index", "--corpus", str(CORPUS)]) == 1
+    captured = capsys.readouterr()
+    assert "FAILED team-search: cannot be read" in captured.err and "45 of 46" in captured.out

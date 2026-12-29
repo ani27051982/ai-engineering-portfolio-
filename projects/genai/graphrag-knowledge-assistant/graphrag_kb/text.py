@@ -40,6 +40,11 @@ FRAMING_WORDS = frozenset(
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*")
 _COUNT_RE = re.compile(r"\w+|[^\w\s]")
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
+# A full stop after one of these does not end a sentence: "Acme Inc. London", "Dr. Reyes",
+# "J. Smith". "No." only counts before a digit, since "No." can also be a whole answer.
+_ABBREVIATION_RE = re.compile(
+    r"(?:^|[\s(\"'])(?:(?:Inc|Ltd|Corp|Co|Dr|Mr|Mrs|Ms|Prof|Jr|Sr|St|vs|approx|e\.g|i\.e|No|[A-Z])\.)$"
+)
 
 
 def stem(word: str) -> str:
@@ -90,7 +95,35 @@ def split_sentences(text: str) -> list[str]:
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return []
-    return [s.strip() for s in _SENTENCE_RE.split(text) if s.strip()]
+    sentences: list[list[str]] = []
+    for part in filter(None, (p.strip() for p in _SENTENCE_RE.split(text))):
+        if sentences and _ends_with_abbreviation(sentences[-1][-1], part):
+            sentences[-1].append(part)
+        else:
+            sentences.append([part])
+    return [" ".join(parts) for parts in sentences]
+
+
+def _ends_with_abbreviation(sentence: str, following: str) -> bool:
+    match = _ABBREVIATION_RE.search(sentence[-12:])
+    if not match:
+        return False
+    return following[0].isdigit() if match.group(0).endswith("No.") else True
+
+
+def first_sentence(text: str, default: str = "") -> str:
+    """The first sentence, or ``default`` when the text is empty or only spaces."""
+    sentences = split_sentences(text)
+    return sentences[0] if sentences else default
+
+
+# Characters that PostgreSQL text and jsonb columns, UTF-8 or XML cannot hold.
+_UNSTORABLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+
+
+def storable(text: str) -> str:
+    """The text without control characters and half surrogate pairs."""
+    return _UNSTORABLE.sub("", text)
 
 
 def normalise_for_match(text: str) -> str:

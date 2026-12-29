@@ -96,3 +96,14 @@ def test_answer_cache_hit_across_api_instances_and_revision_bump(prefix):
     assert two.post("/query", json=question).headers["X-Cache"] == "hit"
     rt.indexer.rebuild_communities()  # a new revision invalidates cached answers
     assert two.post("/query", json=question).headers["X-Cache"] == "miss"
+
+
+def test_delete_and_a_redis_that_is_away(prefix):
+    cache = RedisCache(REDIS_URL, prefix)
+    cache.set("bad-reply", "v", 60)
+    cache.delete("bad-reply")
+    assert cache.get("bad-reply") is None
+    away = RedisCache("redis://localhost:1/0", prefix)
+    away.set("k", "v", 60)
+    away.delete("k")  # fails open, like every other call
+    assert away.get("k") is None and not away.ping()

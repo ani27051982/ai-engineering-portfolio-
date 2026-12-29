@@ -41,15 +41,22 @@ def cmd_index(args: argparse.Namespace, settings: Settings) -> int:
 
     rt = build_runtime(settings)
     try:
-        docs = load_corpus(Path(args.corpus))
+        try:
+            docs = load_corpus(Path(args.corpus))
+        except (OSError, ValueError) as exc:
+            print(f"cannot index: {exc}", file=sys.stderr)
+            return 2
         run = rt.indexer.index(docs, full=args.full, prune=args.prune)
+        for failure in run.failures:
+            print(f"FAILED {failure}", file=sys.stderr)
         stats = rt.store.stats()
         if args.json:
             print(json.dumps({"run": asdict(run), "stats": stats}, indent=2))
         else:
             print(
                 f"{run.mode} index: {run.docs_extracted} of {run.docs_seen} documents extracted, "
-                f"{run.chunks_extracted} chunks ({run.chunks_skipped} skipped), "
+                + (f"{run.docs_deleted} deleted, " if run.docs_deleted else "")
+                + f"{run.chunks_extracted} chunks ({run.chunks_skipped} skipped), "
                 f"reports {run.reports_generated} generated / {run.reports_reused} reused, "
                 f"extractor {run.extractor} ({run.prompt_version}), llm calls {run.llm_calls}, "
                 f"tokens {run.prompt_tokens}+{run.completion_tokens}, cost {run.cost_usd:.4f} USD"
@@ -58,7 +65,7 @@ def cmd_index(args: argparse.Namespace, settings: Settings) -> int:
                 f"graph: {stats['entities']} entities, {stats['relations']} relations, {stats['claims']} claims, "
                 f"{stats['communities']} communities, revision {stats['revision']} ({rt.store.backend})"
             )
-        return 0
+        return 1 if run.failures else 0
     finally:
         rt.close()
 
@@ -97,13 +104,19 @@ def cmd_eval(args: argparse.Namespace, settings: Settings) -> int:
     rt = build_runtime(settings)
     try:
         if args.index_corpus:
-            rt.indexer.index(load_corpus(Path(args.index_corpus)), prune=True)
+            try:
+                docs = load_corpus(Path(args.index_corpus))
+            except (OSError, ValueError) as exc:
+                print(f"cannot index: {exc}", file=sys.stderr)
+                return 2
+            rt.indexer.index(docs, prune=True)
         modes = tuple(args.modes.split(","))
         report = evaluate(rt.engine, load_questions(Path(args.questions)), modes)
-        if args.out:
-            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out).write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
         print(render_markdown(report))
+        out = Path(args.out) if args.out else settings.eval_report_path
+        if out:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
         failures = check_gate(report, args.min_fact_recall, args.min_refusal_correctness)
         for failure in failures:
             print(f"GATE FAILED: {failure}", file=sys.stderr)
@@ -178,7 +191,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("eval", help="evaluate every mode on the labelled questions")
     p.add_argument("--questions", default=str(DEFAULT_QUESTIONS))
     p.add_argument("--modes", default="naive,local,global,auto")
-    p.add_argument("--out", help="write the full JSON report here")
+    p.add_argument(
+        "--out", help="write the full JSON report here (default: KG_EVAL_REPORT, which GET /evaluation serves)"
+    )
     p.add_argument("--index-corpus", help="index this folder first (incremental, pruning other documents)")
     p.add_argument("--min-fact-recall", type=float, help="fail (exit 1) if auto mode's fact recall is lower")
     p.add_argument("--min-refusal-correctness", type=float, help="fail if auto mode's refusal correctness is lower")

@@ -13,10 +13,11 @@ from __future__ import annotations
 import json
 import os
 import threading
+import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path as FsPath
 from typing import Any
 
@@ -34,6 +35,7 @@ from ..models import (
     ExtractionOutput,
     ExtractionRun,
     Finding,
+    IndexState,
     IndexStats,
     Mention,
     Path,
@@ -52,6 +54,7 @@ class MemoryStore:
         self.snapshot_path = FsPath(snapshot_path) if snapshot_path else None
         self._lock = threading.RLock()
         self._graph_lock = threading.Lock()
+        self._community_lock = threading.Lock()
         self.documents: dict[str, Document] = {}
         self.chunks: dict[str, Chunk] = {}
         self.extractions: dict[str, ChunkExtraction] = {}
@@ -66,6 +69,11 @@ class MemoryStore:
         self._revision = 0
         self._graph_revision = 0
         self._community_revision = 0
+        self._index_revision = 0
+        self._graph_index_revision = 0
+        self._entity_embedder: str | None = None
+        self._report_embedder: str | None = None
+        self._revision_key = uuid.uuid4().hex
         self._chunk_matrix: tuple[list[str], np.ndarray] | None = None
         self._entity_matrix: tuple[list[str], np.ndarray] | None = None
         self._defer = 0
@@ -102,6 +110,7 @@ class MemoryStore:
                 self.chunks.pop(cid, None)
                 self.extractions.pop(cid, None)
             self._chunk_matrix = None
+            self._index_revision += 1
             self._save()
             return True
 
@@ -109,8 +118,11 @@ class MemoryStore:
 
     def replace_document_index(
         self, doc_id: str, content_hash: str, chunks: list[Chunk], extractions: list[ChunkExtraction]
-    ) -> None:
+    ) -> bool:
         with self._lock:
+            document = self.documents.get(doc_id)
+            if document is None or document.content_hash != content_hash:
+                return False
             for cid in [c for c, ch in self.chunks.items() if ch.doc_id == doc_id]:
                 self.chunks.pop(cid, None)
                 self.extractions.pop(cid, None)
@@ -118,8 +130,18 @@ class MemoryStore:
                 self.chunks[chunk.chunk_id] = chunk
             for ext in extractions:
                 self.extractions[ext.chunk_id] = ext
-            if doc_id in self.documents:
-                self.documents[doc_id].indexed_hash = content_hash
+            document.indexed_hash = content_hash
+            self._chunk_matrix = None
+            self._index_revision += 1
+            self._save()
+            return True
+
+    def set_chunk_embeddings(self, rows: list[tuple[str, str, list[float]]], embedder: str) -> None:
+        with self._lock:
+            for chunk_id, text, vector in rows:
+                chunk = self.chunks.get(chunk_id)
+                if chunk is not None and chunk.text == text:
+                    self.chunks[chunk_id] = replace(chunk, embedding=vector, embedder=embedder)
             self._chunk_matrix = None
             self._save()
 
@@ -140,7 +162,19 @@ class MemoryStore:
         with self._graph_lock:
             yield
 
-    def replace_graph(self, graph: ResolvedGraph, stats: IndexStats) -> int:
+    @contextmanager
+    def community_lock(self) -> Iterator[None]:
+        with self._community_lock:
+            yield
+
+    def replace_graph(
+        self,
+        graph: ResolvedGraph,
+        stats: IndexStats,
+        *,
+        index_revision: int | None = None,
+        embedder: str | None = None,
+    ) -> int:
         with self._lock:
             self._entities = {e.entity_id: e for e in graph.entities}
             self._relations = {r.relation_id: r for r in graph.relations}
@@ -150,17 +184,28 @@ class MemoryStore:
             self._entity_matrix = None
             self._revision += 1
             self._graph_revision = self._revision
+            if index_revision is not None:
+                self._graph_index_revision = index_revision
+            self._entity_embedder = embedder
+            self._revision_key = uuid.uuid4().hex
             self._save()
             return self._graph_revision
 
     def replace_communities(
-        self, communities: list[Community], reports: list[CommunityReport], graph_revision: int
+        self,
+        communities: list[Community],
+        reports: list[CommunityReport],
+        graph_revision: int,
+        *,
+        embedder: str | None = None,
     ) -> int:
         with self._lock:
             self._communities = list(communities)
             self._reports = {r.community_id: r for r in reports}
             self._revision += 1
             self._community_revision = graph_revision
+            self._report_embedder = embedder
+            self._revision_key = uuid.uuid4().hex
             self._save()
             return self._revision
 
@@ -184,6 +229,20 @@ class MemoryStore:
 
     def community_revision(self) -> int:
         return self._community_revision
+
+    def revision_key(self) -> str:
+        return f"{self._revision_key}-{self._revision}"
+
+    def index_state(self) -> IndexState:
+        with self._lock:
+            return IndexState(
+                self._index_revision,
+                self._graph_index_revision,
+                self._graph_revision,
+                self._community_revision,
+                self._entity_embedder,
+                self._report_embedder,
+            )
 
     def index_stats(self) -> IndexStats:
         return self._stats
@@ -244,10 +303,11 @@ class MemoryStore:
 
     def search_chunks(self, vector: list[float], k: int) -> list[tuple[Chunk, float]]:
         with self._lock:
-            if self._chunk_matrix is None:
-                rows = [c for c in self.all_chunks() if c.embedding is not None]
+            if self._chunk_matrix is None or self._chunk_matrix[1].shape[1] != len(vector):
+                # vectors of another length (EMBEDDING_DIM changed) wait for the next index run
+                rows = [c for c in self.all_chunks() if c.embedding is not None and len(c.embedding) == len(vector)]
                 ids = [c.chunk_id for c in rows]
-                matrix = np.array([c.embedding for c in rows], dtype=np.float64) if rows else np.zeros((0, 1))
+                matrix = np.array([c.embedding for c in rows], dtype=np.float64).reshape(len(rows), len(vector))
                 self._chunk_matrix = (ids, matrix)
             ids, matrix = self._chunk_matrix
             scores = cosine_matrix(vector, matrix)
@@ -256,10 +316,10 @@ class MemoryStore:
 
     def search_entities(self, vector: list[float], k: int) -> list[tuple[Entity, float]]:
         with self._lock:
-            if self._entity_matrix is None:
-                rows = [e for e in self.entities() if e.embedding is not None]
+            if self._entity_matrix is None or self._entity_matrix[1].shape[1] != len(vector):
+                rows = [e for e in self.entities() if e.embedding is not None and len(e.embedding) == len(vector)]
                 ids = [e.entity_id for e in rows]
-                matrix = np.array([e.embedding for e in rows], dtype=np.float64) if rows else np.zeros((0, 1))
+                matrix = np.array([e.embedding for e in rows], dtype=np.float64).reshape(len(rows), len(vector))
                 self._entity_matrix = (ids, matrix)
             ids, matrix = self._entity_matrix
             scores = cosine_matrix(vector, matrix)
@@ -291,16 +351,18 @@ class MemoryStore:
 
     @contextmanager
     def batch(self) -> Iterator[None]:
-        """Defer snapshot writes until the outermost batch ends (one write per index run)."""
+        """Defer snapshot writes until the batch ends (one write per index run). The store stays
+        readable meanwhile: the lock is held only for each single change. When two runs overlap, each
+        writes at its own end, so an upload that was answered does not wait for a longer run."""
         with self._lock:
             self._defer += 1
-            try:
-                yield
-            finally:
+        try:
+            yield
+        finally:
+            with self._lock:
                 self._defer -= 1
-                if self._defer == 0 and self._dirty:
-                    self._dirty = False
-                    self._save()
+                if self._dirty:
+                    self._write()
 
     def _save(self) -> None:
         if not self.snapshot_path:
@@ -308,11 +370,21 @@ class MemoryStore:
         if self._defer:
             self._dirty = True
             return
+        self._write()
+
+    def _write(self) -> None:
+        assert self.snapshot_path is not None
+        self._dirty = False
         data: dict[str, Any] = {
             "version": SNAPSHOT_VERSION,
             "revision": self._revision,
             "graph_revision": self._graph_revision,
             "community_revision": self._community_revision,
+            "index_revision": self._index_revision,
+            "graph_index_revision": self._graph_index_revision,
+            "entity_embedder": self._entity_embedder,
+            "report_embedder": self._report_embedder,
+            "revision_key": self._revision_key,
             "documents": [asdict(d) for d in self.list_documents()],
             "chunks": [asdict(c) for c in self.all_chunks()],
             "extractions": [_extraction_to_dict(e) for e in self.all_extractions()],
@@ -338,6 +410,13 @@ class MemoryStore:
         self._revision = data["revision"]
         self._graph_revision = data["graph_revision"]
         self._community_revision = data["community_revision"]
+        # A snapshot of the previous version has none of these: it counts as stale, so the next
+        # index run rebuilds the graph once.
+        self._index_revision = data.get("index_revision", 1 if self._revision else 0)
+        self._graph_index_revision = data.get("graph_index_revision", 0)
+        self._entity_embedder = data.get("entity_embedder")
+        self._report_embedder = data.get("report_embedder")
+        self._revision_key = data.get("revision_key", self._revision_key)
         self.documents = {d["doc_id"]: Document(**d) for d in data["documents"]}
         self.chunks = {c["chunk_id"]: Chunk(**c) for c in data["chunks"]}
         self.extractions = {e["chunk_id"]: _extraction_from_dict(e) for e in data["extractions"]}

@@ -2,14 +2,18 @@
 # API's paths go to the API (health check /readyz through its BackendConfig); everything else
 # goes to the web UI (health check /_stcore/health, cookie affinity and a long backend timeout
 # for its WebSocket sessions, through the graphrag-ui BackendConfig).
+# Reading needs no login, on the API and in the web UI, so both backends sit behind a Cloud Armor
+# policy that admits only your office or VPN ranges; put your own access control in front before
+# widening it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: graphrag-api
   annotations:
+    # GKE's controller acts on this annotation and ignores spec.ingressClassName.
+    kubernetes.io/ingress.class: "gce"
     networking.gke.io/managed-certificates: graphrag-api
 spec:
-  ingressClassName: gce
   rules:
     - host: REPLACE_WITH_HOSTNAME
       http:
@@ -98,6 +102,9 @@ kind: BackendConfig
 metadata:
   name: graphrag-api
 spec:
+  timeoutSec: 300   # indexing in the request, or a slow model
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   healthCheck:
     type: HTTP
     requestPath: /readyz
@@ -109,6 +116,8 @@ metadata:
   name: graphrag-ui
 spec:
   timeoutSec: 3600
+  securityPolicy:
+    name: REPLACE_WITH_CLOUD_ARMOR_POLICY
   sessionAffinity:
     affinityType: GENERATED_COOKIE
     affinityCookieTtlSec: 3600

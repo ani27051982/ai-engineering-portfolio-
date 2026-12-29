@@ -214,3 +214,34 @@ def test_record_is_redelivered_when_the_worker_dies_before_committing(kafka_sett
     assert run_loop(survivor, max_messages=1, idle_timeout_s=30) == 1
     assert survivor.stats.processed == 1
     assert rt.store.get_document(doc.doc_id).indexed_hash == doc.content_hash
+
+
+def test_waiting_for_an_outage_neither_loses_nor_repeats_records(kafka_settings, fresh_runtime):
+    """Pause, poll, seek and resume on the real client: the store is away for a while in mid-stream."""
+    rt = fresh_runtime()
+    docs = corpus_docs()[:12]  # on all three partitions
+    publisher = DocumentPublisher(make_producer(kafka_settings, "api"), kafka_settings)
+    for doc in docs:
+        rt.store.upsert_document(doc)
+        publisher.publish_ingested(doc)
+    index, calls = rt.indexer.index_document, []
+
+    def away_for_a_while(doc_id):
+        calls.append(doc_id)
+        if 3 <= len(calls) < 9:
+            raise ConnectionError("database unavailable")
+        return index(doc_id)
+
+    rt.indexer.index_document = away_for_a_while
+    group = unique("kg-extract")
+    worker = ExtractWorker(
+        make_consumer(kafka_settings, group, "extract"),
+        EventPublisher(make_producer(kafka_settings, "extract"), "extract"),
+        rt.indexer,
+        kafka_settings,
+    )
+    assert run_loop(worker, max_messages=len(docs), idle_timeout_s=30) == len(docs)
+    assert worker.stats.processed == len(docs) and worker.stats.outage_waits == 6
+    assert worker.stats.dead_lettered == 0
+    assert sorted(dict.fromkeys(calls)) == sorted(d.doc_id for d in docs) and len(calls) == len(docs) + 6
+    assert all(d.indexed_hash == d.content_hash for d in rt.store.list_documents())

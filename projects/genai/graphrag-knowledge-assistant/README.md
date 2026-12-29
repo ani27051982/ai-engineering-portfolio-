@@ -15,7 +15,7 @@
 
 A reference implementation of graph-based retrieval augmented generation (GraphRAG), written from scratch without LangChain, LlamaIndex or Microsoft's graphrag package. It indexes a collection of internal engineering documents into a knowledge graph: Markdown is split into section-aware chunks, an LLM (or an offline pattern stand-in) extracts entities, relations and claims under a versioned prompt with strict pydantic validation, entity resolution merges different spellings of the same thing, a hand-written seeded Louvain algorithm groups the graph into hierarchical communities, and every community gets a report. Questions are answered in one of three modes, chosen by a router: naive vector search over chunks (the baseline), local search that walks paths of up to three hops from the entities a question names, and global search that map-reduces over community reports for questions about themes across the whole collection. Every answer sentence cites a numbered chunk, citations are checked after generation, local answers show the entity path they followed, and a question the documents cannot support gets "Not found in the documents." instead of a guess.
 
-The data is a deterministic synthetic corpus about a fictional company, Corvane: 46 documents about teams, services, incidents, architecture decisions, vendors and projects, and 48 labelled questions (single-hop, multi-hop, global and unanswerable). An `eval` command scores every mode on fact recall, evidence recall, citation validity, refusal correctness, prompt tokens and latency. Everything runs offline with deterministic stand-ins for the extractor, the embeddings and the answer generator; OpenAI or Anthropic models switch on when an API key is set.
+The data is a deterministic synthetic corpus about a fictional company, Corvane: 46 documents about teams, services, incidents, architecture decisions, vendors and projects, and 48 labelled questions (single-hop, multi-hop, global and unanswerable). An `eval` command scores every mode on fact recall, retrieval recall, evidence recall, citation validity, refusal correctness, prompt tokens and latency. Everything runs offline with deterministic stand-ins for the extractor, the embeddings and the answer generator; OpenAI or Anthropic models switch on when an API key is set.
 
 With no services configured the graph lives in memory and is saved as a JSON snapshot. With `DATABASE_URL` set, PostgreSQL with pgvector is the system of record (graph tables, HNSW vector indexes, extraction runs with token and cost accounting, numbered SQL migrations) and local search finds its paths with a recursive CTE. With `REDIS_URL` set, Redis caches LLM calls and answers and rate limits the API. With `KAFKA_BOOTSTRAP_SERVERS` set, indexing becomes event driven: `POST /documents` publishes `kg.document.ingested`, an extraction worker updates the graph and publishes `kg.graph.updated`, and a debounced community worker rebuilds communities and reports. A Dockerfile, a docker compose file for the whole stack and kustomize manifests (kind plus AWS, Azure and GCP overlays) are included.
 
@@ -32,7 +32,7 @@ A Streamlit web UI, the Knowledge Graph Explorer (`frontend/`), sits on top of t
 flowchart LR
     subgraph IDX["Indexing: python -m graphrag_kb index, POST /documents (sync) or the extract worker"]
         DOCS["Markdown documents<br/>front matter + sections"] --> CH["chunk<br/>section aware, 160 tokens,<br/>content hash"]
-        CH --> EX["extract<br/>prompt extract_graph.v1,<br/>pydantic, retry once, skip"]
+        CH --> EX["extract<br/>prompt extract_graph.v2,<br/>pydantic, retry once, skip"]
         EX --> RES["resolve entities<br/>names, aliases, tokens,<br/>embedding cosine >= 0.88"]
         RES --> COM["communities<br/>seeded Louvain,<br/>levels L0..L2"]
         COM --> REP["community reports<br/>reused when inputs unchanged"]
@@ -47,7 +47,7 @@ flowchart LR
         API202["POST /documents<br/>store, publish, 202"] -->|"key = doc_id"| T1[["kg.document.ingested<br/>3 partitions"]]
         T1 --> W1["extract worker<br/>group kg-extract"]
         W1 -->|"write graph, publish,<br/>then commit"| T2[["kg.graph.updated<br/>key = graph"]]
-        W1 -->|"permanent error or<br/>retries exhausted"| D1[["kg.document.ingested.dlt"]]
+        W1 -->|"bad record or<br/>retries exhausted"| D1[["kg.document.ingested.dlt"]]
         T2 --> W2["community worker<br/>group kg-communities<br/>debounced"]
         W2 -->|"failure"| D2[["kg.graph.updated.dlt"]]
     end
@@ -56,7 +56,7 @@ flowchart LR
 
     UI["Knowledge Graph Explorer<br/>Streamlit (frontend/)"] -->|"HTTP: POST /query"| Q
     UI -->|"HTTP: GET /entities, /communities,<br/>/evaluation; POST /documents"| API202
-    Q["POST /query"] --> AC{"answer cache<br/>key: graph revision,<br/>mode, question"}
+    Q["POST /query"] --> AC{"answer cache<br/>key: graph revision key,<br/>settings, mode, question"}
     AC -->|"hit"| OUT
     AC -->|"miss"| RT{"router"}
     RT -->|"no entity, no theme"| NV["naive<br/>vector top-k chunks"]
@@ -135,7 +135,7 @@ mode naive (heuristic: no thematic cue and no known entity), support 0.502,
 
 The Makefile wraps these steps: `make install corpus-check index ask ask-global eval test run`.
 
-For the web UI, run `make eval` (so the Evaluation page has a report) and `make run` in one shell, then `make ui-install ui-run` in another and open http://localhost:8501.
+For the web UI, run `make index eval` (the graph, and a report for the Evaluation page) and `make run` in one shell, then `make ui-install ui-run` in another and open http://localhost:8501.
 
 ## API
 
@@ -143,8 +143,8 @@ Start it with `make run` (uvicorn on port 8000, graph from `KG_SNAPSHOT`, defaul
 
 | Method and path | Purpose |
 |-----------------|---------|
-| `POST /documents` | Store a Markdown document (`content`, optional `doc_id`, `source`). Needs `X-API-Key` (keys in `KG_API_KEYS`; without keys writes are disabled with 503). Returns 201 and indexes it synchronously, 200 when the content hash is unchanged, or 202 with the Kafka offset in Kafka mode. |
-| `POST /index` | Incremental (default) or `{"mode": "full"}` re-index of the stored documents. Needs `X-API-Key`. |
+| `POST /documents` | Store a Markdown document (`content`, optional `doc_id`, `source`). Needs `X-API-Key` (keys in `KG_API_KEYS`; without keys writes are disabled with 503). Returns 201 and indexes it synchronously, 200 when the content hash is unchanged, or 202 with the Kafka offset in Kafka mode. Only this document is indexed, so another one that fails does not block uploads. |
+| `POST /index` | Incremental (default) or `{"mode": "full"}` re-index of the stored documents. A document that fails stays pending and is named in `run.failures` (status `partial`). Needs `X-API-Key`. |
 | `POST /query` | `{"question": ..., "mode": "auto" \| "naive" \| "local" \| "global"}`. Returns the answer, citations (chunk id, document, section, snippet, grounded flag), the entity path, the communities used, support, the refusal reason and token estimates. `X-Cache: hit` or `miss`. |
 | `GET /entities?q=&type=&limit=` | Entity search: a case-insensitive substring of the name or an alias, optional type, exact name matches first, then by degree (no `q`: the most connected entities). Added for the web UI. |
 | `GET /entities/{id}` | An entity with aliases, neighbours (relation type, direction, evidence chunks), claims and communities. |
@@ -152,10 +152,14 @@ Start it with `make run` (uvicorn on port 8000, graph from `KG_SNAPSHOT`, defaul
 | `GET /communities/{id}` | One community: its report with every finding (summary, explanation, evidence chunk ids), its members by degree, its parent and its child communities. Added for the web UI. |
 | `GET /evaluation` | The evaluation report that `graphrag_kb eval` wrote to `KG_EVAL_REPORT` (default `var/eval_report.json`; the image builds one), 404 when there is none. Added for the web UI. |
 | `GET /documents` | Stored documents and whether each is indexed at its current hash. |
-| `GET /healthz`, `GET /readyz` | Liveness; readiness checks the store and cache and reports the active components and graph revision. |
+| `GET /healthz`, `GET /readyz` | Liveness; readiness checks the store and cache and reports the active components and graph revision (503 with the failed check when the store is away). |
 | `GET /metrics` | Prometheus text: queries by mode and refusal, query duration, answer cache hits, graph object counts, LLM tokens, rate-limited requests. |
 
 Observed against the running API (memory store) with `examples/new-team.md`: the first upload without a key returned 401, with the key 201 (`"result":"created"`, `"graph_revision":3`, 2 chunks extracted), the same upload again 200 (`"result":"unchanged"`). "Who leads the Reliability Engineering team?" was then answered in local mode from the new document with the path Reliability Engineering -> Priya Raman. A repeated `POST /query` returned `X-Cache: hit`.
+
+Errors: a body over 6.1 MB is refused with 413 before it is parsed, invalid input is 422 (without repeating the input), a store that is away is 503 with `Retry-After`, and a model call that failed, was cut at its token limit or was refused by the model is 502.
+
+**Who can call it.** Only the two write endpoints need a key; reading and asking need none. So the cloud overlays admit only the source ranges you set (see Kubernetes), and requests are limited per valid API key, or per client address without one. An invalid key counts for the address. Behind a proxy the address comes from `X-Forwarded-For` only when the proxy is listed in `FORWARDED_ALLOW_IPS` (read by uvicorn). Questions asked in the web UI without a key all come from the UI's own address and share one counter; a key typed in the sidebar has its own.
 
 ## Web UI
 
@@ -164,7 +168,7 @@ The **Knowledge Graph Explorer** in `frontend/` is a Streamlit app (Streamlit 1.
 | Page | What it shows |
 |------|---------------|
 | Overview | Readiness, which components are offline stand-ins (embedder, extractor, reporter, generator), counts of documents, entities and communities, entities by type, the most connected entities and the routed fact recall from the evaluation report |
-| Ask and compare modes | A question in `auto`, `naive`, `local` or `global` mode: the answer with its `[n]` citations (snippet, section, grounded flag), the route the router chose and why, support, prompt tokens, latency and `X-Cache`, the entity path as a graph, the communities used and any sentences the citation validator dropped. "Compare all four modes" asks the same question in every mode and shows the answers side by side with a table and a chart of context size |
+| Ask and compare modes | A question in `auto`, `naive`, `local` or `global` mode: the answer with its `[n]` citations (snippet, section, grounded flag), the route the router chose and why, support, prompt tokens, latency and `X-Cache`, the entity path as a graph, the communities used and any sentences the citation check dropped, with the reason. Text from documents is shown as text: its images and Markdown links are not rendered (a bare web address can still be clicked). "Compare all four modes" asks the same question in every mode and shows the answers side by side with a table and a chart of context size |
 | Entities | Search by name or alias and type; an entity's description, aliases, neighbourhood graph (optionally two hops), relations with their evidence, claims and communities; any neighbour opens with one click; `?entity=<id>` links to an entity |
 | Communities and reports | Every community by level with size, rating and number of findings; a community's report with each finding and its evidence chunks, its members and links to its parent and child communities |
 | Evaluation | The API's evaluation report: the four quality metrics and token and latency figures per mode, a heatmap by question type, where `auto` routed each type, and every per-question result with filters (mode, type, misses only) |
@@ -175,7 +179,7 @@ Graphs are Graphviz DOT drawn in the browser by `st.graphviz_chart`, so neither 
 Run it against a local API:
 
 ```bash
-make eval && make run          # shell 1: evaluation report, then the API on :8000 (key dev-api-key)
+make index eval && make run    # shell 1: graph and evaluation report, then the API on :8000 (key dev-api-key)
 make ui-install && make ui-run # shell 2: http://localhost:8501 (API_BASE_URL=http://127.0.0.1:8000)
 ```
 
@@ -190,7 +194,8 @@ migrate                          apply pending SQL migrations to DATABASE_URL (s
 index [--corpus DIR] [--full] [--prune] [--json]
 query QUESTION [--mode auto|naive|local|global] [--json]
 eval [--questions FILE] [--modes ...] [--out FILE] [--index-corpus DIR]
-     [--min-fact-recall X] [--min-refusal-correctness X]   exits non-zero below a gate (auto mode)
+     [--min-fact-recall X] [--min-refusal-correctness X]   exits non-zero below a gate (auto mode);
+                                 the report goes to --out, by default to KG_EVAL_REPORT
 worker [--role extract|communities] [--max-messages N] [--idle-timeout S]
                                  Kafka consumers (need KAFKA_BOOTSTRAP_SERVERS and DATABASE_URL)
 export-graph [--format graphml|json] [--out FILE] [--level N]
@@ -201,28 +206,30 @@ stats                            store counts, communities per level and the las
 
 ### Indexing
 
-- **Chunking.** Each document has YAML-style front matter (id, title, type, the entity it describes) and `##` sections. Chunks never cross a section, long sections split on sentence boundaries under `CHUNK_MAX_TOKENS` (160), and each chunk is prefixed with its document title and section so it reads alone in a prompt.
-- **Incremental re-indexing.** Every document carries a SHA-256 of its content and the hash it was last indexed at. An incremental run extracts only changed documents, keeps cached extractions for unchanged chunks, then rebuilds resolution, communities and reports over the whole graph. A second run over the unchanged corpus extracted 0 of 46 documents. `--full` re-extracts everything; `--prune` deletes stored documents missing from the folder.
-- **Extraction.** `prompts/extract_graph.md` is versioned (`extract_graph.v1`) and the version is stored with every extraction and every run. The model must return JSON that validates against strict pydantic models (fixed entity and relation types, no extra keys). A response that fails is retried once with the validation error appended; a second failure skips that chunk and records it in the run. Offline, a pattern extractor written for the corpus' sentence patterns plays the same role (see Limitations).
-- **Entity resolution.** Union-find over mentions with explicit rules: equal normalised names, declared aliases, equal token sets, a unique strict token subset, and a name-embedding cosine at or above `RESOLUTION_SIMILARITY` (0.88). Names that differ in a number (INC-2041 and INC-2058) are never merged. The canonical name prefers a form that is not declared as an alias, then the most frequent, then one without a leading article.
+- **Chunking.** Each document has YAML-style front matter (id, title, type, the entity it describes) and `##` sections. Chunks never cross a section, long sections split on sentence boundaries, and between list items, table rows and lines of a code block, so that every chunk stays under `CHUNK_MAX_TOKENS` (160; one longer sentence is cut between words), and each chunk is prefixed with its document title and section so it reads alone in a prompt.
+- **Incremental re-indexing.** Every document carries a SHA-256 of its content and the hash it was last indexed at. An incremental run extracts only changed documents, keeps cached extractions for unchanged chunks, then rebuilds resolution, communities and reports over the whole graph. A second run over the unchanged corpus extracted 0 of 46 documents. `--full` re-extracts everything and does not read cached replies; `--prune` deletes stored documents missing from the folder (a folder without documents is an error, not an empty corpus).
+- **Failures and repeats.** A document that fails stays pending while the others are indexed. The store records in the same transaction that its chunks are newer than the graph, so a run that stops half way (after the chunks, after a delete, or before the communities) is completed by the next run, or by the retry of the Kafka record. Vectors are stored with the name of the embedder that made them, and a run with another embedder makes them all again. Until that run is finished, questions are compared with vectors of the old embedder, so start `index` right after such a change; a changed `EMBEDDING_DIM` on PostgreSQL needs a new schema (`DB_SCHEMA`), because the vector columns have a fixed size.
+- **Extraction.** `prompts/extract_graph.md` is versioned (`extract_graph.v2`) and the version is stored with every extraction and every run. The model must return JSON that validates against strict pydantic models (fixed entity and relation types, no extra keys). A response that fails is retried once with the validation error appended; a second failure skips that chunk and records it in the run; rejected replies are removed from the cache. Offline, a pattern extractor written for the corpus' sentence patterns plays the same role (see Limitations).
+- **Entity resolution.** Union-find over mentions with explicit rules: equal normalised names, equal token sets, declared aliases (unless two different entities declare the same one), a unique strict token subset, and a name-embedding cosine at or above `RESOLUTION_SIMILARITY` (0.88). Names that differ in a number (INC-2041 and INC-2058) or in a `+` or `#` (C, C++, C#) are never merged, also not through a third form that has none: "Postgres" may join "Postgres 14", but never joins it with "Postgres 16". The canonical name prefers a form that is not declared as an alias, then the most frequent, then one without a leading article.
 - **Communities.** Louvain modularity optimisation, written by hand, seeded (`COMMUNITY_SEED`) so the result is reproducible. Each pass aggregates the previous level, giving a hierarchy (ids like `L1-C0` with parent links); communities that Louvain leaves disconnected are split.
 - **Community reports.** One report per community: title, summary, rating and findings that each cite chunks. The offline reporter is extractive; the LLM reporter uses `prompts/community_report.md` and falls back to the extractive report if the output is invalid. A report is reused when the hash of its inputs is unchanged.
-- **Accounting.** Every run is recorded with documents seen and extracted, chunks skipped, LLM calls, prompt and completion tokens and cost (from `LLM_PRICE_INPUT_PER_MTOK` and `LLM_PRICE_OUTPUT_PER_MTOK`).
+- **Accounting.** Every run is recorded with documents seen, extracted and deleted, chunks skipped, LLM calls, prompt and completion tokens and cost (from `LLM_PRICE_INPUT_PER_MTOK` and `LLM_PRICE_OUTPUT_PER_MTOK`). A run counts only its own calls, not those of questions answered at the same time. Embedding tokens are not part of it.
+- **Document text is data.** In every prompt the text of documents stands between `<<<` and `>>>`, which it cannot close itself, and the prompt says that nothing in there is an instruction. That lowers the risk of a planted instruction; it does not remove it, so give write keys only to people you trust.
 
 ### Querying
 
 - **Router.** `auto` uses a heuristic: a thematic cue ("across", "recurring", "all", "summarise") goes to global, a question that names a known entity goes to local, anything else to naive. `ROUTER_USE_LLM=true` asks the model with `prompts/route.md` instead and falls back to the heuristic.
 - **Local search.** Seeds come from a name index over entity names and aliases (longest match first); embedding similarity is used for seeds only when the question names no known entity. Paths of up to `LOCAL_MAX_HOPS` (3) are enumerated from the seeds (in Postgres by the recursive CTE in `store/postgres.py`), scored by how well each hop's relation type and description match the question and whether the end entity has the expected type ("who" expects a person), and the evidence chunks of the best paths are packed into `LOCAL_TOKEN_BUDGET`.
 - **Global search.** Map: each community report at `GLOBAL_COMMUNITY_LEVEL` yields rated points with citations. Reduce: the best points up to `GLOBAL_MAX_POINTS` and `GLOBAL_TOKEN_BUDGET` become the answer.
-- **Answer gate.** An answer is refused when no context was retrieved, when support (the share of question content terms found in the core evidence) is below `MIN_SUPPORT` (0.5), when an identifier in the question such as INC-3001 is absent from the evidence, or, outside local mode, when a multi-word name in the question ("Platform Reliability") is absent from the evidence. After generation every sentence must cite a context number that exists; sentences that do not are dropped, and an answer with no valid sentence is refused.
+- **Answer gate.** An answer is refused when no context was retrieved, when support (the share of question content terms found in the core evidence) is below `MIN_SUPPORT` (0.5), when an identifier in the question such as INC-3001 is absent from the evidence, or, outside local mode, when a multi-word name in the question ("Platform Reliability") is absent from the evidence. After generation every sentence must cite a context number that exists; sentences that do not are dropped, as is a model's sentence that shares no term with the chunk it cites, and an answer with no valid sentence is refused.
 
 ### Caches and limits (Redis or in memory)
 
 | Key | Contents | Invalidation |
 |-----|----------|--------------|
-| `kg:llm:<model>:<prompt version>:<sha256(prompt)>` | raw LLM completions | TTL `LLM_CACHE_TTL_S` (7 days); a new prompt version changes the key |
-| `kg:answer:<revision>:<mode>:<sha256(normalised question)>` | `/query` response JSON | every graph change bumps the revision; TTL `ANSWER_CACHE_TTL_S` (600 s) |
-| `kg:rl:<hash of API key or client>:<window>` | request counter | fixed one-minute window, `RATE_LIMIT_PER_MINUTE` (120) |
+| `kg:llm:<model>:<prompt version>:<sha256(prompt)>` | LLM replies that were complete | TTL `LLM_CACHE_TTL_S` (7 days); a new prompt version changes the key, a reply that fails validation is removed |
+| `kg:answer:<revision key>:<hash of the answer settings>:<mode>:<sha256(normalised question)>` | `/query` response JSON | every graph change gives the store a new random revision key; model, prompt versions and query settings are in the settings hash; TTL `ANSWER_CACHE_TTL_S` (600 s) |
+| `kg:rl:<hash of valid API key or client address>:<window>` | request counter | fixed one-minute window, `RATE_LIMIT_PER_MINUTE` (120) |
 
 Without `REDIS_URL` the same interfaces are backed by in-process dictionaries. A `rediss://` URL turns on TLS with certificate verification; `REDIS_CA_CERT` supplies a private CA (Memorystore).
 
@@ -233,26 +240,27 @@ Topics (prefix `KAFKA_TOPIC_PREFIX`, default `kg.`):
 | Topic | Key | Partitions | Producer | Consumer |
 |-------|-----|-----------:|----------|----------|
 | `kg.document.ingested` | doc_id | 3 | API (`POST /documents`) | extract worker, group `kg-extract` |
-| `kg.document.ingested.dlt` | doc_id | 1 | extract worker | operators (inspect, replay) |
+| `kg.document.ingested.dlt` | doc_id | 1 | extract worker | operators (inspect; upload the document again, or run `index`, to repeat it) |
 | `kg.graph.updated` | `graph` | 1 | extract worker | community worker, group `kg-communities` |
 | `kg.graph.updated.dlt` | `graph` | 1 | community worker | operators |
 
 - **Contracts.** Event bodies are JSON validated against `schemas/kg.document.ingested.v1.json` and `schemas/kg.graph.updated.v1.json` (draft 2020-12) on both sides. Headers carry the event type, schema version, content type, producer and a correlation id (from `X-Request-Id`). The event carries the document id and content hash, not the content: the document is stored before the event is published.
 - **Producer.** `acks=all`, idempotence on, and `POST /documents` waits for the delivery report before answering 202; if Kafka is unavailable it answers 503 with `Retry-After` and the document stays stored for a later `POST /index`.
 - **Ordering.** Keying by document id keeps all versions of one document in order on one partition; the 3 partitions let up to three extract workers share the load.
-- **Delivery.** Manual commits with cooperative-sticky assignment. The extract worker commits only after the graph write and the `kg.graph.updated` publish, so a crash replays the record; a replay is harmless because a document already indexed at its hash is skipped. An integration test crashes a worker before it commits and checks that a second worker in the same group receives the record and indexes the document.
-- **Failures.** A record that fails schema validation or names a document that is not stored goes straight to the dead-letter topic. Other errors are retried with exponential backoff (`KAFKA_RETRY_BACKOFF_MS` 500 to `KAFKA_RETRY_BACKOFF_MAX_MS` 8000) up to `KAFKA_MAX_ATTEMPTS` (3). Dead-letter records keep the original key, value and headers and add `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-error-class`, `dlt-error-message`, `dlt-attempts`, `dlt-worker` and `dlt-failed-at`.
+- **Delivery.** Manual commits with cooperative-sticky assignment. The extract worker commits only after the graph write and the `kg.graph.updated` publish, so a crash replays the record; a replay is harmless because a document already indexed at its hash is not extracted again; only a graph rebuild that is still missing is done. An integration test crashes a worker before it commits and checks that a second worker in the same group receives the record and indexes the document.
+- **Failures.** A record that fails schema validation or names a document that is not stored goes straight to the dead-letter topic. Other errors of a record are retried with exponential backoff (`KAFKA_RETRY_BACKOFF_MS` 500 to `KAFKA_RETRY_BACKOFF_MAX_MS` 8000) up to `KAFKA_MAX_ATTEMPTS` (3), then dead-lettered. Dead-letter records keep the original key, value and headers and add `dlt-original-topic`, `dlt-original-partition`, `dlt-original-offset`, `dlt-error-class`, `dlt-error-message`, `dlt-attempts`, `dlt-worker` and `dlt-failed-at` (and `dlt-value-omitted` instead of the value when the record would be too large with them; its key and own headers are left out too if they alone are too large).
+- **Outages.** While PostgreSQL or Kafka is away, the worker waits with the same backoff, tries the same record again and dead-letters nothing. The same holds for a model provider that answers 429 or 5xx or refuses the API key (401), but for at most `KAFKA_MODEL_OUTAGE_MAX_S` (3600), since a provider that always fails on one document looks the same. The partitions are paused and the consumer keeps polling meanwhile, so the worker stays in its group. A worker that starts before the database has this version's migrations waits for them.
 - **Debounce.** Community detection runs over the whole graph, so the community worker waits until no update has arrived for `COMMUNITY_DEBOUNCE_S` (5 s), or at most `COMMUNITY_MAX_WAIT_S` (60 s) after the first pending one, runs once, and commits all pending offsets. It skips the rebuild when the stored community revision already matches the graph revision.
-- **Topics in production.** Workers create missing topics through the admin API when `KAFKA_CREATE_TOPICS=true` (the default, for local use). The cloud overlays set it to false; there the topics come from Terraform.
+- **Topics in production.** Workers create missing topics through the admin API when `KAFKA_CREATE_TOPICS=true` (the default, for local use). The cloud overlays set it to true as well; compose and the local overlay set it to false, because a one-off job creates the topics there. Dead letters are kept for `KAFKA_DLT_RETENTION_DAYS` (28; 7 on Azure, the most that a Standard Event Hubs namespace keeps).
 
 ## Data model
 
-PostgreSQL schema (`graphrag_kb/migrations/001_graph.sql`; the vector dimension comes from `EMBEDDING_DIM`, default 384):
+PostgreSQL schema (`graphrag_kb/migrations/`; the vector dimension comes from `EMBEDDING_DIM`, default 384):
 
 | Table | Contents |
 |-------|----------|
 | `documents` | id, title, type, source, content, content hash, indexed hash |
-| `chunks` | chunk id, document, section, ordinal, text, tokens, `vector` with an HNSW cosine index |
+| `chunks` | chunk id, document, section, ordinal, text, tokens, `vector` with an HNSW cosine index, the embedder that made it |
 | `chunk_extractions` | validated extraction output per chunk, with extractor, prompt version, tokens and ok or skipped status |
 | `entities` | id, canonical name, type, description, aliases, degree, name `vector` (HNSW) |
 | `relations` | source and target entities (foreign keys, both indexed), type, description, weight, evidence chunk ids |
@@ -260,25 +268,37 @@ PostgreSQL schema (`graphrag_kb/migrations/001_graph.sql`; the vector dimension 
 | `claims` | typed statements (root cause, goal, renewal date, ...) about an entity, with their chunk |
 | `communities`, `community_members` | level, parent, ordered members |
 | `community_reports` | title, summary, rating, findings (jsonb), input hash, `vector` |
-| `extraction_runs` | per run: mode, extractor, prompt version, documents and chunks, LLM calls, tokens, cost, status, timings |
-| `graph_meta` | one row: revision, graph revision, community revision, stats |
+| `extraction_runs` | per run: mode, extractor, prompt version, documents and chunks, LLM calls, tokens, cost, status, timings, documents that failed |
+| `graph_meta` | one row: revision, graph and community revision, how far the graph is behind the chunks, embedder names, revision key, stats |
 | `schema_migrations` | applied migrations with checksums |
 
-- **Migrations.** Numbered SQL files applied by `python -m graphrag_kb migrate` under a Postgres advisory lock, each in its own transaction, recorded with a checksum; an edited migration is reported instead of silently skipped.
-- **Atomic graph writes.** Replacing the graph (entities, relations, mentions, claims) and replacing communities and reports each happen in one transaction, and indexing holds an advisory lock so two indexers (API and worker, or two workers) never interleave.
+- **Migrations.** Numbered SQL files applied by `python -m graphrag_kb migrate` under a Postgres advisory lock, each in its own transaction, recorded with a checksum; an edited migration is reported instead of silently skipped. 002 to 004 only add columns, one table each, so replicas of the previous version keep working during a rolling update, and chunks that such a replica stored without finishing the graph are found and finished. The first index run after the update rebuilds the graph once and embeds the chunks again, in parts (a run that stops goes on from there), without extraction calls; until then search uses the stored vectors, which are still right.
+- **Atomic graph writes.** Replacing the graph (entities, relations, mentions, claims) and replacing communities and reports each happen in one transaction. Graph rebuilds take turns under one advisory lock, community rebuilds under another, across all processes (API and workers); extraction runs side by side, and of two runs over the same document only the one with the current content is stored. The locks are held on connections of their own, so a rebuild that waits takes none from the pool.
 - **Same answers on both stores.** Orderings use `COLLATE "C"` so that Postgres returns rows in the same order as the in-memory store. An integration test runs all 48 questions in all 4 modes on both stores and requires identical answers, and another checks that the recursive CTE returns the same paths as the in-memory walk.
-- **Connections.** A small fixed-size pool written for this project. `sslmode` and other options are taken from `DATABASE_URL`, so `?sslmode=require` works for managed databases.
+- **Connections.** A small fixed-size pool written for this project; a connection that sat idle is tested before it is used, and connecting, statements (30 s) and dead peers have timeouts. `sslmode` and other options are taken from `DATABASE_URL`, so `?sslmode=require` works for managed databases.
 
 ## Results
 
-All numbers below come from `python -m graphrag_kb eval` run in this repository on 2026-12-16, with the offline stand-ins (pattern extractor, 384-dimension hashing embeddings, extractive generator) over the 48 labelled questions. The memory store and PostgreSQL gave the same quality numbers; the latencies shown are from the memory store (on PostgreSQL the auto mode mean was 6.6 ms, p95 8.8 ms).
+All numbers below come from `python -m graphrag_kb eval` run in this repository on 2026-12-29, with the offline stand-ins (pattern extractor, 384-dimension hashing embeddings, extractive generator) over the 48 labelled questions. The memory store and PostgreSQL gave the same quality numbers; the latencies shown are from the memory store (on PostgreSQL the auto mode mean was 9.4 ms, p95 12.3 ms, on a busy shared machine).
 
-| Mode | Fact recall | Evidence recall | Citation validity | Refusal correctness | Prompt tokens (mean) | Latency ms (mean / p95) |
-|------|-------------|-----------------|-------------------|---------------------|---------------------|--------------------------|
-| naive | 0.361 | 0.492 | 1.000 | 0.708 | 252 | 0.6 / 0.7 |
-| local | 0.810 | 0.810 | 1.000 | 0.833 | 938 | 2.0 / 2.8 |
-| global | 0.381 | 0.474 | 1.000 | 0.625 | 6617 | 2.7 / 3.5 |
-| auto | 1.000 | 0.998 | 1.000 | 1.000 | 2006 | 2.1 / 2.9 |
+| Mode | Fact recall | Retrieval recall | Evidence recall | Citation validity | Refusal correctness | Prompt tokens (mean) | Latency ms (mean / p95) |
+|------|-------------|------------------|-----------------|-------------------|---------------------|---------------------|--------------------------|
+| naive | 0.361 | 0.594 | 0.492 | 1.000 | 0.708 | 302 | 1.2 / 1.4 |
+| local | 0.810 | 0.845 | 0.810 | 1.000 | 0.833 | 984 | 3.9 / 5.5 |
+| global | 0.381 | 0.405 | 0.474 | 1.000 | 0.625 | 7194 | 5.4 / 6.4 |
+| auto | 1.000 | 1.000 | 0.998 | 1.000 | 1.000 | 2142 | 4.5 / 6.6 |
+
+Fact recall is the share of the expected facts that stand in the answer; retrieval recall is the share that stand in the chunks the mode retrieved, whatever the generator then wrote.
+
+Retrieval recall by question type, with naive search also at the same prompt size as local search (`NAIVE_TOP_K=26`, 981 tokens on average):
+
+| Mode | single-hop (16) | multi-hop (18) | global (8) |
+|------|---:|---:|---:|
+| naive, 5 chunks (default) | 0.938 | 0.278 | 0.619 |
+| naive, 26 chunks | 1.000 | 0.861 | 0.982 |
+| local | 1.000 | 1.000 | 0.189 |
+| global | 0.500 | 0.056 | 1.000 |
+| auto | 1.000 | 1.000 | 1.000 |
 
 Fact recall by question type (refusal correctness for the unanswerable column):
 
@@ -291,16 +311,17 @@ Fact recall by question type (refusal correctness for the unanswerable column):
 
 Routing in auto mode: single-hop to local 16 times, multi-hop to local 18 times, global to global 8 times, unanswerable to local twice and naive four times.
 
-Indexing the 46 documents took 0.86 s of wall time on PostgreSQL including process start; the incremental re-run over the unchanged corpus took 0.33 s and extracted nothing.
+Indexing the 46 documents took 1.2 s of wall time on PostgreSQL including process start (same busy machine); the incremental re-run over the unchanged corpus took 0.7 s and extracted nothing.
 
 How to read these numbers:
 
-- **They show retrieval structure, not LLM quality.** The extractor, embeddings and generator are deterministic stand-ins. The pattern extractor was written for the sentence patterns the corpus generator uses, so extraction here is close to perfect, and auto's 1.000 is an upper bound for this pipeline, not a prediction of what an LLM extractor would reach. What the table does show is the structural point of GraphRAG: naive chunk retrieval answers 0 of the multi-hop questions and almost none of the global ones, local graph search answers the multi-hop ones, and only map-reduce over community reports answers the global ones.
-- **Citation validity is 1.000 by construction**: sentences with an invalid citation are dropped before the answer is returned. The useful signal is that no answer had to be refused for that reason.
+- **They show retrieval structure, not LLM quality.** The extractor, embeddings and generator are deterministic stand-ins. The pattern extractor was written for the sentence patterns the corpus generator uses, so extraction here is close to perfect, and auto's 1.000 is an upper bound for this pipeline, not a prediction of what an LLM extractor would reach.
+- **Do not read naive's 0.000 on multi-hop questions as a limit of vector search.** It is what this stand-in generator writes from 5 chunks: it picks at most two sentences that resemble the question. The retrieval table is the fair comparison. With the same prompt size as local search, plain vector search does bring 0.861 of the multi-hop facts and 0.982 of the global ones, which a real model could then combine. What the graph adds here is the rest: local search reaches all multi-hop facts, in a chain that names each step, and community reports cover all global ones (at about seven times the tokens).
+- **Citation validity** is the share of citations whose chunk holds at least half of the terms of the sentences that cite it. It is 1.000 here because the stand-in copies its sentences from the chunk it cites; with a model it can be lower.
 - **Answer precision is not measured.** Fact recall checks that the expected facts appear in the answer; it does not penalise extra sentences (the INC-2041 answer above also lists Payments team members).
 - **Refusal correctness** counts a refusal of an answerable question as wrong and an answer to an unanswerable one as wrong, so forcing the wrong mode lowers it.
 
-To run with a real model, set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (and optionally `LLM_PROVIDER`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `OPENAI_EMBED_MODEL`, `EMBEDDING_DIM`), re-index with `--full` and re-run `eval`. That path is exercised here only through recorded HTTP responses (respx), so no real-model numbers are reported.
+To run with a real model, set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (and optionally `LLM_PROVIDER`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `OPENAI_EMBED_MODEL`, `EMBEDDING_DIM`), re-index with `--full` and re-run `eval`. That path is exercised here only against HTTP responses written by hand after the providers' documentation (respx), so no real-model numbers are reported.
 
 ## Run with PostgreSQL, Redis and Kafka
 
@@ -347,13 +368,15 @@ k8s/base                 API Deployment (migrate init container, probes, restric
 k8s/overlays/local       kind: Postgres, Redis and Kafka in the namespace, topic and seed Jobs,
                          dev secrets from a secretGenerator, image :local with IfNotPresent
 k8s/overlays/aws         EKS: IRSA, ALB ingress, ExternalSecret from AWS Secrets Manager, ECR image,
-                         RDS (sslmode=require), ElastiCache rediss://, MSK SCRAM-SHA-512 on 9096
+                         RDS (sslmode=require), ElastiCache rediss://, MSK SCRAM-SHA-512 on 9096;
+                         the ALB admits only the source ranges you set
 k8s/overlays/azure       AKS: workload identity (client-id annotation, pod label), web app routing
                          ingress, ExternalSecret from Key Vault, ACR image, Flexible Server
                          (sslmode=require), Azure Cache for Redis rediss://...:6380,
-                         Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN
+                         Event Hubs Kafka endpoint :9093 with SASL_SSL PLAIN; both Ingresses
+                         admit only the source ranges you set
 k8s/overlays/gcp         GKE: Workload Identity (iam.gke.io/gcp-service-account), gce ingress with a
-                         ManagedCertificate and BackendConfig, ExternalSecret from Secret Manager,
+                         ManagedCertificate, BackendConfigs and a Cloud Armor policy, ExternalSecret from Secret Manager,
                          Artifact Registry image, Cloud SQL by private IP (Auth Proxy patches included,
                          commented out), Memorystore with REDIS_CA_CERT, Managed Kafka
                          bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092
@@ -372,10 +395,12 @@ kubectl -n graphrag-knowledge-assistant port-forward svc/graphrag-ui 8501:80   #
 
 In the cloud overlays the ingress sends the API's paths (`/query`, `/documents`, `/index`, `/entities`, `/communities`, `/evaluation`, `/healthz`, `/readyz`, `/metrics`) to the API and everything else to the web UI. A Streamlit session lives on one replica over a WebSocket, so the UI backend gets sticky sessions and long timeouts: ALB target group stickiness and a 300 s idle timeout on AWS, a second Ingress with NGINX cookie affinity on Azure, and a BackendConfig with cookie affinity and a 3600 s timeout on GCP. Patches that select Deployments by label (Azure workload identity, GCP Kafka credentials) leave the UI out.
 
+Reading needs no login, neither on the API nor in the web UI, so every ingress admits only the source ranges you set: `REPLACE_WITH_ALLOWED_CIDRS` on AWS and on both Azure Ingresses, a Cloud Armor policy on both Google Cloud backends. Put your own access control in front before widening them. `FORWARDED_ALLOW_IPS` in each overlay names the proxies whose `X-Forwarded-For` the rate limit may believe (the VPC on AWS, the pod range on Azure, Google's front ends and the load balancer's address on GCP).
+
 The cloud overlays expect the infrastructure from `../../../infra/terraform/` (one directory per cloud). They use its names: namespace and service account `graphrag-knowledge-assistant`, database `graphrag_knowledge_assistant`, and the runtime secret it writes to each cloud's secret store. Values that depend on your account are placeholders such as `<account-id>` and `REPLACE_WITH_IMAGE_TAG`. Three points to check against the Terraform outputs:
 
 - **AWS:** the Terraform MSK cluster defaults to SASL/SCRAM on port 9096, which the overlay uses. TLS-only (9094) is a config change; IAM auth (9098) is not supported by this client (see Limitations).
-- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. Event Hubs topics are created by Terraform, so `KAFKA_CREATE_TOPICS=false`.
+- **Azure:** Event Hubs exposes Kafka on 9093 with SASL_SSL PLAIN, user `$ConnectionString` and the connection string as the password. The workers create the topics through the Kafka admin API, which needs the Manage right that Terraform gives by default (`eventhubs_allow_topic_admin`). To create them in Terraform instead, set `KAFKA_CREATE_TOPICS=false` there and here `kafka_topics = { "graphrag-knowledge-assistant" = [{ name = "kg.document.ingested", partitions = 3 }, { name = "kg.document.ingested.dlt", partitions = 1 }, { name = "kg.graph.updated", partitions = 1 }, { name = "kg.graph.updated.dlt", partitions = 1 }] }`.
 - **GCP:** the Terraform runtime secret sets `KAFKA_SASL_MECHANISM=OAUTHBEARER`, which this client does not implement. The overlay overrides it with SASL_SSL PLAIN and a service account key from the secret `graphrag-kafka-sasl`, which Managed Kafka accepts.
 
 Every overlay renders with `kubectl kustomize` (local 26 objects, aws 19, azure 20, gcp 23); none was applied to a real cluster.
@@ -390,47 +415,50 @@ Every overlay renders with `kubectl kustomize` (local 26 objects, aws 19, azure 
 | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC_PREFIX` | unset, `kg.` | Kafka mode |
 | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SSL_CA_LOCATION` | `PLAINTEXT`, unset | Kafka security (PLAIN and SCRAM-SHA-256/512) |
 | `KAFKA_MAX_ATTEMPTS`, `KAFKA_RETRY_BACKOFF_MS`, `KAFKA_RETRY_BACKOFF_MAX_MS` | 3, 500, 8000 | worker retries before the dead-letter topic |
-| `KAFKA_CREATE_TOPICS`, `KAFKA_REPLICATION_FACTOR` | true, 1 | topic creation by the workers |
+| `KAFKA_MODEL_OUTAGE_MAX_S` | 3600 | how long a worker waits for a model provider that is away before a record counts as failed |
+| `KAFKA_CREATE_TOPICS`, `KAFKA_REPLICATION_FACTOR`, `KAFKA_DLT_RETENTION_DAYS` | true, 1, 28 | topic creation by the workers |
 | `COMMUNITY_DEBOUNCE_S`, `COMMUNITY_MAX_WAIT_S` | 5, 60 | community worker debounce |
 | `LLM_PROVIDER` | `anthropic` if its key is set, else `openai` if its key is set, else `standin` | answer, extraction and report model |
 | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_EMBED_MODEL`, `OPENAI_BASE_URL` | unset, `gpt-4o-mini`, `text-embedding-3-small` | OpenAI |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `ANTHROPIC_BASE_URL` | unset, `claude-sonnet-5-5` | Anthropic |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `ANTHROPIC_BASE_URL` | unset, `claude-sonnet-5-5`, `medium` | Anthropic; effort is how long the model thinks (low to max, empty for a model without the setting) |
+| `HTTP_TIMEOUT_S`, `HTTP_MAX_RETRIES` | 180, 3 | one model or embedding call |
 | `EMBEDDINGS_PROVIDER`, `EMBEDDING_DIM` | `hashing` (or `openai` with a key), 384 | embeddings; the dimension is also used by the migration |
 | `LLM_PRICE_INPUT_PER_MTOK`, `LLM_PRICE_OUTPUT_PER_MTOK` | 0, 0 | cost accounting per million tokens |
 | `ROUTER_USE_LLM` | false | LLM routing instead of the heuristic |
 | `MIN_SUPPORT`, `LOCAL_MAX_HOPS`, `LOCAL_TOKEN_BUDGET`, `GLOBAL_TOKEN_BUDGET`, `GLOBAL_COMMUNITY_LEVEL`, `NAIVE_TOP_K` | 0.5, 3, 1500, 1800, 0, 5 | query tuning |
 | `RESOLUTION_SIMILARITY`, `COMMUNITY_RESOLUTION`, `COMMUNITY_SEED`, `CHUNK_MAX_TOKENS` | 0.88, 1.0, 42, 160 | indexing tuning |
-| `KG_EVAL_REPORT` | `var/eval_report.json` | evaluation report served by `GET /evaluation` (empty: none) |
+| `KG_EVAL_REPORT` | `var/eval_report.json` | where `eval` writes its report and `GET /evaluation` reads it (empty: none) |
 | `KG_API_KEYS`, `RATE_LIMIT_PER_MINUTE`, `ANSWER_CACHE_TTL_S`, `LLM_CACHE_TTL_S` | unset, 120, 600, 604800 | API |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | proxies whose `X-Forwarded-For` names the client (read by uvicorn; addresses or CIDRs) |
 
 Configuration parsing, including `sslmode`, `rediss://` and the Kafka security settings, is covered by unit tests.
 
 ## Testing
 
-Measured in this repository on 2026-12-16:
+Measured in this repository on 2026-12-29:
 
 ```bash
 # offline: no services, about 5 seconds
 python -m pytest -m "not postgres and not redis and not kafka"
-# 124 passed, 22 deselected
+# 227 passed, 32 deselected
 
 # integration: PostgreSQL with pgvector, Redis and Kafka on localhost
 DATABASE_URL=postgresql://user:password@localhost:5432/graphrag \
 REDIS_URL=redis://localhost:6379/10 KAFKA_BOOTSTRAP_SERVERS=localhost:9092 \
 python -m pytest -m "postgres or redis or kafka"
-# 22 passed, 124 deselected (about 23 seconds)
+# 32 passed, 227 deselected (about 30 seconds)
 
 # web UI: Streamlit AppTest pages against a mocked API (respx), about 5 seconds
 cd frontend && pip install -r requirements-dev.txt
 ruff check . && ruff format --check . && python -m pytest
-# 42 passed
+# 49 passed
 ```
 
-The offline tests cover configuration, chunking, extraction validation and retry, resolution rules, Louvain determinism and hierarchy, reports, incremental indexing, the router and each query mode, the answer gate and citation checks, the OpenAI and Anthropic adapters against recorded HTTP responses (respx), caches and metrics, the API, event schemas and both workers against an in-memory broker (retries, dead-lettering, commit order, debounce), the evaluation and the CLI.
+The offline tests cover configuration, chunking, extraction validation and retry, resolution rules, Louvain determinism and hierarchy, reports, incremental indexing, the router and each query mode, the answer gate and citation checks, the OpenAI and Anthropic adapters against hand-written HTTP responses (respx), caches and metrics, the API with its limits and error answers, runs that stop half way and are completed by the next one, event schemas and both workers against an in-memory broker (retries, outages, dead-lettering, commit order, debounce), the evaluation and the CLI.
 
-The web UI tests use response bodies recorded from this API (`frontend/tests/fixtures/api_bodies.json`). They cover the HTTP client (paths, parameters, the key header on writes only, the 401, 422, 429 and 503 messages, an unreachable API), the graph and table helpers, and every page run with `streamlit.testing.v1.AppTest`: readiness and stand-in notices, one-mode and four-mode answers, refusals, entity search, neighbourhood and two-hop graphs, community navigation, evaluation filters, adding a document and re-indexing with the session key, and the offline states. The pages were also run against the live API (memory store), and `streamlit run` answered `/_stcore/health` with 200.
+The web UI tests use response bodies recorded from this API (`frontend/tests/fixtures/api_bodies.json`). They cover the HTTP client (paths, parameters, the key header on writes only, the 401, 422, 429 and 503 messages, an unreachable API), the graph and table helpers, and every page run with `streamlit.testing.v1.AppTest`: readiness and stand-in notices, one-mode and four-mode answers, refusals, entity search, neighbourhood and two-hop graphs, community navigation, evaluation filters, adding a document and re-indexing with the session key, and the offline states, a slow API, and text from documents that must not be rendered. The pages were also run against the live API (memory store), and `streamlit run` answered `/_stcore/health` with 200.
 
-The integration tests run against real services: migrations (idempotent, edited-migration detection, `sslmode`), PostgreSQL parity with the memory store over all 48 questions in all 4 modes, recursive CTE path parity, vector search, atomic graph replacement, the advisory graph lock between two stores, the API on PostgreSQL, Redis DB selection, TTLs, a rate limit and caches shared between two instances, and Kafka: topic creation, publisher acknowledgements and keys, both workers end to end, dead-lettering of poison and unknown documents, and redelivery after a worker dies before committing. Each run uses its own schema, key prefix and topic and group names and removes them afterwards.
+The integration tests run against real services: migrations (idempotent, edited-migration detection, `sslmode`), PostgreSQL parity with the memory store over all 48 questions in all 4 modes, recursive CTE path parity, vector search, atomic graph replacement, the advisory lock between two stores, concurrent uploads, rebuilds and community runs, the upgrade of a database of the previous version, connections the server closed, the API on PostgreSQL, Redis DB selection, TTLs, a rate limit and caches shared between two instances, and Kafka: topic creation, publisher acknowledgements and keys, both workers end to end, dead-lettering of poison and unknown documents, an outage in mid-stream, and redelivery after a worker dies before committing. Each run uses its own schema, key prefix and topic and group names and removes them afterwards.
 
 The CI workflow (`.github/workflows/genai-graphrag-knowledge-assistant.yml`) runs ruff, compileall, the corpus check, the offline tests and a smoke run with an evaluation gate on Python 3.12 and 3.13; the integration tests against service containers; a `frontend` job that lints, compiles and tests the web UI; and a container job that builds and queries the image, checks `GET /evaluation`, builds the web UI image and runs it against the API image, validates the compose file and renders every overlay.
 
@@ -443,7 +471,7 @@ The CI workflow (`.github/workflows/genai-graphrag-knowledge-assistant.yml`) run
 - **Kafka authentication** supports PLAIN and SCRAM. AWS MSK IAM and GCP OAUTHBEARER are not implemented, which is why the GCP overlay uses a service account key over PLAIN.
 - **Communities** are always recomputed over the whole graph; that is cheap at this size (65 entities) but would need incremental community maintenance at scale.
 - **Web UI:** it reads; the only writes are adding a document and re-indexing. There is no sign-in: anyone who can reach the UI can read the graph (as with the API's read endpoints), and writes need an API key.
-- **Not verified here:** the Docker image builds and runs, the API's and the web UI's (no Docker daemon was available while this was written; the build steps were run by hand outside Docker), deployment of any overlay to a cluster, and calls to real model APIs.
+- **Not verified here:** deployment of any overlay to a cluster, and calls to real model APIs. Both images were built and run together on 2026-12-29, with a question, the evaluation report and both health checks answered.
 
 ## Project structure
 

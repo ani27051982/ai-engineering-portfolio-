@@ -25,6 +25,8 @@ spec:
       labels:
         app.kubernetes.io/name: kafka
     spec:
+      securityContext:
+        fsGroup: 1000   # the image runs as uid 1000 and writes to the volume
       enableServiceLinks: false   # a KAFKA_PORT variable from service links breaks the image's config
       containers:
         - name: kafka
@@ -43,6 +45,8 @@ spec:
             - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
             - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
             - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            # below the volume's root, which may hold lost+found; the image's default is in /tmp
+            - {name: KAFKA_LOG_DIRS, value: "/var/lib/kafka/data/logs"}
           ports:
             - containerPort: 9092
           readinessProbe:

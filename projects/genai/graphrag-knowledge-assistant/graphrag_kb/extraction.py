@@ -4,7 +4,7 @@
 
 ``LLMExtractor`` renders the versioned prompt, asks for strict JSON and validates it
 against ``ExtractionOutput``. Invalid output is retried once with the validation error
-appended; if the second reply is invalid too, the chunk is skipped and logged (its
+appended (and removed from the reply cache); if the second reply is invalid too, the chunk is skipped and logged (its
 extraction is stored with status "skipped" so the run report shows it).
 
 ``PatternExtractor`` is the offline stand-in. It is not a language model: it recognises
@@ -26,7 +26,7 @@ from typing import Protocol
 from pydantic import BaseModel, ValidationError
 
 from .chunking import chunk_body
-from .llm.base import ChatModel
+from .llm.base import ChatModel, LLMReplyError, forget
 from .models import (
     CLAIM_TYPES,
     ENTITY_TYPES,
@@ -39,8 +39,8 @@ from .models import (
     ExtractedRelation,
     ExtractionOutput,
 )
-from .prompts import Prompt, load_prompt
-from .text import split_sentences
+from .prompts import Prompt, load_prompt, quote_data
+from .text import split_sentences, storable
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,18 @@ def parse_json_model[M: BaseModel](text: str, model: type[M]) -> M:
     if not match:
         raise ValueError("no JSON object in the reply")
     data = json.loads(match.group(0))
-    return model.model_validate(data)
+    return model.model_validate(_storable(data))
+
+
+def _storable(value: object) -> object:
+    """Every string without the characters no store can hold (a reply may contain a NUL)."""
+    if isinstance(value, str):
+        return storable(value)
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _storable(v) for k, v in value.items()}
+    return value
 
 
 class LLMExtractor:
@@ -89,11 +100,11 @@ class LLMExtractor:
             entity_types=", ".join(ENTITY_TYPES),
             relation_types=", ".join(RELATION_TYPES),
             claim_types=", ".join(CLAIM_TYPES),
-            doc_title=doc.title,
-            doc_type=doc.doc_type,
-            doc_entity=doc.entity or "unknown",
-            section=chunk.section or "introduction",
-            text=chunk_body(chunk),
+            doc_title=quote_data(doc.title),
+            doc_type=quote_data(doc.doc_type),
+            doc_entity=quote_data(doc.entity or "unknown"),
+            section=quote_data(chunk.section or "introduction"),
+            text=quote_data(chunk_body(chunk)),
         )
 
     def extract(self, chunk: Chunk, doc: Document) -> ChunkExtraction:
@@ -101,10 +112,12 @@ class LLMExtractor:
         prompt_tokens = completion_tokens = 0
         error = ""
         for attempt in (1, 2):
-            response = self.model.complete(prompt, prompt_version=self.prompt_version, json_mode=True, max_tokens=2000)
-            prompt_tokens += response.prompt_tokens
-            completion_tokens += response.completion_tokens
             try:
+                response = self.model.complete(
+                    prompt, prompt_version=self.prompt_version, json_mode=True, max_tokens=4000
+                )
+                prompt_tokens += response.prompt_tokens
+                completion_tokens += response.completion_tokens
                 output = parse_json_model(response.text, ExtractionOutput)
                 return ChunkExtraction(
                     chunk.chunk_id,
@@ -115,7 +128,8 @@ class LLMExtractor:
                     prompt_tokens,
                     completion_tokens,
                 )
-            except (ValueError, ValidationError) as exc:
+            except (ValueError, ValidationError, LLMReplyError) as exc:
+                forget(self.model, prompt, self.prompt_version)
                 error = _short_error(exc)
                 logger.warning("extraction of %s invalid (attempt %d): %s", chunk.chunk_id, attempt, error)
                 prompt = (
@@ -200,6 +214,8 @@ SECTION_CLAIMS = {
 }
 
 PATTERN_WEIGHT = 8.0
+_MAX_NAME = 120  # the limits of ExtractedEntity and of the descriptions
+_MAX_DESCRIPTION = 1000
 
 
 class PatternExtractor:
@@ -213,8 +229,8 @@ class PatternExtractor:
         relations: list[ExtractedRelation] = []
         claims: list[ExtractedClaim] = []
         subject_type = DOC_TYPE_TO_ENTITY.get(doc.doc_type)
-        subject = doc.entity if subject_type and doc.entity else None
-        sentences = split_sentences(chunk_body(chunk))
+        subject = doc.entity if subject_type and doc.entity and len(doc.entity) <= _MAX_NAME else None
+        sentences = [s[:_MAX_DESCRIPTION] for s in split_sentences(chunk_body(chunk))]
 
         def add(name: str, etype: str, description: str = "", aliases: tuple[str, ...] = ()) -> None:
             key = name.lower()
@@ -241,6 +257,8 @@ class PatternExtractor:
                 if not match:
                     continue
                 source, target = match.group("a").strip(), match.group("b").strip()
+                if max(len(source), len(target)) > _MAX_NAME:
+                    continue
                 # endpoints get no description here: an entity is described by its own
                 # document's introduction, or (resolution's fallback) by a relation sentence
                 add(source, pattern.source_type)
